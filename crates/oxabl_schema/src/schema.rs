@@ -56,7 +56,7 @@ pub(crate) fn position(at: usize) -> u32 {
 ///
 /// A built-in id also holds its database: each database has the catalog, and
 /// the ids of one catalog table in two databases differ.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TableId(u32);
 
 impl TableId {

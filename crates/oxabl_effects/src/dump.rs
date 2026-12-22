@@ -19,9 +19,20 @@ pub(crate) fn line_of(source: &str, at: u32) -> usize {
 
 pub(crate) fn table(t: &Table) -> String {
     match t {
-        Table::Database(n) => n.clone(),
+        Table::Database {
+            name,
+            database: None,
+            ..
+        } => name.clone(),
+        Table::Database {
+            name,
+            database: Some(database),
+            ..
+        } => format!("{database}.{name}"),
         Table::TempTable { name, .. } => format!("tt:{name}"),
-        Table::Unknown(n) => format!("?:{n}"),
+        Table::Unknown(n) | Table::Ambiguous { name: n, .. } | Table::NotKnown { name: n, .. } => {
+            format!("?:{n}")
+        }
     }
 }
 

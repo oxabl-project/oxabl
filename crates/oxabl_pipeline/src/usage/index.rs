@@ -1095,6 +1095,7 @@ fn gap_words(kind: GapKind) -> &'static str {
         GapKind::UnknownTable => {
             "a table name the analysis could not place can be a table of the schema"
         }
+        GapKind::AmbiguousTable => "a table name that two databases hold can be either table",
         GapKind::Unplaced => "a search comes from text no file writes",
         GapKind::UnplacedName => "a name comes from text no file writes",
         GapKind::Truncated => "the file has more uses than the index keeps",

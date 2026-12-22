@@ -79,7 +79,7 @@
 
 use oxabl_ast::{Span, StmtList};
 use oxabl_common::{Diagnostic, Edit, Fix, Severity};
-use oxabl_scope::{FileScopes, Lock, ReadKind, RecordRead, Table, Written};
+use oxabl_scope::{FileScopes, Lock, ReadKind, RecordRead, Written};
 use oxabl_semantic::AnalysisContext;
 
 use super::LK001;
@@ -201,7 +201,7 @@ pub(crate) fn reported_reads<'s>(
         judged
             && read.lock == Lock::Default
             && read.kind != ReadKind::Get
-            && matches!(read.table, Table::Database(_))
+            && read.table.is_database()
     })
 }
 

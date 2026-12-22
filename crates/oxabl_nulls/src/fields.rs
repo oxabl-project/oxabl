@@ -78,7 +78,7 @@ pub(crate) fn collect(source: &str, input: &FieldSources<'_>) -> FxHashMap<UnitI
             continue;
         }
         let buffer = scopes.buffer(r.buffer);
-        let Table::Database(table) = &buffer.table else {
+        let Table::Database { id, .. } = &buffer.table else {
             continue;
         };
         if !buffer.unknown.is_empty() {
@@ -91,7 +91,7 @@ pub(crate) fn collect(source: &str, input: &FieldSources<'_>) -> FxHashMap<UnitI
         if !is_word(word) {
             continue;
         }
-        let Some(table) = input.schema.table(table) else {
+        let Some(table) = input.schema.get_by_id(*id) else {
             continue;
         };
         let FieldResolution::Unique(field) = table.resolve_field_by_name(word) else {

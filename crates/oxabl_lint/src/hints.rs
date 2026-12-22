@@ -20,7 +20,7 @@ use oxabl_ast::{Span, StmtList};
 use oxabl_effects::{Access, IndexReason};
 use oxabl_flow::BlockId;
 use oxabl_lexer::{Kind, Token};
-use oxabl_scope::{LockMode, Table};
+use oxabl_scope::LockMode;
 use oxabl_semantic::AnalysisContext;
 
 use crate::RunShared;
@@ -125,7 +125,7 @@ pub fn database_hints(
             // An include that did not arrive may hold a temp-table or buffer
             // of the same name, so the table of a later read is a guess.
             if let Some(Access::Index(choice)) = &e.access
-                && matches!(e.table, Table::Database(_) | Table::TempTable { .. })
+                && (e.table.is_database() || e.table.is_temp_table())
                 && ctx.elided_includes.first().is_none_or(|&o| o >= e.at.start)
             {
                 hints.push(DatabaseHint::Index {

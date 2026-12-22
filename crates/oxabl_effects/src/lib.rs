@@ -42,7 +42,7 @@ pub use fields::MAX_FIELD_USES;
 pub use model::{
     Access, Effect, EffectUnknown, FieldAccess, FieldList, FieldSet, FieldUse, FindForm,
     IndexChoice, IndexReason, IndexUnknown, Join, JoinKind, JoinOp, Op, RecordUse, RecordUseKind,
-    RowidKey, Shape, TableNameUse, TieBreak, UnitCall, UnitEffects, UseIndexFault,
+    RowidKey, Shape, TableNameUse, TieBreak, UnansweredUse, UnitCall, UnitEffects, UseIndexFault,
 };
 
 use oxabl_ast::{
@@ -51,7 +51,7 @@ use oxabl_ast::{
 use oxabl_flow::{BlockId, BlockKind, FileFlow, UnitId};
 use oxabl_index::calls::FileCalls;
 use oxabl_lexer::{Kind, Token};
-use oxabl_schema::{EffectiveTable, Schema, of_join_fields};
+use oxabl_schema::{EffectiveTable, Schema, TableId, of_join_fields};
 use oxabl_scope::{FileScopes, ReadKind, Table, UnknownReason, UpdateKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
@@ -99,6 +99,7 @@ pub struct FileEffects {
     field_uses: Vec<FieldUse>,
     record_uses: Vec<RecordUse>,
     table_name_uses: Vec<TableNameUse>,
+    unanswered_uses: Vec<UnansweredUse>,
     tables_only: bool,
     effects_dropped: bool,
 }
@@ -134,6 +135,7 @@ impl FileEffects {
         self.field_uses = Vec::new();
         self.record_uses = Vec::new();
         self.table_name_uses = Vec::new();
+        self.unanswered_uses = Vec::new();
         for u in &mut self.units {
             u.effects = Vec::new();
         }
@@ -205,6 +207,12 @@ impl FileEffects {
     pub fn table_name_uses(&self) -> &[TableNameUse] {
         self.need_fields();
         &self.table_name_uses
+    }
+
+    /// The uses of tables that no one name answers, in source order. Empty in
+    /// a schema of one database.
+    pub fn unanswered_uses(&self) -> &[UnansweredUse] {
+        &self.unanswered_uses
     }
 
     /// A stable text rendering of the field uses, the record uses, the table
@@ -555,7 +563,9 @@ pub fn analyze_file(
         });
     }
 
-    effects_sorted(units, effects, collected, !with_fields)
+    let mut file = effects_sorted(units, effects, collected, !with_fields);
+    file.unanswered_uses = unanswered_uses(scopes, schema);
+    file
 }
 
 /// Renumber effects into source order.
@@ -588,9 +598,42 @@ fn effects_sorted(
         field_uses: collected.field_uses,
         record_uses: collected.record_uses,
         table_name_uses: collected.table_name_uses,
+        unanswered_uses: Vec::new(),
         tables_only,
         effects_dropped: false,
     }
+}
+
+/// The uses that no row of the effects may show: a field of an unknown table
+/// gives none, and neither does a buffer that no statement uses.
+fn unanswered_uses(scopes: &FileScopes, schema: Option<&Schema>) -> Vec<UnansweredUse> {
+    if !schema.is_some_and(Schema::is_multi) {
+        return Vec::new();
+    }
+    let unanswered =
+        |table: &Table| matches!(table, Table::Ambiguous { .. } | Table::NotKnown { .. });
+    let references = scopes
+        .references()
+        .iter()
+        .map(|r| (r.unit, r.at, &scopes.buffer(r.buffer).table));
+    let reads = scopes.reads().iter().map(|r| (r.unit, r.at, &r.table));
+    let definitions = scopes
+        .buffers()
+        .iter()
+        .filter_map(|b| Some((b.owner, b.defined?, &b.table)));
+    let mut uses: Vec<UnansweredUse> = references
+        .chain(reads)
+        .chain(definitions)
+        .filter(|(_, _, table)| unanswered(table))
+        .map(|(unit, at, table)| UnansweredUse {
+            unit,
+            at,
+            table: table.clone(),
+        })
+        .collect();
+    uses.sort_by_key(|u| (u.at.start, u.at.end));
+    uses.dedup();
+    uses
 }
 
 fn effect_unknown(reason: UnknownReason) -> Option<EffectUnknown> {
@@ -906,13 +949,13 @@ fn database_buffers(scopes: &FileScopes) -> FxHashSet<String> {
     let other: FxHashSet<String> = scopes
         .buffers()
         .iter()
-        .filter(|b| !matches!(b.table, Table::Database(_)))
+        .filter(|b| !b.table.is_database())
         .map(name)
         .collect();
     scopes
         .buffers()
         .iter()
-        .filter(|b| matches!(b.table, Table::Database(_)))
+        .filter(|b| b.table.is_database())
         .map(name)
         .filter(|n| !other.contains(n))
         .collect()
@@ -934,6 +977,10 @@ struct Decls {
     inherits: bool,
     /// Where the scope analysis resolved a bare word to a field.
     field_refs: FxHashSet<u32>,
+    /// Where the scope analysis resolved a name to a buffer, and whether that
+    /// buffer is a database table. Empty in a schema of one database, which
+    /// reads names by their text.
+    buffer_at: FxHashMap<u32, (oxabl_scope::BufferId, bool)>,
     temp_tables: FxHashMap<String, TableInfo>,
 }
 
@@ -961,6 +1008,7 @@ impl Decls {
                 .filter(|r| r.field)
                 .map(|r| r.at.start)
                 .collect(),
+            buffer_at: buffers_at(scopes, schema),
             temp_tables: FxHashMap::default(),
         };
         walk(pools, pools.stmts(program), &mut |s| match &s.kind {
@@ -988,7 +1036,9 @@ impl Decls {
                 ..
             } => d.declare_parameters(pools, *prototype_parameters),
             kind @ StatementKind::DefineParameter { .. } => d.declare_parameter(pools, kind),
-            StatementKind::DefineTempTable(def) => d.declare_temp_table(pools, def, schema),
+            StatementKind::DefineTempTable(def) => {
+                d.declare_temp_table(pools, def, scopes, schema);
+            }
             _ => {}
         });
         d.declare_parameter_words(reader);
@@ -1001,6 +1051,7 @@ impl Decls {
         &mut self,
         pools: &AstPools,
         def: &TempTableDef,
+        scopes: &FileScopes,
         schema: Option<&Schema>,
     ) {
         let TempTableDef {
@@ -1021,9 +1072,14 @@ impl Decls {
                     .cloned()
                     .map(EffectiveTable::from)
                     .or_else(|| {
-                        schema
-                            .and_then(|s| s.table(last(like_name)))
-                            .map(EffectiveTable::from_schema)
+                        let table = schema.and_then(|s| {
+                            if s.is_multi() {
+                                s.get_by_id(scopes.like_table(like.span.start)?)
+                            } else {
+                                s.table(last(like_name))
+                            }
+                        });
+                        table.map(EffectiveTable::from_schema)
                     });
                 let Some(known) = known else { return };
                 Some(known)
@@ -1077,12 +1133,36 @@ impl Decls {
     }
 }
 
+fn buffers_at(
+    scopes: &FileScopes,
+    schema: Option<&Schema>,
+) -> FxHashMap<u32, (oxabl_scope::BufferId, bool)> {
+    if !schema.is_some_and(Schema::is_multi) {
+        return FxHashMap::default();
+    }
+    let references = scopes.references().iter();
+    references
+        .map(|r| {
+            let database = scopes.buffer(r.buffer).table.is_database();
+            (r.at.start, (r.buffer, database))
+        })
+        .collect()
+}
+
 fn last(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
 /// The table information of each table the file touches, made once.
-type TableCache = FxHashMap<String, Option<Rc<TableInfo>>>;
+type TableCache = FxHashMap<CacheKey, Option<Rc<TableInfo>>>;
+
+/// Two databases may each hold a table of one name, so a database table is
+/// kept by its id.
+#[derive(PartialEq, Eq, Hash)]
+enum CacheKey {
+    TempTable(String),
+    Database(TableId),
+}
 
 /// The table information for a read's table.
 fn table_info(
@@ -1092,9 +1172,9 @@ fn table_info(
     cache: &mut TableCache,
 ) -> Result<Rc<TableInfo>, IndexUnknown> {
     let key = match table {
-        Table::TempTable { name, .. } => format!("tt:{}", name.to_ascii_lowercase()),
-        Table::Database(name) => format!("db:{}", name.to_ascii_lowercase()),
-        Table::Unknown(_) => {
+        Table::TempTable { name, .. } => CacheKey::TempTable(name.to_ascii_lowercase()),
+        Table::Database { id, .. } => CacheKey::Database(*id),
+        Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => {
             return Err(if schema.is_none() {
                 IndexUnknown::NoSchema
             } else {
@@ -1122,10 +1202,10 @@ fn table_info(
                 }
                 Rc::new(info)
             }),
-        Table::Database(name) => schema
-            .and_then(|s| s.table(last(name)))
+        Table::Database { id, .. } => schema
+            .and_then(|s| s.get_by_id(*id))
             .map(|t| Rc::new(TableInfo::from_schema(t))),
-        Table::Unknown(_) => None,
+        Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => None,
     });
     entry.clone().ok_or(IndexUnknown::UnknownTable)
 }
@@ -1149,7 +1229,7 @@ struct Env<'a> {
 fn of_sides(
     env: &Env<'_>,
     read: &oxabl_scope::RecordRead,
-    of: &str,
+    of: (u32, &str),
     cache: &mut TableCache,
 ) -> Result<OfSides, IndexUnknown> {
     let Env {
@@ -1160,12 +1240,16 @@ fn of_sides(
     // The first buffer of that name, else the default buffer of the one table
     // that the name abbreviates (the compiler takes an abbreviated table name
     // here as everywhere, AB06).
-    let other = scopes
-        .buffers()
-        .iter()
-        .find(|b| b.name.eq_ignore_ascii_case(last(of)))
-        .or_else(|| abbreviated_buffer(scopes, schema, decls, last(of)))
-        .ok_or(IndexUnknown::OfJoin)?;
+    let (at, of) = of;
+    let other = match decls.buffer_at.get(&at) {
+        Some(&(buffer, _)) => Some(scopes.buffer(buffer)),
+        None => scopes
+            .buffers()
+            .iter()
+            .find(|b| b.name.eq_ignore_ascii_case(last(of)))
+            .or_else(|| abbreviated_buffer(scopes, schema, decls, last(of))),
+    };
+    let other = other.ok_or(IndexUnknown::OfJoin)?;
     let other_info =
         table_info(&other.table, schema, decls, cache).map_err(|_| IndexUnknown::OfJoin)?;
     let own_info = table_info(&read.table, schema, decls, cache)?;
@@ -1190,11 +1274,10 @@ fn abbreviated_buffer<'a>(
     }
     let schema = schema?;
     let id = schema.resolve_table(&oxabl_schema::fold_atom(name))?;
-    let table = Table::Database(schema.get_by_id(id)?.display_name.clone());
-    scopes
-        .buffers()
-        .iter()
-        .find(|b| b.kind == oxabl_scope::BufferKind::Default && b.table == table)
+    scopes.buffers().iter().find(|b| {
+        let is_table = matches!(b.table, Table::Database { id: found, .. } if found == id);
+        b.kind == oxabl_scope::BufferKind::Default && is_table
+    })
 }
 
 /// The common fields of an `OF` join, folded; `None` when the compiler has
@@ -1209,7 +1292,7 @@ fn of_fields(sides: &OfSides) -> Option<Vec<String>> {
 fn access_of(
     read: &oxabl_scope::RecordRead,
     phrase: &phrase::Phrase,
-    by: Vec<String>,
+    by: Vec<(u32, String)>,
     reader: &Reader<'_>,
     scopes: &FileScopes,
     schema: Option<&Schema>,
@@ -1218,14 +1301,14 @@ fn access_of(
 ) -> Access {
     let of_fields = match &phrase.of {
         None => Vec::new(),
-        Some(of) => match of_sides(
+        Some((at, of)) => match of_sides(
             &Env {
                 scopes,
                 schema,
                 decls,
             },
             read,
-            of,
+            (*at, of),
             cache,
         ) {
             Err(u) => return Access::Unknown(u),
@@ -1242,9 +1325,9 @@ fn access_of(
     let ctx = phrase_context(read, &info, reader, decls);
     // BY fields of the table, in order, up to the first that is not one.
     let mut by_fields = Vec::new();
-    for b in &by {
+    for (at, b) in &by {
         let field = match b.rsplit_once('.') {
-            Some((q, f)) if last(q).eq_ignore_ascii_case(last(&read.name)) => info.field(f),
+            Some((q, f)) if ctx.own_qualifier(q, *at) => info.field(f),
             Some(_) => None,
             None if !decls.variables.contains(&b.to_ascii_lowercase()) => info.field(b),
             None => None,
@@ -1282,6 +1365,8 @@ fn phrase_context<'a>(
         database_buffers: &decls.database_buffers,
         hidden_names: decls.fragment || decls.inherits,
         field_refs: &decls.field_refs,
+        buffer_at: &decls.buffer_at,
+        own: read.buffer,
         unresolved: std::cell::Cell::new(false),
     }
 }

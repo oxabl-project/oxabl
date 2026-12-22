@@ -225,6 +225,9 @@ pub enum GapKind {
     /// it, and the search is not in the rows (a class with a base class that
     /// is not read, a name an unread include defines).
     UnknownTable,
+    /// A table name that more than one database answers: the compiler refuses
+    /// it, and the rows name none of the tables.
+    AmbiguousTable,
     /// A search is in text that no file wrote (a preprocessor value) or in a
     /// file past [`MAX_FILES_PER_ROOT`]: it can have chosen any index.
     Unplaced,
@@ -253,6 +256,7 @@ impl GapKind {
             GapKind::RecoveredParse => "recovered-parse",
             GapKind::TooComplex => "too-complex",
             GapKind::UnknownTable => "unknown-table",
+            GapKind::AmbiguousTable => "ambiguous-table",
             GapKind::Unplaced => "unplaced",
             GapKind::UnplacedName => "unplaced-name",
             GapKind::Truncated => "truncated",

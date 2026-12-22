@@ -268,7 +268,7 @@ impl Context<'_> {
     /// scope analysis did not resolve is read by name.
     fn other_buffer(&self, walk: &Walk<'_>, q: &str, start: u32) -> Option<BufferId> {
         let folded = crate::last(q).to_ascii_lowercase();
-        if self.own_qualifier(q) || self.variables.contains(&folded) {
+        if self.own_qualifier(q, start) || self.variables.contains(&folded) {
             return None;
         }
         let buffer = match walk.env.field_buffers.get(&start) {
@@ -343,7 +343,7 @@ fn of_joins(site: &ReadJoins<'_>, cache: &mut TableCache) -> Vec<Join> {
     let (Some(of), Some(at)) = (&site.phrase.of, site.phrase.of_at) else {
         return Vec::new();
     };
-    let Ok(sides) = of_sides(&site.env, site.read, of, cache) else {
+    let Ok(sides) = of_sides(&site.env, site.read, (of.0, &of.1), cache) else {
         return Vec::new();
     };
     let Some(fields) = of_fields(&sides) else {
@@ -359,7 +359,7 @@ fn of_joins(site: &ReadJoins<'_>, cache: &mut TableCache) -> Vec<Join> {
             let (a, b) = (sides.own_info.field_at(f)?, sides.other_info.field_at(f)?);
             Some(Join {
                 field: sides.own_info.spelled[a].clone(),
-                other_buffer: last(of).to_string(),
+                other_buffer: last(&of.1).to_string(),
                 other_table: other.table.clone(),
                 other_field: sides.other_info.spelled[b].clone(),
                 op: JoinOp::Eq,

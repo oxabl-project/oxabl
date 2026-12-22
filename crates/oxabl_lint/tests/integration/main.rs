@@ -43,6 +43,7 @@ mod lint0008_lob_field_misuse;
 mod lint_message_rendering;
 mod metaschema;
 mod method_call_chain_arguments;
+mod multi_database;
 mod overview_lists_every_rule;
 mod record_field_resolution;
 mod registry;

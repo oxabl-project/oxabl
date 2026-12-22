@@ -83,8 +83,8 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_flow::{BlockId, BlockKind, ForQualifier};
 use oxabl_lexer::{Kind, Lexer};
 use oxabl_scope::{
-    Buffer, BufferId, FileScopes, Lock, LockMode, ReadKind, RecordRead, Scope, ScopeKind, Table,
-    TxKind, UnitScopes,
+    Buffer, BufferId, FileScopes, Lock, LockMode, ReadKind, RecordRead, Scope, ScopeKind, TxKind,
+    UnitScopes,
 };
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
@@ -92,8 +92,8 @@ use rustc_hash::FxHashMap;
 use super::LK002;
 use super::handle_support::warning;
 use super::lock_support::{
-    block_within, describe_block, is_class, not_judged, same_buffer_name, transaction_documented,
-    unit_within,
+    block_within, buffer_label, describe_block, is_class, names_buffer, not_judged, table_label,
+    transaction_documented, unit_within,
 };
 
 /// Kebab-case rule name.
@@ -162,7 +162,7 @@ fn finding(
     tx: BlockId,
     reads: &[&RecordRead],
 ) -> Option<Diagnostic> {
-    if !matches!(buffer.table, Table::Database(_)) || !transaction_documented(unit, tx) {
+    if !buffer.table.is_database() || !transaction_documented(unit, tx) {
         return None;
     }
     let buffer_scopes = buffer.scopes()?;
@@ -191,7 +191,11 @@ fn finding(
     } else if scope.block == tx || !block_within(unit, scope.block, tx) {
         return None;
     }
-    if released_after(ctx.source, tx_span, last.at.start, &buffer.name)
+    let multi = ctx.schema.is_multi();
+    let released = |written: &str, at: u32| {
+        names_buffer(scopes, multi, (written, at), (buffer.id, &buffer.name))
+    };
+    if released_after(ctx.source, tx_span, last.at.start, released)
         || include_after(ctx.elided_includes, tx_span, last.at.end)
     {
         return None;
@@ -209,19 +213,18 @@ fn finding(
         Lock::Explicit(LockMode::ExclusiveLock) => "its EXCLUSIVE-LOCK becomes a SHARE-LOCK",
         _ => "its SHARE-LOCK is kept",
     };
+    let name = buffer_label(buffer);
     let mut help = if cross_unit {
         format!(
             "The procedure uses the file's buffer `{name}`, which is scoped to the main block. \
              Define a buffer for `{table}` in the procedure, or `RELEASE {name}` before the \
              transaction ends.",
-            name = buffer.name,
-            table = buffer.table.name(),
+            table = table_label(&buffer.table),
         )
     } else {
         format!(
             "Scope the buffer to the transaction (`DO FOR {name} TRANSACTION:`), or \
-             `RELEASE {name}` before the transaction ends.",
-            name = buffer.name,
+             `RELEASE {name}` before the transaction ends."
         )
     };
     if super::scope_widened::reports(scopes, skipped, ctx, buffer, scope) {
@@ -236,7 +239,7 @@ fn finding(
         format!(
             "`{}` still holds its record locked after the transaction of {} ends: {held}, held \
              until the scope of the buffer, {}, ends",
-            buffer.name,
+            name,
             describe_block(ctx.source, unit, tx),
             describe_block(ctx.source, scope_unit, scope.block),
         ),
@@ -330,9 +333,9 @@ fn natural_block(unit: &UnitScopes, scope: &Scope, read: &RecordRead) -> BlockId
 
 /// Whether the transaction releases or deletes the buffer's record after
 /// `after`: `RELEASE b` or `DELETE b`.
-fn released_after(source: &str, tx: Span, after: u32, name: &str) -> bool {
-    let start = after.max(tx.start) as usize;
-    let Some(text) = source.get(start..tx.end as usize) else {
+fn released_after(source: &str, tx: Span, after: u32, names: impl Fn(&str, u32) -> bool) -> bool {
+    let from = after.max(tx.start);
+    let Some(text) = source.get(from as usize..tx.end as usize) else {
         return false;
     };
     let mut tokens = Lexer::new(text).filter(|t| t.kind != Kind::Comment);
@@ -343,7 +346,7 @@ fn released_after(source: &str, tx: Span, after: u32, name: &str) -> bool {
         if matches!(t.kind, Kind::Release | Kind::Delete)
             && tokens
                 .next()
-                .is_some_and(|n| same_buffer_name(n.slice(text), name))
+                .is_some_and(|n| names(n.slice(text), from + n.start))
         {
             return true;
         }

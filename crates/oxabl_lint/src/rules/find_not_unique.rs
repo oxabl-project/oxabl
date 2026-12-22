@@ -58,7 +58,7 @@ use oxabl_semantic::AnalysisContext;
 
 use super::DB005;
 use super::handle_support::{quote, warning};
-use super::lock_support::not_judged;
+use super::lock_support::{not_judged, table_label};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "find-not-unique";
@@ -101,7 +101,7 @@ pub fn check(
             Op::Read,
             Some(ReadKind::Find),
             Some(FindForm::Unique),
-            Table::Database(table),
+            table @ Table::Database { .. },
             Some(Access::Index(c)),
         ) = (e.op, e.read, e.find, &e.table, &e.access)
         else {
@@ -110,6 +110,7 @@ pub fn check(
         if c.unique_match || c.reason == IndexReason::KeyValue {
             continue;
         }
+        let table = table_label(table);
         diags.push(warning(
             ctx,
             DB005,
