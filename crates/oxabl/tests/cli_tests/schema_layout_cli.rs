@@ -412,3 +412,35 @@ fn print_config_of_a_one_database_project_shows_no_new_key() {
         ]
     );
 }
+
+// A target without its database would name both tables. A lookup key is not a
+// dependency, so the dump has none.
+#[test]
+fn an_analysis_dump_has_the_table_of_its_database_as_target() {
+    let workspace = project(
+        &[("ledger.df", "account"), ("stock.df", "account")],
+        "",
+        &two_databases(),
+    );
+    workspace.write("b.p", "FIND FIRST ledger.account.\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["analyze", "--format", "json", "b.p"])
+        .current_dir(workspace.dir.path())
+        .env("OXABL_TEST_MULTI_DATABASE", "1")
+        .output()
+        .unwrap();
+    let dump: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let edges: Vec<(&str, &str)> = dump["dependencies"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                edge["via"].as_str().unwrap(),
+                edge["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(edges, [("schema_table", "ledger.account")]);
+}
