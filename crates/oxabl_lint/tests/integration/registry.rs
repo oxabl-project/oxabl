@@ -236,7 +236,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_plus_seven_strict_groups_the_schema_group_and_the_style_group() {
+fn the_builtin_groups_are_default_seven_strict_groups_schema_style_and_security() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -251,6 +251,7 @@ fn the_builtin_groups_are_default_plus_seven_strict_groups_the_schema_group_and_
             "strict.integrity",
             "schema",
             "style",
+            "security",
         ]
     );
     for group in BUILTIN_GROUPS {
@@ -262,6 +263,35 @@ fn the_builtin_groups_are_default_plus_seven_strict_groups_the_schema_group_and_
     assert_eq!(registry.groups_selected_by("strict").len(), 7);
     assert_eq!(registry.groups_selected_by("STRICT.calls").len(), 1);
     assert!(registry.groups_selected_by("stri").is_empty());
+}
+
+#[test]
+fn the_security_group_runs_only_when_it_or_its_rule_is_named() {
+    let mut registry = Registry::builtin();
+    registry
+        .register(FnRule::new(
+            RuleMeta::new("X001", "flag-file", "security", "Flags every file."),
+            flag_file,
+        ))
+        .unwrap();
+    let ran = |map: LintSeverityMap| {
+        run(&registry, UNUSED, map)
+            .into_iter()
+            .any(|(code, _)| code == "X001")
+    };
+    assert!(!ran(LintSeverityMap::new()));
+
+    let mut strict = LintSeverityMap::new();
+    strict.base_mut().enable_group("strict");
+    assert!(!ran(strict), "`strict` must not turn the security group on");
+
+    let mut security = LintSeverityMap::new();
+    security.base_mut().enable_group("security");
+    assert!(ran(security));
+
+    let mut by_name = LintSeverityMap::new();
+    by_name.set("flag-file", Some(Severity::Error));
+    assert!(ran(by_name));
 }
 
 #[test]

@@ -36,8 +36,8 @@
 //! [`Registry::register`] and runs a subset with [`Registry::run_where`].
 //! [`lint_file`] runs the built-in registry.
 //!
-//! The rules above are in the always-on `default` group. The `strict.*`
-//! groups ([`BUILTIN_GROUPS`]) are opt-in. Which rules run, and at what
+//! The rules above are in the always-on `default` group. The `strict.*`,
+//! `schema`, `style` and `security` groups ([`BUILTIN_GROUPS`]) are opt-in. Which rules run, and at what
 //! severity, comes from [`AnalysisContext::lint_severities`], which
 //! `[workspace.lint]` in `oxabl.toml` configures globally and per directory.
 //! The per-rule function signatures do not change.
@@ -125,8 +125,8 @@ pub use df::{
 };
 pub use registry::{
     BUILTIN_GROUPS, BUILTIN_RULES, DfFn, EffectsFn, EffectsSemFn, FnRule, HandlesFn, NullsFn,
-    Registry, RegistryError, Rule, RuleFn, RuleGroup, RuleMeta, RuleTarget, ScopesFn, Stability,
-    groups,
+    Registry, RegistryError, Rule, RuleFn, RuleGroup, RuleMeta, RuleTarget, ScopesFn,
+    SecuritySeverity, Stability, groups,
 };
 pub use rules::{
     CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, DB007, HD001,

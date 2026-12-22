@@ -54,6 +54,8 @@ pub mod groups {
     pub const STRICT_INTEGRITY: &str = "strict.integrity";
     /// How database names are written (`ST`).
     pub const STYLE: &str = "style";
+    /// What a program may do to the database (`ABLSEC`).
+    pub const SECURITY: &str = "security";
 }
 
 /// How settled a rule is.
@@ -63,6 +65,29 @@ pub enum Stability {
     Stable,
     /// May change behaviour, or false-positive more than a stable rule.
     Preview,
+}
+
+/// How bad a finding of a security rule is, on the scale of the SARIF property
+/// `security-severity`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SecuritySeverity {
+    /// Something for a person to look at.
+    Review,
+    Medium,
+    High,
+    Critical,
+}
+
+impl SecuritySeverity {
+    /// The value of the SARIF property.
+    pub const fn score(self) -> &'static str {
+        match self {
+            SecuritySeverity::Review => "3.0",
+            SecuritySeverity::Medium => "5.5",
+            SecuritySeverity::High => "8.0",
+            SecuritySeverity::Critical => "9.5",
+        }
+    }
 }
 
 /// What a rule reads.
@@ -87,6 +112,11 @@ pub struct RuleMeta {
     pub group: &'static str,
     /// One-line description of what the rule reports.
     pub description: &'static str,
+    /// What the finding means and what to do about it, for a reader of the
+    /// rule's metadata. Every rule of the `security` group has one.
+    pub help: Option<&'static str>,
+    /// The SARIF `security-severity` of a rule of the `security` group.
+    pub security_severity: Option<SecuritySeverity>,
     /// The severity every diagnostic of the rule is reported at when nothing
     /// configures it.
     pub default_severity: Severity,
@@ -126,6 +156,8 @@ impl RuleMeta {
             name,
             group,
             description,
+            help: None,
+            security_severity: None,
             default_severity: Severity::Warning,
             stability: Stability::Stable,
             requires_compilation_unit: false,
@@ -138,6 +170,18 @@ impl RuleMeta {
     /// Set the default severity.
     pub const fn with_default_severity(mut self, severity: Severity) -> Self {
         self.default_severity = severity;
+        self
+    }
+
+    /// Set the help text.
+    pub const fn with_help(mut self, help: &'static str) -> Self {
+        self.help = Some(help);
+        self
+    }
+
+    /// Set the security severity.
+    pub const fn with_security_severity(mut self, severity: SecuritySeverity) -> Self {
+        self.security_severity = Some(severity);
         self
     }
 
@@ -551,6 +595,7 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
     ),
     RuleGroup::opt_in(groups::SCHEMA, "Design rules for .df schema files."),
     RuleGroup::opt_in(groups::STYLE, "How database names are written."),
+    RuleGroup::opt_in(groups::SECURITY, "What a program may do to the database."),
 ];
 
 /// The built-in rules, in run order.

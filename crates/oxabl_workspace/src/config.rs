@@ -423,8 +423,9 @@ pub struct LintOverride {
 /// file and is reported as a warning.
 ///
 /// The `default` group (the `LINT` rules) is always on: it cannot be toggled as
-/// a group, but each of its rules can be set to `off`. The `strict.*` groups
-/// are off until enabled.
+/// a group, but each of its rules can be set to `off`. The `strict.*`,
+/// `schema`, `style` and `security` groups are off until enabled. `"strict"`
+/// turns on only the `strict.*` groups.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct LintConfig {

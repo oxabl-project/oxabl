@@ -266,6 +266,7 @@ files = ["schema"]
 # Core rules are always on. "strict" turns on every strict.* group,
 # or name groups one at a time: strict.transactions, strict.locks,
 # strict.access, strict.handles, strict.nulls, strict.calls, strict.integrity.
+# "strict" does not turn on the "schema", "style" and "security" groups.
 enable = ["strict.locks", "strict.nulls"]
 unused-variable = "info"      # change one rule's severity, or "off"
 

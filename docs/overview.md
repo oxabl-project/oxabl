@@ -460,7 +460,7 @@ A project with no `[dotnet]` table reads the same as before. Every path is relat
 
 ### Lint configuration
 
-Lint rules are in groups. The `LINT` rules are in the `default` group, which is always on. The `strict.transactions`, `strict.locks`, `strict.access`, `strict.handles`, `strict.nulls`, `strict.calls` and `strict.integrity` groups are off until you enable them. The `schema` group holds the design rules for `.df` files and is off until you enable it (`enable = ["schema"]`); `enable = ["strict"]` does not turn it on. The `style` group holds the rules about how database names are written and is off until you enable it in the same way. The plan for all strict rules is in `docs/design/strict-analysis-plan.md`. These strict rules are available now. They are in preview and report at `warn`:
+Lint rules are in groups. The `LINT` rules are in the `default` group, which is always on. The `strict.transactions`, `strict.locks`, `strict.access`, `strict.handles`, `strict.nulls`, `strict.calls` and `strict.integrity` groups are off until you enable them. The `schema` group holds the design rules for `.df` files and is off until you enable it (`enable = ["schema"]`); `enable = ["strict"]` does not turn it on. The `style` group holds the rules about how database names are written and is off until you enable it in the same way. The `security` group holds the rules about what a program may do to the database (`docs/design/security-lint.md`) and is off until you enable it (`enable = ["security"]`); `enable = ["strict"]` does not turn it on. The plan for all strict rules is in `docs/design/strict-analysis-plan.md`. These strict rules are available now. They are in preview and report at `warn`:
 
 | Code | Name | Group | Reports |
 |---|---|---|---|
