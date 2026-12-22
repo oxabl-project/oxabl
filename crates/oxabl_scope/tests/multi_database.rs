@@ -8,7 +8,7 @@ use oxabl_common::FileId;
 use oxabl_schema::{DatabaseFile, DatabaseFiles, DatabaseId, Schema, SchemaLoader, Spelling};
 use oxabl_scope::{
     FileScopes, Inherited, InheritedKind, InheritedRecord, InheritedTable, Lock, LockMode,
-    ReadKind, ScopeOptions, Table, UnknownReason,
+    ReadKind, ScopeOptions, Table, UnknownReason, listing,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -675,4 +675,38 @@ fn a_bare_name_of_two_tables_is_the_field_of_a_record_in_scope() {
     assert_eq!(last_item("DISPLAY item.\n"), "ambiguous 2");
     let record = format!("{found}MESSAGE AVAILABLE item.\n");
     assert_eq!(last_item(&record), "ambiguous 2");
+}
+
+/// The listing names each buffer of a database table with its database, so the
+/// two default buffers of one table name stay apart. The listing is the
+/// compiler's on 12.8.9.
+#[test]
+fn the_listing_oracle_tells_the_databases_apart() {
+    let source = "DEFINE BUFFER b FOR dbb.acct.\nFOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK:\n  FIND FIRST b NO-ERROR.\n  DISPLAY dba.acct.k dbb.acct.k b.k.\nEND.\n";
+    let compiler = "\
+     File Name       Line Blk. Type   Tran            Blk. Label            
+-------------------- ---- ----------- ---- --------------------------------
+a.p                     0 Procedure   No                                    
+a.p                     2 For         No                                    
+    Buffers: dbb.b
+             dbb.acct
+             dba.acct
+    Frames:  Unnamed
+";
+    let scopes = scopes(source);
+    let model = listing::model_blocks(
+        &scopes,
+        |span| {
+            let line = source[..span.start as usize].matches('\n').count() as u32 + 1;
+            Some(("a.p".to_string(), line))
+        },
+        "a.p",
+    );
+    let agree = listing::compare(&listing::parse(compiler), &model);
+    assert_eq!(agree.disagreements, []);
+    assert_eq!(agree.buffers_agree, 2);
+
+    let other = compiler.replace("dba.acct", "dbb.acct");
+    let differ = listing::compare(&listing::parse(&other), &model);
+    assert_eq!(differ.disagreements.len(), 1);
 }

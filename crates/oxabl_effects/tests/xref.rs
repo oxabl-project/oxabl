@@ -351,3 +351,60 @@ fn a_buffer_compare_has_the_access_rows_of_the_common_fields_on_each_side() {
     // Line 3: four rows, lines 4 and 5: two each.
     assert_eq!(c.matched, 8);
 }
+
+fn scan(table: &str) -> xref::ModelSearch {
+    xref::ModelSearch {
+        file: "a.p".to_string(),
+        line: 1,
+        table: table.to_string(),
+        access: oxabl_effects::Access::TableScan,
+    }
+}
+
+fn read_of_k(table: &str) -> xref::ModelField {
+    xref::ModelField {
+        file: "a.p".to_string(),
+        line: 1,
+        table: table.to_string(),
+        field: "k".to_string(),
+        update: false,
+    }
+}
+
+/// Two databases can each hold a table of one name, on one line.
+#[test]
+fn a_search_matches_only_the_table_of_its_database() {
+    let text = "a.p a.p 1 SEARCH dbb.acct default WHOLE-INDEX\n";
+    let compiler = xref::searches(&xref::parse(text));
+
+    let other = xref::compare(&[scan("dba.acct")], &compiler);
+    assert_eq!(
+        (other.matched, other.model_only, other.xref_only),
+        (0, 1, 1)
+    );
+
+    let both = xref::compare(&[scan("dba.acct"), scan("dbb.acct")], &compiler);
+    assert_eq!((both.matched, both.model_only, both.xref_only), (1, 1, 0));
+
+    let unqualified = xref::compare(&[scan("acct")], &compiler);
+    assert_eq!(unqualified.matched, 1);
+}
+
+#[test]
+fn a_field_matches_only_the_table_of_its_database() {
+    let text = "a.p a.p 1 ACCESS dba.acct k \na.p a.p 1 ACCESS dbb.acct k \n";
+    let compiler = xref::fields(&xref::parse(text));
+
+    let one = xref::compare_fields(&[read_of_k("dba.acct")], &compiler);
+    assert_eq!((one.matched, one.missed.len(), one.extra.len()), (1, 1, 0));
+    assert_eq!(one.missed[0].table, "dbb.acct");
+
+    let wrong = xref::compare_fields(&[read_of_k("dbc.acct")], &compiler);
+    assert_eq!(
+        (wrong.matched, wrong.missed.len(), wrong.extra.len()),
+        (0, 2, 1)
+    );
+
+    let unqualified = xref::compare_fields(&[read_of_k("acct")], &compiler);
+    assert_eq!((unqualified.missed.len(), unqualified.extra.len()), (0, 0));
+}

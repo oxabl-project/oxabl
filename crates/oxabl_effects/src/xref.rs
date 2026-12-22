@@ -29,6 +29,7 @@
 
 use oxabl_ast::Span;
 use oxabl_scope::Table;
+use oxabl_scope::listing::same_name;
 
 use crate::FileEffects;
 use crate::model::{Access, FieldAccess, FieldList, JoinKind, RecordUseKind};
@@ -143,6 +144,7 @@ pub fn searches(rows: &[Row]) -> Vec<XrefSearch> {
 pub struct ModelSearch {
     pub file: String,
     pub line: u32,
+    /// With its database in a schema of two or more (`Table::qualified_name`).
     pub table: String,
     pub access: Access,
 }
@@ -248,6 +250,12 @@ fn last(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
+/// The database that a table name names, in lower case; empty for none.
+fn database(name: &str) -> String {
+    name.rsplit_once('.')
+        .map_or_else(String::new, |(database, _)| database.to_ascii_lowercase())
+}
+
 fn render_xref(x: &XrefSearch) -> String {
     match (&x.index, x.table_scan, x.whole) {
         (_, true, _) => "table-scan".to_string(),
@@ -276,8 +284,10 @@ fn whole_of_xref(x: &XrefSearch) -> bool {
 }
 
 /// Compare the model's searches with the XREF `SEARCH` rows, place by place
-/// (file, line, table). The XREF rows of every file the model does not name
-/// are ignored.
+/// (file, line, table). Tables match by [`same_name`]. `XREF` writes the
+/// qualifier that the code uses, so a caller maps `DICTDB` and each alias to
+/// its database first. The XREF rows of every file the model does not name are
+/// ignored.
 pub fn compare(model: &[ModelSearch], xref: &[XrefSearch]) -> Comparison {
     let mut c = Comparison::default();
     let mut used = vec![false; xref.len()];
@@ -287,11 +297,8 @@ pub fn compare(model: &[ModelSearch], xref: &[XrefSearch]) -> Comparison {
             continue;
         }
         let m = &model[i];
-        let key = |o: &ModelSearch| {
-            o.line == m.line
-                && o.file == m.file
-                && last(&o.table).eq_ignore_ascii_case(last(&m.table))
-        };
+        let key =
+            |o: &ModelSearch| o.line == m.line && o.file == m.file && same_name(&o.table, &m.table);
         let ms: Vec<&ModelSearch> = model
             .iter()
             .enumerate()
@@ -309,7 +316,7 @@ pub fn compare(model: &[ModelSearch], xref: &[XrefSearch]) -> Comparison {
             .filter(|(j, x)| {
                 !used[*j]
                     && x.line == m.line
-                    && last(&x.table).eq_ignore_ascii_case(last(&m.table))
+                    && same_name(&x.table, &m.table)
                     && same_file(&x.source, &m.file)
             })
             .map(|(j, _)| j)
@@ -496,44 +503,45 @@ fn key(line: u32, table: &str, field: &str, update: bool) -> Key {
 }
 
 /// Compare the model's field rows with the compiler's, one fact for each
-/// (file, line, table, field, update flag). The compiler's rows of every file
-/// the model does not name are ignored.
+/// (file, line, table, field, update flag). Tables match as in [`compare`].
+/// The compiler's rows of every file the model does not name are ignored.
 pub fn compare_fields(model: &[ModelField], xref: &[XrefField]) -> FieldComparison {
     use std::collections::{HashMap, HashSet};
-    let mut by_key: HashMap<Key, Vec<&str>> = HashMap::new();
+    let mut by_key: HashMap<Key, Vec<&ModelField>> = HashMap::new();
     for m in model {
         by_key
             .entry(key(m.line, &m.table, &m.field, m.update))
             .or_default()
-            .push(&m.file);
+            .push(m);
     }
     let files: HashSet<&str> = model.iter().map(|m| m.file.as_str()).collect();
     let mut c = FieldComparison::default();
-    let mut seen: HashSet<(String, Key)> = HashSet::new();
-    let mut hit: HashSet<(String, Key)> = HashSet::new();
+    let mut seen: HashSet<(String, String, Key)> = HashSet::new();
+    let mut hit: HashSet<(String, String, Key)> = HashSet::new();
     for x in xref {
         if !files.iter().any(|f| same_file(&x.file, f)) {
             continue;
         }
         let k = key(x.line, &x.table, &x.field, x.update);
-        if !seen.insert((path_key(&x.file), k.clone())) {
+        if !seen.insert((path_key(&x.file), database(&x.table), k.clone())) {
             continue;
         }
-        let found = by_key
-            .get(&k)
-            .and_then(|fs| fs.iter().find(|f| same_file(&x.file, f)));
-        match found {
-            Some(f) => {
-                c.matched += 1;
-                hit.insert((path_key(f), k));
+        let mut found = false;
+        for m in by_key.get(&k).into_iter().flatten() {
+            if same_file(&x.file, &m.file) && same_name(&x.table, &m.table) {
+                found = true;
+                hit.insert((path_key(&m.file), database(&m.table), k.clone()));
             }
-            None => c.missed.push(x.clone()),
+        }
+        match found {
+            true => c.matched += 1,
+            false => c.missed.push(x.clone()),
         }
     }
-    let mut counted: HashSet<(String, Key)> = HashSet::new();
+    let mut counted: HashSet<(String, String, Key)> = HashSet::new();
     for m in model {
         let k = key(m.line, &m.table, &m.field, m.update);
-        let id = (path_key(&m.file), k);
+        let id = (path_key(&m.file), database(&m.table), k);
         if !hit.contains(&id) && counted.insert(id) {
             c.extra.push(m.clone());
         }
@@ -559,7 +567,9 @@ pub fn model_fields(
             out.push(ModelField {
                 file,
                 line,
-                table: table.name().to_string(),
+                table: table
+                    .qualified_name()
+                    .map_or_else(|| table.name().to_string(), |name| name.into_owned()),
                 field: field.to_string(),
                 update,
             });
