@@ -1357,3 +1357,339 @@ fn each_statement_form_records_the_key_of_its_table() {
         assert_operand_edges(source, &schema, &["t:dba/acct"], &["dba.acct"]);
     }
 }
+
+/// The databases of the compiler runs: `dba` and `dbb`, with the tables that a
+/// run adds to one of them.
+fn run_schema(added: &[(&str, &str, &[&str])]) -> Schema {
+    let tables = |database: &str| -> String {
+        let base: &[(&str, &[&str])] = match database {
+            "dba" => &[
+                ("acct", &["k", "ka"]),
+                ("onlya", &["x"]),
+                ("item", &["k"]),
+                ("invoice", &["k"]),
+                ("p", &["c"]),
+                ("q", &["c"]),
+            ],
+            _ => &[
+                ("acct", &["k", "kb"]),
+                ("onlyb", &["y"]),
+                ("itemx", &["k"]),
+                ("invline", &["k"]),
+                ("q", &["c"]),
+            ],
+        };
+        let added = added.iter().filter(|(of, _, _)| *of == database);
+        let added = added.map(|&(_, table, fields)| (table, fields));
+        let text: String = base
+            .iter()
+            .copied()
+            .chain(added)
+            .flat_map(|(table, fields)| fields.iter().map(move |field| (table, field)))
+            .fold(String::new(), |mut text, (table, field)| {
+                let head = format!("ADD TABLE \"{table}\"\n\n");
+                if !text.contains(&head) {
+                    text.push_str(&head);
+                }
+                text + &format!("ADD FIELD \"{field}\" OF \"{table}\" AS integer\n\n")
+            });
+        text + "ADD SEQUENCE \"seqab\"\n\n"
+    };
+    databases(&[("dba", tables("dba")), ("dbb", tables("dbb"))], &[])
+}
+
+/// Each program with its lookup keys, sorted and joined by spaces.
+#[track_caller]
+fn assert_keys(schema: &Schema, programs: &[(&str, &str, &str)]) {
+    let mut wrong = String::new();
+    for (step, source, expected) in programs {
+        let (keys, _) = keys_and_tables(source, schema);
+        let found = keys.join(" ");
+        if found != *expected {
+            wrong.push_str(&format!(
+                "{step}: \"{found}\", not \"{expected}\": {source:?}\n"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+const NAME_PROGRAMS: &[(&str, &str, &str)] = &[
+    ("MN01", "FIND FIRST acct.", "t*:acct"),
+    (
+        "MN02",
+        "FIND FIRST dbb.acct.\nDISPLAY dbb.acct.k.",
+        "t:dbb/acct",
+    ),
+    (
+        "MN03",
+        "DEFINE BUFFER b FOR dbb.acct.\nFIND FIRST b.\nDISPLAY k.",
+        "t:dbb/acct",
+    ),
+    ("MN04", "FIND FIRST dbc.acct.", "t*:acct t:dbc/acct"),
+    ("MN05", "FIND FIRST onl.\nFIND FIRST inv.", "t*:inv t*:onl"),
+    (
+        "MN06",
+        "FIND FIRST invo.\nFIND FIRST onlyb.\nFIND FIRST dbb.onl.",
+        "t*:invo t*:onlyb t:dbb/onl",
+    ),
+    ("MN07", "FIND FIRST item.", "t*:item"),
+    ("MN08", "DEFINE TEMP-TABLE tt LIKE acct.", "t*:acct"),
+    ("MN09", "DEFINE VARIABLE v LIKE acct.k.", "q:acct t*:acct"),
+    (
+        "MN10",
+        "DEFINE BUFFER b FOR acct.\nDEFINE QUERY q FOR acct.\nDISPLAY CAN-FIND(FIRST acct).",
+        "t*:acct",
+    ),
+    (
+        "MN11 temp-table",
+        "DEFINE TEMP-TABLE acct FIELD z AS INTEGER.\nFIND FIRST acct.\nDISPLAY acct.z.",
+        "q:acct",
+    ),
+    (
+        "MN11 buffer",
+        "DEFINE BUFFER acct FOR dbb.acct.\nFIND FIRST acct.\nDISPLAY acct.kb.",
+        "q:acct t:dbb/acct",
+    ),
+    (
+        "MN12",
+        "FOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK:\nEND.",
+        "t:dba/acct t:dbb/acct",
+    ),
+    (
+        "MN13",
+        "DISPLAY dbb.acct.kb.\nDISPLAY dba.acct.kb.",
+        "t:dba/acct t:dbb/acct",
+    ),
+    ("MN14", "FIND FIRST dba.onlyb.", "t:dba/onlyb"),
+    ("MN19", "FIND FIRST _fil NO-ERROR.", "t*:_fil"),
+    (
+        "MN20",
+        "FOR EACH dba.acct NO-LOCK, EACH dbb.onlyb NO-LOCK:\nDISPLAY y k.\nEND.",
+        "t*:y t:dba/acct t:dbb/onlyb",
+    ),
+    (
+        "MN21",
+        "FIND FIRST dbb.inv.\nFIND FIRST acc.",
+        "t*:acc t:dbb/inv",
+    ),
+    ("MN22", "FIND FIRST _zz.", "t*:_zz"),
+    (
+        "MN24",
+        "FIND FIRST _sequen.\nFIND FIRST dbb._file-t.",
+        "t*:_sequen t:dbb/_file-t",
+    ),
+    (
+        "MN26",
+        "FIND FIRST onl.\nFIND FIRST acct.",
+        "t*:acct t*:onl",
+    ),
+];
+
+// MN: record names, their qualifiers and their abbreviations.
+#[test]
+fn the_keys_of_the_name_programs() {
+    let schema = run_schema(&[]);
+    assert_keys(&schema, NAME_PROGRAMS);
+}
+
+// The abbreviations of tables that a run adds (MN23, MN25, MN27).
+#[test]
+fn the_keys_of_an_abbreviation_of_tables_of_two_databases() {
+    let schema = run_schema(&[
+        ("dba", "wza", &["k"]),
+        ("dba", "wzb", &["k"]),
+        ("dbb", "wzc", &["w"]),
+    ]);
+    assert_keys(
+        &schema,
+        &[
+            (
+                "MN23",
+                "FIND FIRST wz.\nFIND FIRST dba.wz.\nFIND FIRST dbb.wz.",
+                "t*:wz t:dba/wz t:dbb/wz",
+            ),
+            ("MN25", "FIND FIRST wz.", "t*:wz"),
+            (
+                "MN27",
+                "FIND FIRST wz NO-ERROR.\nMESSAGE wz.x.",
+                "q:wz t*:wz",
+            ),
+        ],
+    );
+}
+
+// A table named `dbb` beside the database `dbb` (MN15, MN17, MN18).
+#[test]
+fn the_keys_of_a_table_that_has_the_name_of_a_database() {
+    let schema = run_schema(&[("dba", "dbb", &["acct", "fa"])]);
+    assert_keys(
+        &schema,
+        &[
+            (
+                "MN15 record",
+                "FIND FIRST dbb.acct.\nDISPLAY dbb.acct.kb.",
+                "t:dbb/acct",
+            ),
+            (
+                "MN15 field",
+                "FIND FIRST dbb.\nDISPLAY dbb.fa.",
+                "t*:dbb t:dbb/fa",
+            ),
+            (
+                "MN17",
+                "DEFINE TEMP-TABLE ttx FIELD acct AS INTEGER.\nDEFINE BUFFER dbb FOR ttx.\n\
+                 FIND FIRST dbb.acct.\nDISPLAY dbb.acct.kb.",
+                "t:dbb/acct",
+            ),
+            ("MN18", "DISPLAY dbb.fa.", "t*:dbb t:dbb/fa"),
+        ],
+    );
+}
+
+// MS: a sequence name has no abbreviation and no binding.
+#[test]
+fn the_keys_of_the_sequence_programs() {
+    let schema = run_schema(&[]);
+    assert_keys(
+        &schema,
+        &[
+            ("MS01", "DISPLAY NEXT-VALUE(seqab).", "s*:seqab"),
+            (
+                "MS02",
+                "DISPLAY NEXT-VALUE(seqab, dbb).\nDISPLAY NEXT-VALUE(seqa).",
+                "s*:seqa s:dbb/seqab",
+            ),
+            ("MS03", "DISPLAY NEXT-VALUE(seqa, dbb).", "s:dbb/seqa"),
+            (
+                "MS04",
+                "DISPLAY CURRENT-VALUE(seqab, dictdb).",
+                "s:dba/seqab",
+            ),
+            ("MS05", "DISPLAY NEXT-VALUE(seqzz).", "s*:seqzz"),
+        ],
+    );
+}
+
+// MD: a name that is built at run time.
+#[test]
+fn the_keys_of_the_run_time_name_programs() {
+    let schema = run_schema(&[]);
+    let buffer = |name: &str| {
+        format!("DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE BUFFER h FOR TABLE \"{name}\".")
+    };
+    let [bare, dba, dbb, abbreviated, catalog] =
+        ["acct", "dba.acct", "dbb.acct", "acc", "_file"].map(buffer);
+    assert_keys(
+        &schema,
+        &[
+            ("MD01 bare", &bare, "tr:acct"),
+            ("MD01 dba", &dba, "t:dba/acct"),
+            ("MD01 dbb", &dbb, "t:dbb/acct"),
+            ("MD01 abbreviation", &abbreviated, "tr:acc"),
+            ("MD05", &catalog, "tr:_file"),
+        ],
+    );
+}
+
+const BOUND: &str = "t*:acct t:dba/acct";
+const BOTH: &str = "t*:acct t:dba/acct t:dbb/acct";
+const BINDING_PROGRAMS: &[(&str, &str, &str)] = &[
+    (
+        "MB01",
+        "FIND FIRST dba.acct.\nDISPLAY acct.k.",
+        "q:acct t*:acct t:dba/acct",
+    ),
+    ("MB02", "FIND FIRST dba.acct.\nFIND NEXT acct.", BOUND),
+    (
+        "MB03",
+        "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.\nDISPLAY acct.k.",
+        "q:acct t*:acct t:dba/acct t:dbb/acct",
+    ),
+    ("MB06", "DO FOR dba.acct:\nEND.\nFIND FIRST acct.", BOUND),
+    (
+        "MB08",
+        "FIND FIRST dba.acct.\nPROCEDURE pr:\nFIND FIRST acct.\nEND PROCEDURE.",
+        BOUND,
+    ),
+    (
+        "MB11",
+        "FIND FIRST dba.acct.\nDEFINE TEMP-TABLE tt LIKE acct.",
+        BOUND,
+    ),
+    (
+        "MB12",
+        "DEFINE BUFFER acct FOR dba.acct.\nDEFINE VARIABLE v LIKE acct.ka.",
+        "q:acct t:dba/acct",
+    ),
+    (
+        "MB13",
+        "FIND FIRST _file.\nFIND FIRST dbb._file.",
+        "t*:_file t:dbb/_file",
+    ),
+    (
+        "MB15",
+        "FIND FIRST dba.acct.\nFIND FIRST acc.",
+        "t*:acc t:dba/acct",
+    ),
+    (
+        "MB16",
+        "FIND FIRST dbb.itemx.\nFIND FIRST item.",
+        "t*:item t:dbb/itemx",
+    ),
+    (
+        "MB19",
+        "FIND FIRST p.\nFIND FIRST dba.q OF p.\nFIND FIRST q.",
+        "t*:p t*:q t:dba/q",
+    ),
+    (
+        "MB23",
+        "ON WRITE OF dba.acct DO:\nFIND FIRST acct.\nEND.",
+        BOUND,
+    ),
+    ("MB28", "DEFINE DATASET dsx FOR dba.acct.", "t*:acct t*:dba"),
+    (
+        "MB32",
+        "TRIGGER PROCEDURE FOR WRITE OF dba.onlya.\nFOR EACH dba.acct:\nEND.\nFIND FIRST acct.",
+        "t*:acct t:dba/acct t:dba/onlya",
+    ),
+    (
+        "MB34",
+        "FIND FIRST dba.acct.\nFOR EACH dbb.acct:\nFIND FIRST acct.\nEND.",
+        BOTH,
+    ),
+    (
+        "MB36",
+        "DEFINE INPUT PARAMETER pp LIKE dba.acct.ka.\nFIND FIRST acct.",
+        BOUND,
+    ),
+    (
+        "MB37",
+        "DEFINE VARIABLE h AS HANDLE.\nh = BUFFER dba.acct:HANDLE.",
+        "t:dba/acct",
+    ),
+    (
+        "MB44",
+        "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.\nFIND FIRST acc.",
+        "t*:acc t:dba/acct t:dbb/acct",
+    ),
+    ("MB45", "FIND FIRST xx.acct.", "t*:acct t:xx/acct"),
+    (
+        "MB54",
+        "DO FOR dba.acct:\nFIND FIRST dictdb.acct.\nEND.",
+        "t:dba/acct",
+    ),
+    (
+        "MB62",
+        "DEFINE PARAMETER BUFFER pb2 FOR dba.acct.\nFIND FIRST acct.",
+        BOUND,
+    ),
+    ("MB63", "IMPORT dba.acct.\nFIND FIRST acct.", BOUND),
+];
+
+// MB: what a statement binds does not change which names a change can reach.
+#[test]
+fn the_keys_of_the_binding_programs() {
+    let schema = run_schema(&[]);
+    assert_keys(&schema, BINDING_PROGRAMS);
+}
