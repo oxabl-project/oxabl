@@ -33,8 +33,8 @@ use oxabl_schema::{FieldResolution, TableId};
 use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinNameId, BuiltinTypeId, Catalog};
 use oxabl_semantic::{
     ClassResolution, ImportContext, IndexName, IndexedFileId, Resolution, ScopeKind, Semantic,
-    SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind, TableResolution,
-    UnresolvedReason,
+    SequenceResolution, SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind,
+    TableResolution, UnresolvedReason,
 };
 use oxabl_workspace::is_include_fragment;
 
@@ -1617,10 +1617,7 @@ impl Navigation<'_, '_> {
             return self.field_target(table, symbol.name.as_ref());
         }
         if symbol.kind == SymbolKind::Sequence {
-            return self
-                .sequence_target(symbol.name.as_ref())
-                .into_iter()
-                .collect();
+            return self.sequence_target(symbol).into_iter().collect();
         }
         if let Some(table) = self.table_of(symbol) {
             return self.table_target(table).into_iter().collect();
@@ -1716,12 +1713,24 @@ impl Navigation<'_, '_> {
     }
 
     /// The declaration of the database sequence `name` in its `.df`.
-    fn sequence_target(&self, name: &str) -> Option<Target> {
-        let (path, sequence) = self
-            .run
-            .config()
-            .schema
-            .sequence_source(&oxabl_schema::fold_atom(name))?;
+    fn sequence_target(&self, symbol: &oxabl_semantic::Symbol) -> Option<Target> {
+        let schema = &self.run.config().schema;
+        let (path, sequence) = if schema.is_multi() {
+            // The symbol stands at the first use of its sequence, whose answer
+            // names the database.
+            let first_use = Span {
+                start: symbol.name_span.start,
+                end: symbol.name_span.end,
+            };
+            let (SequenceResolution::One(id), _) =
+                self.model.semantic.sequence_resolutions.get(&first_use)?
+            else {
+                return None;
+            };
+            schema.sequence_source_by_id(*id)?
+        } else {
+            schema.sequence_source(&oxabl_schema::fold_atom(symbol.name.as_ref()))?
+        };
         Some(Target {
             path: path.to_path_buf(),
             span: Some(sequence.source.span),

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use oxabl_lexer::Kind;
 use oxabl_lexer::oxabl_atom::OxablAtom;
+use oxabl_schema::{DatabaseScope, Lookup, Schema};
 use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinType, BuiltinTypeId, Catalog, MemberView};
 use oxabl_semantic::{
     ClassDescriptor, ClassList, ClassMembers, ClassRef, ClassSource, ClassSurface, IndexAnswer,
@@ -478,12 +479,7 @@ impl Typing<'_, '_, '_, '_> {
             return None;
         }
         let config = self.base.navigation.run.config();
-        if config.schema_loaded
-            && config
-                .schema
-                .resolve_table_with_metaschema(IndexName::new(first).as_atom())
-                .is_some()
-        {
+        if config.schema_loaded && names_a_table(&config.schema, IndexName::new(first).as_atom()) {
             return None;
         }
         self.type_name(name)
@@ -867,6 +863,16 @@ pub fn member_documentation(
                 _ => None,
             })?;
     navigation.member_hover(file, kind, name)
+}
+
+/// Whether `name` is a schema table or abbreviates one, so that it starts no
+/// class name.
+fn names_a_table(schema: &Schema, name: &OxablAtom) -> bool {
+    if !schema.is_multi() {
+        return schema.resolve_table_with_metaschema(name).is_some();
+    }
+    let found = schema.lookup_table(name, DatabaseScope::Any);
+    !matches!(found.lookup, Lookup::None)
 }
 
 #[cfg(test)]

@@ -1343,7 +1343,9 @@ fn abbreviated_buffer<'a>(
     if decls.fragment || decls.inherits {
         return None;
     }
-    let schema = schema?;
+    // With two or more databases the bound names of the scope analysis say
+    // which table an operand means; a name alone gives none.
+    let schema = schema.filter(|s| !s.is_multi())?;
     let id = schema.resolve_table(&oxabl_schema::fold_atom(name))?;
     scopes.buffers().iter().find(|b| {
         let is_table = matches!(b.table, Table::Database { id: found, .. } if found == id);

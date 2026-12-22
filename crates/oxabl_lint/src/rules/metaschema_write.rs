@@ -97,8 +97,9 @@ fn metaschema_table<'a>(ctx: &AnalysisContext<'a>, table: &'a Table) -> Option<C
         Table::TempTable { .. } => return None,
     };
     let name = written.rsplit_once('.').map_or(&**written, |(_, t)| t);
-    // Every metaschema table starts with `_`.
-    if !name.starts_with('_') {
+    // Every metaschema table starts with `_`. With two or more databases the scope analysis
+    // names the table: a name it left unknown is not reported.
+    if !name.starts_with('_') || ctx.schema.is_multi() {
         return None;
     }
     let catalog = metaschema();
