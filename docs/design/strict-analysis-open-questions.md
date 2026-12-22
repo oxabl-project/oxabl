@@ -1847,3 +1847,19 @@ bare name that nothing defines (a typo, a procedure that was removed, a class th
 procedures of a template that no longer exists). Some right findings depend on the configured
 search path: in the second corpus, callers in one directory call two programs that exist in two
 directories with different lists, and only one of the directories is on the configured path.
+
+### 10.7 An output argument that nobody reads (CL015)
+
+CL015 `output-overwritten` runs a backward analysis over the CFG of each routine. After an `OUTPUT` argument it asks two things of every path: does something read the variable, and does the routine end normally with it (an output parameter only). A finding needs "no" for both on every path, and an overwrite on some path.
+
+A compiler run with OpenEdge 12.8 gives these facts:
+
+| The callee | The variable of the caller afterwards |
+|---|---|
+| never sets its `OUTPUT` parameter | the initial value of the parameter, so a second `OUTPUT` argument overwrites |
+| sets it, then `RETURN ERROR` | the old value, so a path that ends with `RETURN ERROR` does not hand a value to the caller |
+| sets it, then `UNDO, THROW` | the new value, so a path with `UNDO, THROW` reads an output parameter |
+
+The rule does not report a variable that another routine names, or a local variable that nothing reads. A reset to a blank value right after the call is a deliberate discard as far as the rule can tell. A callee is known not to set its output only when it is a routine of the same file that declares an output parameter and never names it again. The rule reads nothing about a callee in another file.
+
+The finding does not ask to remove the call, because the call may run for its side effect.

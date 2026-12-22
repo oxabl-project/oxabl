@@ -34,6 +34,7 @@ pub mod missing_no_undo;
 pub mod missing_return;
 pub mod missing_widget_pool;
 pub mod nullable_db_field;
+pub mod output_overwritten;
 pub mod persistent_procedure_leak;
 pub mod procedure_wide_transaction;
 pub mod run_value;
@@ -121,6 +122,8 @@ pub const CL009: &str = "CL009";
 pub const CL010: &str = "CL010";
 /// Diagnostic code for `override-without-base` (CL011).
 pub const CL011: &str = "CL011";
+/// Diagnostic code for `output-overwritten` (`strict.calls`).
+pub const CL015: &str = "CL015";
 /// Diagnostic code for `implicit-transaction` (TX001).
 pub const TX001: &str = "TX001";
 /// Diagnostic code for `procedure-wide-transaction` (TX002).

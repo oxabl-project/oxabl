@@ -119,6 +119,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | CL003 | signature-mismatch | Static `RUN` arguments differ from callee parameters in count, type or mode | No |
 | CL004 | unresolved-call | `RUN` target not found on PROPATH | No |
 | CL005 | shared-state | `NEW SHARED` or `SHARED` variables, buffers, frames, streams | No |
+| CL015 | output-overwritten | An OUTPUT argument overwritten on every path before it is read | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.
