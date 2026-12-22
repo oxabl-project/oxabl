@@ -474,19 +474,10 @@ fn check_directives(text: &str) -> Result<(), EditError> {
     if !clean {
         return Err(EditError::InvalidDirective("the text has a parse error"));
     }
-    if tree.directives().is_empty() || tree.trailer().is_some() {
-        return Err(EditError::InvalidDirective(
-            "the text is not whole directives",
-        ));
-    }
-    let first = tree.directives()[0].span.start as usize;
-    let only_trivia = tree
-        .tokens()
-        .iter()
-        .take_while(|token| (token.span.start as usize) < first)
-        .all(|token| token.kind.is_trivia());
-    let known = tree.directives().iter().all(has_header);
-    if only_trivia && known {
+    let whole = !tree.directives().is_empty()
+        && tree.trailer().is_none()
+        && tree.directives().iter().all(has_header);
+    if whole {
         Ok(())
     } else {
         Err(EditError::InvalidDirective(
@@ -498,11 +489,10 @@ fn check_directives(text: &str) -> Result<(), EditError> {
 /// Whether a directive is an annotation, or has a verb, an object and the names
 /// that its form needs.
 fn has_header(directive: &Directive) -> bool {
+    // The tree reads no name of an unknown verb or object, so neither passes.
     let needed = match (directive.verb, directive.object) {
         (Verb::Annotation, _) => 0,
-        (Verb::Unknown, _) | (_, ObjectKind::Unknown) => return false,
-        (Verb::Rename, _) => 2,
-        (_, ObjectKind::Field | ObjectKind::Index) => 2,
+        (Verb::Rename, _) | (_, ObjectKind::Field | ObjectKind::Index) => 2,
         _ => 1,
     };
     directive.names.len() >= needed

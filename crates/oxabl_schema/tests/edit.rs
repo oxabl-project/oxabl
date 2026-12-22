@@ -888,6 +888,53 @@ fn a_directive_to_add_must_be_whole_directives() {
 }
 
 #[test]
+fn a_directive_without_the_names_of_its_form_is_refused() {
+    let text = df(BODY);
+    // The loader skips each of these with no parse error.
+    for directive in [
+        "DROP TABLE\n",
+        "DROP FIELD \"f\"\n",
+        "DROP INDEX \"i\"\n",
+        "RENAME TABLE \"a\"\n",
+        "DROP VIEW \"v\"\n",
+        "DROP TABLE \"a\"\nDROP FIELD \"f\"\n",
+    ] {
+        let result = plan(
+            &text,
+            &[DfEdit::AddDirective {
+                after: None,
+                directive: directive.to_string(),
+            }],
+        );
+        assert_eq!(
+            result,
+            Err(EditError::InvalidDirective(
+                "the text is not whole directives"
+            )),
+            "{directive:?}"
+        );
+    }
+}
+
+#[test]
+fn an_annotation_and_each_drop_with_its_names_are_added() {
+    for directive in [
+        "@Marker(Customer)",
+        "DROP TABLE \"a\"",
+        "DROP FIELD \"f\" OF \"a\"",
+    ] {
+        let after = edited(
+            "ADD TABLE \"t\"\n",
+            &[DfEdit::AddDirective {
+                after: None,
+                directive: directive.to_string(),
+            }],
+        );
+        assert_eq!(after, format!("ADD TABLE \"t\"\n\n{directive}\n\n"));
+    }
+}
+
+#[test]
 fn a_text_with_a_parse_error_is_not_planned() {
     let text = "ADD TABLE \"t\"\n  LABEL\nADD TABLE \"u\"\n";
     assert_eq!(
