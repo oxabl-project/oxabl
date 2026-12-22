@@ -1817,7 +1817,7 @@ struct Server<'c> {
     workspace_root: Option<PathBuf>,
     /// The places whose watched-file events the session needs, rebuilt with each
     /// resolution of the configuration.
-    watch_scope: watch_scope::WatchScope,
+    watch_scope: watch_scope::Watched,
     /// The format pipeline, rebuilt whenever configuration is resolved so a
     /// formatting request costs no style resolution and no `StyleGuide` clone.
     formatter: FormatPipeline,
@@ -1963,7 +1963,7 @@ impl<'c> Server<'c> {
             config_resolved: false,
             workspace_anchor: None,
             workspace_root,
-            watch_scope: watch_scope::WatchScope::All,
+            watch_scope: watch_scope::Watched::default(),
             formatter,
             // Off until a resolved configuration says otherwise.
             features: FeaturesConfig::OFF,
@@ -2644,7 +2644,7 @@ impl<'c> Server<'c> {
     }
 
     /// Best-effort dynamic registration of file watchers for `*.i`, `*.df`,
-    /// `oxabl.toml`, `assemblies.xml`, `*.pf`, and **every root source
+    /// `*.toml`, `assemblies.xml`, `*.pf`, and **every root source
     /// extension**, so a real editor forwards their changes as
     /// `workspace/didChangeWatchedFiles` (R16/R17, and R10 for the last group).
     /// Clients without dynamic registration simply ignore it; the server needs
@@ -2668,7 +2668,8 @@ impl<'c> Server<'c> {
         let mut watchers = vec![
             serde_json::json!({ "globPattern": "**/*.i" }),
             serde_json::json!({ "globPattern": "**/*.df" }),
-            serde_json::json!({ "globPattern": "**/oxabl.toml" }),
+            // `oxabl.toml` and a file of `[workspace.schema].classes`.
+            serde_json::json!({ "globPattern": "**/*.toml" }),
             serde_json::json!({ "globPattern": "**/assemblies.xml" }),
             serde_json::json!({ "globPattern": "**/*.pf" }),
         ];
@@ -2740,7 +2741,7 @@ impl<'c> Server<'c> {
             &ConfigOverrides::from_environment(),
         );
         self.report_config_warnings(&warnings);
-        self.watch_scope = watch_scope::WatchScope::new(
+        self.watch_scope = watch_scope::Watched::new(
             self.workspace_root.as_deref(),
             &resolved.include_paths,
             &inputs,
@@ -2787,11 +2788,15 @@ impl<'c> Server<'c> {
     fn report_config_warnings(&self, warnings: &[ConfigWarning]) {
         for warning in warnings {
             self.log_warning(&format!("oxabl-lsp: {warning}"));
-            if matches!(warning, ConfigWarning::Config(_)) {
-                self.show_warning(&format!(
+            match warning {
+                ConfigWarning::Config(_) => self.show_warning(&format!(
                     "oxabl-lsp: {warning}. Diagnostics and formatting are off until \
                      oxabl.toml is fixed."
-                ));
+                )),
+                ConfigWarning::Classes(_) => self.show_warning(&format!(
+                    "oxabl-lsp: {warning}. The security rules judge no field until it is fixed."
+                )),
+                _ => {}
             }
         }
     }
@@ -2893,7 +2898,7 @@ impl<'c> Server<'c> {
             let ext = path.extension().and_then(|e| e.to_str());
             if ext.is_some_and(|e| e.eq_ignore_ascii_case("df")) {
                 schema_changed = true;
-            } else if is_config_file(&path) {
+            } else if self.watch_scope.is_config(&path) {
                 config_changed = true;
             } else if ext == Some("i") {
                 changed_includes.push(path);
@@ -3395,18 +3400,6 @@ impl Drop for Server<'_> {
     fn drop(&mut self) {
         self.detach();
     }
-}
-
-/// Whether a watched file is configuration: `oxabl.toml`, `assemblies.xml`,
-/// or a startup parameter file that the configuration reads.
-fn is_config_file(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "oxabl.toml"
-        || name == "assemblies.xml"
-        || path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("pf"))
 }
 
 /// Whether `params` reports r-code created or deleted. The server registers no

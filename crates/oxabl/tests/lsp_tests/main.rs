@@ -61,6 +61,7 @@ mod document_link_lsp;
 mod edit_waits_lsp;
 mod encrypted_source_lsp;
 mod expanded_unit_lsp;
+mod field_classes_lsp;
 mod folding_selection_lsp;
 mod hierarchy_index_lsp;
 mod hierarchy_lsp;

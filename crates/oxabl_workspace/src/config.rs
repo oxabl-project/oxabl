@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oxabl_common::{LintLayer, LintSeverityMap, SecurityPolicy, Severity};
+use oxabl_common::{FieldClass, LintLayer, LintSeverityMap, SecurityPolicy, Severity};
 use oxabl_style::StyleGuide;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaGenerator;
@@ -929,6 +929,85 @@ pub struct SchemaConfig {
     /// `ADD` directives in place.
     #[serde(default)]
     pub delta: Option<PathBuf>,
+    /// The fields that hold sensitive data, for the rules of the `security`
+    /// group: a table of classes, or the path of a TOML file that holds one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classes: Option<ClassesConfig>,
+}
+
+/// `[workspace.schema].classes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ClassesConfig {
+    /// A TOML file with the keys of the table, relative to `oxabl.toml`.
+    File(PathBuf),
+    Inline(ClassPatterns),
+}
+
+// Not derived: an untagged enum would report a wrong class as "no variant
+// matched", with no place and no name.
+impl<'de> Deserialize<'de> for ClassesConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = ClassesConfig;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table of classes or the path of a file")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, path: &str) -> Result<Self::Value, E> {
+                Ok(ClassesConfig::File(PathBuf::from(path)))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                ClassPatterns::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(ClassesConfig::Inline)
+            }
+        }
+        deserializer.deserialize_any(Visit)
+    }
+}
+
+/// For each class, the `Table.Field` patterns of its fields. Each part is a
+/// name or a pattern such as `*Card*`, and letter case does not matter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClassPatterns {
+    /// Data about a person.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pii: Vec<String>,
+    /// Values that must stay secret, such as keys and tokens.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub secret: Vec<String>,
+    /// Money, accounts and payment cards.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub financial: Vec<String>,
+    /// Values that sign someone in, such as passwords.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub credential: Vec<String>,
+}
+
+impl ClassPatterns {
+    /// Parse the text of a classes file.
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|error| error.to_string())
+    }
+
+    /// Every pattern with its class.
+    pub fn entries(&self) -> impl Iterator<Item = (FieldClass, &str)> {
+        [
+            (FieldClass::Pii, &self.pii),
+            (FieldClass::Secret, &self.secret),
+            (FieldClass::Financial, &self.financial),
+            (FieldClass::Credential, &self.credential),
+        ]
+        .into_iter()
+        .flat_map(|(class, patterns)| patterns.iter().map(move |p| (class, p.as_str())))
+    }
 }
 
 impl WorkspaceConfig {

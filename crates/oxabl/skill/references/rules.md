@@ -127,6 +127,17 @@ AuditLog = []
 
 A key of `writers` is a table name or a pattern, with no database, and letter case does not matter. An entry that names the table replaces the patterns. Without one, the lists of the patterns that match are joined. An empty list allows no file. A key that matches no table of the schema gives a warning.
 
+`[workspace.schema].classes` names the fields that hold sensitive data, as `pii`, `secret`, `financial` or `credential`. A pattern is `Table.Field`, each part a name or a glob. The key can also name a TOML file with the same keys (`classes = "classes.toml"`). An unknown class is a configuration error, and a pattern that matches no field is a warning. `oxabl db classify` suggests entries from the names and descriptions of the fields; check each one before you add it.
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.schema.classes]
+pii = ["Customer.Email*"]
+credential = ["*.Password"]
+```
+
 ## Schema rules (.df files)
 
 These rules read a `.df` schema file, not ABL. `oxabl check <dir>` lints the `.df` files that `[workspace.schema].files` names (a directory entry expands to its files) when they are under `<dir>` and no `[workspace.sources].exclude` pattern covers them. `oxabl check <file>.df` lints that file, also when no configuration names it. A `.df` that the walk meets and nothing names is never read: it can be an old dump. Each file is judged as it is after its own directives, on top of the files named before it.

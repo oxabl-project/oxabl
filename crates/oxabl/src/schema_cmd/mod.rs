@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 mod base;
 mod check;
+mod classify;
 mod diff;
 mod report;
 
@@ -98,11 +99,22 @@ pub enum Command {
     /// load whole, a root that is not in a git work tree, or a revision that
     /// git does not know.
     Check(check::CheckArgs),
+    /// Suggest the fields that hold sensitive data.
+    ///
+    /// Reads the fields of the `.df` files that `[workspace.schema]` names and
+    /// prints a `[workspace.schema.classes]` table of those whose name or
+    /// description suggests `pii`, `secret`, `financial` or `credential` data.
+    /// A field that the configuration already classifies is left out. The
+    /// command writes nothing: check each entry, then add it to `oxabl.toml`.
+    ///
+    /// Exit codes: `0`, or `2` for a configuration error or no schema.
+    Classify(classify::ClassifyArgs),
 }
 
 pub fn run(command: Command) -> ExitCode {
     match command {
         Command::Diff(args) => diff::run(&args),
         Command::Check(args) => check::run(&args),
+        Command::Classify(args) => classify::run(&args),
     }
 }

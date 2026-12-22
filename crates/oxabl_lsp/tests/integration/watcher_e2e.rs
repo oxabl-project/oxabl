@@ -148,7 +148,7 @@ fn watcher_registration_covers_the_original_globs_and_every_root_extension() {
 
     let globs = registered_globs(&client);
 
-    for original in ["**/*.i", "**/*.df", "**/oxabl.toml"] {
+    for original in ["**/*.i", "**/*.df", "**/*.toml"] {
         assert!(
             globs.iter().any(|g| g == original),
             "the pre-existing glob {original} must still be registered, got {globs:?}"

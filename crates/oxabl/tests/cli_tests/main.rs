@@ -63,6 +63,7 @@ mod explain_inherited_records_cli;
 mod explain_like_cli;
 mod explain_unknown_read_cli;
 mod features_cli;
+mod field_classes_cli;
 mod fix_cli;
 mod format_cli;
 mod format_df_cli;

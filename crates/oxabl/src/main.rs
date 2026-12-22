@@ -1887,7 +1887,7 @@ fn resolve_style_arg(value: &str) -> Result<StyleGuide, String> {
 /// was discarded, so continuing would run on defaults the user did not write.
 fn config_error(warnings: &[ConfigWarning]) -> Option<&str> {
     warnings.iter().find_map(|w| match w {
-        ConfigWarning::Config(msg) => Some(msg.as_str()),
+        ConfigWarning::Config(msg) | ConfigWarning::Classes(msg) => Some(msg.as_str()),
         _ => None,
     })
 }

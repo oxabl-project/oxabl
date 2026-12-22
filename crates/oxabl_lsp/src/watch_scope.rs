@@ -12,6 +12,65 @@ use std::path::{Component, Path, PathBuf};
 use oxabl_common::path_starts_with_os;
 use oxabl_pipeline::ConfiguredInputs;
 
+/// What the configuration of the session says about watched files.
+pub(crate) struct Watched {
+    scope: WatchScope,
+    /// The file that `[workspace.schema].classes` names, resolved.
+    classes_file: Option<PathBuf>,
+}
+
+impl Default for Watched {
+    fn default() -> Self {
+        Watched {
+            scope: WatchScope::All,
+            classes_file: None,
+        }
+    }
+}
+
+impl Watched {
+    /// The arguments of [`WatchScope::new`].
+    pub(crate) fn new(
+        root: Option<&Path>,
+        include_paths: &[PathBuf],
+        inputs: &ConfiguredInputs,
+    ) -> Watched {
+        Watched {
+            scope: WatchScope::new(root, include_paths, inputs),
+            classes_file: inputs.classes_file.as_deref().map(resolved_path),
+        }
+    }
+
+    /// Whether a watched file is configuration: `oxabl.toml`, `assemblies.xml`,
+    /// a startup parameter file, or the classes file.
+    pub(crate) fn is_config(&self, path: &Path) -> bool {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        name == "oxabl.toml"
+            || name == "assemblies.xml"
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pf"))
+            || self
+                .classes_file
+                .as_ref()
+                .is_some_and(|file| *file == resolved_path(path))
+    }
+}
+
+impl std::ops::Deref for Watched {
+    type Target = WatchScope;
+
+    fn deref(&self) -> &WatchScope {
+        &self.scope
+    }
+}
+
+/// `path` through the symbolic links, or as written when it cannot be read.
+fn resolved_path(path: &Path) -> PathBuf {
+    oxabl_common::canonical_path(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// A path in its two spellings: normalized without the disk, and resolved through
 /// the symbolic links that exist.
 pub(crate) struct Place {
@@ -177,7 +236,7 @@ mod tests {
     fn scope(include_paths: &[&str], inputs: &[&str]) -> WatchScope {
         let inputs = ConfiguredInputs {
             paths: inputs.iter().map(|path| abs(path)).collect(),
-            unbounded: false,
+            ..ConfiguredInputs::default()
         };
         let include_paths: Vec<PathBuf> = include_paths.iter().map(|path| abs(path)).collect();
         WatchScope::new(Some(&abs("/w/alpha")), &include_paths, &inputs)
@@ -230,8 +289,8 @@ mod tests {
             Some(&abs("/w/alpha")),
             &[],
             &ConfiguredInputs {
-                paths: Vec::new(),
                 unbounded: true,
+                ..ConfiguredInputs::default()
             },
         );
         assert!(keeps(&unbounded, "/w/beta/x.p"));

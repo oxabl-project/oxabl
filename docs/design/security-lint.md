@@ -19,6 +19,27 @@ The `security` group holds rules about what a program may do to the database: sw
 | ABLSEC018 | `metaschema-write` | medium |
 | ABLSEC019 | `table-write-policy` | medium |
 
+## Field classes
+
+`[workspace.schema].classes` says which fields of the schema hold sensitive data. The rules about such data read it and nothing else: oxabl guesses no class from a name.
+
+```toml
+[workspace.schema]
+files = ["db/app.df"]
+
+[workspace.schema.classes]
+pii = ["Customer.Email*", "Employee.BirthDate"]
+credential = ["*.Password"]
+```
+
+- The classes are `pii`, `secret`, `financial` and `credential`. A field can have more than one. Any other key is a configuration error with its line.
+- A pattern is `Table.Field`, with no database. Each part is a name or a glob, as a key of `writers` is, and letter case does not matter. A pattern of another form gives a warning and is ignored.
+- A pattern is matched against the fields of the loaded schema and of the metaschema, so `_User._Password` can be named. A pattern that matches no field gives a warning. With no schema nothing is classified, with one warning.
+- The key can instead name a TOML file that holds the same keys at its top: `classes = "classes.toml"`, relative to `oxabl.toml`. A file that is missing or holds an unknown key is a configuration error. `oxabl lsp` reads the configuration again when the file changes; its client watches `*.toml`, so keep that ending.
+- The patterns are resolved once, when the schema is loaded, into one table of field to classes. Every rule reads that table.
+
+`oxabl db classify` prints a `classes` table of the fields whose name or description suggests a class (a `Password`, `CreditCardNo` or `EmailAddr`), leaving out the logical fields, the names that describe a value (`PasswordRequired`, `EmailFormat`) and the fields that already have that class. It writes nothing: a person checks each entry.
+
 ## Include files
 
 A security rule judges a statement by the file that holds it. For a statement in an include file, that is the include, whichever program includes it: the include is the code that a reviewer changes, and one policy entry then covers every includer. The finding is reported once, in the include.
