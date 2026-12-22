@@ -416,10 +416,12 @@ these marks.
 
 A use is any place that find references gives, apart from the declaration and the places inside it: a routine that only calls itself has no caller. Each row has one of two answers. `uncalled`: nothing calls it. `incomplete`: nothing calls it, but the row lists why something can all the same:
 
-- each gap of the references answer and each call of the workspace that no search follows (the two sections above), and an index that is out of date or was not built, such as with no include path;
+- each gap of the references answer and each call of the workspace that no search follows (the two sections above), except a file that oxabl cannot read (below), and an index that is out of date or was not built, such as with no include path;
 - a method or property that overrides or implements a member of a supertype, or that oxabl cannot tell about (`may_override`, the hierarchy search). A property has no super-member lookup, so each property of a class with a parent or an interface has this reason;
 - a method that a class which names its class overrides by name, and an abstract method;
 - an annotation before the declaration, an OCX event procedure, and a procedure or function of an AppBuilder file (`&ANALYZE-SUSPEND`): a framework can run it.
+
+A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide, can call any routine or member. In a large workspace such a file almost always exists, and a reason on every row would say nothing about a row. So the report says it once: a note gives the count of these files and the first of them in path order, and `--json` also gives them as `unread_files` (`count`, `first`; `null` when there is none). A row with no other reason is `uncalled`. A gap that names the row's own name, such as a name that did not resolve, stays on the row.
 
 Constructors, destructors, private members and interface members are not reported. A callback that the code gives by its bare name (`SUBSCRIBE(onSaved)`) does not resolve, so the method has the reason that a name did not resolve.
 

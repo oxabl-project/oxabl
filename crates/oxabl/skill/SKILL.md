@@ -76,7 +76,7 @@ oxabl unused
 oxabl unused src/orders/post.p --json
 ```
 
-A row says `nothing calls it`, or that the answer is incomplete and why (`RUN VALUE`, `DYNAMIC-INVOKE`, an override, a `SUBSCRIBE`). Do not delete an incomplete row without reading each reason. No row knows the callers outside the workspace, so ask before you delete anything that another application can call. `[workspace.unused]` (`entry_files`, `entry_names`) leaves known entry points out.
+A row says `nothing calls it`, or that the answer is incomplete and why (`RUN VALUE`, `DYNAMIC-INVOKE`, an override, a `SUBSCRIBE`). Do not delete an incomplete row without reading each reason. A file that oxabl cannot read can call any of them, so no row says it: a note of the report, and `unread_files` in `--json`, give the count of such files and the first of them. No row knows the callers outside the workspace either, so ask before you delete anything that another application can call. `[workspace.unused]` (`entry_files`, `entry_names`) leaves known entry points out.
 
 ## With an MCP host
 

@@ -371,24 +371,46 @@ fn without_a_search_of_the_other_files_no_row_says_that_nothing_calls_it() {
     incomplete(&report, "p", "other files are not searched");
 }
 
-/// What is the same of each member is written once and holds for each: a file
-/// that oxabl cannot read can reach all of them.
+/// A file that oxabl cannot read can call every routine, so the report says
+/// it once and no row does.
 #[test]
-fn a_file_that_cannot_be_read_is_a_reason_of_every_member_it_can_reach() {
+fn a_file_that_cannot_be_read_is_said_once_for_the_report() {
     let dir = workspace(&[
         (
             "a.p",
             "PROCEDURE p:\nEND PROCEDURE.\nPROCEDURE q:\nEND PROCEDURE.\n",
         ),
         ("b.p", "{gone.i}\n"),
+        ("c.p", "{lost.i}\n"),
     ]);
-    let report = report(dir.path(), &[]);
-    incomplete(&report, "p", "a file oxabl cannot read can reach it");
-    incomplete(&report, "q", "a file oxabl cannot read can reach it");
-    let notes = report["notes"].to_string();
+    let found = report(dir.path(), &[]);
+    for name in ["p", "q"] {
+        assert_eq!(row(&found, name), ("uncalled".to_string(), String::new()));
+    }
+    assert_eq!(
+        found["unread_files"],
+        serde_json::json!({"count": 2, "first": "b.p"}),
+        "{found:#}"
+    );
+    let said = "2 file(s) of the workspace that oxabl cannot read in full can call any of \
+                these, such as b.p";
+    assert!(found["notes"].to_string().contains(said), "{found:#}");
+    let text = String::from_utf8(unused(dir.path(), &[]).stdout).unwrap();
     assert!(
-        notes.contains("1 file(s) of the workspace cannot be read in full"),
-        "{notes}"
+        text.contains("a.p:1:11: procedure p: nothing calls it\n"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("note: {said}\n")), "{text}");
+}
+
+#[test]
+fn a_workspace_that_is_read_whole_has_no_unread_files() {
+    let dir = workspace(&[("a.p", "PROCEDURE p:\nEND PROCEDURE.\n")]);
+    let found = report(dir.path(), &[]);
+    assert_eq!(found["unread_files"], Value::Null, "{found:#}");
+    assert!(
+        !found["notes"].to_string().contains("cannot read in full"),
+        "{found:#}"
     );
 }
 

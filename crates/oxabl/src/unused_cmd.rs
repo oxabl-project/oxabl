@@ -154,6 +154,10 @@ fn as_json(root: &Path, found: &UnusedReport) -> serde_json::Value {
         .iter()
         .map(|(path, reason)| json!({"path": shown(root, path), "reason": reason}))
         .collect();
+    let unread_files = found
+        .unread_files
+        .as_ref()
+        .map(|unread| json!({"count": unread.count, "first": shown(root, &unread.first)}));
     json!({
         "members": members,
         "declared": found.declared,
@@ -162,6 +166,7 @@ fn as_json(root: &Path, found: &UnusedReport) -> serde_json::Value {
         "analyses": found.analyses,
         "not_analysed": not_analysed,
         "notes": found.notes,
+        "unread_files": unread_files,
         "warnings": found.warnings,
     })
 }

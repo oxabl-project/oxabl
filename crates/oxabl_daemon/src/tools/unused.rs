@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxabl_pipeline::{
     Declared, DeclaredKind, EdgeKind, Gap, ReferenceMemo, Referent, SearchMemo, Subject, Target,
-    UnitReferences, fold_gaps,
+    UNKNOWN_FILE_SHORT, UnitReferences, fold_gaps,
 };
 use oxabl_workspace::Excludes;
 
@@ -49,6 +49,15 @@ pub struct UnusedMember {
     pub reasons: Vec<String>,
 }
 
+/// The files that can call anything of the report, because oxabl cannot read
+/// them in full.
+#[derive(Debug, Clone)]
+pub struct UnreadFiles {
+    pub count: usize,
+    /// The first of them in path order.
+    pub first: PathBuf,
+}
+
 #[derive(Debug, Default)]
 pub struct UnusedReport {
     /// In the order of path and line.
@@ -63,6 +72,8 @@ pub struct UnusedReport {
     pub analyses: usize,
     /// What holds for every row.
     pub notes: Vec<String>,
+    /// Said here and in `notes`, never in a row.
+    pub unread_files: Option<UnreadFiles>,
     /// The files that gave no declarations, and why.
     pub not_analysed: Vec<(PathBuf, String)>,
     pub warnings: Vec<String>,
@@ -193,6 +204,9 @@ pub(super) fn unused(
     }
     overrides(host, &root, &mut members);
     add_rows(&unit, members, &mut report);
+    if let Some(graph) = &graph {
+        say_unread_files(&root, graph, &mut report);
+    }
     report.searched_files = passes.analysed.iter().collect::<BTreeSet<_>>().len();
     report.analyses = passes.analysed.len();
     report.not_analysed = passes.not_analysed.into_iter().collect();
@@ -277,6 +291,23 @@ fn add_rows(unit: &Unit<'_>, members: Vec<Member>, report: &mut UnusedReport) {
     report.notes.extend(standing);
     report.members.sort_by(|a, b| {
         oxabl_common::cmp_paths(&a.path, &b.path).then((a.line, a.column).cmp(&(b.line, b.column)))
+    });
+}
+
+fn say_unread_files(root: &Path, graph: &ReferenceGraph, report: &mut UnusedReport) {
+    let files = graph.graph.files_that_can_hide_calls();
+    let Some(&first) = files.first() else {
+        return;
+    };
+    report.notes.push(format!(
+        "{} file(s) of the workspace that oxabl cannot read in full can call any of these, \
+         such as {}",
+        files.len(),
+        oxabl_workspace::relative_glob_path(root, first)
+    ));
+    report.unread_files = Some(UnreadFiles {
+        count: files.len(),
+        first: first.to_path_buf(),
     });
 }
 
@@ -460,7 +491,10 @@ impl Plan {
                 searched.push(&referent.reach);
                 let found = referent.search_with(&graph.graph, origin, MAX_UNITS, &mut memo);
                 member.gaps.extend(found.gaps);
-                member.reasons.extend(found.counts);
+                let counts = found.counts.into_iter();
+                member
+                    .reasons
+                    .extend(counts.filter(|count| count != UNKNOWN_FILE_SHORT));
                 for unit in found.units {
                     let held = units.entry(unit).or_default();
                     if held.last() != Some(&at) {

@@ -49,7 +49,7 @@ use serde_json::{Value, json};
 use crate::dispatch::{ClientContext, Dispatch, MethodError};
 use crate::session::SessionHost;
 use unit::Unit;
-pub use unused::{UnusedMember, UnusedQuery, UnusedReport};
+pub use unused::{UnreadFiles, UnusedMember, UnusedQuery, UnusedReport};
 
 /// The bounded text of an answer, for the clients that add tools of their own.
 pub use text::Report;

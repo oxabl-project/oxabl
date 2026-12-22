@@ -284,7 +284,9 @@ const DYNAMIC_INVOKE_SHORT: &str = "a DYNAMIC-INVOKE can call it";
 const DYNAMIC_PROPERTY_SHORT: &str = "a DYNAMIC-PROPERTY can name it";
 const SUBSCRIBE_SHORT: &str = "a class event Subscribe can call it";
 const REFLECTION_SHORT: &str = "a class reflection call can reach it";
-const UNKNOWN_FILE_SHORT: &str = "a file oxabl cannot read can reach it";
+/// The count that each referent gets when a file of the workspace can hide a
+/// call of it. A report of many referents says it once instead.
+pub const UNKNOWN_FILE_SHORT: &str = "a file oxabl cannot read can reach it";
 
 /// Whether a `RUN` of the workspace names r-code that can be the compiled
 /// `program`. Only the stem is compared: the runtime finds r-code on the
