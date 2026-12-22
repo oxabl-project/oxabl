@@ -683,6 +683,9 @@ fn find_or_start_daemon(
         // for.
         let now = Instant::now();
         if now >= quiet_until || now >= limit {
+            if oxabl_common::INJECTION_ENABLED {
+                eprintln!("{WAIT_RAN_OUT_LOG}");
+            }
             break;
         }
         std::thread::sleep(INTERVAL);
@@ -899,6 +902,10 @@ fn initialize_limit(root: &Path) -> std::time::Duration {
     )
     .unwrap_or(INITIALIZE_LIMIT)
 }
+
+/// What a test build logs when the wait for a daemon ends by its time, not by the
+/// exit of the daemon.
+const WAIT_RAN_OUT_LOG: &str = "oxabl-test: the wait for the daemon ran out";
 
 /// How long the wait goes on after the last sign that a daemon is starting.
 const START_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
