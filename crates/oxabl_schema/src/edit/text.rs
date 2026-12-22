@@ -4,7 +4,7 @@
 
 use oxabl_ast::Span;
 
-use crate::tree::{DfTree, TreeTokenKind};
+use crate::tree::{DfTree, TreeToken, TreeTokenKind};
 
 /// `text` in quotes, each `"` doubled.
 pub(super) fn quote(text: &str) -> String {
@@ -55,18 +55,8 @@ pub(super) fn with_line_end(text: &str, line_end: &str) -> String {
 /// line comment included, before the carriage return of a `\r\n`.
 pub(super) fn end_of_line_after(tree: &DfTree, last: u32) -> u32 {
     let tokens = tree.tokens();
-    let mut next = last as usize + 1;
-    let mut end = tokens[last as usize].span.end;
-    while let Some(token) = tokens.get(next) {
-        if !matches!(
-            token.kind,
-            TreeTokenKind::Whitespace | TreeTokenKind::LineComment
-        ) {
-            break;
-        }
-        end = token.span.end;
-        next += 1;
-    }
+    let next = skip_space_and_comment(tokens, last as usize + 1);
+    let mut end = tokens[next - 1].span.end;
     let before_line_feed = tokens
         .get(next)
         .is_some_and(|token| token.kind == TreeTokenKind::Newline);
@@ -82,19 +72,13 @@ pub(super) fn end_of_line_after(tree: &DfTree, last: u32) -> u32 {
 pub(super) fn removal(tree: &DfTree, first: u32, last: u32) -> Span {
     let tokens = tree.tokens();
     let (first, last) = (first as usize, last as usize);
-    let mut lead = first;
-    while lead > 0 && tokens[lead - 1].kind == TreeTokenKind::Whitespace {
-        lead -= 1;
-    }
+    let lead = indent_start(tokens, first);
     let at_line_start = lead == 0
         || matches!(
             tokens[lead - 1].kind,
             TreeTokenKind::Newline | TreeTokenKind::Bom
         );
-    let mut trail = last + 1;
-    while trail < tokens.len() && tokens[trail].kind == TreeTokenKind::Whitespace {
-        trail += 1;
-    }
+    let trail = skip_space(tokens, last + 1);
     let at_line_end = trail == tokens.len() || tokens[trail].kind == TreeTokenKind::Newline;
     let end_of_text = to_offset(tree.text().len());
     if at_line_start && at_line_end {
@@ -122,25 +106,14 @@ pub(super) fn removal(tree: &DfTree, first: u32, last: u32) -> Span {
 pub(super) fn directive_removal(tree: &DfTree, first: u32, last: u32) -> Span {
     let tokens = tree.tokens();
     let (first, last) = (first as usize, last as usize);
-    let mut lead = first;
-    while lead > 0 && tokens[lead - 1].kind == TreeTokenKind::Whitespace {
-        lead -= 1;
-    }
+    let lead = indent_start(tokens, first);
     let at_line_start = lead == 0
         || matches!(
             tokens[lead - 1].kind,
             TreeTokenKind::Newline | TreeTokenKind::Bom
         );
     let start = tokens[if at_line_start { lead } else { first }].span.start;
-    let mut next = last + 1;
-    while next < tokens.len()
-        && matches!(
-            tokens[next].kind,
-            TreeTokenKind::Whitespace | TreeTokenKind::LineComment
-        )
-    {
-        next += 1;
-    }
+    let mut next = skip_space_and_comment(tokens, last + 1);
     if next >= tokens.len() {
         return Span {
             start,
@@ -163,23 +136,50 @@ pub(super) fn directive_removal(tree: &DfTree, first: u32, last: u32) -> Span {
     }
 }
 
+// Each of these walks the tokens with an iterator, so it ends at the end of them.
+
+/// The index of the first token of the run of white space that ends before `at`.
+fn indent_start(tokens: &[TreeToken], at: usize) -> usize {
+    let before = tokens[..at].iter().rev();
+    at - before
+        .take_while(|token| token.kind == TreeTokenKind::Whitespace)
+        .count()
+}
+
+/// The index of the first token from `from` that is not white space.
+fn skip_space(tokens: &[TreeToken], from: usize) -> usize {
+    let after = tokens[from..].iter();
+    from + after
+        .take_while(|token| token.kind == TreeTokenKind::Whitespace)
+        .count()
+}
+
+/// The index of the first token from `from` that is not white space or a line
+/// comment.
+fn skip_space_and_comment(tokens: &[TreeToken], from: usize) -> usize {
+    let after = tokens[from..].iter();
+    from + after
+        .take_while(|token| {
+            matches!(
+                token.kind,
+                TreeTokenKind::Whitespace | TreeTokenKind::LineComment
+            )
+        })
+        .count()
+}
+
 /// The index of the first token after the blank lines that start at `from`.
 fn skip_blank_lines(tree: &DfTree, from: usize) -> usize {
     let tokens = tree.tokens();
     let mut next = from;
-    loop {
-        let mut line = next;
-        while line < tokens.len() && tokens[line].kind == TreeTokenKind::Whitespace {
-            line += 1;
+    for (at, token) in tokens.iter().enumerate().skip(from) {
+        match token.kind {
+            TreeTokenKind::Whitespace => {}
+            TreeTokenKind::Newline => next = at + 1,
+            _ => return next,
         }
-        if line == tokens.len() {
-            return line;
-        }
-        if tokens[line].kind != TreeTokenKind::Newline {
-            return next;
-        }
-        next = line + 1;
     }
+    tokens.len()
 }
 
 fn to_offset(len: usize) -> u32 {

@@ -379,6 +379,63 @@ fn a_comment_on_the_line_after_a_removed_directive_stays() {
     assert_eq!(after, "ADD TABLE \"a\"\n\n# about c\nADD TABLE \"c\"\n");
 }
 
+#[test]
+fn an_indented_directive_goes_with_its_indent() {
+    let text = "ADD TABLE \"a\"\n\n  ADD TABLE \"b\"\n  AREA \"x\"\n\nADD TABLE \"c\"\n";
+    let after = edited(
+        text,
+        &[DfEdit::RemoveDirective {
+            object: ObjectRef::table("b"),
+        }],
+    );
+    assert_eq!(after, "ADD TABLE \"a\"\n\nADD TABLE \"c\"\n");
+}
+
+#[test]
+fn a_removed_last_directive_takes_the_white_space_that_ends_the_text() {
+    let text = "ADD TABLE \"a\"\n\nADD TABLE \"b\"\n\n   ";
+    let after = edited(
+        text,
+        &[DfEdit::RemoveDirective {
+            object: ObjectRef::table("b"),
+        }],
+    );
+    assert_eq!(after, "ADD TABLE \"a\"\n\n");
+}
+
+#[test]
+fn an_added_directive_keeps_the_line_ends_that_it_has_and_those_of_its_strings() {
+    let text = "ADD TABLE \"t\"\r\n\r\n";
+    let after = edited(
+        text,
+        &[DfEdit::AddDirective {
+            after: None,
+            directive: "ADD TABLE \"u\"\r\n  DESCRIPTION \"one\ntwo\"\n\n".to_string(),
+        }],
+    );
+    assert_eq!(
+        after,
+        "ADD TABLE \"t\"\r\n\r\nADD TABLE \"u\"\r\n  DESCRIPTION \"one\ntwo\"\r\n\r\n"
+    );
+}
+
+#[test]
+fn a_value_that_is_not_one_attribute_of_its_object_is_refused() {
+    let text = df(BODY);
+    let refused = |value: Option<&str>| {
+        let edit = set(customer_id(), "FORMAT", value);
+        assert_eq!(
+            plan(&text, &[edit]),
+            Err(EditError::InvalidAttribute("FORMAT".to_string())),
+            "{value:?}"
+        );
+    };
+    // The `FORMAT` of a field takes a value: only the header of a field says so.
+    refused(None);
+    // A comment after the value is not part of the attribute.
+    refused(Some("\"x(2)\" # short"));
+}
+
 // ---------------------------------------------------------------------------
 // Rename
 // ---------------------------------------------------------------------------
