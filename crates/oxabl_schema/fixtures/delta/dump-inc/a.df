@@ -41,6 +41,7 @@ ADD FIELD "flab" OF "t1" AS character
   INITIAL ""
   LABEL "Old Label"
   POSITION 5
+  MAX-WIDTH 20
   HELP "old help"
   CASE-SENSITIVE
   MANDATORY

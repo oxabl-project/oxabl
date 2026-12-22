@@ -931,7 +931,7 @@ fn with_the_physical_option_a_changed_area_is_updated() {
     .text;
     assert!(
         text.contains(
-            "UPDATE INDEX \"pk\" ON \"renamed\"\n  AREA \"Archive\"\n  DESCRIPTION \"the key\"\n"
+            "UPDATE INDEX \"pk\" ON \"renamed\"\n  AREA \"Schema Area\"\n  DESCRIPTION \"the key\"\n"
         ),
         "{text}"
     );

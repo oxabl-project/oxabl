@@ -8,6 +8,7 @@ ADD FIELD "f1" OF "tbnew" AS integer
 
 ADD FIELD "f2" OF "tbnew" AS character
   FORMAT "x(30)"
+  MAX-WIDTH 60
   POSITION 3
   ORDER 20
 

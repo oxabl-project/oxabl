@@ -8,6 +8,7 @@ ADD FIELD "f1" OF "tbold" AS integer
 
 ADD FIELD "f2" OF "tbold" AS character
   FORMAT "x(8)"
+  MAX-WIDTH 16
   POSITION 3
   ORDER 20
 

@@ -3,13 +3,19 @@ ADD TABLE "t"
 
 ADD FIELD "id" OF "t" AS integer
   FORMAT ">>9"
+  POSITION 2
+  ORDER 10
 
 ADD FIELD "code" OF "t" AS character
   FORMAT "x(8)"
+  POSITION 3
+  ORDER 20
 
 ADD FIELD "qty" OF "t" AS integer
   FORMAT ">>9"
   EXTENT 3
+  POSITION 4
+  ORDER 30
 
 ADD INDEX "byid" ON "t"
   AREA "Data"

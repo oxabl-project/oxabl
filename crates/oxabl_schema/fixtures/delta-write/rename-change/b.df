@@ -1,5 +1,5 @@
 ADD TABLE "renamed"
-  AREA "Archive"
+  AREA "Schema Area"
   LABEL "Renamed"
   HIDDEN
   DUMP-NAME "renamed"
@@ -10,7 +10,7 @@ ADD FIELD "amount" OF "renamed" AS decimal
   MANDATORY
 
 ADD INDEX "pk" ON "renamed"
-  AREA "Archive"
+  AREA "Schema Area"
   PRIMARY
   DESCRIPTION "the key"
   INDEX-FIELD "amount" ASCENDING

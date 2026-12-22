@@ -28,6 +28,7 @@ ADD FIELD "flab" OF "t1" AS character
   INITIAL ""
   LABEL "New Label"
   POSITION 5
+  MAX-WIDTH 40
   HELP "new help"
   ORDER 40
 
