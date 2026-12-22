@@ -864,6 +864,21 @@ impl Default for SourcesConfig {
     }
 }
 
+/// The longest logical name or alias that OpenEdge takes, in characters.
+pub const LOGICAL_NAME_MAX: usize = 32;
+
+/// Whether `name` can be the logical name or an alias of a database. OpenEdge
+/// refuses an empty name, one over [`LOGICAL_NAME_MAX`] characters, one that
+/// does not start with a letter, and `.`, `/`, `{` and `}`. A `\`, white space
+/// or a control character would break a path or a line of the worker protocol.
+pub fn is_logical_name(name: &str) -> bool {
+    name.chars().next().is_some_and(char::is_alphabetic)
+        && name.chars().count() <= LOGICAL_NAME_MAX
+        && !name.chars().any(|c| {
+            matches!(c, '.' | '/' | '\\' | '{' | '}') || c.is_whitespace() || c.is_control()
+        })
+}
+
 /// The `[workspace.schema]` section.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

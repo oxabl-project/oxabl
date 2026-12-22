@@ -43,6 +43,7 @@ mod build_observed;
 mod build_overlay;
 mod build_own_directory;
 mod build_package_root;
+mod build_plan_aliases;
 mod build_plan_condition_forms;
 mod build_plan_cutoff;
 mod build_plan_dead_branch;

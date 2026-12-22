@@ -24,3 +24,9 @@ pub const SCHEMA0021: &str = "SCHEMA0021";
 pub const SCHEMA0030: &str = "SCHEMA0030";
 /// Resource soft cap exceeded (too many tables or fields).
 pub const SCHEMA0031: &str = "SCHEMA0031";
+/// A logical database name or an alias of the configuration that OpenEdge
+/// refuses (error). The entry is ignored.
+pub const SCHEMA0044: &str = "SCHEMA0044";
+/// A database or an alias of the configuration that is listed twice, or an
+/// alias that names no listed database (warning). The entry is ignored.
+pub const SCHEMA0045: &str = "SCHEMA0045";

@@ -42,6 +42,7 @@ use oxabl_common::{Diagnostic, LintSeverityMap};
 use oxabl_dotnet::DotnetCatalog;
 
 use crate::dotnet::DotnetTypes;
+use crate::layout::declared_databases;
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
@@ -812,6 +813,8 @@ fn derive(
     }));
     warnings.extend(lint_name_warnings(&config.workspace.lint));
     let mut preprocessor = config.workspace.preprocessor.clone();
+    let (_, name_problems) = declared_databases(&preprocessor);
+    warnings.extend(name_problems.into_iter().map(ConfigWarning::Schema));
     let run_extensions = normalize_run_extensions(&config.workspace.sources.run_extensions);
     warnings.extend(
         run_extensions

@@ -56,6 +56,7 @@ pub use database::{
 };
 pub use diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
+    SCHEMA0044, SCHEMA0045,
 };
 pub use grammar::attribute_keywords;
 pub use layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey};

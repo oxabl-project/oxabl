@@ -110,6 +110,7 @@ mod hierarchy;
 mod hints;
 mod includers;
 mod keyword_docs;
+mod layout;
 mod lint;
 mod navigate;
 mod outline;

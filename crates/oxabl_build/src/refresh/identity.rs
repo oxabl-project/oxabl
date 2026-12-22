@@ -78,6 +78,16 @@ pub fn analysis_identity(
         encoder.str(name);
         encoder.str(kind);
     }
+    // No bytes without an alias, so a project that declares none keeps its
+    // identity.
+    if !preprocessor.aliases.is_empty() {
+        encoder.str("aliases");
+        encoder.u64(preprocessor.aliases.len() as u64);
+        for (alias, database) in &preprocessor.aliases {
+            encoder.str(alias);
+            encoder.str(database);
+        }
+    }
 
     encoder.str("schema");
     encoder.list(schema_files, |e, file| {

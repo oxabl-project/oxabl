@@ -149,6 +149,8 @@ These are not lint rules: `[workspace.lint]` does not configure them.
 | SCHEMA0021 | A `.df` path that is not UTF-8 (schema browser). |
 | SCHEMA0030 | A schema path outside the workspace root. |
 | SCHEMA0031 | Too many tables or fields (resource cap). |
+| SCHEMA0044 | A name of `[workspace.preprocessor] databases`, or an alias of `aliases`, that OpenEdge refuses as a logical name: empty, more than 32 characters, no letter first, or with `.`, `/`, `\`, `{`, `}`, white space or a control character. The entry is ignored. |
+| SCHEMA0045 | A name listed twice (case is ignored), an alias that is also a database name, or an alias of a name that `databases` does not list. The later or bad entry is ignored. |
 
 The coverage warnings `PREPROC002`, `PREPROC007`, `PREPROC008`, `PREPROC009`, `PREPROC010` and `PREPROC013` do not change the exit code of `oxabl check`: a file whose only problem is a missing include exits 0. They print on stderr, also with `--json`, where they are in the `preproc` array, not in `diagnostics`.
 
