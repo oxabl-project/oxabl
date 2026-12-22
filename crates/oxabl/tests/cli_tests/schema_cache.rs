@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
+#[cfg(unix)]
 use crate::common::wait;
 use crate::common::wait_until_startable;
 

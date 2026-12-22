@@ -3,7 +3,6 @@
 //! a count that can be short says so, and the setting is the user's own, apart
 //! from the effect lenses.
 
-#[cfg(target_os = "linux")]
 use crate::common::wait::{self, Deadline};
 use crate::session;
 

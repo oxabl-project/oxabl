@@ -4,6 +4,7 @@
 //! with; the files on disk only say where a file is.
 
 use crate::common;
+#[cfg(unix)]
 use crate::common::wait::until;
 
 use std::fs;

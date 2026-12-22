@@ -3,6 +3,7 @@
 //! or the messages of the compiler.
 
 use crate::common;
+#[cfg(unix)]
 use crate::common::wait::until;
 
 use std::fs;
