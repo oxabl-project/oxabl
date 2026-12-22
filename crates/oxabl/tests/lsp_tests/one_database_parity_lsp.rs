@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_daemon_protocol::{Registration, method};
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::common::parity::{
     Config, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE, TWO_NAMES_TWO_STEMS, stable,
 };
+use crate::common::wait;
 use crate::daemon_cli_smoke::{connect, send_handshake, try_read_frame, write_frame};
 use crate::session::{Launch, Session, file_uri};
 
@@ -304,13 +305,13 @@ fn usage(editor: &mut Editor, project: &mut Project) {
 
 /// The code lenses of `uri`, resolved, once every usage is known.
 pub(crate) fn lenses(editor: &mut Editor, uri: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    let mut answer = Value::Null;
+    let known = wait::poll(|| {
         let listed = editor.ask(
             "textDocument/codeLens",
             json!({"textDocument": {"uri": uri}}),
         );
-        let resolved: Vec<Value> = listed
+        answer = listed
             .as_array()
             .map(|lenses| {
                 lenses
@@ -318,17 +319,11 @@ pub(crate) fn lenses(editor: &mut Editor, uri: &str) -> Value {
                     .map(|lens| editor.ask("codeLens/resolve", lens.clone()))
                     .collect()
             })
-            .unwrap_or_default();
-        let resolved = Value::Array(resolved);
-        if !resolved.to_string().contains("usage not known yet") {
-            return resolved;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the usage never became known: {resolved}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+            .unwrap_or_else(|| json!([]));
+        !answer.to_string().contains("usage not known yet")
+    });
+    assert!(known, "the usage never became known: {answer}");
+    answer
 }
 
 fn documents(editor: &mut Editor, project: &mut Project) {
