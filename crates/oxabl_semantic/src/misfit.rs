@@ -332,7 +332,7 @@ fn constant_arguments(ctx: &AnalysisContext, arguments: oxabl_ast::ExprList) -> 
 
 /// A constructor parameter in this file's symbol space. A catalog type that the file has no
 /// symbol for is `Unknown`, which never removes a candidate.
-fn call_param(symbols: &SymbolTable, param: BuiltinParam) -> CallParam {
+pub(crate) fn call_param(symbols: &SymbolTable, param: BuiltinParam) -> CallParam {
     let kind = match param.ty {
         BuiltinType::Shape(shape) => match shape {
             BuiltinShape::Table => CallParamKind::Table,

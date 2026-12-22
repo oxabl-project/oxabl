@@ -66,12 +66,13 @@ The parser drops three facts this work needs (`crates/oxabl_parser`):
 - `EXTENT` on a property type and on a method return type. A property
   `AS CHARACTER EXTENT 3` is a `CHARACTER` in the AST today.
 - The `INPUT`, `OUTPUT` and `INPUT-OUTPUT` keywords of a method call argument.
+  It keeps them now (see "What a call does to its arguments").
 - The `TABLE`, `TABLE-HANDLE`, `DATASET`, `DATASET-HANDLE` and `DATA-SOURCE`
   keywords of a method call argument (the name after them stays as an
   argument).
 
-The first gap is fixed by this work (step 1). The second and third stay; the
-overload rules below do not depend on them.
+The first gap is fixed by this work (step 1). The second is closed later. The
+third stays; the overload rules below do not depend on it.
 
 ## Receivers
 
@@ -344,8 +345,8 @@ Each argument gets one fit against each parameter at its position:
 "No" removes a candidate, so a "No" must be sure. When oxabl is not sure, the
 fit is "Maybe", which never removes a candidate.
 
-The argument mode is not in the AST. The compiler uses the mode that the
-call writes to pick the overload: with `F(INPUT DECIMAL)` and
+The pick does not read the mode that the call states. The compiler uses that
+mode to pick the overload: with `F(INPUT DECIMAL)` and
 `F(OUTPUT INTEGER)`, the call `F(OUTPUT d)` on a `DECIMAL` reaches
 `F(OUTPUT INTEGER)`. Thus oxabl uses the parameter's mode only at a position
 where all candidates of the argument count have the same mode. A call that
@@ -414,6 +415,33 @@ documentation only and has the same type reference for its return type (the
 that type whenever a row is left, and to `Unknown` when none is: the pick
 stops at the first row that no argument rules out. The modes of the positions
 are read first, so a mixed position is fitted as rule 2 says.
+
+## What a call does to its arguments
+
+A method, a function and a constructor can write an argument. The resolve pass counts that write, so `LINT0002`, `LINT0005` and `LINT0006` see it. A variable, field or property that a call writes back gets `PASSED_AS_OUTPUT_ARG`, as for a `RUN` argument: the three rules leave it alone.
+
+The mode of an argument is, in this order:
+
+| The call | The mode |
+| --- | --- |
+| States `INPUT`, `OUTPUT` or `INPUT-OUTPUT` | The stated one. |
+| States none, and calls a built-in function, `DYNAMIC-FUNCTION`, `DYNAMIC-INVOKE`, `DYNAMIC-NEW` or a method of a handle | `INPUT`. |
+| States none, and calls a user function, a method or a constructor | The mode of the declarations that the call can reach, when they agree at that position. |
+| Anything else | Not sure: a read and a write are both counted. |
+
+The declarations that a call can reach are the ones with its argument count, that agree with each stated mode, and that no argument type rules out ("How an argument fits a parameter"). The mode is not sure when they differ at the position, when there is none, when the receiver or its superclass does not resolve, when a row is documentation only and the only one, and for a constructor of a class of the file or of the workspace, which records no parameter modes.
+
+The compiler runs behind the table (OpenEdge 12.8.9):
+
+| Case | Result |
+| --- | --- |
+| A method, a user function or `NEW` with no stated mode, to an `OUTPUT` parameter | Compiles, and writes the argument. |
+| `INPUT x` to an `OUTPUT` parameter of a method | Compiler errors 2714 and 196. |
+| `DYNAMIC-FUNCTION`, `DYNAMIC-NEW` with no stated mode, to an `OUTPUT` parameter | Passes `INPUT`; run-time error 6349. |
+| `DYNAMIC-INVOKE` with no stated mode, to an `OUTPUT` parameter | Passes `INPUT`; run-time error 14457. |
+| `OUTPUT` or `INPUT-OUTPUT` to a method of a system handle | Compiler error 12898. |
+
+The parser keeps a stated mode in a side table of the expression pool, so the AST nodes do not grow. The resolve pass applies a stated mode at once. A call with an unstated mode that could write stays open, and `call_modes::settle` closes it after the type check, which gives the argument types. A call whose candidates take only `INPUT` is never left open.
 
 ## Assignability
 
@@ -497,7 +525,7 @@ and it is the correct direction: those lines change what the member types mean.
 | LINT0004 `type-mismatch-assignment` | Judges values and targets that are members (`i = obj:Name.`, `obj:Age = "x".`). | `Unknown` is skipped; the lattice fails closed on an incomplete chain; the completeness and static rules. |
 | CL003 `signature-mismatch` | Judges a `RUN` argument that is a member, where a handle meets a type it has no conversion to. | Only `Primitive` types are compared, as today. |
 | LINT0001 `undefined-symbol` | No change. A member that is not found records `PresentButUnusable`, which the rule does not report, for every receiver kind. | The rule's reason match is exhaustive; no new reason is added. |
-| LINT0002, LINT0006 | A member resolved through `THIS-OBJECT` credits a read or a write to the local symbol. This can only remove a finding of "never read". | Counts are credited as for any reference. |
+| LINT0002, LINT0006 | A member resolved through `THIS-OBJECT` credits a read or a write to the local symbol. This can only remove a finding of "never read". A call that writes an argument back counts the write ("What a call does to its arguments"). | Counts are credited as for any reference. |
 | Hover, go to definition, highlights, references, semantic tokens | Work on the new receivers (chains, `THIS-OBJECT`, `SUPER`, `CAST`, static, enum, a local class) with no code change, because they read the member resolution and `SymbolTable::member_file`. | A name with no resolution still has no answer. |
 | `oxabl analyze` envelope | The `types` section has member types; the dependency section can name classes reached as return types. | None needed. |
 

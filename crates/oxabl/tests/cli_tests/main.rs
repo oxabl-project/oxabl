@@ -22,6 +22,7 @@ mod block_definitions_cli;
 mod builtin_calls_cli;
 mod builtin_members_cli;
 mod builtin_types_cli;
+mod call_argument_modes_cli;
 mod check_builtin_counts;
 mod check_include_spelling;
 mod check_lex_parse_counts;

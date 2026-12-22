@@ -182,7 +182,7 @@ One row of the fit table of `class-members.md` grows: two arrays never convert w
 
 `OpenEdge.Core.String` is not complete in the shipped catalog, so a call on it is not typed (`oStr:CompareTo(oStr)` is `Unknown`). The rows of its overloads are in the table all the same.
 
-An `OUTPUT` or `INPUT-OUTPUT` parameter takes a variable, so an argument that is a constant never fits it (a `No` for `CL006`). Not built: an `OUTPUT` argument of a method call is not a write for `LINT0002` and `LINT0006`. The parser drops the mode of an argument of a method call and the resolve pass reads each such argument as a read, for a workspace method as for a built-in one. A change needs the mode of the picked candidate at each position, and the pick runs after the resolve pass has counted the uses.
+An `OUTPUT` or `INPUT-OUTPUT` parameter takes a variable, so an argument that is a constant never fits it (a `No` for `CL006`). A built-in method or constructor that writes an argument back counts as a write, as a workspace one does (`class-members.md`, "What a call does to its arguments"). A generic class and a documentation-only row can leave the mode unsure.
 
 ### Completeness of a surface
 
@@ -249,7 +249,7 @@ A finding needs every one of these facts. One missing fact gives no finding:
 | --- | --- | --- |
 | `LINT0004` | Judges built-in member types, `NEW` of a built-in class, built-in variables and parameters, and the built-in lattice. | A documentation-only row has the type `Unknown`; a generic or .NET type is `Unknown`; the lattice fails closed on a supertype outside the table; `Progress.Lang.Object` is the top. |
 | `LINT0001` | A built-in type name resolves or stays `External`; a member through a receiver that is not found records `PresentButUnusable`. A class with a built-in ancestor no longer softens a bare name that no level has: access is known, so its built-in levels count as read. | The reason match is exhaustive; no reason is added. The absence of a member is judged only by `CL007`, which is opt-in. |
-| `LINT0002`, `LINT0006` | No change. An argument at an `OUTPUT` position of a method call is a read, as for a workspace method (see "Overloads"). | None needed. |
+| `LINT0002`, `LINT0005`, `LINT0006` | An argument that a built-in method or constructor writes back is a write. | An unsure mode counts a read and a write (`class-members.md`, "What a call does to its arguments"). |
 | `CL003` | Judges a `RUN` argument that is a built-in member, where a handle meets a type it has no conversion to. | Only primitive types, as today. |
 | Hover, definition, highlights, references, semantic tokens | New answers for built-in names (next section). | A name with no resolution still has no answer. |
 | Completion, `oxabl/docEntry` | Read the same reader as before; a user class that inherits a built-in class lists the built-in members through `class_surface` (step 4). | None needed. |

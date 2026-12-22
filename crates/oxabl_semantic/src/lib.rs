@@ -23,6 +23,7 @@
 
 pub mod builtin;
 mod builtins;
+mod call_modes;
 mod check;
 mod class_file;
 mod coercion;
@@ -472,6 +473,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         let check_diags = check_pass(program, ctx, &scope_tree, &symbols, &references, &mut types);
         diagnostics.extend(check_diags);
     }
+    call_modes::settle(ctx.pools, &mut symbols, &references, &types);
     Semantic {
         scope_tree,
         symbols,
