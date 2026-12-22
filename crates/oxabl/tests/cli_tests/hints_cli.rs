@@ -298,3 +298,35 @@ fn a_near_protected_member_is_named_as_one_and_gets_no_fix() {
     );
     assert_eq!(fix_titles(&row), Vec::<(&str, bool)>::new());
 }
+
+#[test]
+fn a_wrong_count_names_the_first_argument_or_parameter_that_does_not_fit() {
+    const HELP: &str = "Pass one argument for each `DEFINE ... PARAMETER`, in order.";
+    let callee = "PROCEDURE p:\n    \
+        DEFINE INPUT PARAMETER iOrder AS INTEGER NO-UNDO.\n    \
+        DEFINE OUTPUT PARAMETER dTotal AS DECIMAL NO-UNDO.\n\
+        END PROCEDURE.\n";
+    let calls = [
+        (
+            "RUN p (1).",
+            "parameter 2 is the first with no argument: it is `OUTPUT`, of type DECIMAL.",
+        ),
+        (
+            "RUN p (OUTPUT d).",
+            "argument 1 is the first that does not fit: it is passed as `OUTPUT`, and the \
+             parameter is `INPUT`.",
+        ),
+        (
+            "RUN p (1, OUTPUT d, 2).",
+            "argument 3 is the first with no parameter.",
+        ),
+    ];
+    for (call, hint) in calls {
+        let text = format!("DEFINE VARIABLE d AS DECIMAL NO-UNDO.\n{call}\n{callee}");
+        let report = project(CONF_CALLS, &text).report(&["main.p"]);
+        let found = rows(&report, "CL003");
+        assert_eq!(found.len(), 1, "{report}");
+        assert_eq!(found[0]["help"], json!(format!("{hint} {HELP}")), "{call}");
+        assert_eq!(fix_titles(found[0]), Vec::<(&str, bool)>::new(), "{call}");
+    }
+}

@@ -73,7 +73,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | NL005 | `missing-return` | `strict.nulls` | A method, function or property getter with a return type that has a path to its end with no RETURN, or a `RETURN.` with no value, so it returns `?`. |
 | CL001 | `run-value` | `strict.calls` | RUN VALUE(...) with a target chosen at run time. |
 | CL002 | `dynamic-invoke` | `strict.calls` | DYNAMIC-FUNCTION, DYNAMIC-INVOKE, DYNAMIC-NEW, DYNAMIC-PROPERTY and CALL objects. |
-| CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. |
+| CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. For a wrong count, the finding names the first argument or parameter that does not fit. |
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
 | CL006 | `member-call-mismatch` | `strict.calls` | A call of a method of a built-in class, or a NEW of a built-in class, that no overload takes. Only a built-in class that the catalog has whole is judged. |
