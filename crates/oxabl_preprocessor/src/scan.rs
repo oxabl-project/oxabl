@@ -76,9 +76,9 @@ pub(crate) fn next_plain_stop(bytes: &[u8], from: usize, next_quote: &mut Option
 /// `{` that may start a reference. `bytes.len()` when there is none.
 pub(crate) fn next_string_trigger(bytes: &[u8], from: usize, quote: u8, emitting: bool) -> usize {
     let found = if emitting {
-        memchr::memchr3(b'~', quote, b'{', &bytes[from..])
+        memchr::memchr3(b'~', quote, b'{', bytes.get(from..).unwrap_or_default())
     } else {
-        memchr::memchr2(b'~', quote, &bytes[from..])
+        memchr::memchr2(b'~', quote, bytes.get(from..).unwrap_or_default())
     };
     found.map_or(bytes.len(), |offset| from + offset)
 }

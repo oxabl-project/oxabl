@@ -286,6 +286,14 @@ fn a_comment_of_an_include_inside_a_reference_stays_a_comment() {
 }
 
 #[test]
+fn a_quote_in_an_include_of_a_string_does_not_end_the_string() {
+    // The last argument of the include is quoted. Were the string to end
+    // there, the next quote would open one that hides the missing file.
+    let result = preprocess("MESSAGE \"{noarg.i \"a\"}\" {missing.i}.");
+    assert_eq!(codes(&result), ["PREPROC007"]);
+}
+
+#[test]
 fn the_length_of_a_string_include_name_counts_the_space_between_arguments() {
     // A name from `{*}` longer than 4096 bytes names no file, and stays text.
     let longest = "a".repeat(4096 - "x.i ".len());
