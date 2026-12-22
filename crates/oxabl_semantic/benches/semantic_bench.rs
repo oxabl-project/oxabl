@@ -8,13 +8,18 @@
 use criterion::{
     BenchmarkGroup, Criterion, Throughput, black_box, criterion_group, criterion_main,
 };
+use oxabl_ast::AccessModifier;
 use oxabl_common::FileId;
 use oxabl_schema::Schema;
 
 use oxabl_semantic::{
-    AnalysisContext, SymbolFlags, WorkspaceIndex, analyze_file, check_pass, declare_pass,
+    AnalysisContext, ClassDescriptor, ClassKind, ClassMembers, IndexAnswer, IndexName,
+    IndexRevision, IndexedFileId, MemberDescriptor, MemberRecord, MemberType, SymbolFlags,
+    SymbolKind, WorkspaceIndex, analyze_file, check_pass, declare_pass, inherited_records,
     resolve_pass,
 };
+use std::collections::HashMap;
+use std::sync::Arc;
 
 mod semantic_fixtures;
 use semantic_fixtures::{Environment, Fixture, fixtures, parse_program};
@@ -106,6 +111,88 @@ fn bench_fixture_with(
     });
 }
 
+/// A chain of classes where each level declares temp-tables and buffers, and the
+/// index that answers for it.
+struct Chain(HashMap<String, (Option<String>, Vec<MemberDescriptor>)>);
+
+impl Chain {
+    fn new(levels: usize, per_level: usize) -> Self {
+        let member = |name: String, kind, record| MemberDescriptor {
+            name: IndexName::new(&name),
+            params: None,
+            kind,
+            ty: MemberType::Untyped,
+            access: AccessModifier::Protected,
+            is_static: false,
+            record,
+        };
+        let classes = (1..=levels).map(|level| {
+            let members = (0..per_level).flat_map(|n| {
+                let record = MemberRecord {
+                    table: IndexName::new("customer"),
+                    temp_table: false,
+                };
+                [
+                    member(format!("tt{level}_{n}"), SymbolKind::TempTable, None),
+                    member(format!("b{level}_{n}"), SymbolKind::Buffer, Some(record)),
+                ]
+            });
+            let parent = (level < levels).then(|| format!("pkg.l{}", level + 1));
+            (format!("pkg.l{level}"), (parent, members.collect()))
+        });
+        Chain(classes.collect())
+    }
+}
+
+impl WorkspaceIndex for Chain {
+    fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
+        match self.0.get(name.as_atom().as_str()) {
+            None => IndexAnswer::NotFound,
+            Some((parent, _)) => IndexAnswer::Found(Arc::new(ClassDescriptor {
+                name: name.clone(),
+                members_complete: true,
+                is_abstract: false,
+                file: IndexedFileId::new(1),
+                kind: ClassKind::Class,
+                inherits: parent.as_deref().map(IndexName::new),
+                implements: Vec::new(),
+                imports: Default::default(),
+            })),
+        }
+    }
+
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
+        match self.0.get(class.as_atom().as_str()) {
+            None => IndexAnswer::NotFound,
+            Some((_, members)) => IndexAnswer::Found(ClassMembers::shared(members.clone())),
+        }
+    }
+
+    fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
+        IndexAnswer::NotFound
+    }
+
+    fn shared_producer(&self, _name: &IndexName) -> IndexAnswer<IndexedFileId> {
+        IndexAnswer::NotFound
+    }
+
+    fn revision(&self) -> IndexRevision {
+        IndexRevision::new(1)
+    }
+}
+
+/// The records that a class inherits from a chain: the cost grows with the
+/// members, not with their square.
+fn bench_inherited_records(group: &mut BenchmarkGroup<'_, criterion::measurement::WallTime>) {
+    let chain = Chain::new(5, 500);
+    let source = "CLASS app.sub INHERITS pkg.l1:\nEND CLASS.\n";
+    let parsed = parse_program(source);
+    group.throughput(Throughput::Elements(5 * 500 * 2));
+    group.bench_function("inherited_records/deep_chain", |b| {
+        b.iter(|| inherited_records(black_box(parsed.statements), &parsed.pools, &chain))
+    });
+}
+
 fn semantic_benchmarks(c: &mut Criterion) {
     let mut group = c.benchmark_group("semantic");
     let all = fixtures();
@@ -127,6 +214,7 @@ fn semantic_benchmarks(c: &mut Criterion) {
             );
         }
     }
+    bench_inherited_records(&mut group);
     group.finish();
 
     // Schema-loaded resolve bench: exercises the field-lookup hot path
