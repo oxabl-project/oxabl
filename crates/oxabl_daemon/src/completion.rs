@@ -221,12 +221,18 @@ impl Bases {
         self.classes.forget(&canonical);
     }
 
-    /// Mark stale the class listings that a change of the class files at
-    /// `paths` may make wrong (the header of a file).
+    /// Bring the class listings up to date with the class files at `paths`
+    /// that changed.
     pub fn refresh_classes(&self, paths: &[PathBuf]) {
-        let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical_path(path)).collect();
-        self.classes.refresh(paths);
-        self.classes.refresh(&canonical);
+        // One call for both spellings: a second call would read each file again.
+        let mut spellings = paths.to_vec();
+        spellings.extend(
+            paths
+                .iter()
+                .map(|path| canonical_path(path))
+                .filter(|canonical| !paths.contains(canonical)),
+        );
+        self.classes.refresh(&spellings);
     }
 
     /// Set the `[workspace.sources].exclude` patterns that the class listing
@@ -1039,6 +1045,46 @@ mod tests {
 
     fn open(bases: &Bases) {
         bases.slots().insert(key(), Slot::default());
+    }
+
+    /// A file system that counts the reads of its files.
+    struct Counted {
+        files: std::sync::Mutex<oxabl_workspace::InMemoryFileSystem>,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FileSystem for Counted {
+        fn read(&self, path: &Path) -> Result<Arc<str>, std::io::Error> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.files.lock().unwrap().read(path)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.files.lock().unwrap().exists(path)
+        }
+        fn list_dir(&self, dir: &Path) -> Option<Vec<oxabl_workspace::DirEntry>> {
+            self.files.lock().unwrap().list_dir(dir)
+        }
+    }
+
+    #[test]
+    fn a_changed_class_file_is_read_once_for_each_listing_above_it() {
+        let mut files = oxabl_workspace::InMemoryFileSystem::default();
+        files.insert(PathBuf::from("/w/app/Util.cls"), "CLASS app.Util:\n");
+        let counted = Arc::new(Counted {
+            files: std::sync::Mutex::new(files),
+            reads: Default::default(),
+        });
+        let fs: Arc<dyn FileSystem> = counted.clone();
+        let bases = Bases::default();
+        let seen = bases.class_walks_ended();
+        bases.classes.classes(&fs, &[PathBuf::from("/w")], None);
+        let ended = bases
+            .classes
+            .wait_change(seen, std::time::Duration::from_secs(60));
+        assert!(ended > seen, "the walk did not end");
+        let walked = counted.reads.load(Ordering::SeqCst);
+        bases.refresh_classes(&[PathBuf::from("/w/app/Util.cls")]);
+        assert_eq!(counted.reads.load(Ordering::SeqCst) - walked, 1);
     }
 
     #[test]
