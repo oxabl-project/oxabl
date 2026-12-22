@@ -35,6 +35,7 @@ pub mod refresh;
 pub mod run;
 pub mod schedule;
 pub mod scratch;
+pub mod signature;
 pub mod store;
 pub mod verify;
 pub mod view;

@@ -2938,10 +2938,13 @@ version = "0.13.0"
 dependencies = [
  "blake3",
  "encoding_rs",
+ "oxabl_analyze",
+ "oxabl_ast",
  "oxabl_common",
  "oxabl_effects",
  "oxabl_index",
  "oxabl_lexer",
+ "oxabl_parser",
  "oxabl_pipeline",
  "oxabl_semantic",
  "oxabl_sys",

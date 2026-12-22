@@ -1707,7 +1707,7 @@ will do the same, as a `v2` key, only with this proof:
    compiles a user of it: the header, `USING`, every non-private member and its full
    declaration, temp-table and dataset definitions of any access, members from includes,
    preprocessor text, and any text the parser could not structure. It errs towards keeping
-   text.
+   text. It exists ([The signature extractor](#the-signature-extractor)); no key reads it.
 2. **An r-code equivalence oracle.** A normaliser that removes the known non-deterministic
    fields from r-code, proven on the corpus: compiling one source twice gives equal
    normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
@@ -1720,3 +1720,27 @@ will do the same, as a `v2` key, only with this proof:
    scheduler order does not change.
 
 Until all four exist, the closure counts each class by its full bytes.
+
+### The signature extractor
+
+`oxabl_build::signature::signature` reads one expanded and parsed class, interface or enum (`oxabl_pipeline::ExpandedUnit`, expanded with `PreprocessMode::TrackBranches`) and gives its signature as text, or the reason it has none. No compile key reads it yet. It is in `oxabl_build` because only the compile key will read it, and `oxabl_index` is below the pipeline and part of the WASM bundle.
+
+**What the signature holds.** The tokens of the expanded text in order, with one space where the source does not write two tokens together. Comments and the amount of white space are not in it. It leaves out only:
+
+- the statements of each method, constructor, destructor, `GET` and `SET` body. The header, the `END` and the accessor with its access mode stay;
+- each private variable, `VAR` statement, method and property (a variable with no access mode is private), unless text that stays names it. `DEFINE PUBLIC VARIABLE a LIKE b` reads the type of a private `b`, and a private overload has the name of a public method. The match is by name and is wider than the compiler's rules.
+
+Everything else stays: the header, `USING`, each non-private member, each temp-table, dataset, buffer, query and data-source of any access, each event, each constructor header, and every text the extractor does not know. An interface and an enum keep their whole text.
+
+**No signature.** The class is then keyed by its full bytes.
+
+| Reason | Condition |
+| --- | --- |
+| `LostText` | An include did not expand or a part of it was not read, or the preprocessor dropped text or has a diagnostic. |
+| `Conditional` | The class or an include of it has an `&IF`. The preprocessor of oxabl can choose another branch than the AVM. |
+| `Substitution` | A `{&name}` or an include argument writes text that the signature keeps, or writes no text outside a body. |
+| `NotText` | A control byte or a character that did not decode. |
+| `Unparsed` | A parse error, an unclosed block or a skipped statement in the main block. |
+| `NotAClass` | The text is not one class, interface or enum. |
+| `Body` | A body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR` or an access mode, so the parser may have read past its `END`. |
+
