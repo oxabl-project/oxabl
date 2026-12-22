@@ -341,6 +341,20 @@ impl Dap {
         }
     }
 
+    /// Whether the output of the adapter ends within `wait`, as the editor sees it. A process
+    /// that holds a copy of that pipe keeps it open after the adapter has exited.
+    pub fn output_ends(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(left) {
+                Ok(message) => self.pending.push_back(message),
+                Err(RecvTimeoutError::Disconnected) => return true,
+                Err(RecvTimeoutError::Timeout) => return false,
+            }
+        }
+    }
+
     /// Asks the adapter to disconnect and waits for it to exit with success.
     pub fn disconnect(&mut self) {
         let response = self.request("disconnect", json!({}));

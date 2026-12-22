@@ -205,9 +205,14 @@ fn compiled_block(source: &str, opsys: &str) -> String {
     block
 }
 
-fn flush_stdout() {
-    if std::io::stdout().flush().is_err() {
-        // Nobody reads the output.
+// With `OXABL_FAKE_AVM_END_FILE` set, a program that ends with no client writes that file, so a
+// test can tell that an AVM that was left running ran its program to the end.
+fn record_end() {
+    let Some(path) = std::env::var_os("OXABL_FAKE_AVM_END_FILE") else {
+        return;
+    };
+    if std::fs::write(path, "ended").is_err() {
+        // The test then fails at its wait for the file.
     }
 }
 
@@ -278,13 +283,16 @@ impl Avm {
             .map_err(|error| error.to_string())
     }
 
-    // A closed output does not end the AVM: it runs on with nobody to read it.
+    // The real AVM ends with exit code 0 at its first write to an output that nobody reads, and
+    // runs no further statement.
     fn print(text: &str) {
         let mut out = std::io::stdout();
-        if writeln!(out, "{}", present::out(text)).is_err() {
-            // Nobody reads the output.
+        if writeln!(out, "{}", present::out(text))
+            .and_then(|()| out.flush())
+            .is_err()
+        {
+            std::process::exit(0);
         }
-        flush_stdout();
     }
 
     // Waits until the key and two commands have come, then announces the first stop. `false`
@@ -387,6 +395,7 @@ impl Avm {
                 thread::sleep(time);
             }
             if outcome.ended {
+                record_end();
                 return;
             }
         }

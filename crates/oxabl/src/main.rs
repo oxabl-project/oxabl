@@ -630,6 +630,11 @@ enum Cli {
         /// A value for a `${NAME}` reference in the file, as `NAME=VALUE`. Repeat it.
         #[arg(long = "variable", value_name = "NAME=VALUE", requires = "read_pasoe")]
         variables: Vec<String>,
+
+        /// Read the standard input to its end and drop it. The adapter starts
+        /// this for the output of an AVM that it leaves running.
+        #[arg(long, hide = true, conflicts_with = "read_pasoe")]
+        discard_output: bool,
     },
 
     /// Check for a newer oxabl release and install it.
@@ -1502,13 +1507,23 @@ fn dispatch(cli: Cli) -> ExitCode {
             application,
             avm_instance,
             variables,
+            ..
         } => run_read_pasoe(
             &instance,
             application.as_deref().unwrap_or_default(),
             avm_instance.as_deref(),
             &variables,
         ),
-        Cli::DebugAdapter { .. } => run_debug_adapter(),
+        Cli::DebugAdapter {
+            discard_output: true,
+            ..
+        } => run_discard_output(),
+        Cli::DebugAdapter { .. } => {
+            // A process that outlives the adapter must not hold the pipes of the editor.
+            #[cfg(windows)]
+            oxabl_sys::console::clear_stdio_inherit();
+            run_debug_adapter()
+        }
         Cli::SelfUpdate {
             check,
             json,
@@ -1735,6 +1750,13 @@ fn run_read_pasoe(
             eprintln!("oxabl debug-adapter: {error}");
             ExitCode::from(2)
         }
+    }
+}
+
+fn run_discard_output() -> ExitCode {
+    match std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }
 

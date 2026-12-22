@@ -9,7 +9,7 @@ use crate::common;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::dap::{Dap, Project, frame};
 use common::fake_avm;
@@ -881,6 +881,10 @@ fn disconnect_that_keeps_the_debuggee_leaves_the_avm_running() {
     let response = dap.request("disconnect", json!({"terminateDebuggee": false}));
     assert_eq!(response["success"], true, "{response}");
     assert!(dap.wait_exit().success());
+    assert!(
+        dap.output_ends(Duration::from_secs(10)),
+        "a process still holds the pipe to the editor"
+    );
     // The program sits in PAUSE 60. After a kill it would be gone within the wait.
     assert!(
         !avm.ends_within(Duration::from_millis(700)),
@@ -938,6 +942,58 @@ impl Drop for WindowsAvm {
     }
 }
 
+// Launches `talks.p`, which writes before and after a pause, leaves it running with
+// `terminateDebuggee: false` and waits until the AVM has run it to the end.
+fn keep_to_the_end(project: &Project, command: Value) {
+    let ended = project.path("ended.txt");
+    let program = "MESSAGE \"started\".\nPAUSE 2.\nMESSAGE \"with no adapter\".\n";
+    fs::write(project.path("talks.p"), program).expect("a program");
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let mut arguments = project.launch_arguments("talks.p");
+    arguments["command"] = command;
+    arguments["env"] = json!({"OXABL_FAKE_AVM_END_FILE": ended});
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "started");
+    let response = dap.request("disconnect", json!({"terminateDebuggee": false}));
+    assert_eq!(response["success"], true, "{response}");
+    assert!(dap.wait_exit().success());
+    wait_for_file(&ended);
+}
+
+fn wait_for_file(path: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !Path::new(path).exists() {
+        assert!(Instant::now() < deadline, "{path} was not written");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_kept_avm_that_writes_output_runs_to_the_end_of_its_program() {
+    let project = Project::new();
+    let fake = fake_avm().to_string_lossy().into_owned();
+    keep_to_the_end(&project, json!([fake, "-p", "{wrapper}"]));
+}
+
+// A command around the AVM can write to the standard error, and a write to a pipe with no reader
+// ends a shell before its next command.
+#[cfg(unix)]
+#[test]
+fn a_kept_command_that_writes_errors_after_the_adapter_runs_on() {
+    let project = Project::new();
+    let done = project.path("done.txt");
+    let script = format!("\"$0\" \"$@\"; echo late >&2; echo done > '{done}'");
+    let fake = fake_avm().to_string_lossy().into_owned();
+    keep_to_the_end(
+        &project,
+        json!(["sh", "-c", script, fake, "-p", "{wrapper}"]),
+    );
+    wait_for_file(&done);
+}
+
 // The adapter's job ends the AVM, also one that a command in front of it started. Without the job
 // the AVM loses the connection and runs its program to the end, here through a `PAUSE 60`.
 #[cfg(windows)]
@@ -970,6 +1026,10 @@ fn disconnect_that_keeps_the_debuggee_lifts_it_out_of_the_job() {
     let response = dap.request("disconnect", json!({"terminateDebuggee": false}));
     assert_eq!(response["success"], true, "{response}");
     assert!(dap.wait_exit().success());
+    assert!(
+        dap.output_ends(Duration::from_secs(10)),
+        "a process still holds the pipe to the editor"
+    );
     assert!(
         !avm.ends_within(Duration::from_millis(700)),
         "the AVM was stopped"
