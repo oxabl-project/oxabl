@@ -19,6 +19,8 @@ use oxabl_workspace::InMemoryFileSystem;
 mod cases;
 #[path = "multi_database/names.rs"]
 mod names;
+#[path = "multi_database/parity.rs"]
+mod parity;
 #[path = "multi_database/programs.rs"]
 mod programs;
 
@@ -109,7 +111,9 @@ fn analyze(source: &str, schema: &Schema) -> Semantic {
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
         .with_dropped_ranges(&program.dropped_ranges);
-    analyze_file(program.statements, &ctx)
+    let semantic = analyze_file(program.statements, &ctx);
+    parity::check(source, &program, schema, false, &semantic);
+    semantic
 }
 
 fn sequence_name(schema: &Schema, id: SequenceId) -> &str {
@@ -712,7 +716,10 @@ fn analyze_as(context: SourceContext, source: &str, schema: &Schema) -> Semantic
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
         .with_dropped_ranges(&program.dropped_ranges)
         .with_source_context(context);
-    analyze_file(program.statements, &ctx)
+    let semantic = analyze_file(program.statements, &ctx);
+    let fragment = context == SourceContext::IncludeFragment;
+    parity::check(source, &program, schema, fragment, &semantic);
+    semantic
 }
 
 fn check_in(context: SourceContext, source: &str, expected: &[&str]) {

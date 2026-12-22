@@ -14,6 +14,11 @@ oxabl_schema = { path = "../oxabl_schema", version = "0.9.0" }
 rustc-hash = "2"
 smallvec = { version = "1", features = ["union"] }
 
+[features]
+# Test-only: keep the table that each name means in a schema of two or more
+# databases, so a test can compare it with that of `oxabl_semantic`.
+test-names = []
+
 [dev-dependencies]
 oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
 oxabl_parser = { path = "../oxabl_parser", version = "9.0.0" }

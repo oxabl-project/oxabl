@@ -118,6 +118,8 @@ pub struct FileScopes {
     unknown: Vec<Unknown>,
     spellings: FxHashMap<u32, Spelling>,
     likes: FxHashMap<u32, TableId>,
+    #[cfg(feature = "test-names")]
+    names: Vec<(u32, Table)>,
 }
 
 impl FileScopes {
@@ -152,6 +154,13 @@ impl FileScopes {
     /// `at`, in a schema of two or more databases.
     pub fn like_table(&self, at: u32) -> Option<TableId> {
         self.likes.get(&at).copied()
+    }
+
+    /// The table of each name that the binder read as a record, by the byte
+    /// offset of the name. Empty in a schema of one database.
+    #[cfg(feature = "test-names")]
+    pub fn names(&self) -> &[(u32, Table)] {
+        &self.names
     }
 
     /// Every record read, in source order.
@@ -569,5 +578,7 @@ pub fn analyze_flow_inherited(
         unknown: file_unknown,
         spellings: res.spellings,
         likes: res.likes,
+        #[cfg(feature = "test-names")]
+        names: res.names,
     }
 }

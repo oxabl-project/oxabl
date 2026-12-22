@@ -7,10 +7,10 @@ use oxabl_ast::{AstPools, Span, Statement, StatementKind as SK};
 use oxabl_flow::{FileFlow, UnitId, UnitKind as FlowUnit};
 use oxabl_lexer::Token;
 use oxabl_schema::{
-    Binding, Bindings, BlockKind, Buffer, Candidates, DatabaseScope, Lookup, LookupKey,
-    NotKnownReason, Operand, Place, Qualifier, Schema, Spelling, StatementForm, TableId,
-    TableOperand, TaintAt, TriggerEvent, UnitKind, Written, range_operands, range_owner, spelling,
-    statement_operands,
+    Binding, Bindings, BlockKind, Buffer, Candidates, Cell, DatabaseScope, Lookup, LookupKey,
+    LookupVia, NotKnownReason, Operand, Place, Qualifier, Schema, Spelling, StatementForm, TableId,
+    TableOperand, TaintAt, TriggerEvent, UnitKind, Written, cell, range_operands, range_owner,
+    spelling, statement_operands,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -40,6 +40,13 @@ pub(crate) enum Event<'a> {
     Reference {
         index: u32,
         place: Option<Operand>,
+    },
+    /// A table name of a statement whose names are no references of the model:
+    /// it binds, and nothing else reads it.
+    Name {
+        name: &'a str,
+        at: Span,
+        place: Operand,
     },
     /// A record of `Collected::refs` that a block header names.
     Header {
@@ -104,6 +111,9 @@ pub(super) struct Answers {
     pub likes: FxHashMap<usize, Table>,
     /// By index into `Collected::queries`, then by the place of the buffer.
     pub queries: FxHashMap<(usize, usize), Table>,
+    /// The tables of the [`Event::Name`]s, by the offset of the name.
+    #[cfg(feature = "test-names")]
+    pub bound: Vec<(u32, Table)>,
     /// By the offset of an abbreviated table name.
     pub spellings: FxHashMap<u32, Spelling>,
     /// A statement had more operands than oxabl reads: its span.
@@ -149,7 +159,7 @@ struct Walk<'r, 'a> {
     flow: &'r FileFlow,
     bindings: Bindings,
     answers: Answers,
-    units: SmallVec<[UnitId; 4]>,
+    units: SmallVec<[(UnitId, UnitKind); 4]>,
     pending: Pending<'a>,
     /// The form of the current statement.
     form: StatementForm,
@@ -186,7 +196,7 @@ pub(super) fn bind<'a>(
     } else {
         UnitKind::Main
     };
-    walk.units.push(UnitId::from_index(0));
+    walk.units.push((UnitId::from_index(0), kind));
     walk.bindings.enter_unit(kind, resolver.c.fragment);
     // A range that no statement holds: a parse that failed may leave one.
     debug_assert!(
@@ -255,7 +265,7 @@ impl<'a> Walk<'_, 'a> {
     }
 
     fn unit(&self) -> UnitId {
-        self.units[self.units.len() - 1]
+        self.units[self.units.len() - 1].0
     }
 
     fn event(&mut self, event: &Event<'a>, ranges: &Ranges, statement: &mut usize) {
@@ -296,6 +306,7 @@ impl<'a> Walk<'_, 'a> {
             }
             Event::Reference { index, place } => self.reference(index, place),
             Event::Header { index, form } => self.header(index, form),
+            Event::Name { name, at, place } => self.name(name, at, place),
             Event::HeaderName { name, form } => {
                 if let Some(meant) = self.record(name) {
                     self.open_header(form, meant.effect);
@@ -318,7 +329,11 @@ impl<'a> Walk<'_, 'a> {
                     Effect::Opens(buffer) => {
                         self.bindings.open_event_table(self.schema, event, buffer);
                     }
-                    effect => self.apply(StatementForm::On, Operand::Tail, effect),
+                    Effect::NotKnown(written) => {
+                        self.bindings
+                            .taint_written(self.schema, written, TaintAt::Statement);
+                    }
+                    Effect::Nothing => {}
                 }
             }
         }
@@ -326,7 +341,7 @@ impl<'a> Walk<'_, 'a> {
 
     fn enter(&mut self, unit: UnitId, kind: UnitKind) {
         self.flush();
-        self.units.push(unit);
+        self.units.push((unit, kind));
         self.bindings.enter_unit(kind, false);
     }
 
@@ -369,7 +384,11 @@ impl<'a> Walk<'_, 'a> {
         let meant = match (operand.place, words.len()) {
             (Operand::Record, 1 | 2) => self.record(&operand.written),
             (_, 1) => self.word(&operand.written),
-            (_, 2) => self.two_part(words[0], words[1]).map(|(meant, _)| meant),
+            (_, 2) => {
+                let chain = is_chain_link(self.log.source, operand.span);
+                self.two_part(words[0], words[1], chain)
+                    .map(|(meant, _)| meant)
+            }
             (_, 3) => operand
                 .written
                 .rsplit_once('.')
@@ -387,8 +406,11 @@ impl<'a> Walk<'_, 'a> {
                 self.bindings.reference(self.schema, form, place, buffer);
             }
             Effect::NotKnown(written) => {
-                self.bindings
-                    .taint_written(self.schema, written, TaintAt::Statement);
+                let kind = self.units[self.units.len() - 1].1;
+                if matches!(cell(form, place, kind), Cell::Open | Cell::Taint) {
+                    self.bindings
+                        .taint_written(self.schema, written, TaintAt::Statement);
+                }
             }
             Effect::Nothing => {}
         }
@@ -418,7 +440,7 @@ impl<'a> Walk<'_, 'a> {
 
     /// `x.y` where a field may stand ("A two-part name in a field position"):
     /// the record it means, and whether it is a field of that record.
-    fn two_part<'n>(&self, x: &'n str, y: &'n str) -> Option<(Meant<'n>, bool)> {
+    fn two_part<'n>(&self, x: &'n str, y: &'n str, chain: bool) -> Option<(Meant<'n>, bool)> {
         let schema = self.schema;
         let atom = oxabl_schema::fold_atom(y);
         if let Some(database) = schema.database_named(&oxabl_schema::fold_atom(x)) {
@@ -451,8 +473,16 @@ impl<'a> Walk<'_, 'a> {
         if let Some(meant) = self.word(x) {
             return Some((meant, true));
         }
-        // `x` may be an alias of a database that nothing declares.
-        if schema.database_named(&oxabl_schema::fold_atom(x)).is_none()
+        // A database with no file may hold a table of any name.
+        if schema.database_named(&oxabl_schema::fold_atom(x)).is_some()
+            && schema.a_database_has_no_file()
+        {
+            return self.record(x).map(|meant| (meant, true));
+        }
+        // `x` may be an alias of a database that nothing declares, unless the
+        // name is a part of a package path.
+        if !chain
+            && schema.database_named(&oxabl_schema::fold_atom(x)).is_none()
             && !self.resolver.is_variable(&fold(x), self.unit())
         {
             let answer = schema.lookup_table(&atom, DatabaseScope::Any);
@@ -511,8 +541,21 @@ impl<'a> Walk<'_, 'a> {
                 if private {
                     return;
                 }
+                let chain = is_chain_link(self.log.source, r.at);
                 match words[..] {
-                    [x, y] => match self.two_part(x, y) {
+                    // A package path, or a member of a name: only its first
+                    // word may be a record.
+                    [q, _, _]
+                        if chain
+                            && self
+                                .schema
+                                .database_named(&oxabl_schema::fold_atom(q))
+                                .is_none() =>
+                    {
+                        self.path_head(index, q, read.or(place));
+                        return;
+                    }
+                    [x, y] => match self.two_part(x, y, chain) {
                         Some((meant, field)) => (Some(meant), field, Operand::Field),
                         None => return,
                     },
@@ -544,6 +587,29 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 
+    /// The record `head` of a package path, or of a member of a name.
+    fn path_head(&mut self, index: u32, head: &'a str, place: Option<Operand>) {
+        let start = self.resolver.c.refs[index as usize].at.start;
+        let hidden = self.schema.a_database_has_no_file();
+        let meant = self
+            .word(head)
+            .or_else(|| hidden.then(|| self.record(head)).flatten());
+        let Some(meant) = meant else {
+            return;
+        };
+        if let Some(table) = &meant.table {
+            self.spell(table, head, start, 0);
+        }
+        self.apply(self.form, place.unwrap_or(Operand::Field), meant.effect);
+        if let Some(table) = meant.table {
+            let answer = Answer {
+                table,
+                field: false,
+            };
+            self.answers.refs.insert(index as usize, answer);
+        }
+    }
+
     /// Note how to write the full name of `table`, which the code abbreviates
     /// as `written`, `before` bytes after `start`.
     fn spell(&mut self, table: &Table, written: &str, start: u32, before: usize) {
@@ -571,6 +637,42 @@ impl<'a> Walk<'_, 'a> {
     fn spell_record(&mut self, table: &Table, name: &str, start: u32) {
         let before = name.rfind('.').map_or(0, |at| at + 1);
         self.spell(table, &name[before..], start, before);
+    }
+
+    /// [`Event::Name`].
+    fn name(&mut self, written: &'a str, at: Span, place: Operand) {
+        let words: SmallVec<[&str; 3]> = written.split('.').collect();
+        let record = matches!(
+            place,
+            Operand::Record
+                | Operand::Available
+                | Operand::MarkedFunction
+                | Operand::RecordFunction
+                | Operand::BufferGroupFunction
+        );
+        let meant = match (place, words.len()) {
+            (_, 1 | 2) if record => self.record(written),
+            (_, 1) if !self.resolver.is_variable(&fold(written), self.unit()) => self.word(written),
+            (_, 2) => {
+                let chain = is_chain_link(self.log.source, at);
+                self.two_part(words[0], words[1], chain)
+                    .map(|(meant, _)| meant)
+            }
+            (_, 3) => written
+                .rsplit_once('.')
+                .and_then(|(table, _)| self.record(table)),
+            _ => None,
+        };
+        let Some(meant) = meant else {
+            return;
+        };
+        self.apply(self.form, place, meant.effect);
+        #[cfg(feature = "test-names")]
+        if let Some(table) = meant.table {
+            self.answers.bound.push((at.start, table));
+        }
+        #[cfg(not(feature = "test-names"))]
+        let _ = at;
     }
 
     fn header(&mut self, index: u32, form: StatementForm) {
@@ -708,6 +810,14 @@ fn in_scope(resolver: &Resolver, key: &str, unit: UnitId) -> bool {
         || resolver.inherited.contains_key(key)
 }
 
+/// Whether a member or another name follows `span`: the name is a part of a
+/// longer chain, such as a package path.
+fn is_chain_link(source: &str, span: Span) -> bool {
+    let mut rest = source.get(span.end as usize..).unwrap_or_default().chars();
+    matches!(rest.next(), Some('.' | ':'))
+        && rest.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+}
+
 /// What the record name `name` means in `unit`; `None` when a buffer or
 /// temp-table of the file or of a superclass has the name.
 fn meant<'n>(
@@ -818,7 +928,12 @@ fn by_schema<'n>(
             };
             one(schema, buffer, key, answer.no_file)
         }
-        Lookup::Ambiguous { candidates, .. } => match hidden {
+        // Two exact names are refused whatever a database with no file holds.
+        // An abbreviation may be the exact name of a table of that database.
+        Lookup::Ambiguous { candidates, .. } => match hidden.or_else(|| {
+            (answer.no_file && schema.tables_named(&oxabl_schema::fold_atom(name)).len() < 2)
+                .then_some(NotKnownReason::NoFile)
+        }) {
             Some(reason) => not_known(schema, unqualified(name, reason), candidates, key),
             None => ambiguous(name, candidates, key),
         },
@@ -837,28 +952,36 @@ fn by_schema<'n>(
 }
 
 /// `qualifier.table` in a record position (step 1).
-fn qualified<'n>(schema: &Schema, qualifier: &str, table: &'n str) -> Meant<'n> {
+fn qualified<'n>(schema: &Schema, qualifier: &'n str, table: &'n str) -> Meant<'n> {
     let atom = oxabl_schema::fold_atom(table);
     let database = schema.database_named(&oxabl_schema::fold_atom(qualifier));
     let scope = database.map_or(DatabaseScope::Any, DatabaseScope::In);
     let answer = schema.lookup_table(&atom, scope);
-    if database.is_none() {
+    let Some(database) = database else {
         let (candidates, _) = schema.table_candidates(&atom);
         let written = after_qualifier(table, NotKnownReason::UnknownQualifier);
         return not_known(schema, written, candidates, answer.key);
-    }
+    };
+    let folded = oxabl_schema::fold_atom(qualifier);
+    let mut key = answer.key;
+    key.via = schema.lookup_via(&folded, database);
+    let written_qualifier = match key.via {
+        None => Qualifier::Logical,
+        Some(LookupVia::DictDb) => Qualifier::DictDb,
+        Some(LookupVia::Alias) => Qualifier::Alias(qualifier),
+    };
     match answer.lookup {
         Lookup::One(id) if !answer.no_file => {
             let buffer = Buffer {
                 table: id,
                 written: table,
-                qualifier: Qualifier::Logical,
+                qualifier: written_qualifier,
             };
-            one(schema, buffer, answer.key, false)
+            one(schema, buffer, key, false)
         }
         _ if answer.no_file => {
             let written = after_qualifier(table, NotKnownReason::NoFileQualifier);
-            not_known(schema, written, Candidates::new(), answer.key)
+            not_known(schema, written, Candidates::new(), key)
         }
         _ => Meant {
             table: Some(Table::Unknown(table.to_string())),
