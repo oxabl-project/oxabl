@@ -42,7 +42,7 @@ use oxabl_common::{Diagnostic, LintSeverityMap};
 use oxabl_dotnet::DotnetCatalog;
 
 use crate::dotnet::DotnetTypes;
-use crate::layout::declared_databases;
+use crate::layout::{LayoutInput, SchemaLayout, declared_databases};
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
@@ -164,6 +164,14 @@ pub struct ConfigOverrides {
     /// Resolution reads no process environment, so a client that honors the
     /// variable sets this field (see [`ConfigOverrides::from_environment`]).
     pub dlc_sources: Option<PathBuf>,
+
+    /// Let schema files of two or more databases load as two or more databases.
+    /// With `false` they load as one. No flag sets it.
+    pub allow_multi_database: bool,
+
+    /// Load the schema as one database, with no warning about its layout: for a
+    /// client with one name space only.
+    pub single_schema: bool,
 }
 
 impl ConfigOverrides {
@@ -173,6 +181,7 @@ impl ConfigOverrides {
     pub fn from_environment() -> Self {
         ConfigOverrides {
             dlc_sources: dlc_sources_from_environment(),
+            allow_multi_database: oxabl_common::test_hooks::multi_database_gate(),
             ..ConfigOverrides::default()
         }
     }
@@ -233,6 +242,9 @@ pub struct PipelineConfig {
     /// no tables" is a different fact from "the user gave us no schema", and only
     /// the second should keep `unknown-table-or-field` silent.
     pub schema_loaded: bool,
+
+    /// How [`schema_files`](Self::schema_files) divide into databases.
+    pub schema_layout: SchemaLayout,
 
     /// The compile environment the preprocessor answers its predefined names
     /// from (`[workspace.preprocessor]`).
@@ -324,6 +336,7 @@ impl Default for PipelineConfig {
             schema: Schema::empty(),
             schema_files: Vec::new(),
             schema_loaded: false,
+            schema_layout: SchemaLayout::Single,
             preprocessor: PreprocessorConfig::default(),
             run_extensions: default_run_extensions(),
             case_insensitive_lookup: false,
@@ -857,6 +870,8 @@ fn derive(
                 overrides.schema_path.as_ref(),
                 &mut Vec::new(),
             );
+            // The load reports the problems of the layout.
+            let (schema_layout, _) = schema_layout(config, root, overrides, &schema_files);
             return (
                 PipelineConfig {
                     include_paths,
@@ -871,6 +886,7 @@ fn derive(
                     style,
                     schema: Schema::empty(),
                     schema_files,
+                    schema_layout,
                     schema_loaded: false,
                     preprocessor,
                     run_extensions,
@@ -891,10 +907,16 @@ fn derive(
         }
     };
 
-    let (schema, schema_loaded, schema_files) = load_schema(
+    assert_eq!(schema_path, overrides.schema_path.as_ref());
+    let LoadedSchema {
+        schema,
+        loaded: schema_loaded,
+        files: schema_files,
+        layout: schema_layout,
+    } = load_schema(
         config,
         root,
-        schema_path,
+        overrides,
         &mut preprocessor,
         decoding,
         &mut warnings,
@@ -916,6 +938,7 @@ fn derive(
             style,
             schema,
             schema_files,
+            schema_layout,
             schema_loaded,
             preprocessor,
             run_extensions,
@@ -1025,6 +1048,32 @@ pub fn set_schema_cache(cache: Box<dyn SchemaCache>) -> bool {
     SCHEMA_CACHE.set(cache).is_ok()
 }
 
+/// The schema a configuration names.
+struct LoadedSchema {
+    schema: Schema,
+    /// Whether a `.df` was named at all.
+    loaded: bool,
+    files: Vec<PathBuf>,
+    layout: SchemaLayout,
+}
+
+/// The layout of `files`, which the entries of `config` expanded to.
+fn schema_layout(
+    config: &WorkspaceConfig,
+    root: &Path,
+    overrides: &ConfigOverrides,
+    files: &[PathBuf],
+) -> (SchemaLayout, Vec<Diagnostic>) {
+    let entries = schema_entries(config, root, overrides.schema_path.as_ref());
+    SchemaLayout::resolve(&LayoutInput {
+        config,
+        root,
+        files,
+        entries: &entries,
+        overrides,
+    })
+}
+
 /// The schema a configuration names, and whether one was loaded.
 ///
 /// `--schema` replaces the configured set rather than adding to it; absent it,
@@ -1033,12 +1082,14 @@ pub fn set_schema_cache(cache: Box<dyn SchemaCache>) -> bool {
 fn load_schema(
     config: &WorkspaceConfig,
     root: &Path,
-    schema_path: Option<&PathBuf>,
+    overrides: &ConfigOverrides,
     preprocessor: &mut PreprocessorConfig,
     decoding: SourceDecoding,
     warnings: &mut Vec<ConfigWarning>,
-) -> (Schema, bool, Vec<PathBuf>) {
-    let files = schema_files(config, root, schema_path, warnings);
+) -> LoadedSchema {
+    let files = schema_files(config, root, overrides.schema_path.as_ref(), warnings);
+    let (layout, problems) = schema_layout(config, root, overrides, &files);
+    warnings.extend(problems.into_iter().map(ConfigWarning::Schema));
 
     // Nothing to open — no entries at all, or every entry was a directory that
     // yielded nothing (already warned about) — reads as no schema, so
@@ -1046,7 +1097,12 @@ fn load_schema(
     // non-fatal: a partially-loaded schema drives resolution better than none,
     // and an intentionally empty `.df` is a schema the user supplied.
     if files.is_empty() {
-        return (Schema::empty(), false, files);
+        return LoadedSchema {
+            schema: Schema::empty(),
+            loaded: false,
+            files,
+            layout,
+        };
     }
     // The databases the schema describes are the ones connected, unless the
     // config says which are. A file name is only a guess at the logical name,
@@ -1054,13 +1110,21 @@ fn load_schema(
     if preprocessor.databases.is_none() {
         preprocessor.inferred_databases = Some(logical_database_names(&files));
     }
-    let (schema, diags) = SchemaLoader::load_files_cached(
-        &files,
-        &EncodedFileSystem::new(decoding),
-        SCHEMA_CACHE.get().map(|cache| &**cache),
-    );
+    let fs = EncodedFileSystem::new(decoding);
+    let cache = SCHEMA_CACHE.get().map(|cache| &**cache);
+    let (schema, diags) = match &layout {
+        SchemaLayout::Single => SchemaLoader::load_files_cached(&files, &fs, cache),
+        SchemaLayout::Multi(multi) => {
+            SchemaLoader::load_databases_cached(&multi.databases, &multi.aliases, &fs, cache)
+        }
+    };
     warnings.extend(diags.into_iter().map(ConfigWarning::Schema));
-    (schema, true, files)
+    LoadedSchema {
+        schema,
+        loaded: true,
+        files,
+        layout,
+    }
 }
 
 /// The `.df` files a configuration names, directories expanded.
@@ -1253,22 +1317,24 @@ impl PipelineConfig {
         overrides: &ConfigOverrides,
     ) -> Vec<ConfigWarning> {
         let mut warnings = Vec::new();
-        let (schema, loaded, files) = load_schema(
+        let loaded = load_schema(
             config,
             root,
-            overrides.schema_path.as_ref(),
+            overrides,
             &mut self.preprocessor,
             self.decoding,
             &mut warnings,
         );
-        self.schema = schema;
-        self.schema_files = files;
-        self.schema_loaded = loaded;
+        self.schema = loaded.schema;
+        self.schema_files = loaded.files;
+        self.schema_layout = loaded.layout;
+        self.schema_loaded = loaded.loaded;
         warnings
     }
 
     /// Load the schema of `config` from `fs` into a configuration that
-    /// [`resolve_from_config_deferred`] left without one.
+    /// [`resolve_from_config_deferred`] left without one. The files load as one
+    /// database, whatever `[workspace.preprocessor] databases` lists.
     ///
     /// Mirrors [`load_schema`](Self::load_schema) — anchors
     /// `[workspace.schema].files` against `root`, expands directories through
@@ -1290,6 +1356,7 @@ impl PipelineConfig {
         // system as the schema.
         self.has_assemblies = scan_assemblies(config, root, fs).has_assemblies;
         let files = schema_files_from_fs(config, root, fs, &mut warnings);
+        self.schema_layout = SchemaLayout::Single;
         if files.is_empty() {
             self.schema = Schema::empty();
             self.schema_files = Vec::new();

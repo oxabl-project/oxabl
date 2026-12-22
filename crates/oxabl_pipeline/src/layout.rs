@@ -1,10 +1,329 @@
-//! The databases that a project declares (`docs/design/multi-database.md`,
-//! "The configuration").
+//! The databases that a project declares, and how its schema files divide into
+//! them (`docs/design/multi-database.md`, "The configuration").
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oxabl_ast::Span;
-use oxabl_common::{Diagnostic, FileId, FileSpan};
-use oxabl_schema::{SCHEMA0044, SCHEMA0045};
-use oxabl_workspace::{PreprocessorConfig, is_logical_name};
+use oxabl_common::{Diagnostic, FileId, FileSpan, path_starts_with_windows_str, windows_path_key};
+use oxabl_index::search::normalize_lexically;
+use oxabl_schema::{
+    DATABASES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, SCHEMA0040, SCHEMA0041, SCHEMA0042,
+    SCHEMA0043, SCHEMA0044, SCHEMA0045,
+};
+use oxabl_workspace::{PreprocessorConfig, WorkspaceConfig, is_logical_name};
+
+use crate::config::ConfigOverrides;
+
+/// How the schema files of a workspace divide into databases.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SchemaLayout {
+    /// One name space over all of `schema_files`, in their order.
+    #[default]
+    Single,
+    /// Two or more databases.
+    Multi(Arc<MultiLayout>),
+}
+
+/// The databases of a workspace in multi-database mode.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MultiLayout {
+    /// Every declared database, in connection order.
+    pub databases: Vec<DatabaseFiles>,
+    /// Each declared alias and its database.
+    pub aliases: Vec<(String, DatabaseId)>,
+}
+
+/// What decides a [`SchemaLayout`].
+pub(crate) struct LayoutInput<'a> {
+    pub(crate) config: &'a WorkspaceConfig,
+    pub(crate) root: &'a Path,
+    /// The schema files in load order.
+    pub(crate) files: &'a [PathBuf],
+    /// The entries that expanded to `files`: files and directories.
+    pub(crate) entries: &'a [PathBuf],
+    pub(crate) overrides: &'a ConfigOverrides,
+}
+
+/// How paths compare. A value, so the Windows rules are tested everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathRules {
+    Unix,
+    Windows,
+}
+
+impl PathRules {
+    const HOST: PathRules = if cfg!(windows) {
+        PathRules::Windows
+    } else {
+        PathRules::Unix
+    };
+
+    fn same(self, a: &Path, b: &Path) -> bool {
+        match (self, a.to_str(), b.to_str()) {
+            (PathRules::Windows, Some(a), Some(b)) => windows_path_key(a) == windows_path_key(b),
+            _ => a == b,
+        }
+    }
+
+    /// Whether `file` is `folder` or lies under it.
+    fn holds(self, folder: &Path, file: &Path) -> bool {
+        match (self, folder.to_str(), file.to_str()) {
+            (PathRules::Windows, Some(folder), Some(file)) => {
+                path_starts_with_windows_str(file, folder)
+            }
+            _ => file.starts_with(folder),
+        }
+    }
+}
+
+/// The usable entries of `[workspace.schema.database]`.
+struct DatabaseTable {
+    rules: PathRules,
+    /// Each file or folder, with the positions of its databases.
+    entries: Vec<(PathBuf, Vec<usize>)>,
+}
+
+impl DatabaseTable {
+    /// The databases of `file` by its own entry, or else by the entry of the
+    /// deepest folder that holds it.
+    fn databases_of(&self, file: &Path) -> Option<&[usize]> {
+        let file = normalize_lexically(file);
+        let own = self
+            .entries
+            .iter()
+            .find(|(path, _)| self.rules.same(path, &file));
+        let folder = || {
+            self.entries
+                .iter()
+                .filter(|(path, _)| self.rules.holds(path, &file))
+                .max_by_key(|(path, _)| path.components().count())
+        };
+        own.or_else(folder).map(|(_, databases)| &databases[..])
+    }
+
+    /// The table of `input`, and a diagnostic for each entry or name that is
+    /// ignored. The keys name entries of `files`, so under `--schema` none
+    /// applies.
+    fn read(
+        input: &LayoutInput<'_>,
+        names: &[String],
+        rules: PathRules,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Self {
+        let mut table = DatabaseTable {
+            rules,
+            entries: Vec::new(),
+        };
+        let replaced = input.overrides.schema_path.is_some();
+        for (key, value) in &input.config.workspace.schema.database {
+            let path = normalize_lexically(&input.root.join(key));
+            let is_known = || {
+                (input.files.iter().chain(input.entries))
+                    .any(|known| rules.same(&normalize_lexically(known), &path))
+            };
+            let shown = key.escape_debug();
+            if !replaced && !is_known() {
+                diagnostics.push(config_diagnostic(
+                    SCHEMA0041,
+                    format!(
+                        "`{shown}` in [workspace.schema.database] is not a file or folder of \
+                         [workspace.schema] files; the entry is ignored"
+                    ),
+                ));
+                continue;
+            }
+            let mut databases = Vec::new();
+            for name in value.names() {
+                let problem = match position_of(names, name) {
+                    Some(at) if !databases.contains(&at) => {
+                        databases.push(at);
+                        continue;
+                    }
+                    Some(_) => "is named twice",
+                    None => "is not a name of [workspace.preprocessor] databases",
+                };
+                diagnostics.push(config_diagnostic(
+                    SCHEMA0041,
+                    format!(
+                        "[workspace.schema.database] `{shown}`: `{}` {problem}; it is ignored",
+                        name.escape_debug()
+                    ),
+                ));
+            }
+            if !replaced && !databases.is_empty() {
+                table.entries.push((path, databases));
+            }
+        }
+        table
+    }
+}
+
+/// The database that the stem of `file` names.
+fn database_of_stem(file: &Path, names: &[String]) -> Option<usize> {
+    position_of(names, file.file_stem()?.to_str()?)
+}
+
+/// `file` as a message names it: below `root`, with `/`.
+fn shown_path(root: &Path, file: &Path) -> String {
+    let file = file.strip_prefix(root).unwrap_or(file);
+    file.to_string_lossy().replace('\\', "/")
+}
+
+/// The databases of each of `files`, by position; empty for a file of none.
+fn databases_of_files(
+    files: &[PathBuf],
+    table: &DatabaseTable,
+    names: &[String],
+) -> Vec<Vec<usize>> {
+    files
+        .iter()
+        .map(|file| match table.databases_of(file) {
+            Some(databases) => databases.to_vec(),
+            None => database_of_stem(file, names).into_iter().collect(),
+        })
+        .collect()
+}
+
+/// Warn about a `delta` list that names two deltas where one is allowed: one
+/// for the project in single mode, one for each database in multi mode.
+fn check_delta(input: &LayoutInput<'_>, layout: &SchemaLayout, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(delta) = &input.config.workspace.schema.delta else {
+        return;
+    };
+    let paths = delta.paths();
+    let mut warn = |message: String| diagnostics.push(config_diagnostic(SCHEMA0042, message));
+    match layout {
+        SchemaLayout::Single => {
+            if paths.len() > 1 {
+                warn(
+                    "[workspace.schema] delta lists two or more files for one database; \
+                     the project has no delta"
+                        .to_string(),
+                );
+            }
+        }
+        SchemaLayout::Multi(multi) => {
+            let paths: Vec<PathBuf> = paths
+                .iter()
+                .map(|path| normalize_lexically(&input.root.join(path)))
+                .collect();
+            for database in &multi.databases {
+                let deltas = paths.iter().filter(|delta| {
+                    database
+                        .files
+                        .iter()
+                        .any(|file| PathRules::HOST.same(&normalize_lexically(&file.path), delta))
+                });
+                if deltas.count() > 1 {
+                    warn(format!(
+                        "[workspace.schema] delta lists two or more files of `{}`; \
+                         that database has no delta",
+                        database.name
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// The layout of `input`, before the delta check.
+fn divide(input: &LayoutInput<'_>, diagnostics: &mut Vec<Diagnostic>) -> SchemaLayout {
+    // The name checks report their own diagnostics with the configuration.
+    let (declared, _) = declared_databases(&input.config.workspace.preprocessor);
+    let names = &declared.names;
+    let table = DatabaseTable::read(input, names, PathRules::HOST, diagnostics);
+    if names.len() < 2 {
+        return SchemaLayout::Single;
+    }
+    let of_files = databases_of_files(input.files, &table, names);
+    let mut named = of_files.iter().flatten();
+    let Some(first) = named.next() else {
+        return SchemaLayout::Single;
+    };
+    if named.all(|database| database == first) || !input.overrides.allow_multi_database {
+        return SchemaLayout::Single;
+    }
+    let unmapped: Vec<&PathBuf> = input
+        .files
+        .iter()
+        .zip(&of_files)
+        .filter_map(|(file, of)| of.is_empty().then_some(file))
+        .collect();
+    if !unmapped.is_empty() {
+        diagnostics.extend(unmapped.into_iter().map(|file| {
+            config_diagnostic(
+                SCHEMA0040,
+                format!(
+                    "`{}` maps to no database of [workspace.preprocessor] databases; \
+                     name it in [workspace.schema.database]",
+                    shown_path(input.root, file)
+                ),
+            )
+        }));
+        return SchemaLayout::Single;
+    }
+    if names.len() > DATABASES_MAX {
+        diagnostics.push(config_diagnostic(
+            SCHEMA0043,
+            format!(
+                "[workspace.preprocessor] databases lists {} databases and OpenEdge connects at \
+                 most {DATABASES_MAX}; the schema is read as one database",
+                names.len()
+            ),
+        ));
+        return SchemaLayout::Single;
+    }
+    SchemaLayout::Multi(Arc::new(multi_layout(input.files, &of_files, &declared)))
+}
+
+fn multi_layout(
+    files: &[PathBuf],
+    of_files: &[Vec<usize>],
+    declared: &DeclaredDatabases,
+) -> MultiLayout {
+    assert_eq!(files.len(), of_files.len());
+    let mut databases: Vec<DatabaseFiles> = declared
+        .names
+        .iter()
+        .map(|name| DatabaseFiles {
+            name: name.clone(),
+            files: Vec::new(),
+        })
+        .collect();
+    for (id, (path, of)) in (1_u32..).zip(files.iter().zip(of_files)) {
+        for &database in of {
+            databases[database].files.push(DatabaseFile {
+                id: FileId::new(id),
+                path: path.clone(),
+            });
+        }
+    }
+    assert!(databases.len() <= DATABASES_MAX);
+    let ids: Vec<DatabaseId> = (0..=u8::MAX)
+        .take(databases.len())
+        .map(DatabaseId::new)
+        .collect();
+    let aliases = declared
+        .aliases
+        .iter()
+        .map(|(alias, database)| (alias.clone(), ids[*database]))
+        .collect();
+    MultiLayout { databases, aliases }
+}
+
+impl SchemaLayout {
+    /// The layout of the schema files of `input`, and its problems.
+    pub(crate) fn resolve(input: &LayoutInput<'_>) -> (SchemaLayout, Vec<Diagnostic>) {
+        let mut diagnostics = Vec::new();
+        if input.overrides.single_schema {
+            return (SchemaLayout::Single, diagnostics);
+        }
+        let layout = divide(input, &mut diagnostics);
+        check_delta(input, &layout, &mut diagnostics);
+        (layout, diagnostics)
+    }
+}
 
 /// The databases and aliases of `[workspace.preprocessor]` that oxabl can use.
 /// The preprocessor, the worker's database check and the analysis identity read
@@ -160,6 +479,24 @@ mod tests {
             assert_eq!(kept.aliases, [], "{alias:?}");
             assert_eq!(codes, [SCHEMA0044], "{alias:?}");
         }
+    }
+
+    #[test]
+    fn a_key_names_a_windows_path_in_any_spelling() {
+        let rules = PathRules::Windows;
+        let file = Path::new(r"C:\work\Schema\Live\app.df");
+        for key in [
+            r"c:\work\schema\live\APP.DF",
+            "C:/work/schema/live/app.df",
+            r"\\?\C:\work\schema\live\app.df",
+        ] {
+            assert!(rules.same(Path::new(key), file), "{key}");
+        }
+        for folder in ["c:/WORK/schema", r"C:\work\schema\live\"] {
+            assert!(rules.holds(Path::new(folder), file), "{folder}");
+        }
+        assert!(!rules.holds(Path::new(r"C:\work\schema\li"), file));
+        assert!(!PathRules::Unix.same(Path::new("/w/App.df"), Path::new("/w/app.df")));
     }
 
     #[test]

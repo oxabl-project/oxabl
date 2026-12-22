@@ -150,6 +150,7 @@ pub use hierarchy::{
 };
 pub use hints::{HintKinds, InlayHint, InlayKind};
 pub use includers::{IncluderPools, PoolVerdict};
+pub use layout::{MultiLayout, SchemaLayout};
 pub use lint::{
     Expansion, LintPipeline, LintResult, NotObserving, ObservedEdges, SharedRun,
     encrypted_root_diagnostics,
