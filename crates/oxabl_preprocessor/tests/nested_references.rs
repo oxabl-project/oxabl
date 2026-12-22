@@ -245,8 +245,10 @@ fn a_missing_include_inside_a_reference_is_placed_where_it_is_written() {
 
 #[test]
 fn a_line_number_in_a_nested_reference_is_the_line_of_that_reference() {
+    // The lines after it catch a place that lies further down.
+    let below = "\n".repeat(100);
     assert_text(
-        "MESSAGE {one.i\n{l{&LINE-NUMBER}.i}}.",
+        &format!("MESSAGE {{one.i\n{{l{{&LINE-NUMBER}}.i}}}}.{below}"),
         "MESSAGE MESSAGE <second>..",
     );
 }
