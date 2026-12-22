@@ -141,7 +141,16 @@ struct Transitive {
 
 fn table(t: &Table) -> String {
     match t {
-        Table::Database { name, .. } => name.clone(),
+        Table::Database {
+            name,
+            database: None,
+            ..
+        } => name.clone(),
+        Table::Database {
+            name,
+            database: Some(database),
+            ..
+        } => format!("{database}.{name}"),
         Table::TempTable { name, .. } => format!("tt:{name}"),
         Table::Unknown(n) | Table::Ambiguous { name: n, .. } | Table::NotKnown { name: n, .. } => {
             format!("?:{n}")

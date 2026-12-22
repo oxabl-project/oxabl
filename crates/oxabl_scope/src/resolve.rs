@@ -71,6 +71,7 @@ pub(crate) struct Resolved {
     pub file_unknowns: Vec<Unknown>,
     /// By the offset of an abbreviated table name.
     pub spellings: FxHashMap<u32, Spelling>,
+    pub likes: FxHashMap<u32, TableId>,
 }
 
 /// What a lookup of a field in one buffer's table gives.
@@ -400,6 +401,13 @@ impl<'a> Resolver<'a> {
         self.finish_refs();
         self.reads();
         self.out.spellings = std::mem::take(&mut self.answers.spellings);
+        let likes = self.answers.likes.iter();
+        self.out.likes = likes
+            .filter_map(|(&t, table)| match table {
+                Table::Database { id, .. } => Some((self.c.temp_tables[t].like_at, *id)),
+                _ => None,
+            })
+            .collect();
         for at in std::mem::take(&mut self.answers.truncated) {
             self.out.file_unknowns.push(Unknown {
                 reason: UnknownReason::UnplacedTable,

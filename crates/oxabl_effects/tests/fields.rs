@@ -1224,3 +1224,18 @@ fn a_can_find_word_that_a_variable_hides_is_no_field() {
     );
     assert_eq!(read_fields_of(&fe, "ordhead"), [Vec::<String>::new()]);
 }
+
+#[test]
+fn the_query_that_get_reads_is_no_table_name() {
+    let fe = with_schema(
+        "DEFINE QUERY q FOR customer.\n\
+         OPEN QUERY q FOR EACH customer NO-LOCK.\n\
+         GET FIRST q.\n",
+    );
+    let names: Vec<_> = fe
+        .table_name_uses()
+        .iter()
+        .filter(|u| u.abbreviated)
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+}

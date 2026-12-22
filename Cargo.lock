@@ -3061,12 +3061,14 @@ name = "oxabl_effects"
 version = "0.6.0"
 dependencies = [
  "oxabl_ast",
+ "oxabl_common",
  "oxabl_flow",
  "oxabl_index",
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_schema",
  "oxabl_scope",
+ "oxabl_workspace",
  "rustc-hash",
 ]
 

@@ -176,6 +176,8 @@ pub(crate) struct DefTempTable {
     pub fields: Vec<String>,
     /// `LIKE t`, folded.
     pub like: Option<String>,
+    /// Where the name after `LIKE` starts.
+    pub like_at: u32,
 }
 
 /// A query and the buffers it reads, by name.
@@ -1126,6 +1128,7 @@ impl<'a> Collector<'a> {
                     .map(|f| fold(pools.ident(f.name)))
                     .collect(),
                 like: def.like_table.as_ref().map(|l| fold(pools.ident(*l))),
+                like_at: def.like_table.map_or(0, |l| l.span.start),
             }),
             _ => {}
         }
@@ -1727,12 +1730,14 @@ impl<'a> Collector<'a> {
         }
         let mut fields = Vec::new();
         let mut like = None;
+        let mut like_at = 0;
         for (j, t) in toks.iter().enumerate() {
             if t.kind == Kind::Field && self.name_at(toks, j + 1) {
                 fields.push(fold(self.text(&toks[j + 1])));
             }
             if t.kind == Kind::Like && j == at + 2 && self.name_at(toks, j + 1) {
                 like = Some(fold(&self.name_text(toks, j + 1).0));
+                like_at = u32::try_from(toks[j + 1].start).unwrap_or(u32::MAX);
             }
         }
         self.temp_table(DefTempTable {
@@ -1741,6 +1746,7 @@ impl<'a> Collector<'a> {
             no_undo: true,
             fields,
             like,
+            like_at,
         });
     }
 

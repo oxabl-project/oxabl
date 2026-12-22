@@ -1,5 +1,6 @@
 //! The data model: buffers and their scopes, transaction blocks, record reads.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
@@ -206,6 +207,24 @@ impl Table {
             | Table::NotKnown { name, .. } => name,
             Table::Unknown(n) => n,
             Table::TempTable { name, .. } => name,
+        }
+    }
+
+    /// The name of a database table as output writes it: `db.name` in a
+    /// schema of two or more databases. `None` for any other table.
+    pub fn qualified_name(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Table::Database {
+                name,
+                database: None,
+                ..
+            } => Some(Cow::Borrowed(name)),
+            Table::Database {
+                name,
+                database: Some(database),
+                ..
+            } => Some(Cow::Owned(format!("{database}.{name}"))),
+            _ => None,
         }
     }
 

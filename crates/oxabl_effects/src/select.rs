@@ -1,6 +1,7 @@
 //! Index selection for one search (section 8.2): the `WHERE` criteria as
 //! matches on fields, then the compiler's choice among the table's indexes.
 
+use oxabl_scope::BufferId;
 use std::ops::Range;
 
 use oxabl_lexer::Kind;
@@ -173,6 +174,11 @@ pub(crate) struct Context<'a> {
     /// Where the scope analysis resolved a bare word to a field of some
     /// buffer.
     pub field_refs: &'a rustc_hash::FxHashSet<u32>,
+    /// Where the scope analysis resolved a name to a buffer, and whether that
+    /// is a database table; empty in a schema of one database.
+    pub buffer_at: &'a rustc_hash::FxHashMap<u32, (BufferId, bool)>,
+    /// The buffer of the phrase; `None` for a `CAN-FIND`, which reads its own.
+    pub own: Option<BufferId>,
     /// Set when a comparison names a word that is neither a field of the
     /// phrase's table nor a name the file declares.
     pub unresolved: std::cell::Cell<bool>,
@@ -211,16 +217,20 @@ impl Context<'_> {
     /// Whether a dotted name qualifies the phrase's buffer. The table name
     /// names the default buffer, which is the phrase's only when the phrase
     /// names it.
-    pub(crate) fn own_qualifier(&self, q: &str) -> bool {
-        last(q).eq_ignore_ascii_case(last(self.buffer))
+    pub(crate) fn own_qualifier(&self, q: &str, at: u32) -> bool {
+        match self.buffer_at.get(&at) {
+            Some(&(buffer, _)) => Some(buffer) == self.own,
+            None => last(q).eq_ignore_ascii_case(last(self.buffer)),
+        }
     }
 
     /// Whether `q` in `q.field` names no buffer of the file and no variable:
     /// the compiler accepts an abbreviated table name, and the model cannot
     /// tell which table it is.
-    fn unknown_qualifier(&self, q: &str) -> bool {
+    fn unknown_qualifier(&self, q: &str, at: u32) -> bool {
         let folded = last(q).to_ascii_lowercase();
-        !self.own_qualifier(q)
+        !self.own_qualifier(q, at)
+            && !self.buffer_at.contains_key(&at)
             && !self.buffers.contains(&folded)
             && !self.variables.contains(&folded)
     }
@@ -236,7 +246,9 @@ impl Context<'_> {
             return None;
         }
         match name.rsplit_once('.') {
-            Some((q, f)) if self.own_qualifier(q) => self.table.field(f).map(str::to_string),
+            Some((q, f)) if self.own_qualifier(q, self.reader.toks[r.start].start) => {
+                self.table.field(f).map(str::to_string)
+            }
             Some(_) => None,
             None => match self.word(r.start, &name) {
                 Word::Own(f) => Some(f),
@@ -321,7 +333,7 @@ impl Context<'_> {
             let (end, name) = self.reader.name(i);
             let unresolved = match name.rsplit_once('.') {
                 None => self.word(i, &name) == Word::Unresolved,
-                Some((q, _)) => self.unknown_qualifier(q),
+                Some((q, _)) => self.unknown_qualifier(q, self.reader.toks[i].start),
             };
             if unresolved {
                 self.unresolved.set(true);
@@ -340,7 +352,7 @@ impl Context<'_> {
                 let (end, name) = self.reader.name(i);
                 let end = end.min(r.end);
                 let own = match name.rsplit_once('.') {
-                    Some((q, _)) => self.own_qualifier(q),
+                    Some((q, _)) => self.own_qualifier(q, self.reader.toks[i].start),
                     // A declared name wins over the buffer's name (I16).
                     None => {
                         name.eq_ignore_ascii_case(last(self.buffer))
@@ -539,7 +551,12 @@ impl Context<'_> {
         }
         let folded = name.to_ascii_lowercase();
         let field = folded.rsplit_once('.').is_some_and(|(q, _)| {
-            !self.own_qualifier(q) && self.database_buffers.contains(last(q))
+            let at = self.reader.toks[r.start].start;
+            let database = match self.buffer_at.get(&at) {
+                Some(&(_, database)) => database,
+                None => self.database_buffers.contains(last(q)),
+            };
+            !self.own_qualifier(q, at) && database
         });
         if field {
             RowidKey::Field
@@ -559,7 +576,9 @@ impl Context<'_> {
             return false;
         }
         let (end, name) = self.reader.name(r.start + 2);
-        end + 1 == r.end && toks[end].kind == Kind::RightParen && self.own_qualifier(&name)
+        end + 1 == r.end
+            && toks[end].kind == Kind::RightParen
+            && self.own_qualifier(&name, toks[r.start + 2].start)
     }
 }
 

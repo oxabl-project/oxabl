@@ -75,7 +75,7 @@ pub use model::{
 
 use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_flow::{FileInput, FlowOptions, UnitId};
-use oxabl_schema::{Schema, Spelling};
+use oxabl_schema::{Schema, Spelling, TableId};
 use rustc_hash::FxHashMap;
 
 /// References past this many in one file make every answer Unknown.
@@ -117,6 +117,7 @@ pub struct FileScopes {
     write_unknowns: Vec<BlockUnknown>,
     unknown: Vec<Unknown>,
     spellings: FxHashMap<u32, Spelling>,
+    likes: FxHashMap<u32, TableId>,
 }
 
 impl FileScopes {
@@ -145,6 +146,12 @@ impl FileScopes {
     /// `None` for every other offset, and in a schema of one database.
     pub fn spelling_at(&self, at: u32) -> Option<Spelling> {
         self.spellings.get(&at).copied()
+    }
+
+    /// The database table of the `LIKE` of a temp-table, whose name starts at
+    /// `at`, in a schema of two or more databases.
+    pub fn like_table(&self, at: u32) -> Option<TableId> {
+        self.likes.get(&at).copied()
     }
 
     /// Every record read, in source order.
@@ -561,5 +568,6 @@ pub fn analyze_flow_inherited(
         write_unknowns,
         unknown: file_unknown,
         spellings: res.spellings,
+        likes: res.likes,
     }
 }
