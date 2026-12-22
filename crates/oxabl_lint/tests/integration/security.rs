@@ -11,6 +11,8 @@ use oxabl_parser::Parser;
 use oxabl_schema::Schema;
 use oxabl_semantic::{AnalysisContext, IncludedSources, analyze_file};
 
+use super::database_table_rules::schema_with_aliases;
+
 /// `audited` has write triggers and a field trigger, `traced` only a `FIND`
 /// trigger, `removable` only a `DELETE` trigger and `plain` none.
 const SCHEMA: &str = "\
@@ -556,4 +558,81 @@ fn a_key_that_matches_no_table_is_listed() {
         policy.unmatched_writer_keys(&["audited", "stamped"]),
         ["audit", "x*"]
     );
+}
+
+// ----- two or more databases -----
+
+/// `acct` is in both databases, with a `CREATE` trigger in `dba` and a
+/// `DELETE` trigger in `dbb`. `app` is an alias of `dba`.
+fn two_databases() -> Schema {
+    let table = |name: &str, trigger: &str| {
+        let trigger = match trigger {
+            "" => String::new(),
+            event => {
+                format!("  TABLE-TRIGGER \"{event}\" NO-OVERRIDE PROCEDURE \"t.p\" CRC \"?\"\n")
+            }
+        };
+        format!("ADD TABLE \"{name}\"\n{trigger}\nADD FIELD \"f\" OF \"{name}\" AS character\n\n")
+    };
+    let dba = table("acct", "CREATE") + &table("onlya", "CREATE");
+    let dbb = table("acct", "DELETE") + &table("onlyb", "");
+    schema_with_aliases(&[("dba", Some(dba)), ("dbb", Some(dbb))], &[("app", 0)])
+}
+
+/// The findings of `code` over `src` in `file`, against [`two_databases`].
+fn run_two(code: &str, policy: SecurityPolicy, file: &str, src: &str) -> Vec<Diagnostic> {
+    let schema = two_databases();
+    let tokens = tokenize(src);
+    let program = Parser::new(&tokens, src).parse_program();
+    assert!(program.errors.is_empty(), "{src}: {:?}", program.errors);
+    let mut map = LintSeverityMap::new();
+    map.base_mut().enable_group(groups::SECURITY);
+    map.set_security_policy(policy);
+    let mut ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools)
+        .with_tokens(&tokens)
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_lint_severities(map.for_path(Path::new(file)));
+    ctx.schema_loaded = true;
+    let semantic = analyze_file(program.statements, &ctx);
+    let mut found = Registry::builtin_shared().run(program.statements, &semantic, &ctx);
+    found.retain(|d| d.code.0 == code);
+    found.sort_by_key(|d| d.span.span.start);
+    found
+}
+
+/// The first name in backticks after `lead` of each finding.
+fn named(found: &[Diagnostic], lead: &str) -> Vec<String> {
+    found
+        .iter()
+        .map(|d| {
+            let (_, rest) = d.message.split_once(lead).expect("the lead of the name");
+            rest.split('`').next().unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn a_metaschema_write_is_reported_with_each_database() {
+    let cases: &[(&str, &[&str])] = &[
+        ("CREATE dba._User.", &["dba._User"]),
+        ("CREATE dbb._User.", &["dbb._User"]),
+        ("CREATE dictdb._User.", &["dba._User"]),
+        ("CREATE app._User.", &["dba._User"]),
+        // MB13 and MB30: a bare metaschema name is the table of `DICTDB`.
+        ("CREATE _User.", &["dba._User"]),
+        // No run decided what the method call binds, so the name may be the
+        // table of either database. Each is a metaschema table.
+        ("obj:m(BUFFER dbb._User).\nCREATE _User.", &["_User"]),
+        (
+            "ASSIGN dba._User._Userid = \"a\" dbb._User._Userid = \"b\".",
+            &["dba._User", "dbb._User"],
+        ),
+        ("CREATE dba.acct.", &[]),
+    ];
+    for &(src, expected) in cases {
+        let found = run_two("ABLSEC018", disablers(&[]), "/w/src/a.p", src);
+        let mut tables = named(&found, "metaschema table `");
+        tables.sort();
+        assert_eq!(tables, expected, "{src}");
+    }
 }

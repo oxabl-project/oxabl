@@ -17,7 +17,9 @@
 //!
 //! The writes are those of [`oxabl_effects`]: through a buffer, with a
 //! database name (`db._User`), `BUFFER-COPY`, a field assignment and the
-//! rest. The tables are those of the built-in metaschema
+//! rest. With two or more databases each one has a metaschema: the finding
+//! names `db._User`, and a bare `_User`, which the compiler may find
+//! ambiguous, is reported because each table it may be is a metaschema table. The tables are those of the built-in metaschema
 //! (`oxabl_schema::metaschema`), so the rule needs no schema of the project.
 //!
 //! Not reported:
@@ -26,6 +28,8 @@
 //!   metaschema table;
 //! - a write that the effects do not show, such as one through a dynamic
 //!   buffer (`CREATE BUFFER h FOR TABLE "_User"`).
+
+use std::borrow::Cow;
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
@@ -72,11 +76,25 @@ pub fn check(
         .collect()
 }
 
-/// The metaschema table that `table` is, by its own spelling.
-fn metaschema_table(ctx: &AnalysisContext, table: &Table) -> Option<&'static str> {
+/// The metaschema table that `table` is, by its own spelling, with its
+/// database when the schema has two or more.
+fn metaschema_table<'a>(ctx: &AnalysisContext<'a>, table: &'a Table) -> Option<Cow<'a, str>> {
     let written = match table {
+        Table::Database { id, .. } if ctx.schema.is_multi() => {
+            return table.qualified_name().filter(|_| id.is_builtin());
+        }
+        // The name has no one table. It is a write of a metaschema table when
+        // each table it may be is one.
+        Table::Ambiguous { candidates, .. } | Table::NotKnown { candidates, .. } => {
+            let first = candidates
+                .iter()
+                .all(|id| id.is_builtin())
+                .then(|| candidates.first());
+            let found = ctx.schema.get_by_id(*first??)?;
+            return Some(Cow::Borrowed(&found.display_name));
+        }
         Table::Database { name, .. } | Table::Unknown(name) => name,
-        Table::TempTable { .. } | Table::Ambiguous { .. } | Table::NotKnown { .. } => return None,
+        Table::TempTable { .. } => return None,
     };
     let name = written.rsplit_once('.').map_or(&**written, |(_, t)| t);
     // Every metaschema table starts with `_`.
@@ -94,5 +112,5 @@ fn metaschema_table(ctx: &AnalysisContext, table: &Table) -> Option<&'static str
     {
         return None;
     }
-    Some(&found.display_name)
+    Some(Cow::Borrowed(&found.display_name))
 }

@@ -91,8 +91,9 @@ impl TableId {
         DatabaseId::new(((self.0 & Self::DATABASE) >> Self::DATABASE_SHIFT) as u8)
     }
 
+    /// Whether the table is one of the metaschema that oxabl has built in.
     #[inline]
-    pub(crate) const fn is_builtin(self) -> bool {
+    pub const fn is_builtin(self) -> bool {
         self.0 & Self::BUILTIN != 0
     }
 

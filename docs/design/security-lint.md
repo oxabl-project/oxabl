@@ -56,7 +56,11 @@ A glob is relative to the `oxabl.toml` directory, `*` stays in one directory, `*
 
 It reports a statement that creates, updates or deletes a record of a table of the OpenEdge metaschema (`crates/oxabl_schema/METASCHEMA.md`), such as `_User` or `_File`. The writes come from `oxabl_effects`, so a buffer, a `db._User` name, `BUFFER-COPY`, `IMPORT` and field assignment are all covered by one analysis. The finding is on the statement, one for each statement, operation and table.
 
-It needs no schema of the project, because the metaschema is built in. It is silent:
+It needs no schema of the project, because the metaschema is built in.
+
+With two or more databases each one has a metaschema, and the finding names the database (`dba._User`). A bare `_User` is the table of `DICTDB`, as the compiler reads it (MB13 and MB30 of `multi-database.md`). Where oxabl cannot say which database a bare name means, the finding names `_User`: each table that the name may be is a metaschema table, so the write is one in every case. One statement that writes `_User` of two databases has two findings.
+
+It is silent:
 
 - for a temp-table, also one that is `LIKE _User`;
 - for a table of the loaded schema that has the name of a metaschema table, which is the project's own table;

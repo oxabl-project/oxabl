@@ -7,14 +7,14 @@ use std::path::PathBuf;
 
 use oxabl_common::{Diagnostic, FileId};
 use oxabl_lint::Registry;
-use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader};
+use oxabl_schema::{DatabaseFile, DatabaseFiles, DatabaseId, Schema, SchemaLoader};
 use oxabl_semantic::{AnalysisContext, SequenceResolution, TableResolution, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
 use super::integrity::all_on;
 
 /// A database and its `.df` text. `None` is a database with no file.
-type Database<'a> = (&'a str, Option<String>);
+pub(super) type Database<'a> = (&'a str, Option<String>);
 
 /// A database whose tables have one integer field for each name after the
 /// colon: `acct:k,ka wzc:k`.
@@ -31,6 +31,11 @@ fn tables<'a>(name: &'a str, spec: &str) -> Database<'a> {
 }
 
 fn schema(databases: &[Database]) -> Schema {
+    schema_with_aliases(databases, &[])
+}
+
+/// `aliases` gives each alias the position of its database.
+pub(super) fn schema_with_aliases(databases: &[Database], aliases: &[(&str, u8)]) -> Schema {
     let mut fs = InMemoryFileSystem::new();
     let files: Vec<DatabaseFiles> = databases
         .iter()
@@ -50,7 +55,11 @@ fn schema(databases: &[Database]) -> Schema {
                 .collect(),
         })
         .collect();
-    let (schema, diagnostics) = SchemaLoader::load_databases(&files, &[], &fs);
+    let aliases: Vec<(String, DatabaseId)> = aliases
+        .iter()
+        .map(|&(alias, at)| (alias.to_owned(), DatabaseId::new(at)))
+        .collect();
+    let (schema, diagnostics) = SchemaLoader::load_databases(&files, &aliases, &fs);
     assert_eq!(diagnostics, [], "the fixture loads cleanly");
     schema
 }
