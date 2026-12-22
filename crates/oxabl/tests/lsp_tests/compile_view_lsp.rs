@@ -6,6 +6,7 @@
 //! All fixtures are synthetic ABL.
 
 use crate::common;
+use crate::common::wait::until;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -350,14 +351,6 @@ fn worker_pids(dir: &Path) -> Vec<u32> {
         .collect()
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !done() {
-        assert!(std::time::Instant::now() < deadline, "no {what} in 20 s");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
 fn send_view(session: &mut Session, path: &Path) -> u64 {
     let id = session.next_request_id();
     session.send(json!({
@@ -376,7 +369,7 @@ fn a_third_compile_of_a_workspace_is_refused_and_a_cancel_stops_the_others() {
 
     let first = send_view(&mut session, &a);
     let second = send_view(&mut session, &a);
-    wait_until("two workers at work", || worker_pids(dir.path()).len() == 2);
+    until("two workers at work", || worker_pids(dir.path()).len() == 2);
     let third = send_view(&mut session, &a);
 
     let refused = session.wait_for(|m| m["id"] == json!(third));
@@ -390,7 +383,7 @@ fn a_third_compile_of_a_workspace_is_refused_and_a_cancel_stops_the_others() {
         assert_eq!(cancelled["error"]["code"], -32800, "{cancelled}");
     }
     for pid in worker_pids(dir.path()) {
-        wait_until("a stopped worker", || !session::is_running(pid));
+        until("a stopped worker", || !session::is_running(pid));
     }
 
     session.open(&a, "MESSAGE \"again\".\n");
@@ -406,12 +399,12 @@ fn a_client_that_leaves_stops_its_compile_and_the_worker() {
     session.open(&a, "/* FAKE-HANG */\n");
     let daemon = session.daemon_pid();
     send_view(&mut session, &a);
-    wait_until("a worker at work", || worker_pids(dir.path()).len() == 1);
+    until("a worker at work", || worker_pids(dir.path()).len() == 1);
 
     session.end_client();
 
     let pid = worker_pids(dir.path())[0];
-    wait_until("a stopped worker", || !session::is_running(pid));
+    until("a stopped worker", || !session::is_running(pid));
     session::stop_processes(&daemon.into_iter().collect::<Vec<_>>());
 }
 
@@ -462,7 +455,7 @@ fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer()
     let a = canonical(&dir.path().join("src/a.p"));
     session.open(&a, "/* FAKE-HANG */\n");
     let hung = send_view(&mut session, &a);
-    wait_until("a worker at work", || worker_pids(dir.path()).len() == 1);
+    until("a worker at work", || worker_pids(dir.path()).len() == 1);
     let slow = canonical(&dir.path().join("src/inc.i"));
     session.open(
         &slow,
@@ -486,7 +479,7 @@ fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer()
     }));
     session.wait_for(|m| m["id"] == json!(hung));
     for pid in worker_pids(dir.path()) {
-        wait_until("a stopped worker", || !session::is_running(pid));
+        until("a stopped worker", || !session::is_running(pid));
     }
 }
 

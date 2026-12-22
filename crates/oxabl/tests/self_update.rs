@@ -4,11 +4,14 @@
 
 mod common;
 
+use common::wait::until;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::fake_github::{ASSET, INSTALLED, Reply, Server};
+use common::fake_github::{ASSET, Held, INSTALLED, Reply, Server};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 
 const NEWER: &str = "99.1.0";
@@ -127,14 +130,6 @@ fn script_recording_skill(version: &str, skill_exit: i32) -> Vec<u8> {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn wait_until(what: &str, condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !condition() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 fn unchanged(fixture: &Fixture, before: &[u8]) {
@@ -474,12 +469,12 @@ fn a_command_of_a_managed_binary_updates_it_in_the_background() {
 
     fixture.run(&["check", &file.display().to_string()]);
 
-    wait_until("the update", || fixture.record()["version"] == NEWER);
+    until("the update", || fixture.record()["version"] == NEWER);
     assert_eq!(fixture.record()["installer"], "self-update");
     assert_eq!(fixture.installed_bytes(), script(NEWER));
     // The schedule is written after the install record.
     let path = fixture.state().join("update-state.json");
-    wait_until("the update state", || path.exists());
+    until("the update state", || path.exists());
     let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(state["failures"], 0);
     assert!(state["next_due"].as_u64().unwrap() > 23 * 3600);
@@ -487,25 +482,23 @@ fn a_command_of_a_managed_binary_updates_it_in_the_background() {
 
 #[test]
 fn the_foreground_command_does_not_wait_for_the_network() {
+    let release = Arc::new(AtomicBool::new(false));
     let fixture = Fixture::new();
     fixture.manage();
     fixture.server.route(
         "/repos/oxabl-project/oxabl/git/matching-refs/tags/oxabl-v",
-        Reply::Stall(Duration::from_secs(8)),
+        Reply::Held(release.clone()),
     );
     let file = source(fixture.dir.path());
 
-    let started = Instant::now();
     fixture.run(&["check", &file.display().to_string()]);
 
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    wait_until("the background request", || {
-        !fixture.server.requests().is_empty()
+    // The command has ended. A request that it made itself has no client now.
+    release.store(true, Ordering::SeqCst);
+    until("the request of the update ends", || {
+        !fixture.server.held().is_empty()
     });
+    assert_eq!(*fixture.server.held(), [Held::Answered]);
 }
 
 #[test]
@@ -571,7 +564,7 @@ fn a_failed_background_check_backs_off() {
 
     fixture.run(&["check", &file.display().to_string()]);
 
-    wait_until("the failure to be recorded", || state.exists());
+    until("the failure to be recorded", || state.exists());
     let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state).unwrap()).unwrap();
     assert_eq!(state["failures"], 1);
     let now = std::time::SystemTime::now()

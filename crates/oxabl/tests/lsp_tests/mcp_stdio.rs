@@ -1159,7 +1159,7 @@ fn a_cancelled_call_frees_the_server_for_the_next_call_and_gets_no_answer() {
     mcp.initialize();
     let held = mcp.send_request(
         "tools/call",
-        json!({"name": "workspace_symbols", "arguments": held_call(30_000)}),
+        json!({"name": "workspace_symbols", "arguments": held_call(600_000)}),
     );
     mcp.wait_for_calls(1);
     mcp.send(&json!({
@@ -1167,14 +1167,9 @@ fn a_cancelled_call_frees_the_server_for_the_next_call_and_gets_no_answer() {
         "method": "notifications/cancelled",
         "params": {"requestId": held}
     }));
-    let started = Instant::now();
+    // The held call ends after ten minutes, so an answer now did not wait for it.
     let outline = mcp.text("outline", json!({"path": "main.p"}));
     assert!(outline.contains("greet"), "got {outline}");
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "the next call waited {:?} for the cancelled one",
-        started.elapsed()
-    );
     assert!(
         mcp.silent_for(Duration::from_millis(500)),
         "a cancelled request gets no answer"
@@ -1529,7 +1524,7 @@ fn a_cancelled_build_stops_and_frees_the_workspace() {
     );
     let pids = common::started_pids(&built.log());
     assert!(!pids.is_empty(), "the log names the worker");
-    common::assert_gone(&pids, Duration::from_secs(15));
+    common::assert_gone(&pids);
     built.remove("src/slow.p");
     let after = mcp.text("build", json!({}));
     assert!(
@@ -1558,7 +1553,7 @@ fn the_end_of_the_input_stops_a_running_build_and_its_workers() {
 
     assert!(status.success(), "{status}");
     // The server ended only after its build: nothing is left with no owner.
-    common::assert_gone(&pids, Duration::from_secs(1));
+    common::assert_gone(&pids);
     built.remove("src/slow.p");
     let next = built.build_with(&["--wait-lock", "0"]);
     assert_eq!(next.code, 0, "the lock is free again: {}", next.stderr);
@@ -1584,7 +1579,7 @@ fn a_cancel_that_outlasts_the_grace_of_the_server_stops_the_workers_with_a_secon
     mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
 
     // A `SIGKILL` of the build at the end of the wait would leave the worker alive.
-    common::assert_gone(&pids, Duration::from_secs(20));
+    common::assert_gone(&pids);
     built.remove("src/slow.p");
     let after = mcp.text("build", json!({}));
     assert!(
@@ -1611,7 +1606,7 @@ fn a_build_of_a_server_that_was_killed_stops_with_its_workers() {
     mcp.child.kill().unwrap();
     mcp.child.wait().unwrap();
 
-    common::assert_gone(&pids, Duration::from_secs(15));
+    common::assert_gone(&pids);
 }
 
 /// Waits until the fake worker of `built` has started and returns its pid.
@@ -1657,7 +1652,7 @@ fn a_build_with_the_stdin_flag_stops_as_a_sigint_does_when_its_stdin_ends() {
     let status = child.wait().unwrap();
 
     assert_eq!(status.code(), Some(130), "{status}");
-    common::assert_gone(&[worker], Duration::from_secs(15));
+    common::assert_gone(&[worker]);
 }
 
 #[test]
@@ -1757,7 +1752,7 @@ fn a_build_that_another_process_runs_is_not_started_a_second_time() {
     // A `SIGINT` lets the build stop its workers; a kill would leave them running.
     holder.interrupt();
     holder.child.wait().unwrap();
-    common::assert_gone(&workers, Duration::from_secs(15));
+    common::assert_gone(&workers);
     assert_eq!(answer["isError"], true, "{answer}");
     let text = answer["content"][0]["text"].as_str().unwrap();
     assert!(

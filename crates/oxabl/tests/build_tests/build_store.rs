@@ -4,7 +4,6 @@
 use crate::build_support;
 
 use std::fs::{self, File};
-use std::time::{Duration, Instant};
 
 use build_support::Workspace;
 use oxabl::build::store::STORE_FORMAT;
@@ -323,13 +322,9 @@ fn two_plans_during_one_locked_build_both_succeed() {
 
     let lock = hold_lock(&workspace);
     workspace.write("inc/a.i", "DEFINE VARIABLE fromA AS CHARACTER NO-UNDO.\n");
-    let started = Instant::now();
+    // The test holds the lock to its end, so a plan that waits for it never answers.
     let one = workspace.plan();
     let two = workspace.plan();
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "a plan waited for the lock"
-    );
     for run in [&one, &two] {
         run.succeeded();
         assert_eq!(

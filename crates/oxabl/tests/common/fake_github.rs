@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +23,8 @@ pub enum Reply {
     Linked(Vec<u8>, String),
     /// Waits, then answers 500.
     Stall(Duration),
+    /// Answers 500 when the test sets the flag, to a client that is still there.
+    Held(Arc<AtomicBool>),
     /// Answers 302 with this `Location`.
     Redirect(String),
 }
@@ -32,6 +35,14 @@ pub struct Server {
     pub port: u16,
     routes: Routes,
     requests: Arc<Mutex<Vec<String>>>,
+    held: Arc<Mutex<Vec<Held>>>,
+}
+
+/// How a held request ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Held {
+    Answered,
+    ClientGone,
 }
 
 impl Server {
@@ -40,17 +51,19 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let routes: Routes = Arc::default();
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (served, log) = (routes.clone(), requests.clone());
+        let held: Arc<Mutex<Vec<Held>>> = Arc::default();
+        let (served, log, ends) = (routes.clone(), requests.clone(), held.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (served, log) = (served.clone(), log.clone());
-                std::thread::spawn(move || answer(stream, &served, &log));
+                let (served, log, ends) = (served.clone(), log.clone(), ends.clone());
+                std::thread::spawn(move || answer(stream, &served, &log, &ends));
             }
         });
         Server {
             port,
             routes,
             requests,
+            held,
         }
     }
 
@@ -64,6 +77,11 @@ impl Server {
 
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// How each held request ended, in the order of their ends.
+    pub fn held(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
+        self.held.lock().unwrap()
     }
 
     /// A complete release `version` whose binary is `body`; `digest` replaces
@@ -128,7 +146,12 @@ pub fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn answer(mut stream: std::net::TcpStream, routes: &Routes, log: &Arc<Mutex<Vec<String>>>) {
+fn answer(
+    mut stream: std::net::TcpStream,
+    routes: &Routes,
+    log: &Arc<Mutex<Vec<String>>>,
+    ends: &Arc<Mutex<Vec<Held>>>,
+) {
     let mut request = Vec::new();
     let mut buffer = [0u8; 1024];
     while !request.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -148,10 +171,18 @@ fn answer(mut stream: std::net::TcpStream, routes: &Routes, log: &Arc<Mutex<Vec<
     if let Some(wait) = stall {
         std::thread::sleep(wait);
     }
+    let gate = match routes.lock().unwrap().get(&path) {
+        Some(Reply::Held(gate)) => Some(gate.clone()),
+        _ => None,
+    };
+    if let Some(gate) = gate {
+        let end = hold(&stream, &gate);
+        ends.lock().unwrap().push(end);
+    }
     let (status, body) = match routes.lock().unwrap().get(&path) {
         Some(Reply::Ok(body) | Reply::Linked(body, _)) => (200, body.clone()),
         Some(Reply::Status(code)) => (*code, Vec::new()),
-        Some(Reply::Stall(_)) => (500, Vec::new()),
+        Some(Reply::Stall(_) | Reply::Held(_)) => (500, Vec::new()),
         Some(Reply::Redirect(_)) => (302, Vec::new()),
         None => (404, Vec::new()),
     };
@@ -166,4 +197,24 @@ fn answer(mut stream: std::net::TcpStream, routes: &Routes, log: &Arc<Mutex<Vec<
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&body);
+}
+
+/// Waits for `gate`. The client is looked at before the gate, so a client that left
+/// before the test set it is never taken for one that waited.
+fn hold(stream: &std::net::TcpStream, gate: &AtomicBool) -> Held {
+    stream.set_nonblocking(true).unwrap();
+    loop {
+        let gone = match stream.peek(&mut [0]) {
+            Ok(read) => read == 0,
+            Err(error) => error.kind() != std::io::ErrorKind::WouldBlock,
+        };
+        if gone {
+            return Held::ClientGone;
+        }
+        if gate.load(Ordering::SeqCst) {
+            stream.set_nonblocking(false).unwrap();
+            return Held::Answered;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

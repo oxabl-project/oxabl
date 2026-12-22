@@ -3,6 +3,7 @@
 //! or the messages of the compiler.
 
 use crate::common;
+use crate::common::wait::until;
 
 use std::fs;
 use std::io::Write;
@@ -608,14 +609,6 @@ fn each_view_has_its_own_build_id_and_log_directory() {
 
 /// Waits until `met` answers, for at most 30 s.
 #[cfg(unix)]
-fn wait_until(what: &str, met: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while !met() {
-        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-
 /// The workers of the killed view are not stopped here before the last view,
 /// so the test also shows that no worker holds the logs.
 #[cfg(unix)]
@@ -624,7 +617,7 @@ fn a_running_view_keeps_its_log_directory_until_its_process_is_gone() {
     let workspace = workspace();
     workspace.write("src/hang.p", "/* FAKE-HANG */\nMESSAGE \"h\".\n");
     let mut hung = workspace.spawn(&["--view", "listing", "src/hang.p"]);
-    wait_until("the view compiles", || !workspace.compiled().is_empty());
+    until("the view compiles", || !workspace.compiled().is_empty());
     let views = workspace.path(".oxabl/build/logs/view");
     let ids: Vec<_> = fs::read_dir(&views)
         .unwrap()
