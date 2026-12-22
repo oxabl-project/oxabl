@@ -2132,11 +2132,16 @@ mod tests {
         other.discard();
         busy.discard();
 
-        // A free port gives no warning.
-        let free = ports::probe_port().unwrap();
-        let mut quiet = plan(&local_launch(free)).unwrap();
-        assert_eq!(quiet.claim_named_port().unwrap(), None);
-        quiet.discard();
+        // A free port gives no warning. Another program can take a port between
+        // the probe and the claim, so one quiet port of several is enough.
+        let quiet = (0..8).any(|_| {
+            let free = ports::probe_port().unwrap();
+            let mut quiet = plan(&local_launch(free)).unwrap();
+            let warning = quiet.claim_named_port();
+            quiet.discard();
+            warning == Ok(None)
+        });
+        assert!(quiet, "each free port gave a warning");
 
         // A container: the port is the container's, so nothing is checked or claimed here.
         let mut arguments = local_launch(taken);
