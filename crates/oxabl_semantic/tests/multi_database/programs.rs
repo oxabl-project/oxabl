@@ -1621,3 +1621,65 @@ fn mb64_and_mb65_an_alias_and_dictdb() {
         }
     }
 }
+
+/// A method or function argument has the field cell of its statement, or
+/// `taint` for a `BUFFER t`. Only `RUN` has argument cells of its own.
+#[test]
+fn a_call_argument_with_a_stated_mode_has_the_place_of_its_statement() {
+    each(
+        &compiled(),
+        &[
+            (
+                "a",
+                "obj:m(INPUT BUFFER dbb.acct).\nDISPLAY acct.k.",
+                "binding",
+            ),
+            (
+                "b",
+                "obj:m(INPUT-OUTPUT BUFFER dbb.acct).\nDISPLAY acct.k.",
+                "binding",
+            ),
+            (
+                "c",
+                "obj:m(OUTPUT dbb.acct.kb).\nDISPLAY acct.k.",
+                "binding",
+            ),
+            (
+                "d",
+                "v = NEW Foo(OUTPUT dbb.acct.kb).\nDISPLAY acct.k.",
+                "425",
+            ),
+            (
+                "e",
+                "v = f(INPUT-OUTPUT dbb.acct.kb[1]).\nDISPLAY acct.k.",
+                "425",
+            ),
+            (
+                "f",
+                "RUN p (INPUT BUFFER dbb.acct).\nDISPLAY acct.k.",
+                "dbb.acct",
+            ),
+            ("g", "RUN p (OUTPUT dbb.acct.kb).\nDISPLAY acct.k.", "425"),
+            (
+                "h",
+                "PROCEDURE q:\n  v = f(OUTPUT dbb.acct.kb).\n  DISPLAY acct.k.\nEND.",
+                "dbb.acct",
+            ),
+            (
+                "i",
+                "PROCEDURE q:\n  obj:m(OUTPUT dbb.acct.kb).\n  DISPLAY acct.k.\nEND.",
+                "binding",
+            ),
+            (
+                "j",
+                "PROCEDURE q:\n  RUN p (OUTPUT dbb.acct.kb).\n  DISPLAY acct.k.\nEND.",
+                "dbb.acct",
+            ),
+            (
+                "k",
+                "PROCEDURE q:\n  obj:m(INPUT BUFFER dbb.acct).\n  DISPLAY acct.k.\nEND.",
+                "binding",
+            ),
+        ],
+    );
+}
