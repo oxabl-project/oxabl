@@ -91,7 +91,7 @@ export async function referenceLenses(ctx) {
       "the counts",
       async () => {
         const found = await lenses(page);
-        return found.includes("1 reference · used by 1 file") && found.some((t) => t.startsWith("2+ references"));
+        return found.includes("1 reference · used by 1 file") && found.includes("2 references");
       },
       60_000,
     );
@@ -113,7 +113,7 @@ export async function referenceLenses(ctx) {
       await until("the references view closed", async () => (await peek(page)) === null);
       return view;
     };
-    const procedure = await clickLens("2+ references");
+    const procedure = await clickLens("2 references");
     check(
       `${name}: a click on a procedure lists its two uses`,
       procedure?.count === 2 && JSON.stringify(procedure.rows) === JSON.stringify(["RUN tally.", "RUN tally."]),
