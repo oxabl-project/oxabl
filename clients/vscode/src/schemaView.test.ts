@@ -9,6 +9,7 @@ import { type SchemaDatabase } from "./schemaModel";
 const state = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   titles: [] as string[],
+  pages: [] as { title: string; webview: { html: string } }[],
 }));
 
 vi.mock("vscode", () => {
@@ -46,7 +47,9 @@ vi.mock("vscode", () => {
       createTreeView: () => ({ visible: false, selection: [], onDidCollapseElement: disposable, onDidChangeVisibility: disposable, dispose() {} }),
       createWebviewPanel: (_type: string, title: string) => {
         state.titles.push(title);
-        return { webview: { html: "", cspSource: "csp" }, onDidDispose: disposable, reveal() {}, dispose() {} };
+        const page = { title, webview: { html: "", cspSource: "csp" }, onDidDispose: disposable, reveal() {}, dispose() {} };
+        state.pages.push(page);
+        return page;
       },
     },
     workspace: { createFileSystemWatcher: watcher, workspaceFolders: [{ uri: { fsPath: "/w" } }] },
@@ -111,6 +114,21 @@ async function browser(databases: SchemaDatabase[]) {
   return { view, sent };
 }
 
+/** Open the table page and the field page of the node of each whose id `has` accepts. */
+async function openPages(view: SchemaBrowser, has: (id: string) => boolean) {
+  const rows = (await walk(view)).filter((row) => has(row.id));
+  for (const { node } of rows.filter((row) => row.node.kind === "table")) {
+    void state.commands.get("oxabl.schema.showTable")?.(node);
+  }
+  for (const { node } of rows.filter((row) => row.node.kind === "field")) {
+    void state.commands.get("oxabl.schema.fieldUsage")?.(node);
+  }
+}
+
+/** What the pages asked for since `from`, by method. */
+const since = (sent: Sent[], from: number, method: string) =>
+  sent.slice(from).filter((s) => s.method === method).map((s) => s.params);
+
 /** Every node of the tree, depth first. */
 async function walk(view: SchemaBrowser) {
   const out: { node: Parameters<SchemaBrowser["getTreeItem"]>[0]; label: string; id: string; depth: number }[] = [];
@@ -128,6 +146,7 @@ async function walk(view: SchemaBrowser) {
 beforeEach(() => {
   state.commands.clear();
   state.titles.length = 0;
+  state.pages.length = 0;
 });
 
 describe("the schema view of two databases", () => {
@@ -192,5 +211,61 @@ describe("the schema view of two databases", () => {
     void state.commands.get("oxabl.schema.showTable")?.(rows[1].node);
     await vi.waitFor(() => expect(sent.some((s) => s.method === "oxabl/tableUsage")).toBe(true));
     expect(sent.find((s) => s.method === "oxabl/tableUsage")?.params).toEqual({ table: "item" });
+  });
+
+  it("moves an open page to the new name of its database", async () => {
+    const databases = [...TWO];
+    const { view, sent } = await browser(databases);
+    const dba = (id: string) => id.includes("dba\u0000/w/dba.df");
+    await openPages(view, dba);
+    await vi.waitFor(() => expect(sent.some((s) => s.method === "oxabl/fieldUsage")).toBe(true));
+    await vi.waitFor(() => expect(sent.some((s) => s.method === "oxabl/indexUsage")).toBe(true));
+
+    databases.splice(0, databases.length, file("dba", "shop"), file("dbb", "dbb"));
+    const from = sent.length;
+    await view.refresh();
+    await vi.waitFor(() => expect(since(sent, from, "oxabl/indexUsage")).toHaveLength(1));
+    expect(since(sent, from, "oxabl/schemaTable")).toEqual([{ database: "file:///w/dba.df", logicalName: "shop", table: "item" }]);
+    expect(since(sent, from, "oxabl/tableUsage")).toEqual([{ table: "item", database: "shop" }]);
+    expect(since(sent, from, "oxabl/fieldUsage")).toEqual([{ table: "item", database: "shop", field: "id" }]);
+    expect(state.pages.map((page) => page.title).sort()).toEqual(["item (shop: dba)", "item.id (shop)"]);
+
+    // The node of the new name shows the page that is open.
+    await openPages(view, (id) => id.includes("shop\u0000/w/dba.df"));
+    expect(state.pages).toHaveLength(2);
+  });
+
+  it("moves an open page to the one database that is left", async () => {
+    const databases = [...TWO];
+    const { view, sent } = await browser(databases);
+    await openPages(view, (id) => id.includes("dba\u0000/w/shared.df"));
+    await vi.waitFor(() => expect(sent.some((s) => s.method === "oxabl/fieldUsage")).toBe(true));
+    await vi.waitFor(() => expect(sent.some((s) => s.method === "oxabl/indexUsage")).toBe(true));
+
+    databases.splice(0, databases.length, file("shared", undefined));
+    const from = sent.length;
+    await view.refresh();
+    await vi.waitFor(() => expect(since(sent, from, "oxabl/indexUsage")).toHaveLength(1));
+    expect(since(sent, from, "oxabl/tableUsage")).toEqual([{ table: "item" }]);
+    expect(since(sent, from, "oxabl/fieldUsage")).toEqual([{ table: "item", field: "id" }]);
+    expect(state.pages.map((page) => page.title).sort()).toEqual(["item (shared)", "item.id (shared)"]);
+  });
+
+  it("says so when no one database answers for an open page", async () => {
+    const databases = [...TWO];
+    const { view, sent } = await browser(databases);
+    await openPages(view, (id) => id.includes("dba\u0000/w/shared.df"));
+    await vi.waitFor(() => expect(sent.some((s) => s.method === "oxabl/fieldUsage")).toBe(true));
+    await vi.waitFor(() => expect(sent.some((s) => s.method === "oxabl/indexUsage")).toBe(true));
+
+    databases.splice(0, databases.length, file("shared", "dbb"), file("shared", "dbc"));
+    const from = sent.length;
+    await view.refresh();
+    await vi.waitFor(() => {
+      for (const page of state.pages) {
+        expect(page.webview.html).toContain("is no longer a database of the schema");
+      }
+    });
+    expect(sent.slice(from).map((s) => s.method)).toEqual(["oxabl/schema"]);
   });
 });

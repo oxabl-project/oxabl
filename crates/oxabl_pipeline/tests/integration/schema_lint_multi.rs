@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use oxabl_common::test_tally;
 use oxabl_lint::{DF011, DF012, DF013, SchemaUses};
 use oxabl_pipeline::schema_lint::{LintAids, lint_df_text_with};
 use oxabl_pipeline::usage::{UsageIndex, UsageUses};
@@ -229,4 +230,48 @@ fn a_valexp_may_name_a_table_of_any_database() {
     // A table that only the unsaved text adds.
     assert_eq!(found("stock"), 0);
     assert_eq!(found("nowhere"), 1);
+}
+
+/// The copy of the schema with the new names is the cost of the judge: one for
+/// a document, however many tables it adds.
+#[test]
+fn the_new_tables_of_a_document_are_judged_in_one_copy_of_the_schema() {
+    let tables: (&[TableDef<'_>], &[TableDef<'_>]) = (
+        &[("customer", &["k"]), ("ordhead", &["k"])],
+        &[("onlyb", &["k"])],
+    );
+    let delta = "ADD TABLE \"cust\"\n\nADD TABLE \"ord\"\n\nADD TABLE \"onlybus\"\n";
+    let source = "FIND FIRST cus.\nFIND FIRST ord.\nFIND FIRST ordh.\n";
+    let label = "df012-one-copy";
+    let found = test_tally::within(
+        || label.to_string(),
+        || findings(tables, ("dbb", delta), (source, &[]), DF012),
+    );
+    let broken: Vec<(&str, &str)> = found
+        .iter()
+        .filter_map(|message| {
+            let (name, _) = message.split_once(" begins with ").unwrap_or_else(|| {
+                message
+                    .split_once(" is a prefix of ")
+                    .expect("one of the two messages")
+            });
+            let (_, uses) = message.split_once("; ")?;
+            Some((name, uses))
+        })
+        .collect();
+    assert_eq!(
+        broken,
+        [
+            ("the table `cust`", "1 use would break, such as a.p:1"),
+            ("the table `ord`", "1 use would break, such as a.p:2"),
+        ],
+        "{found:?}"
+    );
+    let copies: usize = test_tally::counts()
+        .expect("a test build counts")
+        .into_iter()
+        .filter(|(of, event, _)| of == label && *event == test_tally::SCHEMA_WITH_NAMES)
+        .map(|(_, _, count)| count)
+        .sum();
+    assert_eq!(copies, 1);
 }

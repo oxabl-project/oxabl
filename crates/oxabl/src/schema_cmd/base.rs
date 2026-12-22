@@ -18,7 +18,7 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_pipeline::{
     ConfigOverrides, PipelineConfig, SchemaLayout, layout_of_base_files, layout_of_files,
 };
-use oxabl_schema::{SCHEMA0020, Schema, SchemaLoader, df_files_in_dir};
+use oxabl_schema::{SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema, SchemaLoader, df_files_in_dir};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem, WorkspaceConfig};
 
 /// A schema file is a few hundred kilobytes at most. A blob over this size is
@@ -69,6 +69,8 @@ struct Division {
     layout: SchemaLayout,
     root: PathBuf,
     mode_changed: bool,
+    /// The files of two or more databases are read as one.
+    folds_databases: bool,
     note: Option<&'static str>,
 }
 
@@ -136,6 +138,7 @@ fn divide(source: &Source, head: &Head<'_>) -> Result<Division, String> {
             layout: SchemaLayout::Single,
             root: head.root.to_path_buf(),
             mode_changed: own_is_multi,
+            folds_databases: own_is_multi,
             note: own_is_multi.then_some(
                 "the base has two or more databases and the new schema has one: the files of \
                  the base are read as one database",
@@ -147,6 +150,7 @@ fn divide(source: &Source, head: &Head<'_>) -> Result<Division, String> {
             layout,
             root: root.clone(),
             mode_changed: false,
+            folds_databases: false,
             note: None,
         });
     }
@@ -176,6 +180,7 @@ fn divide(source: &Source, head: &Head<'_>) -> Result<Division, String> {
         layout,
         root,
         mode_changed: source.revision.is_some(),
+        folds_databases: false,
         note: Some(match source.revision {
             Some(_) => {
                 "the base has one database and the new schema has two or more: the databases of \
@@ -205,9 +210,19 @@ fn from_files(source: Source, division: Division) -> Result<Base, String> {
         }
     };
     let mut failed = false;
+    let mut merged = false;
     for diagnostic in &diagnostics {
         failed |= is_blocking(diagnostic);
+        merged |= division.folds_databases && [SCHEMA0010, SCHEMA0011].contains(&diagnostic.code.0);
         eprintln!("{}", describe(diagnostic, &source.files));
+    }
+    if merged {
+        return Err(format!(
+            "the base {} has two or more databases and the new schema has one, and the files of \
+             the base add an object twice: read as one database the last one replaces the \
+             others, which can hide a difference, so no check is made",
+            source.label
+        ));
     }
     if failed {
         return Err(format!(

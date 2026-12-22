@@ -12,7 +12,7 @@ use oxabl_semantic::{
 };
 
 use super::context::RecordsAfter;
-use super::databases::{self, DatabaseRef, Speller};
+use super::databases::{self, DatabaseRef};
 use super::names::Wanted;
 use super::rank::{fit, nearness};
 use super::snippets::SnippetDef;
@@ -60,7 +60,7 @@ impl Engine<'_, '_, '_, '_> {
     /// The tables of the schema a record position takes, and the databases
     /// when there are several. A table of the OpenEdge metaschema (`_file`,
     /// ...) only when the word starts with `_`.
-    pub(super) fn tables(&self, wanted: Wanted, speller: &Speller) -> Vec<Candidate> {
+    pub(super) fn tables(&self, wanted: Wanted) -> Vec<Candidate> {
         if matches!(wanted, Wanted::Records(RecordsAfter::BufferForTempTable)) {
             return Vec::new();
         }
@@ -73,8 +73,7 @@ impl Engine<'_, '_, '_, '_> {
                 .then(|| databases.iter().find(|(_, db)| db.holds(schema, id)))
                 .flatten()
                 .map(|(name, _)| *name);
-            let insert = speller.write(schema, id);
-            table_item(id, &table.display_name, insert, database)
+            table_item(id, &table.display_name, database)
         };
         let mut items: Vec<Candidate> = schema
             .tables()
@@ -88,9 +87,8 @@ impl Engine<'_, '_, '_, '_> {
                     .filter_map(|(_, table)| {
                         let id = databases::bare_table(schema, None, table.name.as_str())?;
                         // A table of the `.df` with the same name is listed.
-                        std::ptr::eq(schema.get_by_id(id)?, table).then(|| {
-                            table_item(id, &table.display_name, speller.write(schema, id), None)
-                        })
+                        std::ptr::eq(schema.get_by_id(id)?, table)
+                            .then(|| table_item(id, &table.display_name, None))
                     }),
             );
         }
@@ -155,7 +153,12 @@ impl Engine<'_, '_, '_, '_> {
         schema
             .tables()
             .filter(|(id, _)| database.holds(schema, *id))
-            .map(|(id, table)| table_item(id, &table.display_name, &table.display_name, None))
+            .map(|(id, table)| Candidate {
+                // `db.` is written, so the plain name follows.
+                insert: table.display_name.clone(),
+                data: ItemData::Table(id.raw()),
+                ..table_item(id, &table.display_name, None)
+            })
             .collect()
     }
 
@@ -598,15 +601,27 @@ impl Engine<'_, '_, '_, '_> {
         if !matches!(snippet.prefix, "find" | "foreach") || !body.contains(PLACEHOLDER) {
             return body;
         }
+        let Some(choice) = self.table_choice.get_or_init(|| self.choice_of_tables()) else {
+            return body;
+        };
+        // The first place is the choice, the others mirror it.
+        body.replacen(PLACEHOLDER, choice, 1)
+            .replace(PLACEHOLDER, "$1")
+    }
+
+    /// A snippet choice of the tables of the schema, as the cursor writes
+    /// them. `None` with no table, or more than [`MAX_CHOICE_TABLES`].
+    fn choice_of_tables(&self) -> Option<String> {
         let schema = self.schema();
+        let count = schema.tables().count();
+        if count == 0 || count > MAX_CHOICE_TABLES {
+            return None;
+        }
         let speller = self.speller();
         let mut names: Vec<&str> = schema
             .tables()
             .map(|(id, _)| speller.write(schema, id))
             .collect();
-        if names.is_empty() || names.len() > MAX_CHOICE_TABLES {
-            return body;
-        }
         // Stable: two names that differ only in case keep the order of the schema.
         names.sort_by_cached_key(|name| name.to_ascii_lowercase());
         let escaped: Vec<String> = names
@@ -617,26 +632,26 @@ impl Engine<'_, '_, '_, '_> {
                     .replace('|', "\\|")
             })
             .collect();
-        let choice = format!("${{1|{}|}}", escaped.join(","));
-        // The first place is the choice, the others mirror it.
-        body.replacen(PLACEHOLDER, &choice, 1)
-            .replace(PLACEHOLDER, "$1")
+        Some(format!("${{1|{}|}}", escaped.join(",")))
     }
 }
 
-/// The item of a schema table, with its database when there are several.
-/// `insert` is how the cursor writes it.
-fn table_item(id: TableId, name: &str, insert: &str, database: Option<&str>) -> Candidate {
+/// The item of a schema table, with its database when there are several. The
+/// answer writes its name when it keeps the item.
+fn table_item(id: TableId, name: &str, database: Option<&str>) -> Candidate {
     Candidate {
         label: name.to_string(),
-        insert: insert.to_string(),
+        insert: String::new(),
         kind: ItemKind::Struct,
         detail: Some(match database {
             Some(database) => format!("Database table, {database}"),
             None => "Database table".to_string(),
         }),
         snippet: false,
-        data: ItemData::Table(id.raw()),
+        data: ItemData::Spelled {
+            table: id.raw(),
+            symbol: None,
+        },
         fit: fit::OTHER,
         nearness: nearness::SCHEMA,
     }

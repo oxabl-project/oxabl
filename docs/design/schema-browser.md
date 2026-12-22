@@ -193,7 +193,7 @@ window that never shows it reads no `.df`.
 - Database, then table, then its fields and indexes. Sequences are in a
   **Sequences** node under the database, and the problems of a file are at
   the top of its database.
-- With two or more databases, the top of the tree is each database, by its logical name, with its `.df` files under it. A shared file is under each of its databases. The pages of a table and of a field ask about the table of that database: `oxabl/schemaTable` gets the `logicalName`, and the usage requests get it as `database`.
+- With two or more databases, the top of the tree is each database, by its logical name, with its `.df` files under it. A shared file is under each of its databases. The pages of a table and of a field ask about the table of that database: `oxabl/schemaTable` gets the `logicalName`, and the usage requests get it as `database`. An open page follows its database. When the name in the page is no database of a new answer (`oxabl.toml` renamed or removed it), the page moves to the one database that reads its `.df` now, and takes that title. With no such database or with several, or when the page of that database is open already, the page says that the name is gone.
 - **Filter** (`oxabl: Filter Schema`) filters as you type: a case-insensitive
   substring of a table's name, label, description or dump name keeps the whole
   table, and one of a field's name, label or description keeps that field. An

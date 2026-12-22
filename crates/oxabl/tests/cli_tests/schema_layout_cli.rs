@@ -422,3 +422,28 @@ fn an_analysis_dump_has_the_table_of_its_database_as_target() {
         .collect();
     assert_eq!(edges, [("schema_table", "ledger.account")]);
 }
+
+/// The layout of two or more databases takes distinct names: two that differ
+/// only in case are one name, and the second is reported and left out.
+#[test]
+fn names_that_differ_only_in_case_are_one_name_in_multi_database_mode() {
+    let table = "ADD TABLE \"acct\"\nADD FIELD \"k\" OF \"acct\" AS integer\n";
+    let files = [
+        ("Ledger.df", table),
+        ("dbb.df", table),
+        ("main.p", "FIND FIRST dbb.acct.\n"),
+    ];
+    for keys in [
+        "databases = [\"Ledger\", \"ledger\", \"dbb\"]",
+        "databases = [\"Ledger\", \"dbb\"]\naliases = { LEDGER = \"dbb\" }",
+        "databases = [\"Ledger\", \"dbb\"]\naliases = { App = \"dbb\", app = \"Ledger\" }",
+        "databases = [\"Ledger\", \"dbb\"]\naliases = { dictdb = \"dbb\", DICTDB = \"Ledger\" }",
+    ] {
+        let config = format!(
+            "[workspace.schema]\nfiles = [\"Ledger.df\", \"dbb.df\"]\n{}",
+            preprocessor(keys)
+        );
+        let run = Workspace::new(&config, &files).check();
+        assert_eq!(run.schema_codes(), ["SCHEMA0045"], "{keys}: {}", run.stderr);
+    }
+}

@@ -4452,13 +4452,13 @@ impl<'a> ResolveWalker<'a> {
                 if let Some(body) = get_body
                     && let Some(gs) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertyGet)
                 {
-                    let span = self.list_span(*body);
+                    let span = self.scope_text(gs);
                     self.in_unit(UnitKind::GetAccessor, span, |walker| {
                         walker.walk_block(*body, gs);
                     });
                 }
                 if let Some(ss) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertySet) {
-                    let span = set_body.map_or(Span::DUMMY, |body| self.list_span(body));
+                    let span = self.scope_text(ss);
                     self.in_unit(UnitKind::SetAccessor, span, |walker| {
                         walker.walk_block(*set_parameters, ss);
                         if let Some(body) = set_body {
@@ -10065,20 +10065,17 @@ impl<'a> ResolveWalker<'a> {
         self.in_place(Place::Operand(operand, TaintAt::Statement), walk);
     }
 
-    /// Walk a unit that is a part of its statement.
-    /// From the start of the first statement of `list` to the end of the last.
-    fn list_span(&self, list: StmtList) -> Span {
-        let mut statements = self.ctx.pools.stmt_iter(list);
-        let Some(first) = statements.next() else {
-            return Span::DUMMY;
-        };
-        let end = statements.fold(first.span.end, |_, statement| statement.span.end);
+    /// The text of an accessor. That of its statements would not do: `GET.`
+    /// has none, and an empty span at byte 0 is a unit before every place.
+    fn scope_text(&self, scope: ScopeId) -> Span {
+        let span = self.tree.get(scope).span;
         Span {
-            start: first.span.start,
-            end,
+            start: span.start,
+            end: span.end,
         }
     }
 
+    /// Walk a unit that is a part of its statement.
     fn in_unit(&mut self, unit: UnitKind, span: Span, walk: impl FnOnce(&mut Self)) {
         if let Some(driver) = self.driver() {
             driver.enter_unit(unit, span.start);

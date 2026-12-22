@@ -403,3 +403,31 @@ fn a_hover_of_a_name_that_an_unknown_database_could_hold_says_so() {
         assert!(found.contains("Not certain"), "`{needle}`: {found}");
     }
 }
+
+/// A name after a colon is a member of the handle of the record, also when it
+/// is the name of a field of each table that the record name could mean.
+#[test]
+fn a_member_after_a_colon_of_an_ambiguous_name_is_no_field() {
+    let text = "DISPLAY acct:kb.\nDISPLAY acct.kb.\n";
+    let (mut session, ws) = two_databases(TWO_CONFIG, &[("member.p", text)]);
+    let uri = open(&mut session, &ws.root.join("member.p"), "abl", text);
+    for (needle, shift, is_field) in [("acct:kb", 5, false), ("acct.kb", 5, true)] {
+        let at = position(text, needle, shift);
+        let shown = session.request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri}, "position": at}),
+        );
+        let found = shown["result"]["contents"]["value"].as_str().unwrap_or("");
+        assert_eq!(
+            found.contains("FIELD dba.acct.kb"),
+            is_field,
+            "`{needle}`: {found}"
+        );
+        let answer = session.request(
+            "textDocument/definition",
+            json!({"textDocument": {"uri": uri}, "position": at}),
+        );
+        let places = answer["result"].as_array().map_or(0, Vec::len);
+        assert_eq!(places > 0, is_field, "`{needle}`: {answer}");
+    }
+}

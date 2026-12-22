@@ -1426,3 +1426,48 @@ fn one_database_mode_has_no_namespace_token() {
     let got = two_databases(false);
     assert!(got.iter().all(|t| t.2 != "namespace"), "{got:?}");
 }
+
+/// `dba` has a table with the name of the database `dbb`, so `dbb.fa` is a
+/// table and its field. With a table of that name in both databases, the name
+/// is no namespace either.
+#[test]
+fn a_table_with_the_name_of_a_database_is_no_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "DISPLAY dbb.fa.\nFOR EACH dbb.acct:\nEND.\n\
+        DEFINE TEMP-TABLE dba NO-UNDO FIELD zz AS INTEGER.\nDISPLAY dba.zz.\n";
+    for (name, content) in [
+        ("oxabl.toml", TWO_CONFIG),
+        (
+            "db/dba.df",
+            "ADD TABLE \"dbb\"\n  AREA \"Data\"\n\n\
+             ADD FIELD \"fa\" OF \"dbb\" AS integer\n\n",
+        ),
+        ("db/dbb.df", ACCT),
+        ("shadow.p", text),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let params = json!({"capabilities": capabilities()});
+    let (mut session, _) =
+        Session::launch_with(dir.path(), params, Launch::default(), |_| {}).await_initialize();
+    let file = dir.path().join("shadow.p");
+    session.open(&file, text);
+    let got = summary(&full(&mut session, &file, text));
+    let none = &[][..];
+    let on_first_line: Vec<_> = got.iter().filter(|t| t.0 == 0).collect();
+    let want = [
+        token(0, "dbb", "table", none),
+        token(0, "fa", "databaseField", none),
+    ];
+    assert_eq!(on_first_line, want.iter().collect::<Vec<_>>(), "{got:?}");
+    assert!(
+        got.contains(&token(1, "dbb", "namespace", none)),
+        "the qualifier of `dbb.acct` stays one: {got:?}"
+    );
+    assert!(
+        !got.iter().any(|t| t.0 == 4 && t.2 == "namespace"),
+        "`dba` is a temp-table here: {got:?}"
+    );
+}

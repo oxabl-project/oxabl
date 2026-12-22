@@ -1099,8 +1099,11 @@ fn completion_item_data(
     rel_path: &str,
 ) -> Option<WireResolveData> {
     match data {
-        // An edit of the answer, never data to resolve.
-        completion::ItemData::None | completion::ItemData::Using(_) => None,
+        // An edit of the answer, never data to resolve, and a name that the
+        // answer spells before it goes out.
+        completion::ItemData::None
+        | completion::ItemData::Using(_)
+        | completion::ItemData::Spelled { .. } => None,
         completion::ItemData::Doc(doc) => Some(WireResolveData::Doc { doc }),
         completion::ItemData::Reference(key) => Some(WireResolveData::Reference { key }),
         completion::ItemData::Symbol(symbol) => Some(WireResolveData::Symbol {
