@@ -97,3 +97,59 @@ fn a_function_that_takes_a_value_still_reads_a_field() {
         ["2:21 LINT0003 other"]
     );
 }
+
+/// The `direct:` rows of `oxabl explain` for `source`.
+#[track_caller]
+fn direct_effects(source: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [("oxabl.toml", CONFIG), ("s.df", SCHEMA), ("t.p", source)] {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    let output = Command::new(OXABL_BIN)
+        .args(["explain", "t.p"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{source}");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("direct: "))
+        .map(|line| line.split(" once").next().unwrap_or(line).to_string())
+        .collect()
+}
+
+#[test]
+fn a_period_before_white_space_ends_a_record_statement_on_the_same_line() {
+    let read = "read acct share-lock(default)";
+    for (source, rows) in [
+        (
+            "FIND FIRST acct. ASSIGN acct.ka = \"a\".\n",
+            &[read, "update acct n/a"][..],
+        ),
+        ("FIND FIRST acct. MESSAGE \"x\".\n", &[read]),
+        (
+            "FIND FIRST acct. DELETE acct.\n",
+            &[read, "delete acct n/a"],
+        ),
+        ("FIND FIRST s.acct. MESSAGE \"x\".\n", &[read]),
+        ("FOR EACH acct. MESSAGE \"x\". END.\n", &[read]),
+        ("IF CAN-FIND(FIRST acct) THEN. MESSAGE \"x\".\n", &[read]),
+        ("RELEASE acct. MESSAGE \"x\".\n", &["none"]),
+        ("CREATE acct. MESSAGE \"x\".\n", &["create acct n/a"]),
+    ] {
+        assert_eq!(direct_effects(source), rows, "{source}");
+    }
+}
+
+#[test]
+fn a_period_before_white_space_ends_a_statement_that_names_a_type_or_a_field() {
+    for source in [
+        "DEFINE VARIABLE v LIKE acct.ka. MESSAGE v.\n",
+        "DEFINE VARIABLE v AS CLASS Progress.Lang.Object. MESSAGE v.\n",
+        "DEFINE VARIABLE v AS Progress.Lang.Object. MESSAGE v.\n",
+        "USING Progress.Lang.Object. MESSAGE \"x\".\n",
+        "PROCEDURE Dataset. MESSAGE \"x\". END.\n",
+    ] {
+        assert_eq!(findings(source), Vec::<String>::new(), "{source}");
+    }
+}

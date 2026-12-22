@@ -492,7 +492,7 @@ fn a_count_that_can_be_short_says_so() {
 
 #[test]
 fn a_searched_file_with_a_parse_error_makes_the_count_incomplete() {
-    let damaged = "RUN lib/util.p.\nFIND FIRST Item. Item.ItemNum = 2.\n";
+    let damaged = "RUN lib/util.p.\nFIND FIRST Item. Item.ItemNum = (2.\n";
     let ws = Workspace::new(&[
         ("oxabl.toml", CONFIG),
         ("lib/util.p", UTIL),
