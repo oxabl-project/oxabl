@@ -89,3 +89,16 @@ fn each_accessor_of_a_property_has_its_own_buffers() {
         (&at("<method>"), "none"),
     ]);
 }
+
+#[test]
+fn an_accessor_with_no_body_leaves_the_method_before_it_as_it_is() {
+    for accessors in ["GET. SET.", "GET. PRIVATE SET.", "SET. GET."] {
+        let class = format!(
+            "CLASS c:\n\
+             METHOD PUBLIC VOID m():\n  FIND FIRST dbb.acct.\n  |FIND FIRST acct.\n  END METHOD.\n\
+             DEFINE PUBLIC PROPERTY p AS INTEGER NO-UNDO {accessors}\n\
+             END CLASS.\n"
+        );
+        each(&[(&class, "dbb.acct")]);
+    }
+}
