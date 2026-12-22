@@ -381,6 +381,7 @@ fn ran_in_other_units(form: StatementForm, operand: Operand, unit: UnitKind) -> 
             unit,
             UnitKind::Function | UnitKind::Constructor | UnitKind::GetAccessor
         ),
+        S::Display => operand == Operand::Field && unit == UnitKind::Destructor,
         _ => false,
     }
 }
