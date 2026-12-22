@@ -91,7 +91,10 @@ impl Machine {
         if let Some(at) = self.sources.iter().position(|source| source.path == path) {
             return Some(at);
         }
-        let source = Source::load(path, &self.propath)?;
+        // The AVM finds an include on the PROPATH, which has the directory it runs in.
+        let mut dirs = vec![self.sources[0].directory().to_path_buf()];
+        dirs.extend(self.propath.iter().cloned());
+        let source = Source::load(path, &dirs)?;
         let at = self.sources.len();
         self.world
             .programs
@@ -103,8 +106,8 @@ impl Machine {
     /// Where the AVM sets a breakpoint that is asked for in `path` at `line`: the file and the
     /// line in it, which moves to the next line that runs a statement. A file that is known by
     /// its name counts, whatever its directory. `None` when no file by that name has such a line.
-    /// The flag is set for a line of an include after its last statement: the AVM sets it in the
-    /// unit (`Source::tail_places`).
+    /// The flag is set for a line of an include that the AVM lists elsewhere
+    /// (`Source::places_elsewhere`): the line is then the one asked for.
     pub fn place_breakpoint(&mut self, path: &str, line: u32) -> Option<(String, u32, bool)> {
         let known = self.sources.iter().find_map(|source| {
             source
@@ -118,16 +121,14 @@ impl Machine {
                         .as_ref()
                         .is_some_and(|rcode| rcode.listing.is_none() && *file == source.path)
                 })
-                .find_map(|file| {
-                    match (
-                        source.first_exec_in(file, line),
-                        source.tail_places(file, line).is_empty(),
-                    ) {
-                        (Some(moved), _) => Some((file.to_string(), moved, false)),
-                        (None, false) => Some((file.to_string(), line, true)),
-                        (None, true) => None,
-                    }
-                })
+                .find_map(
+                    |file| match source.places_elsewhere(file, line).is_empty() {
+                        true => source
+                            .first_exec_in(file, line)
+                            .map(|moved| (file.to_string(), moved, false)),
+                        false => Some((file.to_string(), line, true)),
+                    },
+                )
         });
         if known.is_some() {
             return known;
@@ -148,6 +149,16 @@ impl Machine {
             source.first_exec_in(&source.path, line)?,
             false,
         ))
+    }
+
+    /// Whether a breakpoint asked for in `file` at `from` is listed as line `listed`.
+    pub fn is_listed_elsewhere(&self, file: &str, from: u32, listed: u32) -> bool {
+        self.sources.iter().any(|source| {
+            source
+                .places_elsewhere(file, from)
+                .iter()
+                .any(|&(line, _)| line == listed)
+        })
     }
 
     /// The source of a path as the AVM resolves it: as it is, or relative to the directory of the

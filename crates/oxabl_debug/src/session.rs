@@ -183,6 +183,8 @@ pub struct Client<L: Link> {
     break_replies_due: u32,
     // The table changed from a reply and `poll` has not reported it.
     breakpoints_changed: bool,
+    // The reply to the last `break`, while it waits for the stack of the stop.
+    waiting_reply: Option<Listing>,
 }
 
 impl<L: Link> Client<L> {
@@ -198,6 +200,7 @@ impl<L: Link> Client<L> {
             entered: false,
             break_replies_due: 0,
             breakpoints_changed: false,
+            waiting_reply: None,
         }
     }
 
@@ -302,9 +305,11 @@ impl<L: Link> Client<L> {
         }
         self.send(&Command::Break(requests.to_vec()))?;
         self.breakpoints = breakpoints::table_of(requests);
+        self.waiting_reply = None;
         self.break_replies_due += 1;
         if self.state == State::Stopped {
             self.wait_break_replies()?;
+            self.settle_break_reply()?;
             // The caller has the table from this call.
             self.breakpoints_changed = false;
         }
@@ -325,6 +330,7 @@ impl<L: Link> Client<L> {
             Resume::StepOut => Command::StepOut,
         };
         self.send(&command)?;
+        self.waiting_reply = None;
         self.state = State::Running;
         Ok(())
     }
@@ -758,7 +764,10 @@ impl<L: Link> Client<L> {
         for _ in 0..FRAMES_PER_WAIT_MAX {
             let reply = self.next_reply_or_close(deadline, operation)?;
             match accept(reply) {
-                Ok(answer) => return Ok(answer),
+                Ok(answer) => {
+                    self.settle_break_reply()?;
+                    return Ok(answer);
+                }
                 Err(other) => self.absorb(other)?,
             }
         }
@@ -825,10 +834,42 @@ impl<L: Link> Client<L> {
     fn break_reply(&mut self, listing: &Listing) {
         assert!(self.break_replies_due > 0);
         self.break_replies_due -= 1;
-        if self.break_replies_due == 0 {
-            breakpoints::apply_listing(&mut self.breakpoints, listing, Authority::Reply);
+        if self.break_replies_due > 0 {
+            return;
+        }
+        if breakpoints::needs_stack(&self.breakpoints, listing) {
+            // A running program has no stack to read: the breakpoints wait for a stop.
+            if self.state == State::Stopped {
+                self.waiting_reply = Some(listing.clone());
+            }
+            return;
+        }
+        breakpoints::apply_listing(&mut self.breakpoints, listing, Authority::Reply, &[]);
+        self.breakpoints_changed = true;
+    }
+
+    // Applies the reply to a `break` that waited for the stack of the stop.
+    fn settle_break_reply(&mut self) -> Result<(), SessionError> {
+        if let Some(listing) = self.waiting_reply.take() {
+            self.apply_stopped(&listing, Authority::Reply)?;
             self.breakpoints_changed = true;
         }
+        Ok(())
+    }
+
+    // Applies a listing that the program is stopped at, with the stack when the listing needs it.
+    fn apply_stopped(
+        &mut self,
+        listing: &Listing,
+        authority: Authority,
+    ) -> Result<(), SessionError> {
+        let stack = if breakpoints::needs_stack(&self.breakpoints, listing) {
+            self.stack()?
+        } else {
+            Vec::new()
+        };
+        breakpoints::apply_listing(&mut self.breakpoints, listing, authority, &stack);
+        Ok(())
     }
 
     // An error frame while a `break` reply is due. The AVM numbers its errors no more than its
@@ -887,9 +928,10 @@ impl<L: Link> Client<L> {
                 self.entered = true;
                 Ok(None)
             }
-            Reply::Listing(listing) if self.entered => Ok(Some(self.stopped(listing))),
+            Reply::Listing(listing) if self.entered => self.stopped(listing).map(Some),
             Reply::Listing(listing) if self.break_replies_due > 0 => {
                 self.break_reply(&listing);
+                self.settle_break_reply()?;
                 Ok(None)
             }
             Reply::Exit => {
@@ -916,17 +958,15 @@ impl<L: Link> Client<L> {
         error
     }
 
-    fn stopped(&mut self, listing: Listing) -> Event {
+    fn stopped(&mut self, listing: Listing) -> Result<Event, SessionError> {
         self.entered = false;
+        self.state = State::Stopped;
+        let status = self.status.take();
         // A listing that the AVM wrote before it read a newer `break` describes the old set.
         if self.break_replies_due == 0 {
-            breakpoints::apply_listing(&mut self.breakpoints, &listing, Authority::Stop);
+            self.apply_stopped(&listing, Authority::Stop)?;
         }
-        self.state = State::Stopped;
-        Event::Stopped(Stop {
-            listing,
-            status: self.status.take(),
-        })
+        Ok(Event::Stopped(Stop { listing, status }))
     }
 
     fn unexpected(&mut self, reply: Reply) -> SessionError {

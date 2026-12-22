@@ -29,6 +29,10 @@ pub const CLASS_MOVE: &str = "mv_cls.p";
 pub const PACKAGE_CLASS_MOVE: &str = "pk_mv.p";
 pub const WINDOW_MOVE: &str = "moved.w";
 pub const CLASS_INCLUDE: &str = "ci10_p.p";
+/// A class whose type name ends like a procedure file (`app.R`).
+pub const CLASS_R_INCLUDE: &str = "app_r.p";
+pub const OTHER_EXTENSION_UNIT: &str = "x_t.p";
+pub const LEADING_COMMENTS: &str = "lead_a.p";
 
 /// The `breakpoint` events that come within a short time.
 pub fn breakpoint_changes(dap: &mut Dap) -> Vec<Value> {
@@ -543,6 +547,43 @@ pub fn a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set(dap: &mut Dap
     let again = dap.set_breakpoints(&include, &[2, 6]);
     assert_eq!(again[0]["verified"], false, "{again}");
     assert_eq!(again[1]["verified"], false, "{again}");
+}
+
+/// A unit need not be a `.p`, `.w` or `.r`: an include of `x.t` is one of a procedure.
+pub fn a_breakpoint_in_an_include_of_a_unit_with_another_extension_is_shown_as_set(
+    dap: &mut Dap,
+    path: Paths,
+) {
+    let include = path("twice.i");
+    dap.set_breakpoints(&include, &[2]);
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(dap.frames()[0], frame("x.t", "twice.i", 2));
+    let confirmed = dap.event("breakpoint");
+    assert_eq!(confirmed["breakpoint"]["verified"], true, "{confirmed}");
+    assert_eq!(confirmed["breakpoint"]["line"], 2, "{confirmed}");
+}
+
+/// A comment before a nested include stops in the nested include, and the listing of the outer
+/// one names that stop in a line that the outer file does not stop at (line 8, a comment). The
+/// AVM drops a later request for that line, which must not show as set.
+pub fn a_leading_comment_of_an_include_never_shows_another_line_as_set(dap: &mut Dap, path: Paths) {
+    let outer = path("lead_outer.i");
+    dap.set_breakpoints(&outer, &[1, 8]);
+    dap.ok("configurationDone", Value::Null);
+    dap.event("stopped");
+    assert_eq!(dap.frames(), [frame("lead_a.p", "lead_inner.i", 5)]);
+    dap.step("next");
+    assert_eq!(dap.frames(), [frame("lead_a.p", "lead_outer.i", 4)]);
+    for change in breakpoint_changes(dap) {
+        assert_ne!(change["breakpoint"]["verified"], true, "{change}");
+    }
+    let again = dap.set_breakpoints(&outer, &[1, 8]);
+    assert_eq!(again[0]["verified"], false, "{again}");
+    assert_eq!(again[1]["verified"], false, "{again}");
+    // Neither line stops again: the AVM holds the first request as line 8 and drops the second.
+    dap.ok("continue", json!({"threadId": 1}));
+    assert_eq!(dap.event("exited")["exitCode"], 0);
 }
 
 /// The same for a class in a package (`pk.PkMv` in `pk/PkMv.cls`): the title of its listing is the

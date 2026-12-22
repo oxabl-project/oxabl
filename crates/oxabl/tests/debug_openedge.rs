@@ -1012,6 +1012,33 @@ fn a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set() {
 
 #[test]
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_include_of_a_class_named_like_a_procedure_file_is_never_shown_as_set() {
+    include_case(
+        inc::CLASS_R_INCLUDE,
+        inc::a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_breakpoint_in_an_include_of_a_unit_with_another_extension_is_shown_as_set() {
+    include_case(
+        inc::OTHER_EXTENSION_UNIT,
+        inc::a_breakpoint_in_an_include_of_a_unit_with_another_extension_is_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_leading_comment_of_an_include_never_shows_another_line_as_set() {
+    include_case(
+        inc::LEADING_COMMENTS,
+        inc::a_leading_comment_of_an_include_never_shows_another_line_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops() {
     include_case(
         inc::PACKAGE_CLASS_MOVE,
