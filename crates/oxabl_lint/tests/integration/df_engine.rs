@@ -44,6 +44,7 @@ impl Fixture {
             rcode: None,
             valexp: &[],
             uses: None,
+            database: None,
         }
     }
 }

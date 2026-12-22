@@ -249,7 +249,7 @@ fn the_rule_is_on_by_default_and_a_project_can_turn_it_off() {
 
 mod df012 {
     use oxabl_common::{Diagnostic, LintSeverityMap};
-    use oxabl_lint::{DF012, DfInput, Registry, SchemaUses};
+    use oxabl_lint::{DF012, DfInput, Registry, SchemaObject, SchemaUses};
 
     use super::super::df_engine::{at, fixture, lint, schema_group_on};
 
@@ -463,16 +463,19 @@ RENAME FIELD \"Zed\" OF \"customer\" TO \"CustNa\"
     impl SchemaUses for Fake {
         fn breaking_uses(
             &self,
-            table: &str,
-            name: &str,
-            field: bool,
+            database: Option<&str>,
+            new: &SchemaObject<'_>,
             limit: usize,
         ) -> (Vec<String>, usize) {
-            assert_eq!((table, name, field, limit), ("customer", "CustNa", true, 3));
+            let field = SchemaObject::Field {
+                table: "customer",
+                name: "CustNa",
+            };
+            assert_eq!((database, *new, limit), (None, field, 3));
             (vec!["a.p:12".to_string(), "b.p:7".to_string()], 2)
         }
 
-        fn index_chosen(&self, _: &str, _: &str) -> Option<bool> {
+        fn index_chosen(&self, _: Option<&str>, _: &str, _: &str) -> Option<bool> {
             None
         }
     }

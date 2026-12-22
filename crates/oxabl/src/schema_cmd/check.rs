@@ -529,7 +529,11 @@ fn used_objects(uses: &UsageUses<'_>, walk: &Walk, result: &SchemaDiff) -> Vec<U
     gone_objects(result)
         .into_iter()
         .map(|gone| {
-            let found = uses.object_uses(&gone.what.schema_object(), PLACES_SHOWN);
+            let object = [gone.what.schema_object()];
+            let found = uses
+                .object_uses(None, &object, PLACES_SHOWN)
+                .pop()
+                .flatten();
             let is_sequence = matches!(gone.what, GoneObject::Sequence(_));
             // An object that the pass does not know is not known to be unused.
             let doubt =

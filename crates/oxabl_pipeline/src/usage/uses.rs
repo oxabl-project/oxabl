@@ -169,6 +169,21 @@ impl UsageIndex {
         object: &SchemaObject<'_>,
         limit: usize,
     ) -> Option<ObjectUses> {
+        let found = self.object_rows(schema, object)?;
+        let placed = self.placed(found, matches!(object, SchemaObject::Table(_)));
+        Some(ObjectUses {
+            total: placed.len(),
+            places: placed
+                .iter()
+                .take(limit)
+                .map(|&(at, place, _)| self.place(at.part, place))
+                .collect(),
+        })
+    }
+
+    /// The rows that use `object`, or `None` when the schema has no such
+    /// object.
+    fn object_rows(&self, schema: &Schema, object: &SchemaObject<'_>) -> Option<Vec<FoundRow>> {
         let (table, wanted) = match *object {
             SchemaObject::Table(name) => (name, Wanted::Table),
             SchemaObject::Field { table, name } => (table, Wanted::Field(name)),
@@ -193,7 +208,7 @@ impl UsageIndex {
         if let Some(slot) = self.slots.get(&id) {
             self.collect_object_rows(slot, (wanted, position), &mut found);
         }
-        Some(self.object_places(found, matches!(wanted, Wanted::Table), limit))
+        Some(found)
     }
 
     /// The roots with a row that uses the field `table.field`: a reference to
@@ -209,7 +224,7 @@ impl UsageIndex {
         if let Some(slot) = self.slots.get(&id) {
             let mut found: Vec<FoundRow> = Vec::new();
             self.collect_object_rows(slot, (Wanted::Field(field), position), &mut found);
-            parts.extend(found.iter().map(|(at, _, _)| at.part));
+            parts.extend(found.iter().map(|(at, _, _, _)| at.part));
         }
         parts.sort_unstable();
         parts.dedup();
@@ -238,7 +253,7 @@ impl UsageIndex {
                     Some(AccessRow::Index { index, .. }) if index == position
                 );
                 if table || chooses {
-                    found.push((*at, row.place, Held::Statement));
+                    found.push((*at, row.place, Held::Statement, !row.no_file));
                 }
             }
         }
@@ -246,53 +261,65 @@ impl UsageIndex {
             for (_, at) in rows(&slot.fields) {
                 let row = &self.part(*at).fields[at.row as usize];
                 if table || row.field == position {
-                    found.push((*at, row.place, Held::Field));
+                    found.push((*at, row.place, Held::Field, !row.no_file));
                 }
             }
             for (_, at) in rows(&slot.records) {
                 let row = &self.part(*at).records[at.row as usize];
                 if table || row.covers(position) {
-                    found.push((*at, row.place, Held::Statement));
+                    found.push((*at, row.place, Held::Statement, true));
                 }
             }
         }
         if table {
             for (_, at) in rows(&slot.tables) {
-                let place = self.part(*at).tables[at.row as usize].place;
-                found.push((*at, place, Held::Name));
+                let row = &self.part(*at).tables[at.row as usize];
+                found.push((*at, row.place, Held::Name, !row.no_file));
             }
         }
     }
 
-    /// The distinct places of `found`, sorted by path and position; the first
-    /// `limit` are made into [`PlaceUsage`]s.
-    fn object_places(&self, found: Vec<FoundRow>, table: bool, limit: usize) -> ObjectUses {
-        let mut placed: Vec<(&Path, u32, u32, RowRef, super::UsagePlace, Held)> = found
+    /// The distinct places of `found`, sorted by path and position, and
+    /// whether a row is certain of each.
+    fn placed(&self, found: Vec<FoundRow>, table: bool) -> Vec<(RowRef, super::UsagePlace, bool)> {
+        let mut placed: Vec<Placed<'_>> = found
             .into_iter()
-            .filter(|(_, place, _)| !place.is_none())
-            .filter_map(|(at, place, held)| {
+            .filter(|(_, place, _, _)| !place.is_none())
+            .filter_map(|(at, place, held, certain)| {
                 let file = self.part(at).files.get(usize::from(place.file))?;
-                Some((file.as_path(), place.start, place.end, at, place, held))
+                Some((
+                    file.as_path(),
+                    place.start,
+                    place.end,
+                    at,
+                    place,
+                    held,
+                    certain,
+                ))
             })
             .collect();
         placed.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
         if table {
             drop_around_names(&mut placed);
         }
-        placed.dedup_by(|a, b| (a.0, a.1, a.2) == (b.0, b.1, b.2));
-        ObjectUses {
-            total: placed.len(),
-            places: placed
-                .iter()
-                .take(limit)
-                .map(|(_, _, _, at, place, _)| self.place(at.part, *place))
-                .collect(),
-        }
+        placed.dedup_by(|next, kept| {
+            let same = (next.0, next.1, next.2) == (kept.0, kept.1, kept.2);
+            kept.6 |= same && next.6;
+            same
+        });
+        placed
+            .into_iter()
+            .map(|(_, _, _, at, place, _, certain)| (at, place, certain))
+            .collect()
     }
 }
 
-/// A row that uses an object: where it is, and what its place covers.
-type FoundRow = (RowRef, super::UsagePlace, Held);
+/// A row that uses an object: where it is, what its place covers, and whether
+/// the row is certain of its table.
+type FoundRow = (RowRef, super::UsagePlace, Held, bool);
+
+/// A [`FoundRow`] with the file and the range of its place.
+type Placed<'a> = (&'a Path, u32, u32, RowRef, super::UsagePlace, Held, bool);
 
 /// What the place of a [`FoundRow`] covers.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,14 +334,14 @@ enum Held {
 /// Drop from `placed`, sorted by path and position, the statements that hold a
 /// written name of the table and the fields of `table.field`: the name is the
 /// place of that use.
-fn drop_around_names(placed: &mut Vec<(&Path, u32, u32, RowRef, super::UsagePlace, Held)>) {
+fn drop_around_names(placed: &mut Vec<Placed<'_>>) {
     // Names do not overlap, so their ends are in the order of their starts.
     let names: Vec<(&Path, u32, u32)> = placed
         .iter()
         .filter(|row| row.5 == Held::Name)
         .map(|row| (row.0, row.1, row.2))
         .collect();
-    placed.retain(|&(path, start, end, _, _, held)| match held {
+    placed.retain(|&(path, start, end, _, _, held, _)| match held {
         Held::Name => true,
         Held::Statement => {
             let next = names.partition_point(|name| (name.0, name.1) < (path, start));
@@ -350,9 +377,6 @@ pub struct UsageUses<'a> {
     /// The dependency graph of the same pass, which holds the uses of the
     /// sequences: the usage rows have none.
     graph: Option<&'a ReverseGraph>,
-    /// The database that a name with no database is in: that of the `.df`
-    /// document, with two or more databases.
-    database: Option<&'a str>,
 }
 
 impl<'a> UsageUses<'a> {
@@ -368,21 +392,13 @@ impl<'a> UsageUses<'a> {
             root,
             lines: PlaceLines::new(read),
             graph: None,
-            database: None,
         }
     }
 
-    /// Answer about the tables and sequences of `database` only.
-    #[must_use]
-    pub fn in_database(mut self, database: &'a str) -> Self {
-        self.database = Some(database);
-        self
-    }
-
-    /// `name` as [`UsageIndex::object_uses`] reads it: with the database of
-    /// this adapter, when it has one and the schema has two or more.
-    fn in_full<'n>(&self, name: &'n str) -> Cow<'n, str> {
-        match self.database {
+    /// `name` as [`UsageIndex::object_uses`] reads it: with `database`, when
+    /// one is given and the schema has two or more.
+    fn in_full<'n>(&self, database: Option<&str>, name: &'n str) -> Cow<'n, str> {
+        match database {
             Some(database) if self.schema.is_multi() && !name.contains('.') => {
                 Cow::Owned(format!("{database}.{name}"))
             }
@@ -408,23 +424,20 @@ impl<'a> UsageUses<'a> {
 impl SchemaUses for UsageUses<'_> {
     fn breaking_uses(
         &self,
-        table: &str,
-        name: &str,
-        field: bool,
+        database: Option<&str>,
+        new: &SchemaObject<'_>,
         limit: usize,
     ) -> (Vec<String>, usize) {
-        let new = if field {
-            NewName {
-                table: table.to_string(),
-                field: Some(name.to_string()),
-                sequence: false,
-            }
-        } else {
-            NewName {
-                table: name.to_string(),
-                field: None,
-                sequence: false,
-            }
+        let (table, field) = match *new {
+            SchemaObject::Table(name) => (name, None),
+            SchemaObject::Field { table, name } => (table, Some(name)),
+            // No rule asks what a new index or sequence name takes.
+            SchemaObject::Index { .. } | SchemaObject::Sequence(_) => return (Vec::new(), 0),
+        };
+        let new = NewName {
+            table: self.in_full(database, table).into_owned(),
+            field: field.map(str::to_string),
+            sequence: false,
         };
         // `Unsure` is a use the compiler's answer is not known for: it is no
         // use that would break.
@@ -442,50 +455,21 @@ impl SchemaUses for UsageUses<'_> {
         (shown, known.len())
     }
 
-    fn object_uses(&self, object: &SchemaObject<'_>, limit: usize) -> Option<(Vec<String>, usize)> {
-        if let SchemaObject::Sequence(name) = object {
-            return self.sequence_uses(name, limit);
-        }
-        let table;
-        let object = match *object {
-            SchemaObject::Table(name) => {
-                table = self.in_full(name);
-                SchemaObject::Table(&table)
-            }
-            SchemaObject::Field { table: of, name } => {
-                table = self.in_full(of);
-                SchemaObject::Field {
-                    table: &table,
-                    name,
-                }
-            }
-            SchemaObject::Index { table: of, name } => {
-                table = self.in_full(of);
-                SchemaObject::Index {
-                    table: &table,
-                    name,
-                }
-            }
-            SchemaObject::Sequence(name) => SchemaObject::Sequence(name),
-        };
-        let mut found = self.index.object_uses(self.schema, &object, usize::MAX)?;
-        // A place is shown as `path:line`, so two names on one line are one
-        // place. With no line, the two cannot be told apart and both count.
-        found.places.dedup_by(|a, b| {
-            let line = |at: &PlaceUsage| self.lines.line(&at.path, at.start);
-            a.path == b.path && line(a).is_some() && line(a) == line(b)
-        });
-        let shown = found
-            .places
+    fn object_uses(
+        &self,
+        database: Option<&str>,
+        objects: &[SchemaObject<'_>],
+        limit: usize,
+    ) -> Vec<Option<(Vec<String>, usize)>> {
+        let removal = self.removal(database, objects);
+        objects
             .iter()
-            .take(limit)
-            .map(|place| self.place(&place.path, place.start))
-            .collect();
-        Some((shown, found.places.len()))
+            .map(|object| self.uses_of(database, object, removal.as_ref(), limit))
+            .collect()
     }
 
-    fn index_chosen(&self, table: &str, index: &str) -> Option<bool> {
-        let id = exact_table(self.schema, self.database, table)?;
+    fn index_chosen(&self, database: Option<&str>, table: &str, index: &str) -> Option<bool> {
+        let id = exact_table(self.schema, database, table)?;
         let choice = self.index.index_choice(self.schema, id, index)?;
         if choice.searches > 0 {
             return Some(true);
@@ -496,15 +480,149 @@ impl SchemaUses for UsageUses<'_> {
     }
 }
 
+/// A place that uses an object: its file, the offset of the use and whether it
+/// is certain to use the object.
+type UsedAt = (PathBuf, Option<u32>, bool);
+
 impl UsageUses<'_> {
+    /// The schema without the tables and sequences of `objects`, by which the
+    /// uses that their removal moves are judged. `None` with one database, and
+    /// when `objects` holds no table and no sequence.
+    fn removal(&self, database: Option<&str>, objects: &[SchemaObject<'_>]) -> Option<Schema> {
+        if !self.schema.is_multi() {
+            return None;
+        }
+        let (mut tables, mut sequences) = (Vec::new(), Vec::new());
+        for object in objects {
+            match *object {
+                SchemaObject::Table(name) => tables.push(self.in_full(database, name)),
+                SchemaObject::Sequence(name) => sequences.push(self.in_full(database, name)),
+                SchemaObject::Field { .. } | SchemaObject::Index { .. } => {}
+            }
+        }
+        if tables.is_empty() && sequences.is_empty() {
+            return None;
+        }
+        let tables: Vec<&str> = tables.iter().map(|name| &**name).collect();
+        let sequences: Vec<&str> = sequences.iter().map(|name| &**name).collect();
+        Some(self.schema.without_names(&tables, &sequences))
+    }
+
+    /// The uses of one object of [`SchemaUses::object_uses`].
+    fn uses_of(
+        &self,
+        database: Option<&str>,
+        object: &SchemaObject<'_>,
+        removal: Option<&Schema>,
+        limit: usize,
+    ) -> Option<(Vec<String>, usize)> {
+        let found = match *object {
+            SchemaObject::Sequence(name) => self.sequence_uses(database, name, removal)?,
+            SchemaObject::Table(name) => {
+                let name = self.in_full(database, name);
+                let mut found = self.row_uses(&SchemaObject::Table(&name))?;
+                found.extend(self.probed_uses(&name, false, removal));
+                found
+            }
+            SchemaObject::Field { table, name } => {
+                let table = self.in_full(database, table);
+                self.row_uses(&SchemaObject::Field {
+                    table: &table,
+                    name,
+                })?
+            }
+            SchemaObject::Index { table, name } => {
+                let table = self.in_full(database, table);
+                self.row_uses(&SchemaObject::Index {
+                    table: &table,
+                    name,
+                })?
+            }
+        };
+        Some(self.shown(found, limit))
+    }
+
+    /// The places of the rows of a table, a field or an index.
+    fn row_uses(&self, object: &SchemaObject<'_>) -> Option<Vec<UsedAt>> {
+        let rows = self.index.object_rows(self.schema, object)?;
+        let placed = self
+            .index
+            .placed(rows, matches!(object, SchemaObject::Table(_)));
+        let places = placed.into_iter().map(|(at, place, certain)| {
+            let place = self.index.place(at.part, place);
+            (place.path, Some(place.start), certain)
+        });
+        Some(places.collect())
+    }
+
+    /// The names that the removal of `removal` moves and that the probe of the
+    /// removed `name` reaches. One that means the removed object is certain.
+    fn probed_uses(&self, name: &str, sequence: bool, removal: Option<&Schema>) -> Vec<UsedAt> {
+        let Some(after) = removal else {
+            return Vec::new();
+        };
+        let removed = NewName {
+            table: name.to_string(),
+            field: None,
+            sequence,
+        };
+        let conflicts = self.index.removal_conflicts(self.schema, after, &[removed]);
+        conflicts
+            .into_iter()
+            .map(|conflict| {
+                let certain = conflict.resolved.eq_ignore_ascii_case(name);
+                (conflict.place.path, Some(conflict.place.start), certain)
+            })
+            .collect()
+    }
+
+    /// The first `limit` places of `found` as text, and their count. A place is
+    /// shown as `path:line`, so two names on one line are one place, certain
+    /// when one of them is. With no line, the two cannot be told apart and both
+    /// count.
+    fn shown(&self, mut found: Vec<UsedAt>, limit: usize) -> (Vec<String>, usize) {
+        found.sort();
+        found.dedup_by(|next, kept| {
+            let line = |at: &UsedAt| at.1.and_then(|start| self.lines.line(&at.0, start));
+            let same = next.0 == kept.0
+                && (next.1 == kept.1 || (line(next).is_some() && line(next) == line(kept)));
+            kept.2 |= same && next.2;
+            same
+        });
+        let shown = found
+            .iter()
+            .take(limit)
+            .map(|(path, start, certain)| {
+                let mut text = match start {
+                    Some(start) => self.place(path, *start),
+                    None => path
+                        .strip_prefix(self.root)
+                        .unwrap_or(path)
+                        .display()
+                        .to_string(),
+                };
+                if !certain {
+                    text.push_str(" (not certain)");
+                }
+                text
+            })
+            .collect();
+        (shown, found.len())
+    }
+
     /// The files that name the sequence, from the graph's edges of that name.
     /// The files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` can
     /// read any sequence and are not counted. `None` with no graph, and for a
     /// sequence the pass's schema does not have: the edge exists only for a
     /// name the schema resolved.
-    fn sequence_uses(&self, name: &str, limit: usize) -> Option<(Vec<String>, usize)> {
+    fn sequence_uses(
+        &self,
+        database: Option<&str>,
+        name: &str,
+        removal: Option<&Schema>,
+    ) -> Option<Vec<UsedAt>> {
         let graph = self.graph?;
-        let (scope, plain) = scoped(self.schema, self.database, name)?;
+        let (scope, plain) = scoped(self.schema, database, name)?;
         let found = self.schema.lookup_sequence(&fold_atom(plain), scope);
         let Lookup::One(id) = found.lookup else {
             return None;
@@ -518,18 +636,22 @@ impl UsageUses<'_> {
             .collect();
         edges.sort();
         edges.dedup();
-        let shown = edges
-            .iter()
-            .take(limit)
-            .map(|(path, start)| match start {
-                Some(start) => self.place(path, *start),
-                None => path
-                    .strip_prefix(self.root)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string(),
+        // The edges do not say which of them list the sequence as one of many:
+        // the probe says it for the lines it reaches.
+        let probed = self.probed_uses(&self.in_full(database, name), true, removal);
+        let line = |path: &Path, start: Option<u32>| {
+            let line = start.and_then(|start| self.lines.line(path, start));
+            (path.to_path_buf(), line)
+        };
+        let reached: Vec<_> = probed.iter().map(|at| line(&at.0, at.1)).collect();
+        let mut uses: Vec<UsedAt> = edges
+            .into_iter()
+            .map(|(path, start)| {
+                let certain = !reached.contains(&line(&path, start));
+                (path, start, certain)
             })
             .collect();
-        Some((shown, edges.len()))
+        uses.extend(probed);
+        Some(uses)
     }
 }

@@ -218,7 +218,11 @@ pub fn lint_df_text_with(
             let (earlier, folded) = earlier_fold(fs, &history.files, aids.cache, kept);
             folded_files += folded;
             let file = SchemaLoader::load_file_after(text, id, earlier);
-            (history.database, lint_loaded(&run, path, text, id, file))
+            let database = history.database;
+            (
+                database,
+                lint_loaded(&run, path, text, id, (file, database)),
+            )
         })
         .collect();
     let mut lint = merged(lints);
@@ -328,7 +332,7 @@ pub fn lint_df_files_with(
                 folds[database] = file.folded;
                 continue;
             }
-            let mut lint = lint_loaded(&run, path, &text, id, file);
+            let mut lint = lint_loaded(&run, path, &text, id, (file, name));
             folds[database] = std::mem::replace(&mut lint.file.folded, Schema::empty());
             lints.push((name, lint));
         }
@@ -348,7 +352,13 @@ struct Run<'a> {
 }
 
 /// Run the rules over one file that the loader has read.
-fn lint_loaded(run: &Run<'_>, path: &Path, text: &str, id: FileId, file: FileSchema) -> DfLint {
+fn lint_loaded(
+    run: &Run<'_>,
+    path: &Path,
+    text: &str,
+    id: FileId,
+    (file, database): (FileSchema, Option<&str>),
+) -> DfLint {
     let tree = parse_df_tree(text, id);
     let loader = file
         .diagnostics
@@ -357,7 +367,7 @@ fn lint_loaded(run: &Run<'_>, path: &Path, text: &str, id: FileId, file: FileSch
         .map(|diagnostic| at_root(diagnostic, id))
         .collect();
     let findings = if run.config.features.diagnostics {
-        run_rules(run, path, id, &tree, &file)
+        run_rules(run, path, id, &tree, (&file, database))
     } else {
         Vec::new()
     };
@@ -375,7 +385,7 @@ fn run_rules(
     path: &Path,
     id: FileId,
     tree: &DfTree,
-    file: &FileSchema,
+    (file, database): (&FileSchema, Option<&str>),
 ) -> Vec<Diagnostic> {
     let registry = Registry::builtin_shared();
     let severities = run.config.lint_severities.for_path(path);
@@ -400,6 +410,7 @@ fn run_rules(
         rcode: Some(&rcode),
         valexp: &valexp,
         uses: run.uses,
+        database,
     };
     registry
         .run_df(&input, &severities)

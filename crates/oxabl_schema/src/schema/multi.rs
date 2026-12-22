@@ -482,6 +482,41 @@ impl Schema {
         out
     }
 
+    /// This schema without each of `tables` and `sequences`, each written
+    /// `db.name`: the schema that a removal is judged against. The ids change.
+    ///
+    /// The copy is for name lookups only.
+    pub fn without_names(&self, tables: &[&str], sequences: &[&str]) -> Schema {
+        let mut out = self.clone();
+        let Some(multi) = out.multi.take() else {
+            return out;
+        };
+        let named = |written: &[&str]| {
+            let split = written.iter().filter_map(|written| {
+                let (database, name) = written.split_once('.')?;
+                let database = multi.database_names.get(&fold_atom(database)).copied()?;
+                Some((database, fold_atom(name)))
+            });
+            split.collect::<FxHashSet<(DatabaseId, OxablAtom)>>()
+        };
+        let (gone_tables, gone_sequences) = (named(tables), named(sequences));
+        out.arena
+            .retain(|table| !gone_tables.contains(&(table.database, table.name.clone())));
+        out.sequences.retain(|sequence| {
+            !gone_sequences.contains(&(sequence.database, sequence.name.clone()))
+        });
+        let rebuilt = Multi::build(
+            &out.arena,
+            &out.sequences,
+            multi.databases.clone(),
+            multi.aliases.clone(),
+        );
+        assert!(rebuilt.is_some(), "a removal keeps the databases distinct");
+        out.multi = rebuilt.map(Box::new);
+        out.bump_revision();
+        out
+    }
+
     /// Whether the schema has two or more databases.
     pub fn is_multi(&self) -> bool {
         self.multi.is_some()

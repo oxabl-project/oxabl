@@ -400,18 +400,17 @@ fn a_use_of_a_table_is_counted_for_its_database_by_name() {
 
     let read = |_: &Path| None;
     let uses = UsageUses::new(&index, &schema, Path::new("/proj"), &read);
-    assert_eq!(uses.index_chosen("dbb.acct", "kidx"), Some(true));
-    assert_eq!(uses.index_chosen("acct", "kidx"), None);
+    assert_eq!(uses.index_chosen(None, "dbb.acct", "kidx"), Some(true));
+    assert_eq!(uses.index_chosen(None, "acct", "kidx"), None);
     // A `.df` document names its tables with no database.
-    let uses = uses.in_database("dbb");
-    assert_eq!(uses.index_chosen("acct", "kidx"), Some(true));
+    assert_eq!(uses.index_chosen(Some("dbb"), "acct", "kidx"), Some(true));
     let field = SchemaObject::Field {
         table: "acct",
         name: "kb",
     };
-    assert_eq!(uses.object_uses(&field, 10).map(|found| found.1), Some(1));
-    let other = UsageUses::new(&index, &schema, Path::new("/proj"), &read).in_database("dba");
-    assert_eq!(other.index_chosen("acct", "kidx"), Some(false));
+    let found = uses.object_uses(Some("dbb"), &[field], 10).pop().flatten();
+    assert_eq!(found.map(|found| found.1), Some(1));
+    assert_eq!(uses.index_chosen(Some("dba"), "acct", "kidx"), Some(false));
 
     let line = |table| usage_line(&index, &schema, table, None);
     assert!(line(dbb).is_some_and(|line| line.starts_with("Used in 1 unit")));

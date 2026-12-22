@@ -40,6 +40,7 @@ mod schema_valexp;
 mod shared_producers;
 mod shared_run;
 mod signature_include_root;
+mod usage_df_multi;
 mod usage_index;
 mod usage_judge;
 mod usage_multi_database;

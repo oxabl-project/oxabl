@@ -64,7 +64,7 @@ use oxabl_ast::Span;
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_schema::{ObjectKind, Table, Verb};
 
-use crate::df::{DfInput, SchemaUses, directive_name};
+use crate::df::{DfInput, SchemaObject, SchemaUses, directive_name};
 use crate::registry::{FnRule, RuleMeta, Stability, groups};
 
 /// The test-tally event of one comparison of a name with the name that follows
@@ -111,7 +111,7 @@ enum Kind<'a> {
 fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
     let (fields, tables) = touched_names(input);
     let mut out = Vec::new();
-    let mut uses = UsesCache::new(input.uses);
+    let mut uses = UsesCache::new(input.uses, input.database);
     for (table, touched) in &fields {
         let items: Vec<Item<'_>> = table
             .fields
@@ -314,13 +314,15 @@ fn help(kind: Kind<'_>) -> String {
 /// The uses that a name would break, asked once for each name.
 struct UsesCache<'u> {
     uses: Option<&'u dyn SchemaUses>,
+    database: Option<&'u str>,
     asked: HashMap<(String, String, bool), (Vec<String>, usize)>,
 }
 
 impl<'u> UsesCache<'u> {
-    fn new(uses: Option<&'u dyn SchemaUses>) -> Self {
+    fn new(uses: Option<&'u dyn SchemaUses>, database: Option<&'u str>) -> Self {
         UsesCache {
             uses,
+            database,
             asked: HashMap::new(),
         }
     }
@@ -331,7 +333,14 @@ impl<'u> UsesCache<'u> {
         };
         self.asked
             .entry((table.to_string(), name.to_string(), field))
-            .or_insert_with(|| uses.breaking_uses(table, name, field, USES_SHOWN))
+            .or_insert_with(|| {
+                let new = if field {
+                    SchemaObject::Field { table, name }
+                } else {
+                    SchemaObject::Table(name)
+                };
+                uses.breaking_uses(self.database, &new, USES_SHOWN)
+            })
             .clone()
     }
 }

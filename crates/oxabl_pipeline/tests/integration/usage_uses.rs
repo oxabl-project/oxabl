@@ -167,16 +167,22 @@ fn the_uses_that_a_new_field_breaks_are_shown_as_path_and_line() {
     let uses = uses_of(&ws, &index, &read_file);
     // `customer.CustNa` would mean the new field; `customer.CustN` is a prefix
     // of both names and the compiler refuses it.
-    let (shown, count) = uses.breaking_uses("customer", "CustNa", true, 3);
+    let (shown, count) = uses.breaking_uses(None, &new_field("customer", "CustNa"), 3);
     assert_eq!(shown, ["a.p:3", "b.p:1"]);
     assert_eq!(count, 2);
     // A field of a new table `cust` is judged against no table of the pass.
-    assert_eq!(uses.breaking_uses("cust", "CustNa", true, 3), (vec![], 0));
+    assert_eq!(
+        uses.breaking_uses(None, &new_field("cust", "CustNa"), 3),
+        (vec![], 0)
+    );
     // The count is of all the uses, the list of at most `limit`.
-    let (shown, count) = uses.breaking_uses("customer", "CustNa", true, 1);
+    let (shown, count) = uses.breaking_uses(None, &new_field("customer", "CustNa"), 1);
     assert_eq!((shown.len(), count), (1, 2));
     // A name that no use is a prefix of breaks nothing.
-    assert_eq!(uses.breaking_uses("customer", "Zip", true, 3), (vec![], 0));
+    assert_eq!(
+        uses.breaking_uses(None, &new_field("customer", "Zip"), 3),
+        (vec![], 0)
+    );
 }
 
 #[test]
@@ -188,10 +194,13 @@ fn the_uses_that_a_new_table_breaks_are_those_written_as_a_prefix_of_its_name() 
     // The table `cust` that a document adds is the exact name of what the
     // program wrote as an abbreviation.
     assert_eq!(
-        uses.breaking_uses("", "cust", false, 3),
+        uses.breaking_uses(None, &SchemaObject::Table("cust"), 3),
         (vec!["a.p:1".to_string()], 1)
     );
-    assert_eq!(uses.breaking_uses("", "ordx", false, 3), (vec![], 0));
+    assert_eq!(
+        uses.breaking_uses(None, &SchemaObject::Table("ordx"), 3),
+        (vec![], 0)
+    );
 }
 
 #[test]
@@ -201,7 +210,11 @@ fn a_file_that_cannot_be_read_shows_no_line() {
     let index = ws.index();
     let unreadable = |_: &Path| None;
     let uses = uses_of(&ws, &index, &unreadable);
-    assert_eq!(uses.breaking_uses("customer", "CustNa", true, 3).0, ["a.p"]);
+    assert_eq!(
+        uses.breaking_uses(None, &new_field("customer", "CustNa"), 3)
+            .0,
+        ["a.p"]
+    );
 }
 
 #[test]
@@ -210,12 +223,15 @@ fn an_index_is_chosen_unchosen_or_not_known() {
     let ws = Workspace::new(&[("a.p", by_region)], &[]);
     let index = ws.index();
     let uses = uses_of(&ws, &index, &read_file);
-    assert_eq!(uses.index_chosen("customer", "Region"), Some(true));
-    assert_eq!(uses.index_chosen("customer", "RegionName"), Some(false));
-    assert_eq!(uses.index_chosen("customer", "nosuch"), None);
-    assert_eq!(uses.index_chosen("nosuch", "Region"), None);
+    assert_eq!(uses.index_chosen(None, "customer", "Region"), Some(true));
+    assert_eq!(
+        uses.index_chosen(None, "customer", "RegionName"),
+        Some(false)
+    );
+    assert_eq!(uses.index_chosen(None, "customer", "nosuch"), None);
+    assert_eq!(uses.index_chosen(None, "nosuch", "Region"), None);
     // The name of a table that a document adds is no abbreviation of `customer`.
-    assert_eq!(uses.index_chosen("cust", "Region"), None);
+    assert_eq!(uses.index_chosen(None, "cust", "Region"), None);
 
     // A dynamic query can choose any index: nothing is known to be unchosen.
     let dynamic = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE QUERY h.\n\
@@ -223,8 +239,8 @@ fn an_index_is_chosen_unchosen_or_not_known() {
     let ws = Workspace::new(&[("a.p", by_region), ("c.p", dynamic)], &[]);
     let index = ws.index();
     let uses = uses_of(&ws, &index, &read_file);
-    assert_eq!(uses.index_chosen("customer", "Region"), Some(true));
-    assert_eq!(uses.index_chosen("customer", "RegionName"), None);
+    assert_eq!(uses.index_chosen(None, "customer", "Region"), Some(true));
+    assert_eq!(uses.index_chosen(None, "customer", "RegionName"), None);
 }
 
 #[test]
@@ -236,7 +252,7 @@ fn a_use_that_the_compiler_may_read_either_way_is_no_use_that_breaks() {
     let index = ws.index();
     let uses = uses_of(&ws, &index, &read_file);
     assert_eq!(
-        uses.breaking_uses("customer", "OrdNum", true, 3),
+        uses.breaking_uses(None, &new_field("customer", "OrdNum"), 3),
         (vec![], 0)
     );
 }
@@ -265,8 +281,8 @@ fn asking_for_the_index_of_a_finding_builds_no_search_row_and_one_gap_list() {
         || "choice".to_string(),
         || {
             (0..20)
-                .map(|_| uses.index_chosen("customer", "Region"))
-                .chain((0..20).map(|_| uses.index_chosen("customer", "RegionName")))
+                .map(|_| uses.index_chosen(None, "customer", "Region"))
+                .chain((0..20).map(|_| uses.index_chosen(None, "customer", "RegionName")))
                 .collect::<Vec<_>>()
         },
     );
@@ -297,8 +313,24 @@ fn index(name: &'static str) -> SchemaObject<'static> {
 }
 
 /// The places of `object` as `path:line`, and the count.
+/// A field that a change adds.
+fn new_field<'a>(table: &'a str, name: &'a str) -> SchemaObject<'a> {
+    SchemaObject::Field { table, name }
+}
+
+/// The answer for one object alone.
+fn object_uses(
+    uses: &UsageUses<'_>,
+    object: &SchemaObject<'_>,
+    limit: usize,
+) -> Option<(Vec<String>, usize)> {
+    uses.object_uses(None, std::slice::from_ref(object), limit)
+        .pop()
+        .flatten()
+}
+
 fn places(uses: &UsageUses<'_>, object: &SchemaObject<'_>, limit: usize) -> (Vec<String>, usize) {
-    uses.object_uses(object, limit).expect("the pass has it")
+    object_uses(uses, object, limit).expect("the pass has it")
 }
 
 #[test]
@@ -372,10 +404,10 @@ fn an_object_that_the_pass_does_not_have_is_not_known() {
         },
         SchemaObject::Sequence("nosuch"),
     ] {
-        assert_eq!(uses.object_uses(&object, 3), None, "{object:?}");
+        assert_eq!(object_uses(&uses, &object, 3), None, "{object:?}");
     }
     // Control: a name the pass has answers.
-    assert!(uses.object_uses(&field("CustName"), 3).is_some());
+    assert!(object_uses(&uses, &field("CustName"), 3).is_some());
 }
 
 fn index_named(name: &'static str) -> SchemaObject<'static> {
@@ -421,7 +453,7 @@ fn the_work_is_the_rows_of_the_one_table() {
         let uses = uses_of(ws, &index, &read_file);
         oxabl_common::test_tally::within(
             || label.to_string(),
-            || uses.object_uses(&field("CustName"), 3),
+            || object_uses(&uses, &field("CustName"), 3),
         );
         steps(label, ROW_STEP)
     };
@@ -473,19 +505,18 @@ fn a_sequence_is_used_where_the_graph_has_an_edge_of_its_name() {
     // `Cust-Seq` is named by one file; the dynamic call can read any sequence
     // and is not counted.
     let seq = SchemaObject::Sequence("CUST-SEQ");
-    let (shown, count) = uses.object_uses(&seq, 3).expect("known");
+    let (shown, count) = object_uses(&uses, &seq, 3).expect("known");
     assert_eq!((shown, count), (vec!["cust.p:2".to_string()], 1));
     // Control: the other sequence has its own file, and a sequence the schema
     // lacks is not known.
     assert_eq!(
-        uses.object_uses(&SchemaObject::Sequence("Order-Seq"), 3)
-            .map(|(_, n)| n),
+        object_uses(&uses, &SchemaObject::Sequence("Order-Seq"), 3).map(|(_, n)| n),
         Some(1)
     );
-    assert_eq!(uses.object_uses(&SchemaObject::Sequence("Nope"), 3), None);
+    assert_eq!(object_uses(&uses, &SchemaObject::Sequence("Nope"), 3), None);
     // With no graph the answer is "not known", not "no use".
     let plain = UsageUses::new(&index, &config.schema, root, &read);
-    assert_eq!(plain.object_uses(&seq, 3), None);
+    assert_eq!(object_uses(&plain, &seq, 3), None);
 }
 
 fn fs_text(fs: &oxabl_workspace::InMemoryFileSystem, path: &Path) -> Option<Arc<str>> {

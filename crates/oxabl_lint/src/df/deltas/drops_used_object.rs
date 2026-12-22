@@ -47,6 +47,14 @@
 //! field. An object with a count of 0 gives no finding, whatever the gaps
 //! are: the rule cannot say "used". An `ADD` and an `UPDATE` never fire.
 //!
+//! # Two or more databases
+//!
+//! A place that is not certain to use the object also counts and ends with
+//! ` (not certain)`: a name that the object is one candidate of, a name that a
+//! database with no schema file could hold, and a name whose meaning the
+//! removal of the dropped tables and sequences of the file may move. A drop
+//! with only such places still fires.
+//!
 //! # OpenEdge results
 //!
 //! The rule says which places of the code name the object. It does not say
@@ -83,15 +91,20 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
         return Vec::new();
     };
     let tree = input.tree;
+    let changes: Vec<(&Directive, Named)> = tree
+        .directives()
+        .iter()
+        .filter(|directive| matches!(directive.verb, Verb::Drop | Verb::Rename))
+        .filter_map(|directive| Some((directive, Named::read(tree, directive)?)))
+        .collect();
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    let objects: Vec<SchemaObject<'_>> = changes.iter().map(|(_, named)| named.object()).collect();
+    let answers = uses.object_uses(input.database, &objects, PLACES_SHOWN);
     let mut out = Vec::new();
-    for directive in tree.directives() {
-        if !matches!(directive.verb, Verb::Drop | Verb::Rename) {
-            continue;
-        }
-        let Some(named) = Named::read(tree, directive) else {
-            continue;
-        };
-        let Some((places, count)) = uses.object_uses(&named.object(), PLACES_SHOWN) else {
+    for ((directive, named), answer) in changes.iter().zip(answers) {
+        let Some((places, count)) = answer else {
             continue;
         };
         // No count, no finding: a gap can hide a use, and it never makes one.
@@ -101,7 +114,7 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
         out.push(finding(
             input,
             directive,
-            &named,
+            named,
             (&places, count),
             input.name_span(directive, 0),
         ));

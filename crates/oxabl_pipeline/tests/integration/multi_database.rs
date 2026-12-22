@@ -2,6 +2,7 @@
 //! schema name (`docs/design/multi-database.md`, "The model").
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oxabl_common::FileId;
 use oxabl_lint::{SchemaObject, SchemaUses};
@@ -10,6 +11,8 @@ use oxabl_pipeline::usage::{UsageIndex, UsageUses};
 use oxabl_pipeline::{LintPipeline, PipelineConfig, ReferenceMemo, ReverseGraph, Subject};
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader, fold_atom};
 use oxabl_workspace::InMemoryFileSystem;
+
+use crate::usage_multi_database::usage;
 
 const DF: &str = "ADD TABLE \"Customer\"\nADD FIELD \"CustNum\" OF \"Customer\" AS integer\n\
                   ADD TABLE \"Other\"\nADD FIELD \"x\" OF \"Other\" AS integer\n";
@@ -240,18 +243,48 @@ fn a_sequence_is_used_where_the_graph_has_an_edge_of_its_database() {
     let schema = graph_schema();
     let index = UsageIndex::build(Vec::new(), Vec::new());
     let read = |_: &Path| None;
-    let uses = || UsageUses::new(&index, &schema, Path::new("/proj"), &read).with_graph(&graph);
-    let used = |uses: UsageUses<'_>, name| {
-        let found = uses.object_uses(&SchemaObject::Sequence(name), 10);
+    let uses = UsageUses::new(&index, &schema, Path::new("/proj"), &read).with_graph(&graph);
+    let used = |database: Option<&str>, name| {
+        let object = [SchemaObject::Sequence(name)];
+        let found = uses.object_uses(database, &object, 10).pop().flatten();
         found.map(|(places, _)| places)
     };
-    assert_eq!(used(uses(), "dbb.seqab"), Some(vec!["b.p".to_string()]));
+    assert_eq!(used(None, "dbb.seqab"), Some(vec!["b.p".to_string()]));
     // A `.df` document names its sequences with no database.
-    assert_eq!(
-        used(uses().in_database("dba"), "seqab"),
-        Some(vec!["a.p".to_string()])
-    );
+    assert_eq!(used(Some("dba"), "seqab"), Some(vec!["a.p".to_string()]));
     // Two databases hold the name, and no database holds the other.
-    assert_eq!(used(uses(), "seqab"), None);
-    assert_eq!(used(uses(), "xx.seqab"), None);
+    assert_eq!(used(None, "seqab"), None);
+    assert_eq!(used(None, "xx.seqab"), None);
+}
+
+#[test]
+fn a_drop_marks_a_sequence_name_that_two_databases_hold() {
+    let source = "DISPLAY NEXT-VALUE(seqab, dba).\nDISPLAY NEXT-VALUE(seqab).\n";
+    let graph = graph_of(&[("a.p", source)]);
+    let schema = graph_schema();
+    let index = UsageIndex::build(vec![Arc::new(usage(&schema, source))], Vec::new());
+    let text = Arc::<str>::from(source);
+    let read = |_: &Path| Some(Arc::clone(&text));
+    let uses = UsageUses::new(&index, &schema, Path::new("/proj"), &read).with_graph(&graph);
+    let object = [SchemaObject::Sequence("seqab")];
+    let found = uses.object_uses(Some("dba"), &object, 10).pop().flatten();
+    let (places, count) = found.expect("the sequence is known");
+    assert_eq!(places, ["a.p:1", "a.p:2 (not certain)"]);
+    assert_eq!(count, 2);
+}
+
+/// The graph lists a file as a user of each sequence an ambiguous name may be.
+#[test]
+fn a_drop_marks_a_file_that_only_has_an_ambiguous_sequence_name() {
+    let source = "DISPLAY NEXT-VALUE(seqab).\n";
+    let graph = graph_of(&[("a.p", source)]);
+    let schema = graph_schema();
+    let index = UsageIndex::build(vec![Arc::new(usage(&schema, source))], Vec::new());
+    let text = Arc::<str>::from(source);
+    let read = |_: &Path| Some(Arc::clone(&text));
+    let uses = UsageUses::new(&index, &schema, Path::new("/proj"), &read).with_graph(&graph);
+    let object = [SchemaObject::Sequence("seqab")];
+    let found = uses.object_uses(Some("dba"), &object, 10).pop().flatten();
+    let (places, _) = found.expect("the sequence is known");
+    assert_eq!(places, ["a.p:1 (not certain)"]);
 }
