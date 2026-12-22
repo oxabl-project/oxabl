@@ -1761,3 +1761,51 @@ Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
 
 The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
 
+
+## Follow-up: a schema key per unit
+
+Every compile key holds the whole schema identity, so any change of the schema rebuilds every unit. A key could hold only the part of the schema that a unit can read. As for signatures, a key changes only with the proof. The function and its campaign exist; no key reads them.
+
+### The schema that a unit uses
+
+`oxabl_build::schema_use::schema_use` reads the source files of the closure of a unit, as they are on disk, and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
+
+A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, comments, strings, both branches of an `&IF` and include arguments. The rules are what OpenEdge 12.8.9 showed:
+
+- A word names the table of that name, else the only table that it abbreviates.
+- A word names or abbreviates fields. When the fields are of one table, the unit uses that table. An exact field name does not win: `LIKE zone` is ambiguous (72) when another table has `zonea`.
+- A word that matches more than one table is **ambiguous**. The unit keeps the word and none of the tables: a unit that reads one of them names it too. A schema change can leave one match.
+- A sequence is named by its whole name only.
+- Each database resolves each word on its own.
+- A used table adds the words of its validation expressions and view-as phrases, and so their tables. The compiler puts them into r-code: a table validation for a `DELETE`, a field validation for an `UPDATE`.
+- A `~` or `\` inside a name, also before a line break, joins its parts, so the words are read with and without them.
+
+| Whole schema | Condition |
+| --- | --- |
+| `NotText` | A control byte: encrypted or UTF-16 text. |
+| `JoinedName` | A preprocessor reference touches a part of a schema name, or two references touch. |
+| `NotAscii` | A schema name is not ASCII, so the code page decides what matches it. |
+| `Expression` | An expression of the schema holds `{`. |
+
+A key that uses the answer must also hold the `db` and `system` entries of the schema image (r-code holds the CRC of a metaschema table that the unit reads) and the ambiguous words. It must hold the whole identity for a unit whose closure is not complete or that is degraded.
+
+Limit: the value of a built-in preprocessor name (`{&OPSYS}`, `{&FILE-NAME}`) is in no file. A table that such a value spells is not found.
+
+### The schema campaign
+
+`crates/oxabl/tests/build_openedge_scratch/schema_campaign.rs` (opt-in) loads an edit of one to three `.df` directives into a copy of a scratch database, compiles every unit and compares the r-code with the oracle. The part of a unit is the dump of each table and sequence that `schema_use` gives, with the ambiguous words. A unit whose part did not change must give equal r-code.
+
+R-code holds the time stamp (`_File._Last-change`) of each table it reads. The schema identity leaves it out, and r-code runs against a database that was loaded later from the same `.df`, so the campaign blanks those bytes before it compares.
+
+`OXABL_SCHEMA_EDITS` is the number of edits that must load and change the schema (default 100), `OXABL_SCHEMA_SEED` chooses them (1) and `OXABL_SCHEMA_SLOTS` is the number of compiler sessions (2).
+
+Result on OpenEdge 12.8.9, Linux x86-64:
+
+| Seed | Edits | Unit answers with the same part | Counterexamples | Unit answers with another part | Of those, another r-code or compile |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 3,001 | 49,265 | 0 | 31,762 | 7,994 |
+| 2 | 1,001 | 16,380 | 0 | 10,647 | 2,758 |
+
+The campaign fails when `schema_use` is broken: without the expressions of a table, and without the field rule, it reports counterexamples.
+
+The corpus is synthetic: 9 tables, one database, 27 units with full and abbreviated names, `LIKE`, buffers, queries, classes, sequences and preprocessor names. The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases. The result says nothing about another OpenEdge version, Windows, two databases, aliases, SQL DDL or `proutil`.

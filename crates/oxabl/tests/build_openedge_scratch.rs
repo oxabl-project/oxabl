@@ -18,6 +18,8 @@
 //! Run: `cargo test -p oxabl --test build_openedge_scratch -- --ignored --nocapture`.
 
 mod common;
+#[path = "build_openedge_scratch/schema_campaign.rs"]
+mod schema_campaign;
 
 use std::io::Write;
 use std::path::PathBuf;
