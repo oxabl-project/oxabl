@@ -23,6 +23,8 @@
 //! - `SEM0002` — SHARED / NEW SHARED boundary mismatch (declare pass)
 //! - `SEM0003` — BLOB/CLOB used as a local variable type
 
+mod field_position;
+
 use std::sync::Arc;
 
 use oxabl_ast::{
@@ -38,11 +40,14 @@ use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Binding, FieldResolution, LookupKey, NotKnownReason, Operand, SchemaRevision, StatementForm,
-    TableId, TableOperand, TaintAt, UnitKind, range_operands, statement_operands,
+    Binding, DatabaseScope, FieldResolution, Lookup, LookupKey, LookupKind, NotKnownReason,
+    Operand, SchemaRevision, StatementForm, TableId, TableOperand, TaintAt, UnitKind,
+    range_operands, statement_operands,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
+
+use self::field_position::FieldPosition;
 
 use crate::binding_driver::{
     Driver, Place, Position, bound_resolution, trigger_event, trigger_unit,
@@ -7198,7 +7203,9 @@ impl<'a> ResolveWalker<'a> {
         ]
         .iter()
         .any(|ns| self.tree.resolve_name(scope, *ns, &first).is_some())
-            || (self.ctx.schema_loaded && !self.ctx.schema.tables_named(&first).is_empty())
+            || (self.ctx.schema_loaded
+                && (!self.ctx.schema.tables_named(&first).is_empty()
+                    || self.ctx.schema.database_named(&first).is_some()))
         {
             return;
         }
@@ -7250,6 +7257,7 @@ impl<'a> ResolveWalker<'a> {
         if self.ctx.schema_loaded {
             let schema = self.ctx.schema;
             if !schema.tables_named(&first).is_empty()
+                || schema.database_named(&first).is_some()
                 || segments
                     .next()
                     .is_some_and(|second| !schema.tables_named(&fold_atom(second)).is_empty())
@@ -8116,6 +8124,13 @@ impl<'a> ResolveWalker<'a> {
         scope: ScopeId,
         whole_table: bool,
     ) {
+        if !whole_table
+            && self.ctx.schema_loaded
+            && self.ctx.schema.is_multi()
+            && self.like_field_position(written, source, scope)
+        {
+            return;
+        }
         let (table_name, table_span) = if whole_table {
             (written, source)
         } else {
@@ -8812,6 +8827,42 @@ impl<'a> ResolveWalker<'a> {
     ) {
         self.note_field_sites(qualifier_id, field, expr_id, mode);
         let qualifier = self.ctx.pools.expr(qualifier_id);
+        let ExpressionKind::Identifier(qid) = &qualifier.kind else {
+            self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
+            return;
+        };
+        if !(self.ctx.schema_loaded && self.ctx.schema.is_multi()) {
+            self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
+            return;
+        }
+        let x = self.ctx.pools.ident(*qid);
+        let span = Span {
+            start: qid.span.start,
+            end: field.span.end,
+        };
+        let step = self.field_position_database(x, self.ctx.pools.ident(*field), span, scope);
+        if let FieldPosition::Record(table) = step {
+            self.take_database_record((qualifier.id, qid), (expr_id, field), table);
+            return;
+        }
+        self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
+        match step {
+            FieldPosition::Field { no_file } => {
+                self.settle_database_field(qualifier.id, expr_id, no_file);
+            }
+            _ => self.note_field_qualifier(x, qid.span, qualifier.id),
+        }
+    }
+
+    /// The field `field` of the record that `qualifier_id` names.
+    fn resolve_qualified_field(
+        &mut self,
+        qualifier_id: ExprId,
+        (expr_id, field): (NodeId, &Identifier),
+        scope: ScopeId,
+        mode: AccessMode,
+    ) {
+        let qualifier = self.ctx.pools.expr(qualifier_id);
         // The qualifier is typically an Identifier (table/buffer name).
         // Non-identifier qualifiers (e.g. `foo():bar.baz`) are walked
         // normally; field is External and not recorded. A three-part
@@ -8891,6 +8942,18 @@ impl<'a> ResolveWalker<'a> {
                 // references were a double false positive (LINT0001 on the
                 // qualifier *and* LINT0003 on the field).
                 if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+                    let span = Span {
+                        start: qid.span.start,
+                        end: field.span.end,
+                    };
+                    if !self.is_chain_link(span)
+                        && self.names_no_record(&qatom)
+                        && self.read_unknown_qualifier(&qatom, self.ctx.pools.ident(*field), span)
+                    {
+                        let field_atom = self.atom_of(field);
+                        self.suppress([(qualifier.id, qatom), (expr_id, field_atom)]);
+                        return;
+                    }
                     match self.multi_table(&qatom, qid.span) {
                         MultiTable::One(tid) => {
                             let bsym = self.synth_table_buffer_symbol(tid, &qatom, qid);
@@ -9189,7 +9252,12 @@ impl<'a> ResolveWalker<'a> {
     /// The record that `written` at `span` names in a schema of two or more
     /// databases, kept in [`Semantic::table_resolutions`](crate::Semantic).
     fn multi_table(&mut self, written: &str, span: Span) -> MultiTable {
-        let Some((resolution, key)) = self.multi_resolve(written, span) else {
+        self.multi_table_as(written, span, LookupKind::Record)
+    }
+
+    /// [`Self::multi_table`] with the kind of lookup that the key records.
+    fn multi_table_as(&mut self, written: &str, span: Span, kind: LookupKind) -> MultiTable {
+        let Some((resolution, key)) = self.multi_resolve(written, span, kind) else {
             return MultiTable::Absent;
         };
         let found = match resolution {
@@ -9198,21 +9266,55 @@ impl<'a> ResolveWalker<'a> {
             | TableResolution::Ambiguous { .. }
             | TableResolution::NotKnown { .. } => MultiTable::NotKnown,
         };
-        self.lazy
-            .get_or_insert_with(Default::default)
-            .records
+        self.records()
             .table_resolutions
             .entry(span)
             .or_insert((resolution, key));
         found
     }
 
+    fn records(&mut self) -> &mut ResolveRecords {
+        &mut self.lazy.get_or_insert_with(Default::default).records
+    }
+
+    /// Keep an answer that no lookup gave: the field-position order found
+    /// that the name is not known.
+    fn record_not_known(
+        &mut self,
+        written: &str,
+        span: Span,
+        resolution: TableResolution,
+        key: LookupKey,
+    ) {
+        let schema = self.ctx.schema;
+        if let Some(driver) = self.driver() {
+            driver.refer(schema, written, &resolution, &key);
+        }
+        self.records()
+            .table_resolutions
+            .entry(span)
+            .or_insert((resolution, key));
+    }
+
     /// What `written` at `span` means where the walk stands: a bound default
     /// buffer comes before the schema. The bindings get the use.
-    fn multi_resolve(&mut self, written: &str, span: Span) -> Option<(TableResolution, LookupKey)> {
+    fn multi_resolve(
+        &mut self,
+        written: &str,
+        span: Span,
+        kind: LookupKind,
+    ) -> Option<(TableResolution, LookupKey)> {
         let schema = self.ctx.schema;
         debug_assert!(schema.is_multi());
-        let (found, key) = table_use(schema, written)?;
+        let (mut found, mut key) = table_use(schema, written)?;
+        key.kind = kind;
+        if let Some(TableResolution::NotKnown {
+            qualifier_key: Some(qualifier_key),
+            ..
+        }) = &mut found
+        {
+            qualifier_key.kind = kind;
+        }
         let (binding, row) = self
             .driver()
             .map_or((Binding::None, Binding::None), |driver| {
@@ -9237,7 +9339,13 @@ impl<'a> ResolveWalker<'a> {
                 qualifier_key,
             },
             Some(bound) => bound,
-            None => self.doubt_unread(written, found?),
+            None => {
+                let Some(found) = found else {
+                    self.records().unanswered_lookups.insert((span, key));
+                    return None;
+                };
+                self.doubt_unread(written, found)
+            }
         };
         if let Some(driver) = self.driver() {
             driver.refer(schema, written, &resolution, &key);
@@ -9428,7 +9536,7 @@ impl<'a> ResolveWalker<'a> {
             form,
             place: Place::Operand(operand.place, at),
         };
-        if let Some(found) = self.multi_resolve(written, operand.span) {
+        if let Some(found) = self.multi_resolve(written, operand.span, LookupKind::Record) {
             let lazy = self.lazy.get_or_insert_with(Default::default);
             lazy.records.operand_resolutions.insert(operand.span, found);
         }
@@ -9455,6 +9563,17 @@ impl<'a> ResolveWalker<'a> {
             Some(_) => parts.next().is_none().then_some(through_second),
             None => {
                 let second_atom = fold_atom(second);
+                // A database is read before a field of the same spelling.
+                if let Some(database) = schema.database_named(&fold_atom(first))
+                    && !matches!(
+                        schema
+                            .lookup_table(&second_atom, DatabaseScope::In(database))
+                            .lookup,
+                        Lookup::None
+                    )
+                {
+                    return Some(written);
+                }
                 let has_field = schema.tables_named(&fold_atom(first)).iter().any(|&id| {
                     schema.get_by_id(id).is_some_and(|table| {
                         matches!(
@@ -9582,23 +9701,30 @@ impl<'a> ResolveWalker<'a> {
         let schema = self.ctx.schema;
         let db_text = self.ctx.pools.ident(*db);
         let table_atom = self.atom_of(table);
-        if schema.database_named(&fold_atom(db_text)).is_none() {
-            let is_field = schema.tables_named(&fold_atom(db_text)).iter().any(|&id| {
-                schema.get_by_id(id).is_some_and(|row| {
-                    matches!(row.resolve_field(&table_atom), FieldResolution::Unique(_))
-                })
-            });
-            if is_field || self.is_local_name(db_text, scope) {
-                return false;
-            }
-        }
-        let written = format!("{db_text}.{}", self.ctx.pools.ident(*table));
         let span = Span {
             start: db.span.start,
             end: table.span.end,
         };
+        match self.field_position_database(db_text, self.ctx.pools.ident(*table), span, scope) {
+            FieldPosition::Record(found) => {
+                self.take_database_record((db_node, db), (operand, table), found);
+                return true;
+            }
+            FieldPosition::Field { .. } => return false,
+            FieldPosition::NoDatabase => {
+                let is_field = schema.tables_named(&fold_atom(db_text)).iter().any(|&id| {
+                    schema.get_by_id(id).is_some_and(|row| {
+                        matches!(row.resolve_field(&table_atom), FieldResolution::Unique(_))
+                    })
+                });
+                if is_field || self.is_local_name(db_text, scope) {
+                    return false;
+                }
+            }
+        }
+        let written = format!("{db_text}.{}", self.ctx.pools.ident(*table));
         let database = (db_node, self.atom_of(db));
-        match self.multi_table(&written, span) {
+        match self.multi_table_as(&written, span, LookupKind::FieldPosition) {
             MultiTable::One(id) => {
                 self.suppress([database]);
                 let record = self.synth_table_buffer_symbol(id, &table_atom, table);
@@ -9731,10 +9857,13 @@ impl<'a> ResolveWalker<'a> {
         };
         let resolution = match sequence_use(schema, op) {
             None => external,
-            Some((None, _)) => Resolution::Unresolved {
-                name,
-                reason: UnresolvedReason::NotInScope,
-            },
+            Some((None, key)) => {
+                self.records().unanswered_lookups.insert((op.span, key));
+                Resolution::Unresolved {
+                    name,
+                    reason: UnresolvedReason::NotInScope,
+                }
+            }
             Some((Some(found), key)) => {
                 let resolution = match found {
                     SequenceResolution::One(id) => {
@@ -9745,9 +9874,7 @@ impl<'a> ResolveWalker<'a> {
                     | SequenceResolution::Ambiguous { .. }
                     | SequenceResolution::NotKnown { .. } => external,
                 };
-                self.lazy
-                    .get_or_insert_with(Default::default)
-                    .records
+                self.records()
                     .sequence_resolutions
                     .insert(op.span, (found, key));
                 resolution

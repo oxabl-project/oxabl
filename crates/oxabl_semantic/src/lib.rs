@@ -397,6 +397,14 @@ pub struct Semantic {
     /// one binds. When an exact table name answered first, it is what they
     /// would give. Empty with one database.
     pub table_bindings: rustc_hash::FxHashMap<Span, oxabl_schema::Binding>,
+    /// The key of each lookup that answered no table or sequence, by the span
+    /// of the written name: a schema change may give it an answer. Empty with
+    /// one database.
+    pub unanswered_lookups: rustc_hash::FxHashSet<(Span, LookupKey)>,
+    /// The folded `x` of each field-position `x.y` where `x` is a record and
+    /// no database: a database or an alias `x` that a later layout adds could
+    /// take the name. Empty with one database.
+    pub field_qualifiers: rustc_hash::FxHashSet<oxabl_lexer::oxabl_atom::OxablAtom>,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -477,6 +485,8 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         sequence_resolutions: records.sequence_resolutions,
         operand_resolutions: records.operand_resolutions,
         table_bindings: records.table_bindings,
+        unanswered_lookups: records.unanswered_lookups,
+        field_qualifiers: records.field_qualifiers,
     }
 }
 

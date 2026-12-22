@@ -4,13 +4,14 @@
 use std::path::PathBuf;
 
 use oxabl_common::FileId;
+use oxabl_schema::fold_atom;
 use oxabl_schema::{
-    Binding, DatabaseFile, DatabaseFiles, DatabaseId, KeyScope, LookupKey, LookupSpace, LookupVia,
-    Schema, SchemaLoader, SequenceId, TableId,
+    Binding, DatabaseFile, DatabaseFiles, DatabaseId, DatabaseScope, KeyScope, Lookup, LookupKey,
+    LookupKind, LookupSpace, LookupVia, Schema, SchemaLoader, SequenceId, TableId,
 };
 use oxabl_semantic::{
-    AnalysisContext, Resolution, Semantic, SequenceResolution, SourceContext, SymbolKind,
-    TableResolution, UnresolvedReason, analyze_file,
+    AnalysisContext, Resolution, Semantic, SequenceResolution, SiteTarget, SourceContext,
+    SymbolKind, TableResolution, UnresolvedReason, analyze_file,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -350,7 +351,7 @@ fn table_names(schema: &Schema, ids: &[TableId]) -> String {
 /// Each table resolution as `written: answer | key`, in source order.
 fn records(source: &str, semantic: &Semantic, schema: &Schema) -> Vec<String> {
     let mut entries: Vec<_> = semantic.table_resolutions.iter().collect();
-    entries.sort_by_key(|(span, _)| span.start);
+    entries.sort_by_key(|(span, _)| (span.start, span.end));
     entries
         .into_iter()
         .map(|(span, (resolution, key))| {
@@ -1066,4 +1067,353 @@ fn a_trigger_or_an_accessor_has_buffers_of_its_own() {
         "TRIGGER PROCEDURE FOR WRITE OF dbb.acct.\nFIND FIRST acct.",
         &[BBB, BOUND_B],
     );
+}
+
+/// `dba` also holds a table with the name of the database `dbb`, whose fields
+/// are named like tables of `dbb`.
+fn database_and_table() -> Schema {
+    let dba = table("acct", &["ka"]) + &table("dbb", &["acct", "fa", "invl", "onlyb"]);
+    let dbb = table("acct", &["kb"]) + &table("invline", &["i"]) + &table("onlyb", &["y"]);
+    load_texts(&[("dba", Some(dba)), ("dbb", Some(dbb))], &[("app", "dba")])
+}
+
+/// The keys of the lookups that answered no table, and the qualifiers of the
+/// fields of records.
+fn other_keys(semantic: &Semantic) -> (Vec<String>, Vec<&str>) {
+    let mut keys: Vec<String> = semantic
+        .unanswered_lookups
+        .iter()
+        .map(|(_, key)| {
+            let kind = if key.kind == LookupKind::FieldPosition {
+                " field-position"
+            } else {
+                ""
+            };
+            format!("{}{kind}", key_text(key))
+        })
+        .collect();
+    keys.sort();
+    let mut qualifiers: Vec<&str> = semantic
+        .field_qualifiers
+        .iter()
+        .map(|qualifier| qualifier.as_str())
+        .collect();
+    qualifiers.sort_unstable();
+    (keys, qualifiers)
+}
+
+#[test]
+fn a_database_is_read_first_in_a_field_position() {
+    let schema = database_and_table();
+    check_records(
+        &schema,
+        "FIND FIRST dbb.acct.\nDISPLAY dbb.acct.kb.",
+        &[
+            "dbb.acct: one dbb.acct | in(dbb) acct",
+            "dbb.acct: one dbb.acct | in(dbb) acct",
+        ],
+        &["acct=resolved", "dbb=external", "kb=resolved"],
+    );
+    let find = "dbb: one dba.dbb | any dbb";
+    check_records(
+        &schema,
+        "FIND FIRST dbb.\nDISPLAY dbb.fa.",
+        &[find, "dbb: one dba.dbb | any dbb"],
+        &["dbb=resolved", "fa=resolved"],
+    );
+    for record in ["acct", "onlyb"] {
+        let source = format!("FIND FIRST dbb.\nDISPLAY dbb.{record}.");
+        let entry = format!("dbb.{record}: one dbb.{record} | in(dbb) {record}");
+        let mut names = [format!("{record}=resolved"), "dbb=external".to_owned()];
+        names.sort();
+        check_records(&schema, &source, &[find, &entry], &[&names[0], &names[1]]);
+    }
+    // MN17: a buffer or a temp-table of the name does not win.
+    check_records(
+        &schema,
+        "DEFINE TEMP-TABLE ttx FIELD acct AS INTEGER.\nDEFINE BUFFER dbb FOR ttx.\n\
+         CREATE dbb.\nDISPLAY dbb.acct.",
+        &["dbb.acct: one dbb.acct | in(dbb) acct"],
+        &["acct=resolved", "dbb=external"],
+    );
+    check_records(
+        &schema,
+        "DEFINE TEMP-TABLE dbb FIELD acct AS INTEGER.\nCREATE dbb.\nDISPLAY dbb.acct.",
+        &["dbb.acct: one dbb.acct | in(dbb) acct"],
+        &["acct=resolved", "dbb=external"],
+    );
+}
+
+#[test]
+fn a_two_part_name_is_a_field_when_the_database_has_no_such_table() {
+    let schema = database_and_table();
+    for source in [
+        "FIND FIRST dbb.\nDISPLAY dbb.f.",
+        "FIND FIRST dbb.\nASSIGN dbb.fa = 1.",
+        "FIND FIRST dbb.\nDEFINE VARIABLE v LIKE dbb.fa.",
+    ] {
+        let semantic = analyze(source, &schema);
+        assert_eq!(
+            records(source, &semantic, &schema),
+            ["dbb: one dba.dbb | any dbb", "dbb: one dba.dbb | any dbb"],
+            "{source}"
+        );
+        let written = source.rsplit_once("dbb.").unwrap().1;
+        let written = written.split([' ', '.']).next().unwrap();
+        let (keys, qualifiers) = other_keys(&semantic);
+        assert_eq!(
+            keys,
+            [format!("in(dbb) {written} field-position")],
+            "{source}"
+        );
+        assert_eq!(qualifiers, [""; 0], "{source}");
+        assert!(
+            !answers(source, &semantic)
+                .iter()
+                .any(|a| a.ends_with("=unknown")),
+            "{source}"
+        );
+    }
+    // No such field: the database is known, the field is not.
+    check_records(
+        &schema,
+        "FIND FIRST dbb.\nDISPLAY dbb.zz.",
+        &["dbb: one dba.dbb | any dbb", "dbb: one dba.dbb | any dbb"],
+        &["dbb=resolved", "zz=unknown"],
+    );
+    check_records(
+        &schema,
+        "DISPLAY app.zz.",
+        &[],
+        &["app=external", "zz=unknown"],
+    );
+}
+
+#[test]
+fn a_dictdb_or_an_alias_qualifier_reads_a_record() {
+    let schema = database_and_table();
+    for (source, entry) in [
+        (
+            "IF AVAILABLE dictdb.acct THEN QUIT.",
+            "dictdb.acct: one dba.acct | in(dba) acct via dictdb",
+        ),
+        (
+            "DISPLAY app.acct.",
+            "app.acct: one dba.acct | in(dba) acct via alias",
+        ),
+    ] {
+        let semantic = analyze(source, &schema);
+        assert_eq!(records(source, &semantic, &schema), [entry], "{source}");
+        let (_, key) = semantic.table_resolutions.values().next().unwrap();
+        assert_eq!(key.kind, LookupKind::FieldPosition, "{source}");
+    }
+}
+
+#[test]
+fn a_qualifier_that_names_nothing_may_be_an_alias() {
+    let schema = database_and_table();
+    let source = "DISPLAY zz.acct.";
+    check_records(
+        &schema,
+        source,
+        &["zz.acct: not-known UnknownQualifier [dba.acct,dbb.acct] | any acct + in(zz) acct"],
+        &["acct=external", "zz=external"],
+    );
+    // No database holds the name and each has a file: the finding stays.
+    let source = "DISPLAY zz.nope.";
+    let semantic = analyze(source, &schema);
+    assert_eq!(records(source, &semantic, &schema), [""; 0]);
+    assert_eq!(answers(source, &semantic), ["nope=unknown", "zz=unknown"]);
+    let (keys, _) = other_keys(&semantic);
+    assert_eq!(
+        keys,
+        [
+            "any nope field-position",
+            "any zz",
+            "in(zz) nope field-position"
+        ]
+    );
+    // With a database that has no file, any name may be one of its tables.
+    check_records(
+        &tables(true),
+        "DISPLAY zz.nope.",
+        &["zz.nope: not-known UnknownQualifier [] | any nope + in(zz) nope"],
+        &["nope=external", "zz=external"],
+    );
+    let source = "DEFINE VARIABLE v LIKE zz.acct.";
+    check_records(
+        &schema,
+        source,
+        &["zz.acct: not-known UnknownQualifier [dba.acct,dbb.acct] | any acct + in(zz) acct"],
+        &[],
+    );
+}
+
+#[test]
+fn a_record_that_qualifies_a_field_is_a_qualifier() {
+    let schema = tables(false);
+    let source = "DEFINE TEMP-TABLE tt FIELD f AS INTEGER.\n\
+                  DISPLAY onlya.x tt.f onlya.x.\nDEFINE VARIABLE v LIKE onlyb.y.";
+    let semantic = analyze(source, &schema);
+    let (keys, qualifiers) = other_keys(&semantic);
+    assert_eq!(keys, [""; 0]);
+    assert_eq!(qualifiers, ["onlya", "onlyb", "tt"]);
+}
+
+#[test]
+fn a_database_with_no_file_could_hold_the_record_of_a_field_position() {
+    let schema = tables(true);
+    let source = "DISPLAY audit.fa.";
+    let semantic = analyze(source, &schema);
+    assert_eq!(
+        records(source, &semantic, &schema),
+        [
+            "audit: not-known NoFile [] | any audit",
+            "audit.fa: not-known NoFile [] | in(audit) fa",
+        ]
+    );
+    assert_eq!(
+        answers(source, &semantic),
+        ["audit=external", "fa=external"]
+    );
+}
+
+#[test]
+fn an_abbreviation_of_two_tables_in_a_field_position_is_not_known() {
+    let dba = table("dbb", &["fxc"]);
+    let dbb = table("fxa", &["a"]) + &table("fxb", &["b"]);
+    let schema = load_texts(&[("dba", Some(dba)), ("dbb", Some(dbb))], &[]);
+    check_records(
+        &schema,
+        "DISPLAY dbb.fx.",
+        &[
+            "dbb: one dba.dbb | any dbb",
+            "dbb.fx: not-known FieldPositionAbbreviation [dbb.fxa,dbb.fxb] | in(dbb) fx",
+        ],
+        &["dbb=external", "fx=external"],
+    );
+}
+
+#[test]
+fn a_lookup_that_answers_nothing_keeps_its_key() {
+    let schema = load(&[DBA, DBB], &[]);
+    let semantic = analyze(
+        "FIND FIRST nope.\nDISPLAY NEXT-VALUE(none) NEXT-VALUE(other, dbb).",
+        &schema,
+    );
+    let (keys, _) = other_keys(&semantic);
+    assert_eq!(keys, ["any none", "any nope", "in(dbb) other"]);
+}
+
+#[test]
+fn a_part_of_a_longer_chain_is_no_field_position() {
+    let schema = tables(true);
+    for source in [
+        "MESSAGE zz.acct:Method().",
+        "MESSAGE zz.acct.Name:Method().",
+    ] {
+        let semantic = analyze(source, &schema);
+        assert!(
+            !semantic
+                .table_resolutions
+                .values()
+                .any(|(_, key)| key.written.as_str() == "acct"),
+            "{source}"
+        );
+    }
+    // The colon of a block header ends no chain.
+    let source = "DO WHILE zz.acct:\nEND.";
+    let semantic = analyze(source, &schema);
+    assert_eq!(answers(source, &semantic), ["acct=external", "zz=external"]);
+}
+
+#[test]
+fn a_table_operand_under_a_database_is_that_record() {
+    let schema = database_and_table();
+    let source = "DEFINE QUERY q FOR dbb.acct.";
+    let semantic = analyze(source, &schema);
+    let found: Vec<_> = semantic
+        .operand_resolutions
+        .values()
+        .map(|(resolution, _)| resolution.clone())
+        .collect();
+    let id = schema
+        .lookup_table(&fold_atom("acct"), DatabaseScope::In(DatabaseId::new(1)))
+        .lookup;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        Lookup::One(match found[0] {
+            TableResolution::One(id) => id,
+            ref other => panic!("{other:?}"),
+        }),
+        id
+    );
+}
+
+/// The programs of MN18, with what the compiler reads each name as.
+#[test]
+fn each_program_of_the_field_position_runs_reads_as_the_compiler_does() {
+    let schema = database_and_table();
+    let buffer = "DEFINE TEMP-TABLE ttx FIELD fx AS INTEGER FIELD invl AS INTEGER.\n\
+                  DEFINE BUFFER dbb FOR ttx.\nCREATE dbb.\n";
+    let table = "FIND FIRST dbb NO-ERROR.\n";
+    let cases: &[(&str, &str, &[&str])] = &[
+        // `invl` is the table `dbb.invline`, although `dbb` has the field.
+        (table, "DISPLAY dbb.invl.", &["dbb=external", "invline"]),
+        (
+            "FIND FIRST dbb.invline NO-ERROR.\n",
+            "DISPLAY dbb.invl.",
+            &["dbb=external", "invline"],
+        ),
+        (
+            table,
+            "DISPLAY dba.dbb.fa.",
+            &["dba=external", "fa=resolved"],
+        ),
+        (buffer, "DISPLAY dbb.fx.", &["fx"]),
+        (buffer, "DISPLAY dbb.invl.", &["dbb=external", "invline"]),
+        // oxabl reports no unknown field of a temp-table.
+        (buffer, "DISPLAY dbb.zz.", &["zz=external"]),
+    ];
+    for (before, display, names) in cases {
+        let source = format!("{before}{display}");
+        let semantic = analyze(&source, &schema);
+        let found = answers(&source, &semantic);
+        for name in *names {
+            match *name {
+                "invline" => assert!(
+                    records(&source, &semantic, &schema)
+                        .iter()
+                        .any(|entry| entry == "dbb.invl: one dbb.invline | in(dbb) invl"),
+                    "{source}: {found:?}"
+                ),
+                // A field of a temp-table stays unresolved by design.
+                "fx" => assert!(!found.contains(&"fx=unknown".to_owned()), "{source}"),
+                name => assert!(found.contains(&name.to_owned()), "{source}: {found:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_under_a_database_is_no_class() {
+    let schema = database_and_table();
+    for (source, classes) in [
+        ("MESSAGE pkg.Thing:Name.", 1),
+        ("MESSAGE app.Thing:Name.", 0),
+    ] {
+        let tokens = oxabl_lexer::tokenize(source);
+        let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+        let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
+            .with_dropped_ranges(&program.dropped_ranges)
+            .with_sites(true);
+        let semantic = analyze_file(program.statements, &ctx);
+        let found = semantic
+            .symbols
+            .sites()
+            .iter()
+            .filter(|site| matches!(site.target, SiteTarget::Type(_)))
+            .count();
+        assert_eq!(found, classes, "{source}");
+    }
 }

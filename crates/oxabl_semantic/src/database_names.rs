@@ -8,7 +8,7 @@ use oxabl_schema::{
     Candidates, DatabaseId, DatabaseScope, KeyScope, Lookup, LookupKey, LookupVia, NotKnownReason,
     Schema, SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{SemanticLookup, SequenceDatabase, SequenceOperand};
 
@@ -102,7 +102,11 @@ pub(crate) fn sequence_use(schema: &Schema, op: &SequenceOperand) -> Option<Sequ
 }
 
 /// How `qualifier`, which names `database`, differs from its logical name.
-fn via(schema: &Schema, qualifier: &OxablAtom, database: DatabaseId) -> Option<LookupVia> {
+pub(crate) fn via(
+    schema: &Schema,
+    qualifier: &OxablAtom,
+    database: DatabaseId,
+) -> Option<LookupVia> {
     let logical = schema.databases().get(database.index())?.name.as_ref();
     if logical == Some(qualifier) {
         None
@@ -284,4 +288,8 @@ pub struct ResolveRecords {
     pub table_bindings: FxHashMap<Span, oxabl_schema::Binding>,
     /// [`Semantic::sequence_resolutions`](crate::Semantic::sequence_resolutions).
     pub sequence_resolutions: FxHashMap<Span, (SequenceResolution, LookupKey)>,
+    /// [`Semantic::unanswered_lookups`](crate::Semantic::unanswered_lookups).
+    pub unanswered_lookups: FxHashSet<(Span, LookupKey)>,
+    /// [`Semantic::field_qualifiers`](crate::Semantic::field_qualifiers).
+    pub field_qualifiers: FxHashSet<OxablAtom>,
 }
