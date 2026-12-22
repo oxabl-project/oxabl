@@ -17,6 +17,7 @@ mod db002_whole_index_scan;
 mod db005_find_not_unique;
 mod db006_unknown_use_index;
 mod db007_break_group_skipped;
+mod db008_class_buffer_moved;
 mod db009_class_buffer_unpositioned;
 mod doc_examples;
 mod gate;

@@ -160,6 +160,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("DB005", "find-not-unique", "strict.access", warning),
             ("DB006", "unknown-use-index", "strict.access", warning),
             ("DB007", "break-group-skipped", "strict.access", warning),
+            ("DB008", "class-buffer-moved", "strict.access", warning),
             (
                 "DB009",
                 "class-buffer-unpositioned",

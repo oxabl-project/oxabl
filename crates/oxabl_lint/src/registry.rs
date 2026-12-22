@@ -15,11 +15,11 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 use crate::df::DfInput;
 use crate::rules::{
     ABLSEC017, ABLSEC018, ABLSEC019, CL001, CL002, CL003, CL004, CL005, CL006, CL007, CL008, CL009,
-    CL010, CL011, DB001, DB002, DB005, DB006, DB007, DB009, HD001, HD002, HD003, HD004, HD005,
-    IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007,
-    LINT0008, LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005,
-    ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
-    assigned_but_never_read, block_var_used_outside, break_group_skipped,
+    CL010, CL011, DB001, DB002, DB005, DB006, DB007, DB008, DB009, HD001, HD002, HD003, HD004,
+    HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006,
+    LINT0007, LINT0008, LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004,
+    NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
+    assigned_but_never_read, block_var_used_outside, break_group_skipped, class_buffer_moved,
     class_buffer_unpositioned, class_contracts, class_name, create_misses_mandatory,
     create_misses_unique_key, default_lock, delete_not_in_finally, dynamic_invoke,
     extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
@@ -977,6 +977,19 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .context_free()
         .reported_at_use_site(),
         body: Body::Shared(break_group_skipped::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            DB008,
+            class_buffer_moved::NAME,
+            class_buffer_moved::GROUP,
+            class_buffer_moved::DESCRIPTION,
+        )
+        .with_default_severity(class_buffer_moved::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(class_buffer_moved::check_shared),
     },
     FnRule {
         meta: RuleMeta::new(

@@ -1,13 +1,16 @@
 //! What each CFG node does to the records of a file's buffers, read from the
-//! scope analysis and the statement of the node. The class default buffer
-//! analysis solves its dataflow over these events.
+//! scope analysis and the statement of the node. The class default buffer rules
+//! (DB008, DB009) and `condition-always-false` (DB010) solve their dataflow
+//! over these events.
 
 use oxabl_ast::{
-    AstPools, CreateTarget, FindType, NodeId, Span, Statement, StatementKind, StmtList,
+    AstPools, CreateTarget, ExprId, ExpressionKind, FindType, NodeId, Span, Statement,
+    StatementKind, StmtList,
 };
-use oxabl_flow::{Cfg, NodeKind};
+use oxabl_flow::{BlockKind, Cfg, EdgeKind, ForQualifier, NodeIx, NodeKind};
 use oxabl_lexer::{Kind, Token};
 use oxabl_scope::{BufferId, FileScopes, ReadKind, UpdateKind};
+use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
 use super::syntactic::{Visitor, walk_block};
@@ -67,12 +70,17 @@ pub(super) struct Event {
     /// `FIND NEXT`, `PREV` or `CURRENT`: the statement starts from the record
     /// the buffer holds.
     pub continues: u64,
+    /// The condition holds no record in these buffers when it is true.
+    pub none_if_true: u64,
+    /// The same when it is false.
+    pub none_if_false: u64,
     pub uses: Vec<Use>,
 }
 
 /// The events of every node of `cfg`, by node index. `unit` is the unit of the
 /// CFG in `scopes`.
 pub(super) fn events(
+    ctx: &AnalysisContext,
     scopes: &FileScopes,
     tokens: &[Token],
     cfg: &Cfg,
@@ -146,6 +154,10 @@ pub(super) fn events(
                     }
                 }
             }
+            Some(Shape::If { condition, .. } | Shape::While(condition)) => {
+                (event.none_if_true, event.none_if_false) =
+                    absent(ctx.pools, condition, &named, MAX_CONDITION_DEPTH);
+            }
             _ => {}
         }
 
@@ -198,8 +210,11 @@ pub(super) enum Shape {
     },
     /// An `IF`, with the span of the whole statement.
     If {
+        condition: ExprId,
         whole: Span,
     },
+    /// `DO WHILE` or `REPEAT WHILE`.
+    While(ExprId),
 }
 
 /// Each statement of a file with the records and references it holds.
@@ -247,7 +262,18 @@ impl Visitor for Statements {
                 source: source.span,
                 target: target.span,
             },
-            StatementKind::If { .. } => Shape::If { whole: stmt.span },
+            StatementKind::If { condition, .. } => Shape::If {
+                condition: *condition,
+                whole: stmt.span,
+            },
+            StatementKind::Do {
+                while_condition: Some(condition),
+                ..
+            }
+            | StatementKind::Repeat {
+                while_condition: Some(condition),
+                ..
+            } => Shape::While(*condition),
             _ => return true,
         };
         self.0.entry(stmt.id).or_default().shape = Some(shape);
@@ -272,4 +298,64 @@ pub(super) fn preceding(tokens: &[Token], start: u32) -> Option<Kind> {
         .rev()
         .find(|t| !matches!(t.kind, Kind::Comment | Kind::LeftParen))
         .map(|t| t.kind)
+}
+
+/// Operators of one condition that are followed.
+const MAX_CONDITION_DEPTH: u8 = 16;
+
+/// The buffers that hold no record when `condition` is true, and those that
+/// hold none when it is false.
+fn absent(
+    pools: &AstPools,
+    condition: ExprId,
+    named: &impl Fn(Span) -> u64,
+    depth: u8,
+) -> (u64, u64) {
+    let Some(depth) = depth.checked_sub(1) else {
+        return (0, 0);
+    };
+    match &pools.expr(condition).kind {
+        ExpressionKind::FunctionCall { name, arguments } => {
+            let word = pools.ident(*name);
+            let available = word.len() >= 5 && "available".starts_with(&word.to_ascii_lowercase());
+            match pools.exprs(*arguments) {
+                [argument] if available => (0, named(pools.expr(*argument).span)),
+                _ => (0, 0),
+            }
+        }
+        ExpressionKind::Not(inner) => {
+            let (t, f) = absent(pools, *inner, named, depth);
+            (f, t)
+        }
+        ExpressionKind::And(l, r) => {
+            let (lt, lf) = absent(pools, *l, named, depth);
+            let (rt, rf) = absent(pools, *r, named, depth);
+            (lt | rt, lf & rf)
+        }
+        ExpressionKind::Or(l, r) => {
+            let (lt, lf) = absent(pools, *l, named, depth);
+            let (rt, rf) = absent(pools, *r, named, depth);
+            (lt & rt, lf | rf)
+        }
+        _ => (0, 0),
+    }
+}
+
+/// The buffers that hold no record on `edge` out of node `n`: the branch of an
+/// `AVAILABLE` test, or a `FOR EACH` that ran out of records. A `FOR FIRST` or
+/// `FOR LAST` keeps its record after the block.
+pub(super) fn emptied_on(cfg: &Cfg, n: NodeIx, event: &Event, edge: EdgeKind) -> u64 {
+    match edge {
+        EdgeKind::True => event.none_if_true,
+        EdgeKind::False => event.none_if_false,
+        EdgeKind::LoopDone => {
+            let each = matches!(
+                cfg.block(cfg.node(n).block).kind,
+                BlockKind::For(q) if !matches!(q, ForQualifier::First | ForQualifier::Last)
+            );
+            let exhausted = if each { event.positions } else { 0 };
+            exhausted | event.none_if_false
+        }
+        _ => 0,
+    }
 }
