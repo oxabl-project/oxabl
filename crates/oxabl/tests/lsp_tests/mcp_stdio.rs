@@ -405,6 +405,20 @@ fn check_gives_the_findings_of_a_file_and_of_the_workspace() {
     );
 }
 
+#[test]
+fn check_shows_the_hint_of_a_finding() {
+    let workspace = Workspace::new();
+    let text = "DEFINE BUFFER b FOR Customer.\nFIND FIRST b NO-LOCK.\nDISPLAY b.CustNun.\n";
+    workspace.write("typo.p", text);
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let found = mcp.text("check", json!({"path": "typo.p"}));
+    assert!(
+        found.contains("\n  help: did you mean `CustNum`?"),
+        "got {found}"
+    );
+}
+
 /// A workspace with three classes under `dir` (the one include path) and a
 /// `main.p` with a class type that no class declares.
 fn unknown_type_workspace(dir: &str) -> tempfile::TempDir {
