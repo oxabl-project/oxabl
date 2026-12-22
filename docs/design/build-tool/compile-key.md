@@ -1714,8 +1714,9 @@ will do the same, as a `v2` key, only with this proof:
    AVM"): the compile time and the memory addresses that a compiler process writes are
    the only bytes that vary, measured on OpenEdge 12.8.9 on Linux x86-64.
 3. **A mutation campaign.** For a sample of at least 1,000 class edits that leave the
-   signature unchanged (body edits, private member edits, comment edits), recompile every
-   dependent with a real AVM and show equal normalised r-code. Zero counterexamples.
+   signature unchanged (body, comment and white space edits), recompile every dependent
+   with a real AVM and show equal normalised r-code. Zero counterexamples. It exists
+   ([The mutation campaign](#the-mutation-campaign)).
 4. **Order still holds.** Dependents compile against the class's new r-code, so the
    scheduler order does not change.
 
@@ -1746,4 +1747,17 @@ A first version left out private members. A mutation campaign and probes on 12.8
 | `Unparsed` | A parse error, an unclosed block or a skipped statement in the main block. |
 | `NotAClass` | The text is not one class, interface or enum. |
 | `Body` | A body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR` or an access mode, so the parser may have read past its `END`. |
+
+### The mutation campaign
+
+`crates/oxabl/tests/build_openedge/signature_campaign.rs` (opt-in) edits one class of the corpus `crates/oxabl/tests/fixtures/signature`, compiles every unit and compares the r-code of the other units with the oracle. An edit that keeps the signature must leave each of them equal and able to compile. One edit in five changes a declaration; its signature must differ.
+
+One AVM process compiles the corpus, and the r-code of a unit can depend on what that process compiled before it: a generic type that an unrelated class declares is enough. The campaign therefore compiles a unit that differs again, alone, and counts it only when it still differs. A test of a key must do the same, or compile each dependent in a new process.
+
+Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
+
+- 1,001 edits keep the signature and compile: no counterexample. 4 units differed from the compile history alone.
+- 257 edits change the signature, and another unit saw 121 of them: a declaration changed (46 of 66), a visible member added (56 of 56), a private method added (9 of 46), a private member removed (4 of 18), a private variable or property added (6 of 28). No unit saw a changed type, a `VAR` statement or a new order of private members (43 edits), which is not a proof that none can.
+
+The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
 
