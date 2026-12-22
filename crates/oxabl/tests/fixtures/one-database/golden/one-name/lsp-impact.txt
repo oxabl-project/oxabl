@@ -1,0 +1,703 @@
+## {"kind":"table","name":"customer"}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 4,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "schema_table",
+          "files": [
+            {
+              "path": "{root}/app/Orders.cls",
+              "span": {
+                "end": 279,
+                "start": 271
+              }
+            },
+            {
+              "path": "{root}/src/names.p",
+              "span": {
+                "end": 173,
+                "start": 165
+              }
+            },
+            {
+              "path": "{root}/src/post.p",
+              "span": {
+                "end": 123,
+                "start": 115
+              }
+            },
+            {
+              "path": "{root}/src/report.p",
+              "span": {
+                "end": 603,
+                "start": 595
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/app/Orders.cls",
+        "{root}/src/names.p",
+        "{root}/src/post.p",
+        "{root}/src/report.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "customer"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"ledger.customer"}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "ledger.customer"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"audit.customer"}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "audit.customer"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"cust"}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "cust"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"inv"}
+{
+  "id": 5,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "inv"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"invline"}
+{
+  "id": 6,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 2,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "schema_table",
+          "files": [
+            {
+              "path": "{root}/src/post.p",
+              "span": {
+                "end": 615,
+                "start": 608
+              }
+            },
+            {
+              "path": "{root}/src/report.p",
+              "span": {
+                "end": 116,
+                "start": 109
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/app/Orders.cls",
+        "{root}/src/post.p",
+        "{root}/src/report.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "invline"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"warehouse"}
+{
+  "id": 7,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 2,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "schema_table",
+          "files": [
+            {
+              "path": "{root}/src/names.p",
+              "span": {
+                "end": 741,
+                "start": 732
+              }
+            },
+            {
+              "path": "{root}/src/report.p",
+              "span": {
+                "end": 379,
+                "start": 370
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/app/Orders.cls",
+        "{root}/src/names.p",
+        "{root}/src/post.p",
+        "{root}/src/report.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "warehouse"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"_file"}
+{
+  "id": 8,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 1,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "schema_table",
+          "files": [
+            {
+              "path": "{root}/src/names.p",
+              "span": {
+                "end": 446,
+                "start": 434
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/src/names.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "_file"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"dictdb._file"}
+{
+  "id": 9,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "dictdb._file"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"table","name":"absent"}
+{
+  "id": 10,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "table",
+        "name": "absent"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"sequence","name":"seqcust"}
+{
+  "id": 11,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 1,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "schema_sequence",
+          "files": [
+            {
+              "path": "{root}/src/names.p",
+              "span": {
+                "end": 856,
+                "start": 849
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/src/names.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "sequence",
+        "name": "seqcust"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"sequence","name":"seqinv"}
+{
+  "id": 12,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 2,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "schema_sequence",
+          "files": [
+            {
+              "path": "{root}/src/names.p",
+              "span": {
+                "end": 884,
+                "start": 878
+              }
+            },
+            {
+              "path": "{root}/src/post.p",
+              "span": {
+                "end": 944,
+                "start": 938
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/app/Orders.cls",
+        "{root}/src/names.p",
+        "{root}/src/post.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "sequence",
+        "name": "seqinv"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"sequence","name":"ledger.seqinv"}
+{
+  "id": 13,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "sequence",
+        "name": "ledger.seqinv"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"file","path":"{root}/src/report.p"}
+{
+  "id": 14,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 1,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "program",
+          "files": [
+            {
+              "path": "{root}/src/post.p",
+              "span": {
+                "end": 963,
+                "start": 951
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/app/Orders.cls",
+        "{root}/src/post.p",
+        "{root}/src/report.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "file",
+        "path": "{root}/src/report.p"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"file","path":"{root}/src/post.p"}
+{
+  "id": 15,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 1,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "program",
+          "files": [
+            {
+              "path": "{root}/app/Orders.cls",
+              "span": {
+                "end": 159,
+                "start": 149
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/app/Orders.cls",
+        "{root}/src/post.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "file",
+        "path": "{root}/src/post.p"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"file","path":"{root}/inc/defs.i"}
+{
+  "id": 16,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 1,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [
+        {
+          "cause": "direct_include",
+          "files": [
+            {
+              "path": "{root}/src/names.p",
+              "span": {
+                "end": 64,
+                "start": 52
+              }
+            }
+          ]
+        }
+      ],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/inc/defs.i",
+        "{root}/src/names.p"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "file",
+        "path": "{root}/inc/defs.i"
+      },
+      "unresolved": []
+    }
+  }
+}
+## {"kind":"file","path":"{root}/schema/base.df"}
+{
+  "id": 17,
+  "jsonrpc": "2.0",
+  "result": {
+    "state": "available",
+    "value": {
+      "direct_reference_count": 0,
+      "estimated_build_seconds": {
+        "reason": "no build daemon supplies this value",
+        "state": "unavailable"
+      },
+      "freshness": "{volatile}",
+      "groups": [],
+      "provenance": "{volatile}",
+      "query_millis": "{volatile}",
+      "rebuild_set": [
+        "{root}/schema/base.df"
+      ],
+      "schema": {
+        "loaded": true,
+        "revision": 1,
+        "table_count": 5
+      },
+      "subject": {
+        "kind": "file",
+        "path": "{root}/schema/base.df"
+      },
+      "unresolved": []
+    }
+  }
+}

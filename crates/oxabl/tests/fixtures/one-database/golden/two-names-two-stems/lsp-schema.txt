@@ -1,0 +1,2695 @@
+## oxabl/schema
+{
+  "config": "{root}/oxabl.toml",
+  "databases": [
+    {
+      "complete": true,
+      "name": "base",
+      "path": "{root}/schema/base.df",
+      "problems": [],
+      "sequences": [
+        {
+          "cycleOnLimit": false,
+          "increment": 1,
+          "initial": 1,
+          "name": "seqcust",
+          "range": {
+            "end": {
+              "character": 22,
+              "line": 0
+            },
+            "start": {
+              "character": 13,
+              "line": 0
+            }
+          }
+        }
+      ],
+      "tables": [
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "customer",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "initial": "0",
+              "mandatory": false,
+              "name": "CustNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 9
+                },
+                "start": {
+                  "character": 10,
+                  "line": 9
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(30)",
+              "initial": "?",
+              "mandatory": true,
+              "name": "CustName",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 20,
+                  "line": 14
+                },
+                "start": {
+                  "character": 10,
+                  "line": 14
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(8)",
+              "mandatory": false,
+              "name": "Region",
+              "order": 30,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 20
+                },
+                "start": {
+                  "character": 10,
+                  "line": 20
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "decimals": 2,
+              "format": ">>>,>>9.99",
+              "mandatory": false,
+              "name": "Balance",
+              "order": 40,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 24
+                },
+                "start": {
+                  "character": 10,
+                  "line": 24
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "CustNum"
+                }
+              ],
+              "inactive": false,
+              "name": "CustNum",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 31
+                },
+                "start": {
+                  "character": 10,
+                  "line": 31
+                }
+              },
+              "unique": true,
+              "word": false
+            },
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "Region"
+                }
+              ],
+              "inactive": false,
+              "name": "Region",
+              "primary": false,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 37
+                },
+                "start": {
+                  "character": 10,
+                  "line": 37
+                }
+              },
+              "unique": false,
+              "word": false
+            },
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "Region"
+                },
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "CustNum"
+                }
+              ],
+              "inactive": false,
+              "name": "RegionNum",
+              "primary": false,
+              "range": {
+                "end": {
+                  "character": 21,
+                  "line": 41
+                },
+                "start": {
+                  "character": 10,
+                  "line": 41
+                }
+              },
+              "unique": false,
+              "word": false
+            }
+          ],
+          "name": "customer",
+          "range": {
+            "end": {
+              "character": 20,
+              "line": 5
+            },
+            "start": {
+              "character": 10,
+              "line": 5
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "invoice",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "initial": "0",
+              "mandatory": false,
+              "name": "InvNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 50
+                },
+                "start": {
+                  "character": 10,
+                  "line": 50
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "initial": "0",
+              "mandatory": false,
+              "name": "CustNum",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 55
+                },
+                "start": {
+                  "character": 10,
+                  "line": 55
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "amount",
+              "order": 30,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 60
+                },
+                "start": {
+                  "character": 10,
+                  "line": 60
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "total",
+              "order": 40,
+              "range": {
+                "end": {
+                  "character": 17,
+                  "line": 64
+                },
+                "start": {
+                  "character": 10,
+                  "line": 64
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "totaltax",
+              "order": 50,
+              "range": {
+                "end": {
+                  "character": 20,
+                  "line": 68
+                },
+                "start": {
+                  "character": 10,
+                  "line": 68
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "InvNum"
+                }
+              ],
+              "inactive": false,
+              "name": "InvNum",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 72
+                },
+                "start": {
+                  "character": 10,
+                  "line": 72
+                }
+              },
+              "unique": true,
+              "word": false
+            },
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "CustNum"
+                }
+              ],
+              "inactive": false,
+              "name": "CustNum",
+              "primary": false,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 78
+                },
+                "start": {
+                  "character": 10,
+                  "line": 78
+                }
+              },
+              "unique": false,
+              "word": false
+            }
+          ],
+          "name": "invoice",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 46
+            },
+            "start": {
+              "character": 10,
+              "line": 46
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "invline",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "mandatory": false,
+              "name": "InvNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 86
+                },
+                "start": {
+                  "character": 10,
+                  "line": 86
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "mandatory": false,
+              "name": "LineNum",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 90
+                },
+                "start": {
+                  "character": 10,
+                  "line": 90
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "amount",
+              "order": 30,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 94
+                },
+                "start": {
+                  "character": 10,
+                  "line": 94
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>9",
+              "mandatory": false,
+              "name": "qty",
+              "order": 40,
+              "range": {
+                "end": {
+                  "character": 15,
+                  "line": 98
+                },
+                "start": {
+                  "character": 10,
+                  "line": 98
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "InvNum"
+                },
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "LineNum"
+                }
+              ],
+              "inactive": false,
+              "name": "InvLine",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 102
+                },
+                "start": {
+                  "character": 10,
+                  "line": 102
+                }
+              },
+              "unique": true,
+              "word": false
+            }
+          ],
+          "name": "invline",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 82
+            },
+            "start": {
+              "character": 10,
+              "line": 82
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "warehouse",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(4)",
+              "mandatory": false,
+              "name": "WhCode",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 113
+                },
+                "start": {
+                  "character": 10,
+                  "line": 113
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(20)",
+              "mandatory": false,
+              "name": "WhName",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 119
+                },
+                "start": {
+                  "character": 10,
+                  "line": 119
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [],
+          "name": "warehouse",
+          "range": {
+            "end": {
+              "character": 21,
+              "line": 109
+            },
+            "start": {
+              "character": 10,
+              "line": 109
+            }
+          }
+        }
+      ],
+      "uri": "file://{root}/schema/base.df"
+    },
+    {
+      "complete": true,
+      "name": "changes",
+      "path": "{root}/schema/changes.df",
+      "problems": [],
+      "sequences": [
+        {
+          "cycleOnLimit": false,
+          "increment": 1,
+          "initial": 1,
+          "name": "seqinv",
+          "range": {
+            "end": {
+              "character": 21,
+              "line": 26
+            },
+            "start": {
+              "character": 13,
+              "line": 26
+            }
+          }
+        }
+      ],
+      "tables": [
+        {
+          "area": "Data",
+          "declared": false,
+          "dumpName": "customer",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(20)",
+              "mandatory": false,
+              "name": "Phone",
+              "order": 50,
+              "range": {
+                "end": {
+                  "character": 17,
+                  "line": 3
+                },
+                "start": {
+                  "character": 10,
+                  "line": 3
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [],
+          "name": "customer",
+          "range": {
+            "end": {
+              "character": 16,
+              "line": 1
+            },
+            "start": {
+              "character": 0,
+              "line": 0
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "stockitem",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "mandatory": false,
+              "name": "ItemNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 12
+                },
+                "start": {
+                  "character": 10,
+                  "line": 12
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(4)",
+              "mandatory": false,
+              "name": "WhCode",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 16
+                },
+                "start": {
+                  "character": 10,
+                  "line": 16
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "ItemNum"
+                }
+              ],
+              "inactive": false,
+              "name": "ItemNum",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 20
+                },
+                "start": {
+                  "character": 10,
+                  "line": 20
+                }
+              },
+              "unique": true,
+              "word": false
+            }
+          ],
+          "name": "stockitem",
+          "range": {
+            "end": {
+              "character": 21,
+              "line": 7
+            },
+            "start": {
+              "character": 10,
+              "line": 7
+            }
+          },
+          "triggers": [
+            {
+              "event": "CREATE",
+              "override": false,
+              "procedure": "trg/absent.p"
+            }
+          ]
+        },
+        {
+          "area": "Data",
+          "declared": false,
+          "dumpName": "invoice",
+          "fields": [],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [],
+          "name": "invoice",
+          "range": {
+            "end": {
+              "character": 15,
+              "line": 32
+            },
+            "start": {
+              "character": 0,
+              "line": 31
+            }
+          }
+        }
+      ],
+      "uri": "file://{root}/schema/changes.df"
+    }
+  ],
+  "directories": [
+    "{root}/schema"
+  ],
+  "reason": null,
+  "warnings": []
+}
+## oxabl/schema with attributes
+{
+  "config": "{root}/oxabl.toml",
+  "databases": [
+    {
+      "complete": true,
+      "name": "base",
+      "path": "{root}/schema/base.df",
+      "problems": [],
+      "sequences": [
+        {
+          "cycleOnLimit": false,
+          "increment": 1,
+          "initial": 1,
+          "name": "seqcust",
+          "range": {
+            "end": {
+              "character": 22,
+              "line": 0
+            },
+            "start": {
+              "character": 13,
+              "line": 0
+            }
+          }
+        }
+      ],
+      "tables": [
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "customer",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "initial": "0",
+              "mandatory": false,
+              "name": "CustNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 9
+                },
+                "start": {
+                  "character": 10,
+                  "line": 9
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(30)",
+              "initial": "?",
+              "mandatory": true,
+              "name": "CustName",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 20,
+                  "line": 14
+                },
+                "start": {
+                  "character": 10,
+                  "line": 14
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(8)",
+              "mandatory": false,
+              "name": "Region",
+              "order": 30,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 20
+                },
+                "start": {
+                  "character": 10,
+                  "line": 20
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "decimals": 2,
+              "format": ">>>,>>9.99",
+              "mandatory": false,
+              "name": "Balance",
+              "order": 40,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 24
+                },
+                "start": {
+                  "character": 10,
+                  "line": 24
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "CustNum"
+                }
+              ],
+              "inactive": false,
+              "name": "CustNum",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 31
+                },
+                "start": {
+                  "character": 10,
+                  "line": 31
+                }
+              },
+              "unique": true,
+              "word": false
+            },
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "Region"
+                }
+              ],
+              "inactive": false,
+              "name": "Region",
+              "primary": false,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 37
+                },
+                "start": {
+                  "character": 10,
+                  "line": 37
+                }
+              },
+              "unique": false,
+              "word": false
+            },
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "Region"
+                },
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "CustNum"
+                }
+              ],
+              "inactive": false,
+              "name": "RegionNum",
+              "primary": false,
+              "range": {
+                "end": {
+                  "character": 21,
+                  "line": 41
+                },
+                "start": {
+                  "character": 10,
+                  "line": 41
+                }
+              },
+              "unique": false,
+              "word": false
+            }
+          ],
+          "name": "customer",
+          "range": {
+            "end": {
+              "character": 20,
+              "line": 5
+            },
+            "start": {
+              "character": 10,
+              "line": 5
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "invoice",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "initial": "0",
+              "mandatory": false,
+              "name": "InvNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 50
+                },
+                "start": {
+                  "character": 10,
+                  "line": 50
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "initial": "0",
+              "mandatory": false,
+              "name": "CustNum",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 55
+                },
+                "start": {
+                  "character": 10,
+                  "line": 55
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "amount",
+              "order": 30,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 60
+                },
+                "start": {
+                  "character": 10,
+                  "line": 60
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "total",
+              "order": 40,
+              "range": {
+                "end": {
+                  "character": 17,
+                  "line": 64
+                },
+                "start": {
+                  "character": 10,
+                  "line": 64
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "totaltax",
+              "order": 50,
+              "range": {
+                "end": {
+                  "character": 20,
+                  "line": 68
+                },
+                "start": {
+                  "character": 10,
+                  "line": 68
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "InvNum"
+                }
+              ],
+              "inactive": false,
+              "name": "InvNum",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 72
+                },
+                "start": {
+                  "character": 10,
+                  "line": 72
+                }
+              },
+              "unique": true,
+              "word": false
+            },
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "CustNum"
+                }
+              ],
+              "inactive": false,
+              "name": "CustNum",
+              "primary": false,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 78
+                },
+                "start": {
+                  "character": 10,
+                  "line": 78
+                }
+              },
+              "unique": false,
+              "word": false
+            }
+          ],
+          "name": "invoice",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 46
+            },
+            "start": {
+              "character": 10,
+              "line": 46
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "invline",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "mandatory": false,
+              "name": "InvNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 86
+                },
+                "start": {
+                  "character": 10,
+                  "line": 86
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "mandatory": false,
+              "name": "LineNum",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 90
+                },
+                "start": {
+                  "character": 10,
+                  "line": 90
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "decimal",
+              "format": ">>>9.99",
+              "mandatory": false,
+              "name": "amount",
+              "order": 30,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 94
+                },
+                "start": {
+                  "character": 10,
+                  "line": 94
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>9",
+              "mandatory": false,
+              "name": "qty",
+              "order": 40,
+              "range": {
+                "end": {
+                  "character": 15,
+                  "line": 98
+                },
+                "start": {
+                  "character": 10,
+                  "line": 98
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "InvNum"
+                },
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "LineNum"
+                }
+              ],
+              "inactive": false,
+              "name": "InvLine",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 102
+                },
+                "start": {
+                  "character": 10,
+                  "line": 102
+                }
+              },
+              "unique": true,
+              "word": false
+            }
+          ],
+          "name": "invline",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 82
+            },
+            "start": {
+              "character": 10,
+              "line": 82
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "warehouse",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(4)",
+              "mandatory": false,
+              "name": "WhCode",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 113
+                },
+                "start": {
+                  "character": 10,
+                  "line": 113
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(20)",
+              "mandatory": false,
+              "name": "WhName",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 119
+                },
+                "start": {
+                  "character": 10,
+                  "line": 119
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [],
+          "name": "warehouse",
+          "range": {
+            "end": {
+              "character": 21,
+              "line": 109
+            },
+            "start": {
+              "character": 10,
+              "line": 109
+            }
+          }
+        }
+      ],
+      "uri": "file://{root}/schema/base.df"
+    },
+    {
+      "complete": true,
+      "name": "changes",
+      "path": "{root}/schema/changes.df",
+      "problems": [],
+      "sequences": [
+        {
+          "cycleOnLimit": false,
+          "increment": 1,
+          "initial": 1,
+          "name": "seqinv",
+          "range": {
+            "end": {
+              "character": 21,
+              "line": 26
+            },
+            "start": {
+              "character": 13,
+              "line": 26
+            }
+          }
+        }
+      ],
+      "tables": [
+        {
+          "area": "Data",
+          "declared": false,
+          "dumpName": "customer",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(20)",
+              "mandatory": false,
+              "name": "Phone",
+              "order": 50,
+              "range": {
+                "end": {
+                  "character": 17,
+                  "line": 3
+                },
+                "start": {
+                  "character": 10,
+                  "line": 3
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [],
+          "name": "customer",
+          "range": {
+            "end": {
+              "character": 16,
+              "line": 1
+            },
+            "start": {
+              "character": 0,
+              "line": 0
+            }
+          }
+        },
+        {
+          "area": "Data",
+          "declared": true,
+          "dumpName": "stockitem",
+          "fields": [
+            {
+              "caseSensitive": false,
+              "dataType": "integer",
+              "format": ">>>>9",
+              "mandatory": false,
+              "name": "ItemNum",
+              "order": 10,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 12
+                },
+                "start": {
+                  "character": 10,
+                  "line": 12
+                }
+              }
+            },
+            {
+              "caseSensitive": false,
+              "dataType": "character",
+              "format": "x(4)",
+              "mandatory": false,
+              "name": "WhCode",
+              "order": 20,
+              "range": {
+                "end": {
+                  "character": 18,
+                  "line": 16
+                },
+                "start": {
+                  "character": 10,
+                  "line": 16
+                }
+              }
+            }
+          ],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [
+            {
+              "fields": [
+                {
+                  "abbreviated": false,
+                  "ascending": true,
+                  "name": "ItemNum"
+                }
+              ],
+              "inactive": false,
+              "name": "ItemNum",
+              "primary": true,
+              "range": {
+                "end": {
+                  "character": 19,
+                  "line": 20
+                },
+                "start": {
+                  "character": 10,
+                  "line": 20
+                }
+              },
+              "unique": true,
+              "word": false
+            }
+          ],
+          "name": "stockitem",
+          "range": {
+            "end": {
+              "character": 21,
+              "line": 7
+            },
+            "start": {
+              "character": 10,
+              "line": 7
+            }
+          },
+          "triggers": [
+            {
+              "event": "CREATE",
+              "override": false,
+              "procedure": "trg/absent.p"
+            }
+          ]
+        },
+        {
+          "area": "Data",
+          "declared": false,
+          "dumpName": "invoice",
+          "fields": [],
+          "frozen": false,
+          "hidden": false,
+          "indexes": [],
+          "name": "invoice",
+          "range": {
+            "end": {
+              "character": 15,
+              "line": 32
+            },
+            "start": {
+              "character": 0,
+              "line": 31
+            }
+          }
+        }
+      ],
+      "uri": "file://{root}/schema/changes.df"
+    }
+  ],
+  "directories": [
+    "{root}/schema"
+  ],
+  "reason": null,
+  "warnings": []
+}
+## oxabl/schemaTable "base" customer
+{
+  "database": {
+    "complete": true,
+    "name": "base",
+    "path": "{root}/schema/base.df",
+    "uri": "file://{root}/schema/base.df"
+  },
+  "table": {
+    "area": "Data",
+    "declared": true,
+    "dumpName": "customer",
+    "fields": [
+      {
+        "caseSensitive": false,
+        "dataType": "integer",
+        "format": ">>>>9",
+        "initial": "0",
+        "mandatory": false,
+        "name": "CustNum",
+        "order": 10,
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 9
+          },
+          "start": {
+            "character": 10,
+            "line": 9
+          }
+        }
+      },
+      {
+        "caseSensitive": false,
+        "dataType": "character",
+        "format": "x(30)",
+        "initial": "?",
+        "mandatory": true,
+        "name": "CustName",
+        "order": 20,
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 14
+          },
+          "start": {
+            "character": 10,
+            "line": 14
+          }
+        }
+      },
+      {
+        "caseSensitive": false,
+        "dataType": "character",
+        "format": "x(8)",
+        "mandatory": false,
+        "name": "Region",
+        "order": 30,
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 20
+          },
+          "start": {
+            "character": 10,
+            "line": 20
+          }
+        }
+      },
+      {
+        "caseSensitive": false,
+        "dataType": "decimal",
+        "decimals": 2,
+        "format": ">>>,>>9.99",
+        "mandatory": false,
+        "name": "Balance",
+        "order": 40,
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 24
+          },
+          "start": {
+            "character": 10,
+            "line": 24
+          }
+        }
+      }
+    ],
+    "frozen": false,
+    "hidden": false,
+    "indexes": [
+      {
+        "fields": [
+          {
+            "abbreviated": false,
+            "ascending": true,
+            "name": "CustNum"
+          }
+        ],
+        "inactive": false,
+        "name": "CustNum",
+        "primary": true,
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 31
+          },
+          "start": {
+            "character": 10,
+            "line": 31
+          }
+        },
+        "unique": true,
+        "word": false
+      },
+      {
+        "fields": [
+          {
+            "abbreviated": false,
+            "ascending": true,
+            "name": "Region"
+          }
+        ],
+        "inactive": false,
+        "name": "Region",
+        "primary": false,
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 37
+          },
+          "start": {
+            "character": 10,
+            "line": 37
+          }
+        },
+        "unique": false,
+        "word": false
+      },
+      {
+        "fields": [
+          {
+            "abbreviated": false,
+            "ascending": true,
+            "name": "Region"
+          },
+          {
+            "abbreviated": false,
+            "ascending": true,
+            "name": "CustNum"
+          }
+        ],
+        "inactive": false,
+        "name": "RegionNum",
+        "primary": false,
+        "range": {
+          "end": {
+            "character": 21,
+            "line": 41
+          },
+          "start": {
+            "character": 10,
+            "line": 41
+          }
+        },
+        "unique": false,
+        "word": false
+      }
+    ],
+    "name": "customer",
+    "range": {
+      "end": {
+        "character": 20,
+        "line": 5
+      },
+      "start": {
+        "character": 10,
+        "line": 5
+      }
+    }
+  }
+}
+## oxabl/schemaTable "base" cust
+null
+## oxabl/schemaTable "base" invline
+{
+  "database": {
+    "complete": true,
+    "name": "base",
+    "path": "{root}/schema/base.df",
+    "uri": "file://{root}/schema/base.df"
+  },
+  "table": {
+    "area": "Data",
+    "declared": true,
+    "dumpName": "invline",
+    "fields": [
+      {
+        "caseSensitive": false,
+        "dataType": "integer",
+        "format": ">>>>9",
+        "mandatory": false,
+        "name": "InvNum",
+        "order": 10,
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 86
+          },
+          "start": {
+            "character": 10,
+            "line": 86
+          }
+        }
+      },
+      {
+        "caseSensitive": false,
+        "dataType": "integer",
+        "format": ">>>>9",
+        "mandatory": false,
+        "name": "LineNum",
+        "order": 20,
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 90
+          },
+          "start": {
+            "character": 10,
+            "line": 90
+          }
+        }
+      },
+      {
+        "caseSensitive": false,
+        "dataType": "decimal",
+        "format": ">>>9.99",
+        "mandatory": false,
+        "name": "amount",
+        "order": 30,
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 94
+          },
+          "start": {
+            "character": 10,
+            "line": 94
+          }
+        }
+      },
+      {
+        "caseSensitive": false,
+        "dataType": "integer",
+        "format": ">>9",
+        "mandatory": false,
+        "name": "qty",
+        "order": 40,
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 98
+          },
+          "start": {
+            "character": 10,
+            "line": 98
+          }
+        }
+      }
+    ],
+    "frozen": false,
+    "hidden": false,
+    "indexes": [
+      {
+        "fields": [
+          {
+            "abbreviated": false,
+            "ascending": true,
+            "name": "InvNum"
+          },
+          {
+            "abbreviated": false,
+            "ascending": true,
+            "name": "LineNum"
+          }
+        ],
+        "inactive": false,
+        "name": "InvLine",
+        "primary": true,
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 102
+          },
+          "start": {
+            "character": 10,
+            "line": 102
+          }
+        },
+        "unique": true,
+        "word": false
+      }
+    ],
+    "name": "invline",
+    "range": {
+      "end": {
+        "character": 19,
+        "line": 82
+      },
+      "start": {
+        "character": 10,
+        "line": 82
+      }
+    }
+  }
+}
+## oxabl/schemaTable "base" absent
+null
+## oxabl/schemaTable "changes" customer
+{
+  "database": {
+    "complete": true,
+    "name": "changes",
+    "path": "{root}/schema/changes.df",
+    "uri": "file://{root}/schema/changes.df"
+  },
+  "table": {
+    "area": "Data",
+    "declared": false,
+    "dumpName": "customer",
+    "fields": [
+      {
+        "caseSensitive": false,
+        "dataType": "character",
+        "format": "x(20)",
+        "mandatory": false,
+        "name": "Phone",
+        "order": 50,
+        "range": {
+          "end": {
+            "character": 17,
+            "line": 3
+          },
+          "start": {
+            "character": 10,
+            "line": 3
+          }
+        }
+      }
+    ],
+    "frozen": false,
+    "hidden": false,
+    "indexes": [],
+    "name": "customer",
+    "range": {
+      "end": {
+        "character": 16,
+        "line": 1
+      },
+      "start": {
+        "character": 0,
+        "line": 0
+      }
+    }
+  }
+}
+## oxabl/schemaTable "changes" cust
+null
+## oxabl/schemaTable "changes" invline
+null
+## oxabl/schemaTable "changes" absent
+null
+## oxabl/whatIf delta
+{
+  "affected": 4,
+  "analysed": 4,
+  "changes": [
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "customer.Phone",
+      "object": "field"
+    },
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "invline.amount",
+      "object": "field"
+    },
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "warehouse",
+      "object": "table"
+    },
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "seqinv",
+      "object": "sequence"
+    },
+    {
+      "attributes": [
+        "AS integer -> decimal",
+        "FORMAT \">>9\" -> \">>9.99\""
+      ],
+      "change": "changed",
+      "name": "invline.qty",
+      "object": "field"
+    },
+    {
+      "attributes": [],
+      "change": "added",
+      "name": "custhist",
+      "object": "table"
+    },
+    {
+      "attributes": [],
+      "change": "added",
+      "name": "invline.lineamount",
+      "object": "field"
+    }
+  ],
+  "changesTruncated": false,
+  "dynamic": [
+    {
+      "include": false,
+      "location": {
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 20
+          },
+          "start": {
+            "character": 11,
+            "line": 20
+          }
+        },
+        "uri": "file://{root}/src/names.p"
+      },
+      "reason": "unknown-table",
+      "rootUri": "file://{root}/src/names.p",
+      "unit": "main"
+    },
+    {
+      "include": false,
+      "location": {
+        "range": {
+          "end": {
+            "character": 58,
+            "line": 19
+          },
+          "start": {
+            "character": 51,
+            "line": 19
+          }
+        },
+        "uri": "file://{root}/src/post.p"
+      },
+      "reason": "skipped-statement",
+      "rootUri": "file://{root}/src/post.p",
+      "unit": "main"
+    },
+    {
+      "include": false,
+      "location": {
+        "range": {
+          "end": {
+            "character": 6,
+            "line": 16
+          },
+          "start": {
+            "character": 0,
+            "line": 16
+          }
+        },
+        "uri": "file://{root}/src/report.p"
+      },
+      "reason": "dynamic",
+      "rootUri": "file://{root}/src/report.p",
+      "unit": "main"
+    },
+    {
+      "place": null,
+      "reason": "invline.qty: the data type changes; oxabl does not type every expression",
+      "rootUri": "file://{root}/src/post.p",
+      "unit": null
+    }
+  ],
+  "files": [
+    {
+      "added": [],
+      "failed": null,
+      "removed": [],
+      "uri": "file://{root}/app/Orders.cls"
+    },
+    {
+      "added": [
+        {
+          "code": "LINT0003",
+          "message": "unknown sequence `seqinv`",
+          "range": {
+            "end": {
+              "character": 25,
+              "line": 28
+            },
+            "start": {
+              "character": 19,
+              "line": 28
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown field `Phone`",
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 36
+            },
+            "start": {
+              "character": 23,
+              "line": 36
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "NL003",
+          "message": "`customer.Phone` is read where `customer` may have no record: `FIND FIRST other.customer NO-LOCK NO-ERROR` may have found nothing",
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 36
+            },
+            "start": {
+              "character": 14,
+              "line": 36
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "failed": null,
+      "removed": [
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 13,
+              "line": 16
+            },
+            "start": {
+              "character": 9,
+              "line": 16
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 32,
+              "line": 16
+            },
+            "start": {
+              "character": 28,
+              "line": 16
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`Reg` is an abbreviation of `customer.Region`: a new field or table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 36,
+              "line": 16
+            },
+            "start": {
+              "character": 33,
+              "line": 16
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 16,
+              "line": 17
+            },
+            "start": {
+              "character": 12,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`CustNam` is an abbreviation of `customer.CustName`: a new field or table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 17
+            },
+            "start": {
+              "character": 17,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 17
+            },
+            "start": {
+              "character": 25,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "TX005",
+          "message": "`customer` scopes `customer` to the main block, outside `FOR EACH cust NO-LOCK WHERE cust.Reg = cRegion`: the scope of that block is raised to it",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 5
+            },
+            "start": {
+              "character": 11,
+              "line": 5
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "uri": "file://{root}/src/names.p"
+    },
+    {
+      "added": [
+        {
+          "code": "LINT0003",
+          "message": "unknown field `amount`",
+          "range": {
+            "end": {
+              "character": 34,
+              "line": 21
+            },
+            "start": {
+              "character": 28,
+              "line": 21
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown sequence `seqinv`",
+          "range": {
+            "end": {
+              "character": 26,
+              "line": 30
+            },
+            "start": {
+              "character": 20,
+              "line": 30
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "failed": null,
+      "removed": [],
+      "uri": "file://{root}/src/post.p"
+    },
+    {
+      "added": [
+        {
+          "code": "LINT0001",
+          "message": "undefined symbol `warehouse`",
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 12
+            },
+            "start": {
+              "character": 18,
+              "line": 12
+            }
+          },
+          "severity": "error"
+        },
+        {
+          "code": "LINT0001",
+          "message": "undefined symbol `warehouse`",
+          "range": {
+            "end": {
+              "character": 54,
+              "line": 25
+            },
+            "start": {
+              "character": 45,
+              "line": 25
+            }
+          },
+          "severity": "error"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown field `amount`",
+          "range": {
+            "end": {
+              "character": 44,
+              "line": 25
+            },
+            "start": {
+              "character": 38,
+              "line": 25
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown field `WhName`",
+          "range": {
+            "end": {
+              "character": 61,
+              "line": 25
+            },
+            "start": {
+              "character": 55,
+              "line": 25
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "failed": null,
+      "removed": [
+        {
+          "code": "LK001",
+          "message": "`CAN-FIND` reads `warehouse` with no lock phrase, so it takes SHARE-LOCK, the default: it waits while another session holds the record with EXCLUSIVE-LOCK",
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 12
+            },
+            "start": {
+              "character": 18,
+              "line": 12
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "TX005",
+          "message": "`warehouse` scopes `warehouse` to the main block, outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...`: the scope of that block is raised to it",
+          "range": {
+            "end": {
+              "character": 35,
+              "line": 17
+            },
+            "start": {
+              "character": 26,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "uri": "file://{root}/src/report.p"
+    }
+  ],
+  "freshness": "{volatile}",
+  "notAnalysed": [],
+  "proposed": {
+    "sequences": 1,
+    "tables": 5
+  },
+  "provenance": "{volatile}",
+  "schema": {
+    "loaded": true,
+    "revision": 1,
+    "table_count": 5
+  },
+  "unanalysed": []
+}
+## oxabl/whatIf files
+{
+  "affected": 4,
+  "analysed": 4,
+  "changes": [
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "customer.Phone",
+      "object": "field"
+    },
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "invline.amount",
+      "object": "field"
+    },
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "warehouse",
+      "object": "table"
+    },
+    {
+      "attributes": [],
+      "change": "removed",
+      "name": "seqinv",
+      "object": "sequence"
+    },
+    {
+      "attributes": [
+        "AS integer -> decimal",
+        "FORMAT \">>9\" -> \">>9.99\""
+      ],
+      "change": "changed",
+      "name": "invline.qty",
+      "object": "field"
+    },
+    {
+      "attributes": [],
+      "change": "added",
+      "name": "custhist",
+      "object": "table"
+    },
+    {
+      "attributes": [],
+      "change": "added",
+      "name": "invline.lineamount",
+      "object": "field"
+    }
+  ],
+  "changesTruncated": false,
+  "dynamic": [
+    {
+      "include": false,
+      "location": {
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 20
+          },
+          "start": {
+            "character": 11,
+            "line": 20
+          }
+        },
+        "uri": "file://{root}/src/names.p"
+      },
+      "reason": "unknown-table",
+      "rootUri": "file://{root}/src/names.p",
+      "unit": "main"
+    },
+    {
+      "include": false,
+      "location": {
+        "range": {
+          "end": {
+            "character": 58,
+            "line": 19
+          },
+          "start": {
+            "character": 51,
+            "line": 19
+          }
+        },
+        "uri": "file://{root}/src/post.p"
+      },
+      "reason": "skipped-statement",
+      "rootUri": "file://{root}/src/post.p",
+      "unit": "main"
+    },
+    {
+      "include": false,
+      "location": {
+        "range": {
+          "end": {
+            "character": 6,
+            "line": 16
+          },
+          "start": {
+            "character": 0,
+            "line": 16
+          }
+        },
+        "uri": "file://{root}/src/report.p"
+      },
+      "reason": "dynamic",
+      "rootUri": "file://{root}/src/report.p",
+      "unit": "main"
+    },
+    {
+      "place": null,
+      "reason": "invline.qty: the data type changes; oxabl does not type every expression",
+      "rootUri": "file://{root}/src/post.p",
+      "unit": null
+    }
+  ],
+  "files": [
+    {
+      "added": [],
+      "failed": null,
+      "removed": [],
+      "uri": "file://{root}/app/Orders.cls"
+    },
+    {
+      "added": [
+        {
+          "code": "LINT0003",
+          "message": "unknown sequence `seqinv`",
+          "range": {
+            "end": {
+              "character": 25,
+              "line": 28
+            },
+            "start": {
+              "character": 19,
+              "line": 28
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown field `Phone`",
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 36
+            },
+            "start": {
+              "character": 23,
+              "line": 36
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "NL003",
+          "message": "`customer.Phone` is read where `customer` may have no record: `FIND FIRST other.customer NO-LOCK NO-ERROR` may have found nothing",
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 36
+            },
+            "start": {
+              "character": 14,
+              "line": 36
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "failed": null,
+      "removed": [
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 13,
+              "line": 16
+            },
+            "start": {
+              "character": 9,
+              "line": 16
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 32,
+              "line": 16
+            },
+            "start": {
+              "character": 28,
+              "line": 16
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`Reg` is an abbreviation of `customer.Region`: a new field or table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 36,
+              "line": 16
+            },
+            "start": {
+              "character": 33,
+              "line": 16
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 16,
+              "line": 17
+            },
+            "start": {
+              "character": 12,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`CustNam` is an abbreviation of `customer.CustName`: a new field or table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 17
+            },
+            "start": {
+              "character": 17,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "ST001",
+          "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 17
+            },
+            "start": {
+              "character": 25,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "TX005",
+          "message": "`customer` scopes `customer` to the main block, outside `FOR EACH cust NO-LOCK WHERE cust.Reg = cRegion`: the scope of that block is raised to it",
+          "range": {
+            "end": {
+              "character": 19,
+              "line": 5
+            },
+            "start": {
+              "character": 11,
+              "line": 5
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "uri": "file://{root}/src/names.p"
+    },
+    {
+      "added": [
+        {
+          "code": "LINT0003",
+          "message": "unknown field `amount`",
+          "range": {
+            "end": {
+              "character": 34,
+              "line": 21
+            },
+            "start": {
+              "character": 28,
+              "line": 21
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown sequence `seqinv`",
+          "range": {
+            "end": {
+              "character": 26,
+              "line": 30
+            },
+            "start": {
+              "character": 20,
+              "line": 30
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "failed": null,
+      "removed": [],
+      "uri": "file://{root}/src/post.p"
+    },
+    {
+      "added": [
+        {
+          "code": "LINT0001",
+          "message": "undefined symbol `warehouse`",
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 12
+            },
+            "start": {
+              "character": 18,
+              "line": 12
+            }
+          },
+          "severity": "error"
+        },
+        {
+          "code": "LINT0001",
+          "message": "undefined symbol `warehouse`",
+          "range": {
+            "end": {
+              "character": 54,
+              "line": 25
+            },
+            "start": {
+              "character": 45,
+              "line": 25
+            }
+          },
+          "severity": "error"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown field `amount`",
+          "range": {
+            "end": {
+              "character": 44,
+              "line": 25
+            },
+            "start": {
+              "character": 38,
+              "line": 25
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "LINT0003",
+          "message": "unknown field `WhName`",
+          "range": {
+            "end": {
+              "character": 61,
+              "line": 25
+            },
+            "start": {
+              "character": 55,
+              "line": 25
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "failed": null,
+      "removed": [
+        {
+          "code": "LK001",
+          "message": "`CAN-FIND` reads `warehouse` with no lock phrase, so it takes SHARE-LOCK, the default: it waits while another session holds the record with EXCLUSIVE-LOCK",
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 12
+            },
+            "start": {
+              "character": 18,
+              "line": 12
+            }
+          },
+          "severity": "warning"
+        },
+        {
+          "code": "TX005",
+          "message": "`warehouse` scopes `warehouse` to the main block, outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...`: the scope of that block is raised to it",
+          "range": {
+            "end": {
+              "character": 35,
+              "line": 17
+            },
+            "start": {
+              "character": 26,
+              "line": 17
+            }
+          },
+          "severity": "warning"
+        }
+      ],
+      "uri": "file://{root}/src/report.p"
+    }
+  ],
+  "freshness": "{volatile}",
+  "notAnalysed": [],
+  "proposed": {
+    "sequences": 1,
+    "tables": 5
+  },
+  "provenance": "{volatile}",
+  "schema": {
+    "loaded": true,
+    "revision": 1,
+    "table_count": 5
+  },
+  "unanalysed": []
+}

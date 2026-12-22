@@ -81,6 +81,8 @@ mod lex_parse_counts_lsp;
 mod lsp_stdio_smoke;
 mod mcp_stdio;
 mod navigation_sweep_lsp;
+#[cfg(unix)]
+mod one_database_parity_lsp;
 mod open_burst_lsp;
 mod outline_includes_lsp;
 mod outline_lsp;

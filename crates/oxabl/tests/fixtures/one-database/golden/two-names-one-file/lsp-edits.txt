@@ -1,0 +1,672 @@
+## prepareRename iCount
+{
+  "placeholder": "iCount",
+  "range": {
+    "end": {
+      "character": 22,
+      "line": 0
+    },
+    "start": {
+      "character": 16,
+      "line": 0
+    }
+  }
+}
+## rename iCount cust
+{
+  "changes": {
+    "file://{root}/src/rename.p": [
+      {
+        "newText": "cust",
+        "range": {
+          "end": {
+            "character": 22,
+            "line": 0
+          },
+          "start": {
+            "character": 16,
+            "line": 0
+          }
+        }
+      },
+      {
+        "newText": "cust",
+        "range": {
+          "end": {
+            "character": 6,
+            "line": 1
+          },
+          "start": {
+            "character": 0,
+            "line": 1
+          }
+        }
+      },
+      {
+        "newText": "cust",
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 2
+          },
+          "start": {
+            "character": 8,
+            "line": 2
+          }
+        }
+      }
+    ]
+  }
+}
+## rename iCount inv
+{
+  "changes": {
+    "file://{root}/src/rename.p": [
+      {
+        "newText": "inv",
+        "range": {
+          "end": {
+            "character": 22,
+            "line": 0
+          },
+          "start": {
+            "character": 16,
+            "line": 0
+          }
+        }
+      },
+      {
+        "newText": "inv",
+        "range": {
+          "end": {
+            "character": 6,
+            "line": 1
+          },
+          "start": {
+            "character": 0,
+            "line": 1
+          }
+        }
+      },
+      {
+        "newText": "inv",
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 2
+          },
+          "start": {
+            "character": 8,
+            "line": 2
+          }
+        }
+      }
+    ]
+  }
+}
+## rename iCount customer
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `customer`: `customer` is the name of a database table (in rename.p)"
+  }
+}
+## rename iCount iTotal
+{
+  "changes": {
+    "file://{root}/src/rename.p": [
+      {
+        "newText": "iTotal",
+        "range": {
+          "end": {
+            "character": 22,
+            "line": 0
+          },
+          "start": {
+            "character": 16,
+            "line": 0
+          }
+        }
+      },
+      {
+        "newText": "iTotal",
+        "range": {
+          "end": {
+            "character": 6,
+            "line": 1
+          },
+          "start": {
+            "character": 0,
+            "line": 1
+          }
+        }
+      },
+      {
+        "newText": "iTotal",
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 2
+          },
+          "start": {
+            "character": 8,
+            "line": 2
+          }
+        }
+      }
+    ]
+  }
+}
+## prepareRename customer
+{
+  "placeholder": "customer",
+  "range": {
+    "end": {
+      "character": 19,
+      "line": 5
+    },
+    "start": {
+      "character": 11,
+      "line": 5
+    }
+  }
+}
+## rename customer cust
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `cust`: {root}/schema/ledger.df:117 holds `customer` in a validation expression that the rename does not change (\"WhCode <> cust\"): change it by hand first; `cust` is already declared where `cust` is used: the new name would hide it or be hidden (in names.p); `cust` is written in the unit: it can be a field, a variable or an abbreviation, and the rename would change what that writing means (in names.p); `cust` looks like an abbreviation of `customer` that the search finds no use in: a rename would leave it, and the compiler would refuse it (in names.p); `customer` is named in a statement of post.p that oxabl does not model: uses there can be missed; a statement the parser skipped can name a table (1 file(s): {root}/src/post.p); a name the analysis could not place can be a table (1 file(s): {root}/src/names.p); {root}/src/names.p:34 writes the name of the table `customer` and the search of the rename does not place it: a rename would leave it"
+  }
+}
+## rename customer inv
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `inv`: {root}/schema/ledger.df:117 holds `customer` in a validation expression that the rename does not change (\"WhCode <> cust\"): change it by hand first; `inv` is written in the unit: it can be a field, a variable or an abbreviation, and the rename would change what that writing means (in names.p); `cust` looks like an abbreviation of `customer` that the search finds no use in: a rename would leave it, and the compiler would refuse it (in names.p); `customer` is named in a statement of post.p that oxabl does not model: uses there can be missed; a statement the parser skipped can name a table (1 file(s): {root}/src/post.p); a name the analysis could not place can be a table (1 file(s): {root}/src/names.p); {root}/src/names.p:34 writes the name of the table `customer` and the search of the rename does not place it: a rename would leave it"
+  }
+}
+## rename customer customer
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `customer`: {root}/schema/ledger.df:117 holds `customer` in a validation expression that the rename does not change (\"WhCode <> cust\"): change it by hand first; `cust` looks like an abbreviation of `customer` that the search finds no use in: a rename would leave it, and the compiler would refuse it (in names.p); `customer` is named in a statement of post.p that oxabl does not model: uses there can be missed; a statement the parser skipped can name a table (1 file(s): {root}/src/post.p); a name the analysis could not place can be a table (1 file(s): {root}/src/names.p); {root}/src/names.p:34 writes the name of the table `customer` and the search of the rename does not place it: a rename would leave it"
+  }
+}
+## rename customer iTotal
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `iTotal`: {root}/schema/ledger.df:117 holds `customer` in a validation expression that the rename does not change (\"WhCode <> cust\"): change it by hand first; `cust` looks like an abbreviation of `customer` that the search finds no use in: a rename would leave it, and the compiler would refuse it (in names.p); `customer` is named in a statement of post.p that oxabl does not model: uses there can be missed; `iTotal` is already declared where `customer` is used: the new name would hide it or be hidden (in post.p); `iTotal` is written in the unit: it can be a field, a variable or an abbreviation, and the rename would change what that writing means (in post.p); a statement the parser skipped can name a table (1 file(s): {root}/src/post.p); a name the analysis could not place can be a table (1 file(s): {root}/src/names.p); {root}/src/names.p:34 writes the name of the table `customer` and the search of the rename does not place it: a rename would leave it"
+  }
+}
+## prepareRename Region
+{
+  "placeholder": "cRegion",
+  "range": {
+    "end": {
+      "character": 11,
+      "line": 8
+    },
+    "start": {
+      "character": 4,
+      "line": 8
+    }
+  }
+}
+## rename Region cust
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `cust`: `cust` is already declared where `cRegion` is used: the new name would hide it or be hidden (in names.p); `cust` is written in the unit: it can be a field, a member that a superclass declares, an abbreviation of a field or a program to run, and the rename would change what that writing means (in names.p)"
+  }
+}
+## rename Region inv
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `inv`: `inv` is written in the unit: it can be a field, a member that a superclass declares, an abbreviation of a field or a program to run, and the rename would change what that writing means (in names.p)"
+  }
+}
+## rename Region customer
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `customer`: `customer` is the name of a database table (in names.p); `customer` is written in the unit: it can be a field, a member that a superclass declares, an abbreviation of a field or a program to run, and the rename would change what that writing means (in names.p)"
+  }
+}
+## rename Region iTotal
+{
+  "changes": {
+    "file://{root}/src/names.p": [
+      {
+        "newText": "iTotal",
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 3
+          },
+          "start": {
+            "character": 16,
+            "line": 3
+          }
+        }
+      },
+      {
+        "newText": "iTotal",
+        "range": {
+          "end": {
+            "character": 11,
+            "line": 8
+          },
+          "start": {
+            "character": 4,
+            "line": 8
+          }
+        }
+      },
+      {
+        "newText": "iTotal",
+        "range": {
+          "end": {
+            "character": 46,
+            "line": 16
+          },
+          "start": {
+            "character": 39,
+            "line": 16
+          }
+        }
+      }
+    ]
+  }
+}
+## prepareRename seqcust
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename the name: `seqcust` is a database sequence: renaming it is not supported"
+  }
+}
+## rename seqcust cust
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `cust`: `seqcust` is a database sequence: renaming it is not supported"
+  }
+}
+## rename seqcust inv
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `inv`: `seqcust` is a database sequence: renaming it is not supported"
+  }
+}
+## rename seqcust customer
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `customer`: `seqcust` is a database sequence: renaming it is not supported"
+  }
+}
+## rename seqcust iTotal
+{
+  "error": {
+    "code": -32803,
+    "message": "oxabl-lsp: cannot rename to `iTotal`: `seqcust` is a database sequence: renaming it is not supported"
+  }
+}
+## codeAction src/names.p
+[
+  {
+    "diagnostics": [
+      {
+        "code": "ST001",
+        "message": "`Reg` is an abbreviation of `customer.Region`: a new field or table can make it ambiguous",
+        "range": {
+          "end": {
+            "character": 36,
+            "line": 16
+          },
+          "start": {
+            "character": 33,
+            "line": 16
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/names.p": [
+          {
+            "newText": "Region",
+            "range": {
+              "end": {
+                "character": 36,
+                "line": 16
+              },
+              "start": {
+                "character": 33,
+                "line": 16
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Write Region"
+  },
+  {
+    "diagnostics": [
+      {
+        "code": "ST001",
+        "message": "`CustNam` is an abbreviation of `customer.CustName`: a new field or table can make it ambiguous",
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 17
+          },
+          "start": {
+            "character": 17,
+            "line": 17
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/names.p": [
+          {
+            "newText": "CustName",
+            "range": {
+              "end": {
+                "character": 24,
+                "line": 17
+              },
+              "start": {
+                "character": 17,
+                "line": 17
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Write CustName"
+  },
+  {
+    "diagnostics": [
+      {
+        "code": "ST001",
+        "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 16
+          },
+          "start": {
+            "character": 9,
+            "line": 16
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/names.p": [
+          {
+            "newText": "customer",
+            "range": {
+              "end": {
+                "character": 13,
+                "line": 16
+              },
+              "start": {
+                "character": 9,
+                "line": 16
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Write customer"
+  },
+  {
+    "diagnostics": [
+      {
+        "code": "ST001",
+        "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+        "range": {
+          "end": {
+            "character": 32,
+            "line": 16
+          },
+          "start": {
+            "character": 28,
+            "line": 16
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/names.p": [
+          {
+            "newText": "customer",
+            "range": {
+              "end": {
+                "character": 32,
+                "line": 16
+              },
+              "start": {
+                "character": 28,
+                "line": 16
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Write customer"
+  },
+  {
+    "diagnostics": [
+      {
+        "code": "ST001",
+        "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+        "range": {
+          "end": {
+            "character": 16,
+            "line": 17
+          },
+          "start": {
+            "character": 12,
+            "line": 17
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/names.p": [
+          {
+            "newText": "customer",
+            "range": {
+              "end": {
+                "character": 16,
+                "line": 17
+              },
+              "start": {
+                "character": 12,
+                "line": 17
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Write customer"
+  },
+  {
+    "diagnostics": [
+      {
+        "code": "ST001",
+        "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+        "range": {
+          "end": {
+            "character": 29,
+            "line": 17
+          },
+          "start": {
+            "character": 25,
+            "line": 17
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/names.p": [
+          {
+            "newText": "customer",
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 17
+              },
+              "start": {
+                "character": 25,
+                "line": 17
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Write customer"
+  }
+]
+## codeAction src/post.p
+[
+  {
+    "diagnostics": [
+      {
+        "code": "TX006",
+        "message": "variable `iTotal` is defined without NO-UNDO",
+        "range": {
+          "end": {
+            "character": 22,
+            "line": 3
+          },
+          "start": {
+            "character": 16,
+            "line": 3
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/post.p": [
+          {
+            "newText": " NO-UNDO",
+            "range": {
+              "end": {
+                "character": 33,
+                "line": 3
+              },
+              "start": {
+                "character": 33,
+                "line": 3
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Add NO-UNDO"
+  }
+]
+## codeAction src/report.p
+[
+  {
+    "diagnostics": [
+      {
+        "code": "LK001",
+        "message": "`CAN-FIND` reads `warehouse` with no lock phrase, so it takes SHARE-LOCK, the default: it waits while another session holds the record with EXCLUSIVE-LOCK",
+        "range": {
+          "end": {
+            "character": 27,
+            "line": 12
+          },
+          "start": {
+            "character": 18,
+            "line": 12
+          }
+        },
+        "severity": 2,
+        "source": "oxabl"
+      }
+    ],
+    "edit": {
+      "changes": {
+        "file://{root}/src/report.p": [
+          {
+            "newText": " NO-LOCK",
+            "range": {
+              "end": {
+                "character": 27,
+                "line": 12
+              },
+              "start": {
+                "character": 27,
+                "line": 12
+              }
+            }
+          }
+        ]
+      }
+    },
+    "isPreferred": true,
+    "kind": "quickfix",
+    "title": "Add NO-LOCK"
+  }
+]
+## codeAction src/rename.p
+[]
+## codeAction app/Orders.cls
+[]
+## codeAction inc/defs.i
+[]
+## codeAction schema/base.df
+null
+## codeAction schema/changes.df
+null

@@ -42,7 +42,7 @@ fn isolated_base(base: &std::path::Path) -> [(&'static str, &std::path::Path); 5
 
 /// A connection to the daemon that `registration` names: a socket on Unix and a
 /// named pipe on Windows.
-fn connect(registration: &Registration) -> std::io::Result<Stream> {
+pub(crate) fn connect(registration: &Registration) -> std::io::Result<Stream> {
     Stream::connect(&Endpoint::from_path(std::path::Path::new(
         &registration.socket_path,
     )))
@@ -1556,7 +1556,7 @@ fn registration_path_in(root: &std::path::Path, base: &std::path::Path) -> std::
     )
 }
 
-fn send_handshake(stream: &mut Stream, id: u32, root: &std::path::Path) {
+pub(crate) fn send_handshake(stream: &mut Stream, id: u32, root: &std::path::Path) {
     let request = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -1566,13 +1566,13 @@ fn send_handshake(stream: &mut Stream, id: u32, root: &std::path::Path) {
     write_frame(stream, &request.to_string());
 }
 
-fn write_frame(stream: &mut impl Write, body: &str) {
+pub(crate) fn write_frame(stream: &mut impl Write, body: &str) {
     write!(stream, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("write request");
     stream.flush().expect("flush request");
 }
 
 /// One frame, or `None` when the stream ends before a frame starts.
-fn try_read_frame(reader: &mut impl BufRead) -> Option<String> {
+pub(crate) fn try_read_frame(reader: &mut impl BufRead) -> Option<String> {
     let mut content_length = None;
     loop {
         let mut line = String::new();
