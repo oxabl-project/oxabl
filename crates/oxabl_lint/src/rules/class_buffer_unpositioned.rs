@@ -41,7 +41,8 @@
 //!
 //! No path of the method to the read has positioned the buffer, and some method
 //! or destructor of the class does position it. One finding for each buffer of
-//! a method.
+//! a method. A `DELETE` reads the record it removes, so a `DELETE` that comes
+//! first is reported.
 //!
 //! Not reported:
 //!
@@ -61,7 +62,7 @@
 //! - in a subclass, a buffer that an `OVERRIDE` method positions, since code of
 //!   the superclass can call it at any time;
 //! - a buffer that a query, a data source or a buffer handle of the class
-//!   names;
+//!   names, or that a trigger or a property accessor finds a record into;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 

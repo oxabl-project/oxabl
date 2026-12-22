@@ -291,6 +291,8 @@ fn a_buffer_that_a_query_or_a_handle_moves_is_silent() {
     for definition in [
         "DEFINE QUERY q FOR bLine.",
         "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nh = BUFFER bLine:HANDLE.",
+        "DEFINE DATA-SOURCE src FOR bLine.",
+        "ON \"ready\" ANYWHERE DO:\n    FIND FIRST bLine NO-LOCK.\nEND.",
     ] {
         let src = format!(
             "DEFINE BUFFER bLine FOR OrderLine.\n{definition}\nRELEASE bLine.\n\

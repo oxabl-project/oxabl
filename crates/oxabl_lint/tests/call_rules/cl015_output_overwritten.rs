@@ -227,6 +227,21 @@ fn a_member_of_the_class_is_silent() {
 }
 
 #[test]
+fn a_field_and_a_property_are_silent() {
+    for (member, target) in [
+        ("DEFINE TEMP-TABLE tt NO-UNDO FIELD f AS LOGICAL.", "tt.f"),
+        ("DEFINE PUBLIC PROPERTY p AS LOGICAL NO-UNDO GET. SET.", "p"),
+    ] {
+        let src = format!(
+            "CLASS Flow:\n    {member}\n    METHOD PUBLIC VOID work(OUTPUT ok AS LOGICAL):\n        \
+             RUN a.p (OUTPUT {target}).\n        {target} = TRUE.\n        ok = {target}.\n    \
+             END METHOD.\nEND CLASS.\n"
+        );
+        assert_eq!(check(&src), [], "{target}");
+    }
+}
+
+#[test]
 fn a_callee_of_the_file_that_does_not_name_its_output_is_silent() {
     let class = |callee: &str, call: &str| {
         format!(

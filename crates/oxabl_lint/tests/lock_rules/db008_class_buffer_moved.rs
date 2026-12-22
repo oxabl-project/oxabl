@@ -187,6 +187,9 @@ END CLASS.
 fn a_buffer_that_other_code_can_move_is_silent() {
     for other in [
         "DEFINE QUERY q FOR OrderLine.",
+        "DEFINE DATA-SOURCE src FOR OrderLine.",
+        "METHOD PUBLIC VOID wire(): ON \"ready\" ANYWHERE DO: FIND FIRST OrderLine NO-LOCK. END. \
+         END METHOD.",
         "METHOD PUBLIC HANDLE give(): RETURN BUFFER OrderLine:HANDLE. END METHOD.",
         "DEFINE PUBLIC PROPERTY num AS INTEGER NO-UNDO GET(): FIND FIRST OrderLine NO-LOCK. \
          RETURN 1. END GET.",

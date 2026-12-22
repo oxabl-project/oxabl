@@ -71,11 +71,19 @@ fn a_method_that_positions_the_buffer_on_a_path_is_silent() {
         "CREATE OrderLine. MESSAGE OrderLine.LineNum.",
         "IF n = 0 THEN FIND FIRST OrderLine NO-LOCK. MESSAGE OrderLine.LineNum.",
         "RELEASE OrderLine. MESSAGE AVAILABLE OrderLine.",
+        "INSERT OrderLine. MESSAGE OrderLine.LineNum.",
         "load(). IF AVAILABLE OrderLine THEN MESSAGE OrderLine.LineNum.",
         "THIS-OBJECT:load(). MESSAGE OrderLine.LineNum.",
     ] {
         assert_eq!(found(&method(body)), [0usize; 0], "{body}");
     }
+}
+
+#[test]
+fn a_delete_that_comes_first_reads_the_record_of_an_earlier_call() {
+    let members = method("        DELETE OrderLine.\n        MESSAGE AVAILABLE OrderLine.");
+    // The DELETE, after the header of the method.
+    assert_eq!(found(&members), [2]);
 }
 
 #[test]
@@ -86,6 +94,7 @@ fn a_reuse_on_purpose_is_silent() {
         "IF NOT AVAILABLE OrderLine THEN DO: load(). END. MESSAGE OrderLine.LineNum.",
         "MESSAGE OrderLine.LineNum. FIND NEXT OrderLine NO-LOCK NO-ERROR.",
         "FIND CURRENT OrderLine EXCLUSIVE-LOCK. MESSAGE OrderLine.LineNum.",
+        "MESSAGE OrderLine.LineNum. FIND PREV OrderLine NO-LOCK NO-ERROR.",
     ] {
         assert_eq!(found(&method(body)), [0usize; 0], "{body}");
     }
@@ -110,6 +119,7 @@ fn a_call_that_may_run_unnamed_code_of_the_object_is_silent() {
         "PUBLISH \"ready\".",
         "APPLY \"ready\" TO THIS-PROCEDURE.",
         "PROCESS EVENTS.",
+        "WAIT-FOR CLOSE OF THIS-PROCEDURE.",
         "oOther:listen(THIS-OBJECT).",
     ] {
         let body = format!(
@@ -179,6 +189,25 @@ fn an_override_that_positions_is_silent_only_in_a_subclass() {
     let plain = members.replace(" OVERRIDE", "");
     let sub = format!("CLASS Shared INHERITS Base:\n{plain}END CLASS.\n");
     assert_eq!(check_with(run, ACCESS_SCHEMA, &sub).len(), 1);
+}
+
+#[test]
+fn a_buffer_that_other_code_can_move_is_silent() {
+    for other in [
+        "",
+        "DEFINE QUERY q FOR OrderLine.",
+        "DEFINE DATA-SOURCE src FOR OrderLine.",
+        "METHOD PUBLIC HANDLE give(): RETURN BUFFER OrderLine:HANDLE. END METHOD.",
+        "METHOD PUBLIC VOID wire(): ON \"ready\" ANYWHERE DO: FIND LAST OrderLine NO-LOCK. END. \
+         END METHOD.",
+    ] {
+        let members = format!(
+            "    {other}\n{}",
+            method("        MESSAGE OrderLine.LineNum.")
+        );
+        let expected = usize::from(other.is_empty());
+        assert_eq!(found(&members).len(), expected, "{other}");
+    }
 }
 
 #[test]
