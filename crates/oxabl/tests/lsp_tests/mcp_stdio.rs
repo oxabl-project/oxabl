@@ -7,6 +7,7 @@
 //! daemon: a socket path has a short limit.
 
 use crate::common;
+use crate::common::wait;
 use crate::session;
 
 use std::io::{BufRead, BufReader, Write};
@@ -16,7 +17,7 @@ use std::process::Command;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::built::Built;
 use oxabl_daemon_protocol::{Registration, canonical_root, registration_path_in};
@@ -166,7 +167,7 @@ impl Mcp {
         let mut child = command
             .args(args)
             .current_dir(cwd)
-            .env("OXABL_DAEMON_IDLE_TIMEOUT", "2m")
+            .env("OXABL_DAEMON_IDLE_TIMEOUT", "5m")
             .env_remove("OXABL_SCHEMA_CACHE_DIR")
             .envs(envs.iter().copied())
             .stdin(Stdio::piped())
@@ -268,15 +269,11 @@ impl Mcp {
     /// Wait until the daemon logged `count` calls that started (the marker
     /// `OXABL-TEST-COUNT:daemon.tool` in a call).
     fn wait_for_calls(&self, count: usize) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while self.calls_started() < count {
-            assert!(
-                Instant::now() < deadline,
-                "the daemon did not log {count} calls; stderr:\n{}",
-                self.stderr().chars().take(2000).collect::<String>()
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+        assert!(
+            wait::poll(|| self.calls_started() >= count),
+            "the daemon did not log {count} calls; stderr:\n{}",
+            self.stderr().chars().take(2000).collect::<String>()
+        );
     }
 
     fn calls_started(&self) -> usize {
@@ -1078,14 +1075,7 @@ fn a_root_that_is_not_a_directory_stops_the_server() {
 }
 
 fn session_wait(child: &mut Child) -> std::process::ExitStatus {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        assert!(Instant::now() < deadline, "the server did not exit");
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait::exited_within(child, wait::HANG_LIMIT).expect("the server exits")
 }
 
 /// The query of a call that the daemon logs when it starts and then holds for
@@ -1510,11 +1500,7 @@ fn a_cancelled_build_stops_and_frees_the_workspace() {
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
     let mut mcp = builder(&built);
     let id = mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while built.compiled().is_empty() {
-        assert!(Instant::now() < deadline, "the build never started");
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait::until("the build starts", || !built.compiled().is_empty());
 
     mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
 
@@ -1540,11 +1526,7 @@ fn the_end_of_the_input_stops_a_running_build_and_its_workers() {
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
     let mut mcp = builder(&built);
     mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while built.compiled().is_empty() {
-        assert!(Instant::now() < deadline, "the build never started");
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait::until("the build starts", || !built.compiled().is_empty());
     let pids = common::started_pids(&built.log());
     assert!(!pids.is_empty(), "the log names the worker");
 
@@ -1568,11 +1550,7 @@ fn a_cancel_that_outlasts_the_grace_of_the_server_stops_the_workers_with_a_secon
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
     let mut mcp = builder(&built);
     let id = mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while built.compiled().is_empty() {
-        assert!(Instant::now() < deadline, "the build never started");
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait::until("the build starts", || !built.compiled().is_empty());
     let pids = common::started_pids(&built.log());
     assert!(!pids.is_empty(), "the log names the worker");
 
@@ -1595,11 +1573,7 @@ fn a_build_of_a_server_that_was_killed_stops_with_its_workers() {
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
     let mut mcp = builder(&built);
     mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while built.compiled().is_empty() {
-        assert!(Instant::now() < deadline, "the build never started");
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait::until("the build starts", || !built.compiled().is_empty());
     let pids = common::started_pids(&built.log());
     assert!(!pids.is_empty(), "the log names the worker");
 
@@ -1611,11 +1585,7 @@ fn a_build_of_a_server_that_was_killed_stops_with_its_workers() {
 
 /// Waits until the fake worker of `built` has started and returns its pid.
 fn hung_worker(built: &Built) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while built.compiled().is_empty() {
-        assert!(Instant::now() < deadline, "the build never started");
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait::until("the build starts", || !built.compiled().is_empty());
     *common::started_pids(&built.log())
         .first()
         .expect("the log names the worker")
@@ -1710,14 +1680,9 @@ impl Drop for StopOnDrop {
         if self.child.try_wait().ok().flatten().is_none() {
             self.interrupt();
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while self.child.try_wait().ok().flatten().is_none() {
-            if Instant::now() >= deadline {
-                self.child.kill().ok();
-                self.child.wait().ok();
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
+        if !wait::poll(|| !matches!(self.child.try_wait(), Ok(None))) {
+            self.child.kill().ok();
+            self.child.wait().ok();
         }
         for pid in &self.workers {
             if common::is_fake_worker(*pid) {
@@ -1736,11 +1701,9 @@ fn a_build_that_another_process_runs_is_not_started_a_second_time() {
     // The worker logs a unit when it starts it, and `slow.p` never ends. Once the
     // log names it, the build holds the lock and its worker compiles nothing else,
     // so the log stays quiet after it is cleared. Any other unit may come before.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !built.compiled().iter().any(|unit| unit == "slow.p") {
-        assert!(Instant::now() < deadline, "the other build never started");
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait::until("the other build starts", || {
+        built.compiled().iter().any(|unit| unit == "slow.p")
+    });
     let workers = common::started_pids(&built.log());
     assert!(!workers.is_empty(), "the log names the worker");
     holder.workers = workers.clone();

@@ -16,10 +16,10 @@
 //! makes it wait at its end, after the outcome is set and before the wake. A source with `OXABL-TEST-HOLD:daemon.pass-file@<ms>` makes the
 //! workspace pass wait while it analyses that file.
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use session::{Launch, Session, file_uri};
@@ -99,14 +99,11 @@ fn built(session: &Session) -> Vec<String> {
 /// failure, not a measure: the lines come when the work is done.
 #[track_caller]
 fn wait_for_lines(session: &Session, what: &str, wanted: impl Fn(&[String]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if wanted(&lines(session)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("no {what} in 30 s; the lines are {:?}", lines(session));
+    assert!(
+        wait::poll(|| wanted(&lines(session))),
+        "no {what}; the lines are {:?}",
+        lines(session)
+    );
 }
 
 fn utf16_at(text: &str, at: usize) -> (u64, u64) {
@@ -471,9 +468,9 @@ fn an_edit_does_not_wait_for_the_build() {
     let mut session = start(&ws.root, json!({}));
     session.open(&base, BASE);
     ask_once(&mut session, &ws);
-    // The next build waits 40 s at this class, with its database snapshot. The
-    // pass sees the new text on disk and starts the build.
-    std::fs::write(ws.path("app/Held.cls"), held_sub("Held", 40_000)).unwrap();
+    // The next build waits at this class, with its database snapshot, far longer than the
+    // wait for an answer. The pass sees the new text on disk and starts the build.
+    std::fs::write(ws.path("app/Held.cls"), held_sub("Held", 600_000)).unwrap();
     run_pass(&mut session, &ws);
     wait_for_lines(&session, "build that waits", |lines| {
         lines.iter().any(|line| line.ends_with("holds"))
@@ -489,10 +486,9 @@ fn an_edit_does_not_wait_for_the_build() {
         "jsonrpc": "2.0", "id": id, "method": "textDocument/documentSymbol",
         "params": {"textDocument": {"uri": file_uri(&base)}}
     }));
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     let answered = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match session.try_next(left) {
+        match session.try_next(deadline.left()) {
             Some(message) if message["id"] == json!(id) => break true,
             Some(_) => {}
             None => break false,

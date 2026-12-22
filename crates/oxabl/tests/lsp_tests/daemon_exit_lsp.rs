@@ -5,10 +5,11 @@
 //! (the `Session` helper), and the helper stops only an `oxabl daemon` of the build
 //! under test. See the `oxabl daemon` entry of `docs/overview.md`.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use session::{Launch, Session, file_uri, is_running};
@@ -27,14 +28,7 @@ fn workspace(parent: &Path, name: &str) -> std::path::PathBuf {
 }
 
 fn exits_within(pid: u32, limit: Duration) -> bool {
-    let deadline = Instant::now() + limit;
-    while is_running(pid) {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    true
+    wait::poll_within(limit, || !is_running(pid))
 }
 
 /// The document symbols of `main.p`: the proof that a daemon serves the session.
@@ -65,8 +59,8 @@ fn a_daemon_exits_when_the_root_of_its_session_is_removed() {
 
     std::fs::remove_dir_all(&root).unwrap();
     assert!(
-        exits_within(pid, Duration::from_secs(10)),
-        "the daemon of a removed root still runs after 10 s"
+        exits_within(pid, wait::HANG_LIMIT),
+        "the daemon of a removed root still runs"
     );
     assert!(
         !session.registration_path().exists(),
@@ -74,7 +68,7 @@ fn a_daemon_exits_when_the_root_of_its_session_is_removed() {
     );
     // The editor sees its server end with an error, and the line says why.
     let status = session
-        .wait_exit(Duration::from_secs(10))
+        .wait_exit(wait::HANG_LIMIT)
         .expect("`oxabl lsp` ends when its daemon ends");
     assert!(!status.success(), "`oxabl lsp` ended with {status}");
     assert!(
@@ -106,8 +100,8 @@ fn a_replaced_root_ends_the_daemon_only_when_its_client_has_left() {
 
     session.end_client();
     assert!(
-        exits_within(pid, Duration::from_secs(10)),
-        "the daemon of a replaced root still runs 10 s after its last client left"
+        exits_within(pid, wait::HANG_LIMIT),
+        "the daemon of a replaced root still runs after its last client left"
     );
 }
 
@@ -121,8 +115,8 @@ fn a_daemon_exits_when_the_root_of_its_session_moves_away() {
 
     std::fs::rename(&root, parent.path().join("aside")).unwrap();
     assert!(
-        exits_within(pid, Duration::from_secs(10)),
-        "the daemon of a root that moved away still runs after 10 s"
+        exits_within(pid, wait::HANG_LIMIT),
+        "the daemon of a root that moved away still runs"
     );
 }
 
@@ -144,7 +138,7 @@ fn an_idle_daemon_exits_and_the_next_client_starts_a_new_one() {
 
     first.end_client();
     assert!(
-        exits_within(pid, Duration::from_secs(15)),
+        exits_within(pid, wait::HANG_LIMIT),
         "the daemon with no client still runs after its idle timeout of 1 s"
     );
     assert!(
@@ -215,8 +209,8 @@ fn an_idle_daemon_exits_after_its_runtime_directory_was_removed() {
     session.end_client();
     std::fs::remove_dir_all(runtime.path()).unwrap();
     assert!(
-        exits_within(pid, Duration::from_secs(20)),
-        "the idle daemon without a runtime directory still runs after 20 s"
+        exits_within(pid, wait::HANG_LIMIT),
+        "the idle daemon without a runtime directory still runs"
     );
 }
 

@@ -3,8 +3,9 @@
 //! the compiler opened no file outside the closure (V3).
 
 use crate::common;
+use crate::common::wait;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::built::Built;
 use common::cache::{entries, entry_with};
@@ -14,16 +15,11 @@ use tempfile::TempDir;
 
 /// Waits until the fake logged the start of `name`.
 fn wait_for_compile(workspace: &Built, name: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
     let suffix = format!(" {name}");
-    while Instant::now() < deadline {
+    wait::until(&format!("{name} starts to compile"), || {
         let text = std::fs::read_to_string(workspace.log()).unwrap_or_default();
-        if text.lines().any(|line| line.ends_with(&suffix)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("{name} never started");
+        text.lines().any(|line| line.ends_with(&suffix))
+    });
 }
 
 fn holds(cache: &TempDir, artifact: &str) -> bool {

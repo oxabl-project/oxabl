@@ -7,12 +7,12 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
-use std::time::{Duration, Instant};
 
 use common::built::Built;
 use common::cache::{entries, tree};
 use common::env_with_schema;
 use common::remote::world::{UNITS, World, project};
+use common::wait;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -190,11 +190,7 @@ fn an_output_that_becomes_a_symbolic_link_before_the_upload_is_not_stored_and_th
     world.attach(&ci, &world.ci, "ci");
     let child = ci.spawn(&[]);
     let output = ci.path("build/r/pkg/Base.r");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !output.exists() {
-        assert!(Instant::now() < deadline, "the build never wrote Base.r");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait::until("the build writes Base.r", || output.exists());
     let target = ci.path("elsewhere.r");
     std::fs::copy(&output, &target).unwrap();
     let link = ci.path("link.r");

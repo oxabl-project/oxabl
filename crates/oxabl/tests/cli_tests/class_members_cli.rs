@@ -5,11 +5,11 @@
 //! case runs the built binary over a copy of the workspace of
 //! `class_members_ws` and reads the complete `LINT0004` list of one file.
 
+use crate::common::wait;
 use crate::ws;
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use ws::{
@@ -72,11 +72,11 @@ impl Report {
     }
 }
 
-/// `oxabl check --json --no-format file` in `ws`, killed after `limit`.
+/// `oxabl check --json --no-format file` in `ws`, killed when it hangs.
 /// Fails when the file was not checked, or when a member name after a colon
 /// is reported as an undefined symbol.
 #[track_caller]
-fn check_within(ws: &Workspace, file: &str, limit: Duration) -> Report {
+fn check(ws: &Workspace, file: &str) -> Report {
     let mut child = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .args(["check", "--json", "--no-format", file])
         .current_dir(&ws.root)
@@ -96,17 +96,10 @@ fn check_within(ws: &Workspace, file: &str, limit: Duration) -> Report {
         stderr.read_to_string(&mut text).ok();
         text
     });
-    let deadline = Instant::now() + limit;
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("`oxabl check {file}` did not end within {limit:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    if wait::exited_within(&mut child, wait::HANG_LIMIT).is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("`oxabl check {file}` did not end, so hung");
     }
     let stdout = out.join().unwrap();
     let stderr = err.join().unwrap();
@@ -131,11 +124,6 @@ fn check_within(ws: &Workspace, file: &str, limit: Duration) -> Report {
     );
     assert_no_member_lint0001(&report);
     report
-}
-
-#[track_caller]
-fn check(ws: &Workspace, file: &str) -> Report {
-    check_within(ws, file, Duration::from_secs(120))
 }
 
 /// No `LINT0001` names a word that follows a colon in the source: a member is
@@ -841,7 +829,7 @@ l = oC:Nope.
 MESSAGE oC l.
 "#,
     );
-    let report = check_within(&ws, "cycle.p", Duration::from_secs(60));
+    let report = check(&ws, "cycle.p");
     assert_findings(&report, Vec::new());
 }
 

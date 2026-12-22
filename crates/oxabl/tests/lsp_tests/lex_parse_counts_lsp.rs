@@ -9,6 +9,7 @@
 //! of the buffer and its include. The outline with includes outlines the
 //! include file alone, which is a text of its own.
 
+use crate::common::wait;
 use crate::session;
 
 use std::fmt::Write as _;
@@ -229,18 +230,16 @@ fn features_of_one_revision_with(
         }
     }
     if completes {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !session
-            .stderr()
-            .contains("oxabl-test: completion base prewarm made")
-        {
-            assert!(
-                std::time::Instant::now() < end,
-                "the first completion base was not made: {}",
-                session.stderr()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let made = wait::poll(|| {
+            session
+                .stderr()
+                .contains("oxabl-test: completion base prewarm made")
+        });
+        assert!(
+            made,
+            "the first completion base was not made: {}",
+            session.stderr()
+        );
     }
     counts(&mut session).since(before)
 }

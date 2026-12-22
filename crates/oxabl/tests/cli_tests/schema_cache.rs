@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
+use crate::common::wait;
 use crate::common::wait_until_startable;
 
 const PROGRAM: &str = "FIND FIRST Customer.\nDISPLAY Customer.Name.\n";
@@ -306,8 +307,6 @@ fn an_entry_of_another_key_is_not_read() {
 #[cfg(unix)]
 #[test]
 fn a_fifo_at_the_path_of_an_entry_does_not_stop_the_run() {
-    use std::time::{Duration, Instant};
-
     let ws = Workspace::new(&[("a.df", CUSTOMER)]);
     ws.check(&[]);
     let entry = ws.entries().remove(0);
@@ -325,17 +324,10 @@ fn a_fifo_at_the_path_of_an_entry_does_not_stop_the_run() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("the run waits on a FIFO at the path of an entry");
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    let Some(status) = wait::exited_within(&mut child, wait::HANG_LIMIT) else {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("the run waits on a FIFO at the path of an entry");
     };
     assert!(status.code().is_some());
 }
