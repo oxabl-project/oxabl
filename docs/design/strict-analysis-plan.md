@@ -99,6 +99,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | DB003 | order-from-index | `FOR EACH` without `BY` where the order is consumed (output, `FIRST-OF`, `FIRST`/`LAST`) | No |
 | DB004 | missing-fields-list | Query without `FIELDS` in client/server code paths | Yes, from fields used in scope |
 | DB007 | break-group-skipped | `FIRST-OF` or `LAST-OF` that a `NEXT` or a condition on the row can skip | No |
+| DB009 | class-buffer-unpositioned | A class default buffer tested or read before the method positions it | No |
 | DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
 | DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |

@@ -1198,6 +1198,18 @@ What the later slices need:
   rules' own selection functions over the same facts. See
   [`inlay-hints.md`](inlay-hints.md).
 
+### 8.9 Class default buffers across methods (DB009)
+
+The rule rests on B3. These facts add to it, from compiler runs with OpenEdge 12.8:
+
+- A method that positions the default buffer moves the record its caller holds. After a `FIND LAST`, or a `FOR EACH ... LEAVE`, in the callee the caller reads the callee's record. After a `FOR EACH` that ran to the end the caller has no record. A `FOR FIRST` keeps its record after the block.
+- A base class and a subclass have separate default buffers. A method inherited from the base class does not move the buffer of the subclass.
+- A static method cannot use a default buffer that instance methods use (error 14422).
+
+One analysis (`class_buffer.rs`) follows each default buffer of a database table through the methods of the class. It takes at most 64 buffers, and follows calls through 16 levels. A buffer is not followed when a `DEFINE QUERY`, a `DEFINE DATA-SOURCE` or `BUFFER t:` names it, or a trigger or a property accessor reads it.
+
+DB009 has one known cost. A class that loads a record in one method and reads it in others gives a finding in each reader that some caller in the class does not supply, and in each public reader that the class does not call. That is the order dependence the rule reports, and it can also be the design of the class.
+
 ## 9. Unknown values and records that may be missing
 
 `oxabl_nulls` follows three things through the flow graph of each unit (`oxabl_flow`): the unknown

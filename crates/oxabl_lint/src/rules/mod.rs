@@ -7,6 +7,7 @@ pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
+pub mod class_buffer_unpositioned;
 pub mod class_contracts;
 pub mod class_name;
 pub mod create_misses_mandatory;
@@ -57,6 +58,10 @@ pub mod whole_index_scan;
 
 // The `RUN` statements and call-graph entries the call rules read.
 mod call_support;
+// The class default buffers, for DB009.
+pub(crate) mod class_buffer;
+// What each CFG node does to the records of the buffers.
+mod record_state;
 // Wording and anchoring for the handle rules.
 mod handle_support;
 // Shared queries over the scope analysis for the lock and transaction rules.
@@ -157,6 +162,8 @@ pub const DB005: &str = "DB005";
 pub const DB006: &str = "DB006";
 /// Diagnostic code for `break-group-skipped` (DB007).
 pub const DB007: &str = "DB007";
+/// Diagnostic code for `class-buffer-unpositioned` (DB009).
+pub const DB009: &str = "DB009";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";
