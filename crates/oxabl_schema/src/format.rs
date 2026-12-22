@@ -554,45 +554,34 @@ impl<'t> Formatter<'t> {
                     .any(|w| tree.token_text(at).eq_ignore_ascii_case(w))
         };
         let quoted = |at: u32| tree.tokens()[at as usize].kind == TreeTokenKind::QuotedString;
-        let mut at = 1;
-        while solid
-            .get(at)
-            .is_some_and(|&t| is_word(t, &["UNIQUE", "PRIMARY", "INACTIVE"]))
-        {
-            at += 1;
-        }
+        let after_verb = solid.get(1..).unwrap_or_default();
+        let modifiers = after_verb
+            .iter()
+            .take_while(|&&t| is_word(t, &["UNIQUE", "PRIMARY", "INACTIVE"]))
+            .count();
         // The object keyword and the first name.
-        if !solid.get(at + 1).is_some_and(|&t| quoted(t)) {
+        let [_, first_name, pairs @ ..] = &after_verb[modifiers..] else {
             return false;
-        }
-        at += 2;
-        while let Some(&word) = solid.get(at) {
-            let Some(&operand) = solid.get(at + 1) else {
-                return false;
-            };
-            let name = is_word(word, &["OF", "ON", "TO"]) && quoted(operand);
-            let kind = is_word(word, &["AS", "TYPE"])
-                && tree.tokens()[operand as usize].kind == TreeTokenKind::Word;
-            if !(name || kind) {
-                return false;
-            }
-            at += 2;
-        }
-        true
+        };
+        quoted(*first_name)
+            && pairs.chunks(2).all(|pair| {
+                let &[word, operand] = pair else {
+                    return false;
+                };
+                let name = is_word(word, &["OF", "ON", "TO"]) && quoted(operand);
+                let kind = is_word(word, &["AS", "TYPE"])
+                    && tree.tokens()[operand as usize].kind == TreeTokenKind::Word;
+                name || kind
+            })
     }
 
     /// Whether the token starts its line: only white space before it.
     fn starts_line(&self, at: u32) -> bool {
-        let tokens = self.tree.tokens();
-        let mut before = at as usize;
-        while before > 0 && tokens[before - 1].kind == TreeTokenKind::Whitespace {
-            before -= 1;
-        }
-        before == 0
-            || matches!(
-                tokens[before - 1].kind,
-                TreeTokenKind::Newline | TreeTokenKind::Bom
-            )
+        self.tree.tokens()[..at as usize]
+            .iter()
+            .rev()
+            .find(|token| token.kind != TreeTokenKind::Whitespace)
+            .is_none_or(|token| matches!(token.kind, TreeTokenKind::Newline | TreeTokenKind::Bom))
     }
 
     /// The end of the tokens of the header: the first attribute, or the end of
