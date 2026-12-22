@@ -31,6 +31,8 @@ A table or a field of the schema is renamed from a name in a configured `.df` fi
 
 The code is in `oxabl_daemon::rename::schema` (the new name, the usage rows, the `.df` edit) over the search of `ReferenceQuery::RenameSchema`, and `oxabl_pipeline::rename::schema` (what one unit says).
 
+With two or more databases the rename changes the object of one database: the one of the use, or of the `.df` document. A `.df` file that several databases load renames it in each of them. `docs/design/multi-database.md` ("Rename") has the refusals that this adds.
+
 ### What is edited
 
 - **The `.df`.** With `[workspace.schema].delta = "db/delta.df"` set (the path must be one of `files`, and the file must load after every file that names the object), the rename appends one directive to that file, before its trailer: `RENAME TABLE "a" TO "b"` or `RENAME FIELD "f" OF "t" TO "g"`. A rename to the same name with another case is a rename in place; with a delta file it is refused, because no OpenEdge run has confirmed that a load takes a `RENAME` to a name that differs only in case (step DL12 of `docs/design/schema-diff.md`, pending). The base files are not edited. This is the way that the documentation shows first. Without the key, the rename edits the `ADD` directives in place (`DfEdit::Rename` of the edit engine, `docs/design/schema-edit.md`): the header names, each `OF` and `ON`, and the `INDEX-FIELD` names of the table. An index that has the field's name keeps its own name. The label of the editor edit (the change annotation) and the first lines of `oxabl rename` say which of the two the rename did. The edit engine corrects the count of the trailer when it was right.
