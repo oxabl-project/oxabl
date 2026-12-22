@@ -447,7 +447,26 @@ impl Schema {
         self.multi.as_ref()?.database_names.get(name).copied()
     }
 
-    pub(crate) fn a_database_has_no_file(&self) -> bool {
+    /// Whether `name`, folded, is the leading part of two or more tables of
+    /// `database` and the name of none, so a lookup in it gives no table.
+    pub fn abbreviates_many(&self, name: &OxablAtom, database: DatabaseId) -> bool {
+        let Some(multi) = &self.multi else {
+            return false;
+        };
+        if multi.exact_in(&self.arena, name, database).is_some() {
+            return false;
+        }
+        let mut hits = multi.prefix_in(self, name, database);
+        if self.metaschema {
+            if catalog_exact(name).is_some() {
+                return false;
+            }
+            hits = hits.merge(catalog_prefix(name.as_ref(), database));
+        }
+        matches!(hits, PrefixMatch::Many)
+    }
+
+    pub fn a_database_has_no_file(&self) -> bool {
         self.multi
             .as_ref()
             .is_some_and(|multi| multi.a_database_has_no_file)

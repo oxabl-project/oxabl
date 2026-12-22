@@ -21,10 +21,12 @@
 //! reference creates no dependency edge. Member names and arity are judged by
 //! `misfit` for the opt-in rules `CL006` and `CL007`.
 
+mod binding_driver;
 pub mod builtin;
 mod builtins;
 mod check;
 mod coercion;
+mod database_names;
 mod diagnostics;
 mod dotnet;
 mod index;
@@ -48,6 +50,7 @@ pub use check::check_pass;
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
 };
+pub use database_names::{QualifiedKeys, ResolveRecords, SequenceResolution, TableResolution};
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
@@ -71,7 +74,7 @@ pub use resolve::{
 };
 pub use row_types::{RowParams, RowRef};
 pub use scope::{BindingIter, BindingMap, Scope, ScopeBindings, ScopeId, ScopeKind, ScopeTree};
-pub use sequence::{SequenceOperand, sequence_operand};
+pub use sequence::{SequenceDatabase, SequenceOperand, sequence_operand};
 pub use signature::{
     CallParam, CallParamKind, MemberParam, MemberParamShape, Param, ParamMode, ParamShape,
     ProgramSignatures, Signature, call_param_of, member_params,
@@ -90,7 +93,7 @@ pub use types::{AblType, PrimitiveTy, ResolvedType};
 
 use oxabl_ast::{AstPools, NodeId, Span};
 use oxabl_common::{Diagnostic, FileId, LintSeverityMap, VirtualSpan};
-use oxabl_schema::{Schema, SchemaRevision, TableId};
+use oxabl_schema::{LookupKey, Schema, SchemaRevision, TableId};
 
 /// What kind of source is being analyzed as the root buffer.
 ///
@@ -192,6 +195,10 @@ pub struct AnalysisContext<'a> {
     /// (`oxabl_parser::Program::unclosed_blocks`). Their scopes run to the end
     /// of the text.
     pub unclosed_blocks: &'a [NodeId],
+    /// The ranges that the parser read and kept in no node
+    /// (`oxabl_parser::Program::dropped_ranges`). A schema of two or more
+    /// databases needs them, so `None` is not an empty list.
+    pub dropped_ranges: Option<&'a [Span]>,
     /// The catalog of .NET types, when the project configured one. With none,
     /// a .NET type name resolves as it did before the catalog existed: it is
     /// never reported as undefined, and its members are never judged.
@@ -229,6 +236,7 @@ impl<'a> AnalysisContext<'a> {
             elided_includes: &[],
             record_sites: false,
             unclosed_blocks: &[],
+            dropped_ranges: None,
             dotnet: None,
             pools,
         }
@@ -237,6 +245,13 @@ impl<'a> AnalysisContext<'a> {
     /// Record the blocks that the end of the text closed (builder-style).
     pub fn with_unclosed_blocks(mut self, blocks: &'a [NodeId]) -> Self {
         self.unclosed_blocks = blocks;
+        self
+    }
+
+    /// Record the ranges that the parser kept in no node (builder-style); see
+    /// [`dropped_ranges`](Self::dropped_ranges).
+    pub fn with_dropped_ranges(mut self, ranges: &'a [Span]) -> Self {
+        self.dropped_ranges = Some(ranges);
         self
     }
 
@@ -367,6 +382,32 @@ pub struct Semantic {
     /// The names that the source writes for tables and fields of the schema,
     /// in walk order; a name that is walked twice is listed twice.
     pub lookups: Vec<SemanticLookup>,
+    /// What each table name means in a schema of two or more databases, by the
+    /// span of the written name, with the key that a schema change reaches it
+    /// by. Empty with one database.
+    pub table_resolutions: rustc_hash::FxHashMap<Span, (TableResolution, LookupKey)>,
+    /// What each sequence use means in a schema of two or more databases, by
+    /// the span of the written name, with the key that a schema change reaches
+    /// it by. Empty with one database.
+    pub sequence_resolutions: rustc_hash::FxHashMap<Span, (SequenceResolution, LookupKey)>,
+    /// Each operand of a statement that names a table and that no node of the
+    /// AST holds, by its span. Empty with one database.
+    pub operand_resolutions: rustc_hash::FxHashMap<Span, (TableResolution, LookupKey)>,
+    /// What the bound default buffers give for each unqualified table name that
+    /// one binds. When an exact table name answered first, it is what they
+    /// would give. Empty with one database.
+    pub table_bindings: rustc_hash::FxHashMap<Span, oxabl_schema::Binding>,
+    /// The key of each lookup that answered no table or sequence, by the span
+    /// of the written name: a schema change may give it an answer. Empty with
+    /// one database.
+    pub unanswered_lookups: rustc_hash::FxHashSet<(Span, LookupKey)>,
+    /// The folded `x` of each field-position `x.y` where `x` is a record and
+    /// no database: a database or an alias `x` that a later layout adds could
+    /// take the name. Empty with one database.
+    pub field_qualifiers: rustc_hash::FxHashSet<oxabl_lexer::oxabl_atom::OxablAtom>,
+    /// The `db.name` of each id of the tables above and of the symbols. Empty
+    /// with one database.
+    pub qualified_keys: QualifiedKeys,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -422,7 +463,7 @@ pub fn analyze_file_untyped(program: oxabl_ast::StmtList, ctx: &AnalysisContext)
 
 fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool) -> Semantic {
     let (scope_tree, mut symbols, mut diagnostics, declare_revision) = declare_pass(program, ctx);
-    let (mut references, mut types, resolve_diags, lookups) =
+    let (mut references, mut types, resolve_diags, records) =
         resolve_pass(program, ctx, &scope_tree, &mut symbols, declare_revision);
     diagnostics.extend(resolve_diags);
     if ctx.source_context.is_include_fragment() {
@@ -433,7 +474,9 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         let check_diags = check_pass(program, ctx, &scope_tree, &symbols, &references, &mut types);
         diagnostics.extend(check_diags);
     }
+    let qualified_keys = QualifiedKeys::of(ctx.schema, &records, &symbols);
     Semantic {
+        qualified_keys,
         scope_tree,
         symbols,
         references,
@@ -442,7 +485,13 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         index_revision: ctx.index.revision(),
         diagnostics,
         source_context: ctx.source_context,
-        lookups,
+        lookups: records.lookups,
+        table_resolutions: records.table_resolutions,
+        sequence_resolutions: records.sequence_resolutions,
+        operand_resolutions: records.operand_resolutions,
+        table_bindings: records.table_bindings,
+        unanswered_lookups: records.unanswered_lookups,
+        field_qualifiers: records.field_qualifiers,
     }
 }
 

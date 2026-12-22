@@ -1,17 +1,18 @@
 //! The rules over a schema of two databases that both have the table `acct`
-//! (`docs/design/multi-database.md`). The rules are called with scopes made
-//! here, because a registry run does not pass the dropped ranges on yet.
+//! (`docs/design/multi-database.md`). Most tests call one rule with scopes made
+//! here; the tests at the end run every rule through the registry.
 
 use std::path::PathBuf;
 
-use oxabl_common::{Diagnostic, FileId};
+use oxabl_common::{Diagnostic, FileId, LintSeverityMap};
 use oxabl_effects::{Detail, EffectOptions, FileEffects};
 use oxabl_flow::FileInput;
 use oxabl_index::calls::FileCalls;
+use oxabl_lint::{Registry, groups};
 use oxabl_nulls::NullOptions;
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader};
 use oxabl_scope::{FileScopes, ScopeOptions};
-use oxabl_semantic::AnalysisContext;
+use oxabl_semantic::{AnalysisContext, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
 fn schema(databases: &[&str]) -> Schema {
@@ -286,4 +287,66 @@ fn an_index_of_a_table_that_is_not_known_is_not_judged() {
         findings(Rule::Db006, &["dba", "dbb", "audit"], known).len(),
         1
     );
+}
+
+/// The code and 1-based line of each finding of a registry run with the strict
+/// groups that read record scopes, effects and handles.
+fn registry_run(databases: &[&str], source: &str) -> Vec<(&'static str, usize)> {
+    let schema = schema(databases);
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let mut severities = LintSeverityMap::new();
+    for group in [
+        groups::STRICT_LOCKS,
+        groups::STRICT_TRANSACTIONS,
+        groups::STRICT_HANDLES,
+    ] {
+        severities.base_mut().enable_group(group);
+    }
+    let mut ctx = AnalysisContext::new(FileId::new(0), source, &schema, &program.pools)
+        .with_tokens(&tokens)
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_lint_severities(severities);
+    ctx.schema_loaded = true;
+    let sem = analyze_file(program.statements, &ctx);
+    Registry::builtin()
+        .run(program.statements, &sem, &ctx)
+        .iter()
+        .map(|d| {
+            let before = &source[..d.span.span.start as usize];
+            (d.code.0, before.matches('\n').count() + 1)
+        })
+        .collect()
+}
+
+#[test]
+fn the_new_buffer_of_a_write_trigger_has_the_fields_of_its_table() {
+    let source = "ON WRITE OF dba.acct NEW BUFFER nb DO:\n\
+                  DISPLAY nb.k.\n\
+                  DISPLAY nb.kb.\n\
+                  END.\n";
+    let undefined: Vec<_> = registry_run(TWO, source)
+        .into_iter()
+        .filter(|(code, _)| *code == "LINT0003")
+        .collect();
+    assert_eq!(undefined, [("LINT0003", 3)]);
+}
+
+#[test]
+fn a_registry_run_reads_the_ranges_that_the_parser_dropped() {
+    // The parser keeps no statement for `OPEN QUERY`: its tables are in a
+    // dropped range, which the scope analysis must get from the context.
+    let source = "DEFINE QUERY q FOR dbb.acct.\n\
+                  DO TRANSACTION:\n\
+                  FIND FIRST dba.acct EXCLUSIVE-LOCK.\n\
+                  OPEN QUERY q FOR EACH dbb.acct NO-LOCK.\n\
+                  RELEASE dbb.acct.\n\
+                  END.\n\
+                  MESSAGE dba.acct.k.\n";
+    let locks: Vec<_> = registry_run(TWO, source)
+        .into_iter()
+        .filter(|(code, _)| *code == "LK002")
+        .collect();
+    assert_eq!(locks, [("LK002", 3)]);
 }

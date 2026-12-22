@@ -3542,6 +3542,22 @@ fn parse_repeat_while() {
 }
 
 #[test]
+fn parse_repeat_stop_after() {
+    for source in [
+        "REPEAT STOP-AFTER 5: LEAVE. END.",
+        "REPEAT WHILE x < 100 TRANSACTION STOP-AFTER x + 1 ON STOP UNDO, LEAVE: LEAVE. END.",
+    ] {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let stmt = parse_stmt(&mut parser).expect(source);
+        assert!(
+            matches!(stmt.kind, StatementKind::Repeat { .. }),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn parse_leave_statement() {
     let source = "LEAVE.";
     let tokens = tokenize(source);

@@ -170,6 +170,22 @@ fn a_form_that_the_table_names_gives_the_positions_of_its_row() {
 }
 
 #[test]
+fn the_items_of_a_frame_are_fields_up_to_its_options() {
+    assert_eq!(
+        qualified(
+            "DEFINE FRAME f dba.acct.ka VALIDATE(CAN-FIND(dbb.onlyb), \"x\") acct.kb \
+             WITH TITLE dbb.acct.kb."
+        ),
+        [
+            entry("DEFINE", "dba.acct.ka", O::Field),
+            entry("DEFINE", "dbb.onlyb", O::Tail),
+            entry("DEFINE", "acct.kb", O::Field),
+            entry("DEFINE", "dbb.acct.kb", O::Tail),
+        ]
+    );
+}
+
+#[test]
 fn open_query_gives_its_record_its_clauses_and_its_joins() {
     assert_eq!(
         operands(

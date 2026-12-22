@@ -1625,6 +1625,7 @@ fn in_a_routine(form: S, operand: O, unit: UnitKind, procedure: Cell) -> Cell {
         S::DefineQuery => unit == Function,
         S::Enable => [Function, Constructor, GetAccessor, TableTrigger].contains(&unit),
         S::Message => [Function, Constructor, GetAccessor].contains(&unit),
+        S::Display => operand == O::Field && unit == UnitKind::Destructor,
         _ => false,
     };
     match form {

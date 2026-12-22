@@ -23,28 +23,44 @@
 //! - `SEM0002` — SHARED / NEW SHARED boundary mismatch (declare pass)
 //! - `SEM0003` — BLOB/CLOB used as a local variable type
 
+mod field_position;
+
 use std::sync::Arc;
 
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataRelation,
     DataSourceKeys, DataType, DbTriggerEvent, DisplayItem, ExprId, ExprList, Expression,
-    ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier, NodeId,
-    OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType, ParentIdRelation,
-    PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId, StmtList,
-    StreamOperation, SubscribeTarget, TempTableIndex, TypeArguments, TypeSource, UsingSource,
+    ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, HeaderRecordList,
+    Identifier, Literal, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent,
+    ParameterType, ParentIdRelation, PersistentRunTarget, RunTarget, Span, Statement,
+    StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget, TempTableIndex,
+    TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
 use oxabl_lexer::oxabl_atom::OxablAtom;
-use oxabl_schema::{FieldResolution, SchemaRevision, TableId};
+use oxabl_schema::{
+    Binding, DatabaseScope, FieldResolution, Lookup, LookupKey, LookupKind, NotKnownReason,
+    Operand, SchemaRevision, StatementForm, TableId, TableOperand, TaintAt, UnitKind,
+    range_operands, statement_operands,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use self::field_position::FieldPosition;
+
+use crate::binding_driver::{
+    Driver, Place, Position, bound_resolution, trigger_event, trigger_unit,
+};
 use crate::builtin::format::member_flags;
 use crate::builtin::{
     BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinParam, BuiltinRun, BuiltinShape,
     BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
     may_be_object_member,
+};
+use crate::database_names::{
+    ResolveRecords, SequenceResolution, TableResolution, abbreviates, certain_table,
+    could_name_a_table, runtime_table_use, sequence_use, table_use,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
@@ -667,12 +683,19 @@ impl<'a> Walker<'a> {
                 let flags = shared_flags(*is_shared, *is_new_shared, *is_new_global_shared);
                 let like = like_table
                     .as_ref()
-                    .and_then(|t| self.record_source_of(t, scope));
+                    .and_then(|t| self.like_source_of(t, scope));
                 let routine = self.tree.var_binding_scope(scope);
                 let unresolved = like_table.is_some() && like.is_none();
+                let not_known = unresolved
+                    && like_table
+                        .as_ref()
+                        .is_some_and(|table| self.table_is_not_known(table));
                 let declared = self.declare_temp_table(stmt, routine, name, fields, like, flags);
                 if let (Some(sym), true) = (declared, unresolved) {
                     self.symbols.record_unlinked(sym);
+                    if not_known {
+                        self.symbols.record_not_known(sym);
+                    }
                 }
             }
 
@@ -1011,7 +1034,7 @@ impl<'a> Walker<'a> {
                         .get_mut(bs)
                         .bind(NamespaceId::Buffers, folded, existing);
                 } else {
-                    let table_id = self.schema_table_id(buffer);
+                    let table_id = self.schema_table_id(buffer, bs);
                     self.declare(
                         stmt,
                         bs,
@@ -1144,15 +1167,27 @@ impl<'a> Walker<'a> {
         target: &Identifier,
         referencing: &oxabl_ast::TriggerReferencing,
     ) {
-        let Some(source) = self.record_source_of(target, scope) else {
+        let source = self.record_source_of(target, scope);
+        let not_known = source.is_none() && self.table_is_not_known(target);
+        if source.is_none() && !not_known {
             return;
-        };
+        }
         for alias in [&referencing.new_buffer, &referencing.old_buffer]
             .into_iter()
             .flatten()
         {
-            self.declare_buffer(stmt, scope, alias, SymbolFlags::empty(), Some(source));
+            let buffer = self.declare_buffer(stmt, scope, alias, SymbolFlags::empty(), source);
+            if let (Some(buffer), true) = (buffer, not_known) {
+                self.symbols.record_not_known(buffer);
+            }
         }
+    }
+
+    /// Whether `table`, which the declare pass linked to nothing, names a table
+    /// of one of two or more databases.
+    fn table_is_not_known(&self, table: &Identifier) -> bool {
+        self.ctx.schema.is_multi()
+            && could_name_a_table(self.ctx.schema, self.ctx.pools.ident(*table))
     }
 
     fn declare_variable(
@@ -1446,7 +1481,7 @@ impl<'a> Walker<'a> {
         name: &Identifier,
         flags: SymbolFlags,
         source: Option<RecordSource>,
-    ) {
+    ) -> Option<SymbolId> {
         let table_id = match source {
             Some(RecordSource::Schema(tid)) => Some(tid),
             _ => None,
@@ -1468,6 +1503,7 @@ impl<'a> Walker<'a> {
             (Some(sym), None) => self.symbols.record_unlinked(sym),
             _ => {}
         }
+        sym
     }
 
     /// The record a table name in a `FOR` / `LIKE` clause names: a temp-table
@@ -1487,7 +1523,20 @@ impl<'a> Walker<'a> {
                 _ => {}
             }
         }
-        self.schema_table_id(table).map(RecordSource::Schema)
+        self.schema_table_id(table, scope).map(RecordSource::Schema)
+    }
+
+    /// [`Self::record_source_of`] for `DEFINE TEMP-TABLE ... LIKE`. With two or
+    /// more databases it does not see a buffer: the compiler reads a table.
+    fn like_source_of(&self, table: &Identifier, scope: ScopeId) -> Option<RecordSource> {
+        if self.ctx.schema.is_multi()
+            && let Some(folded) = self.lookup_fid(table)
+            && let Some(sym) = self.tree.resolve(scope, NamespaceId::Buffers, folded)
+            && self.symbols.get(sym).kind == SymbolKind::Buffer
+        {
+            return self.schema_table_id(table, scope).map(RecordSource::Schema);
+        }
+        self.record_source_of(table, scope)
     }
 
     /// Case-insensitive lookup of a table name or unique abbreviation in the
@@ -1497,8 +1546,15 @@ impl<'a> Walker<'a> {
     /// `sports.Customer`, `dictdb._file` — and the parser hands that through
     /// as one dotted identifier. The database part is stripped and the bare
     /// table name is what resolves; see [`strip_db_qualifier`].
-    fn schema_table_id(&self, table: &Identifier) -> Option<TableId> {
-        schema_table_named(self.ctx.schema, &fold_atom(self.ctx.pools.ident(*table)))
+    fn schema_table_id(&self, table: &Identifier, scope: ScopeId) -> Option<TableId> {
+        let written = self.ctx.pools.ident(*table);
+        let id = schema_table_named(self.ctx.schema, &fold_atom(written))?;
+        // A buffer of the includer may bind the abbreviation to another table.
+        let includer_decides = self.ctx.schema.is_multi()
+            && self.ctx.source_context.is_include_fragment()
+            && self.tree.var_binding_scope(scope) == ScopeId::ROOT
+            && abbreviates(self.ctx.schema, written, id);
+        (!includer_decides).then_some(id)
     }
 
     /// Core insertion routine. Returns the new `SymbolId` on success;
@@ -1803,7 +1859,7 @@ pub fn resolve_pass(
     NodeIndexVec<Resolution>,
     NodeIndexVec<ResolvedType>,
     Vec<Diagnostic>,
-    Vec<SemanticLookup>,
+    ResolveRecords,
 ) {
     debug_assert_eq!(
         declare_revision,
@@ -1822,7 +1878,9 @@ pub fn resolve_pass(
     walker.collect_using_imports(program);
     walker.resolve_supertype_edges();
     walker.upgrade_class_types(program);
+    walker.start_bindings(program);
     walker.walk_block(program, ScopeId::ROOT);
+    walker.finish_bindings();
     walker.soften_opaque_misses();
     // After the walk, never during it: the only files the index can answer a
     // `SHARED` producer question from are the ones the walk's `RUN` lookups
@@ -1877,7 +1935,7 @@ pub fn resolve_pass(
         walker.references,
         walker.types,
         walker.diagnostics,
-        walker.lazy.map(|lazy| lazy.lookups).unwrap_or_default(),
+        walker.lazy.map(|lazy| lazy.records).unwrap_or_default(),
     )
 }
 
@@ -1945,6 +2003,9 @@ struct ResolveWalker<'a> {
     /// word, and it is assigned on the ordinary class-walk path rather than from
     /// behind an index gate, so boxing it would buy nothing and cost a branch.
     current_class: Option<SymbolId>,
+    /// Whether the walk is outside every routine and trigger. Kept with two or
+    /// more databases only.
+    in_main_block: bool,
     /// The walk is inside a `STATIC` method, constructor or property
     /// accessor, which may reach only static members.
     in_static: bool,
@@ -1989,8 +2050,10 @@ struct LazyWalkerState {
     /// between the `VAR` keyword and the first one. A list is rare, so it is
     /// kept here and not in the walker.
     var_list: Option<u32>,
-    /// [`Semantic::lookups`](crate::Semantic::lookups) as the walk makes them.
-    lookups: Vec<SemanticLookup>,
+    /// The side tables as the walk makes them.
+    records: ResolveRecords,
+    /// The bound default buffers. There with two or more databases only.
+    driver: Option<Box<Driver>>,
 }
 
 /// Cached entry for a temp-table field name visible in one scope.
@@ -2757,6 +2820,7 @@ impl<'a> ResolveWalker<'a> {
             synth_buffers: FxHashMap::default(),
             lazy: None,
             current_class: None,
+            in_main_block: true,
             in_static: false,
             // Deliberately not created here, not even when an index *is*
             // attached: the first cross-file write creates it, so the cost is
@@ -4043,6 +4107,40 @@ impl<'a> ResolveWalker<'a> {
     }
 
     fn walk_statement(&mut self, stmt: &Statement, scope: ScopeId) {
+        if self.ctx.schema.is_multi() {
+            self.walk_bound_statement(stmt, scope);
+        } else {
+            self.walk_statement_parts(stmt, scope);
+        }
+    }
+
+    /// [`Self::walk_statement`] with two or more databases, where the default
+    /// buffers of a unit and of a block decide what a name is.
+    fn walk_bound_statement(&mut self, stmt: &Statement, scope: ScopeId) {
+        self.in_main_block = self.tree.var_binding_scope(scope) == ScopeId::ROOT;
+        let pools = self.ctx.pools;
+        let Some(driver) = self.driver() else {
+            return self.walk_statement_parts(stmt, scope);
+        };
+        let outer = driver.at;
+        let scoping = driver.enter(stmt, &pools.stmts);
+        self.walk_statement_parts(stmt, scope);
+        // A block statement read its header before its body.
+        if matches!(
+            stmt.kind,
+            StatementKind::ForEach { .. } | StatementKind::Do { .. } | StatementKind::Repeat { .. }
+        ) {
+            self.read_ranges(stmt.span, stmt.span.end, scope);
+        } else {
+            self.read_operands(stmt, stmt.span.end, scope);
+        }
+        if let Some(driver) = self.driver() {
+            driver.leave(scoping);
+            driver.at = outer;
+        }
+    }
+
+    fn walk_statement_parts(&mut self, stmt: &Statement, scope: ScopeId) {
         if let Some(tail) = &stmt.skipped_tail {
             self.credit_unmodelled_names(&tail.names, scope);
             if self.ctx.schema_loaded {
@@ -4138,6 +4236,9 @@ impl<'a> ResolveWalker<'a> {
                 } = &**def;
                 if let Some(table) = like_table {
                     self.note_like_source(table, scope, true);
+                    if self.ctx.schema.is_multi() {
+                        self.link_temp_table_to_bound_table(name, table, scope);
+                    }
                     self.note_index_fields(name, indexes, scope);
                 }
                 for f in fields {
@@ -4230,13 +4331,15 @@ impl<'a> ResolveWalker<'a> {
                 if let Some(body) = get_body
                     && let Some(gs) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertyGet)
                 {
-                    self.walk_block(*body, gs);
+                    self.in_unit(UnitKind::GetAccessor, |walker| walker.walk_block(*body, gs));
                 }
                 if let Some(ss) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertySet) {
-                    self.walk_block(*set_parameters, ss);
-                    if let Some(body) = set_body {
-                        self.walk_block(*body, ss);
-                    }
+                    self.in_unit(UnitKind::SetAccessor, |walker| {
+                        walker.walk_block(*set_parameters, ss);
+                        if let Some(body) = set_body {
+                            walker.walk_block(*body, ss);
+                        }
+                    });
                 }
                 self.in_static = outer;
             }
@@ -4394,6 +4497,7 @@ impl<'a> ResolveWalker<'a> {
                 by,
                 while_condition,
                 on_actions,
+                records,
                 body,
                 ..
             } => {
@@ -4401,6 +4505,7 @@ impl<'a> ResolveWalker<'a> {
                     .find_child_scope(scope, stmt.id, ScopeKind::Block)
                     .unwrap_or(scope);
                 self.note_block_records(stmt.span, bs);
+                self.bind_header_records(stmt, *records, bs);
                 if let Some(counter) = loop_var {
                     // The loop assigns the counter its initial value and
                     // reads/compares it each iteration — resolve it as a use
@@ -4429,11 +4534,13 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*on_actions) {
                     self.walk_expression(e, bs, AccessMode::Read);
                 }
+                self.read_block_header(stmt, *body, bs);
                 self.walk_block(*body, bs);
             }
             StatementKind::Repeat {
                 while_condition,
                 on_actions,
+                records,
                 body,
                 ..
             } => {
@@ -4441,18 +4548,21 @@ impl<'a> ResolveWalker<'a> {
                     .find_child_scope(scope, stmt.id, ScopeKind::Block)
                     .unwrap_or(scope);
                 self.note_block_records(stmt.span, bs);
+                self.bind_header_records(stmt, *records, bs);
                 if let Some(e) = *while_condition {
                     self.walk_expression(e, bs, AccessMode::Read);
                 }
                 for &e in self.ctx.pools.exprs(*on_actions) {
                     self.walk_expression(e, bs, AccessMode::Read);
                 }
+                self.read_block_header(stmt, *body, bs);
                 self.walk_block(*body, bs);
             }
             StatementKind::ForEach {
                 buffer,
                 of_relation,
                 where_clause,
+                joins,
                 on_actions,
                 body,
                 ..
@@ -4463,22 +4573,31 @@ impl<'a> ResolveWalker<'a> {
                 // The implicit FOR EACH buffer was declared by the declare
                 // pass in this block scope; resolve it so `read_count` bumps.
                 self.link_inherited_record(stmt.id, buffer, bs);
-                self.resolve_statement_ident(
-                    buffer,
-                    bs,
-                    &[NamespaceId::Buffers, NamespaceId::Tables],
-                    AccessMode::Read,
-                );
+                if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+                    self.note_for_record(stmt.id, buffer, bs);
+                    for join in self.ctx.pools.stmts.join_records(*joins) {
+                        self.bind_header_name(StatementForm::ForEach, &join.name, bs);
+                    }
+                }
+                // The header has opened the buffer: this use opens nothing.
+                self.in_place(Place::Unread, |walker| {
+                    let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+                    walker.resolve_statement_ident(buffer, bs, &namespaces, AccessMode::Read);
+                });
                 if let Some(of) = of_relation {
-                    self.resolve_record_ident(
-                        of,
-                        bs,
-                        &[NamespaceId::Buffers, NamespaceId::Tables],
-                        AccessMode::Read,
-                    );
+                    self.at_operand(Operand::Of, |walker| {
+                        walker.resolve_record_ident(
+                            of,
+                            bs,
+                            &[NamespaceId::Buffers, NamespaceId::Tables],
+                            AccessMode::Read,
+                        );
+                    });
                 }
                 if let Some(w) = *where_clause {
-                    self.walk_expression(w, bs, AccessMode::Read);
+                    self.at_operand(Operand::Where, |walker| {
+                        walker.walk_expression(w, bs, AccessMode::Read);
+                    });
                 }
                 for &e in self.ctx.pools.exprs(*on_actions) {
                     self.walk_expression(e, bs, AccessMode::Read);
@@ -4492,6 +4611,7 @@ impl<'a> ResolveWalker<'a> {
                     .max()
                     .unwrap_or(stmt.span.start);
                 self.note_record_text(after(stmt.span, first_end), bs);
+                self.read_block_header(stmt, *body, bs);
                 self.walk_block(*body, bs);
             }
             StatementKind::Find {
@@ -4501,20 +4621,26 @@ impl<'a> ResolveWalker<'a> {
                 where_clause,
                 ..
             } => {
-                for record in std::iter::once(buffer).chain(of) {
-                    self.resolve_record_ident(
-                        record,
-                        scope,
-                        &[NamespaceId::Buffers, NamespaceId::Tables],
-                        AccessMode::Read,
-                    );
+                let records = [(Some(buffer), Operand::Record), (of.as_ref(), Operand::Of)];
+                for (record, operand) in records {
+                    let Some(record) = record else { continue };
+                    self.at_operand(operand, |walker| {
+                        walker.resolve_record_ident(
+                            record,
+                            scope,
+                            &[NamespaceId::Buffers, NamespaceId::Tables],
+                            AccessMode::Read,
+                        );
+                    });
                 }
-                if let Some(k) = *key_value {
-                    self.walk_expression(k, scope, AccessMode::Read);
-                }
-                if let Some(w) = *where_clause {
-                    self.walk_expression(w, scope, AccessMode::Read);
-                }
+                self.at_operand(Operand::Where, |walker| {
+                    if let Some(k) = *key_value {
+                        walker.walk_expression(k, scope, AccessMode::Read);
+                    }
+                    if let Some(w) = *where_clause {
+                        walker.walk_expression(w, scope, AccessMode::Read);
+                    }
+                });
                 // The options before the key or `WHERE` are not in the AST.
                 let end = (*key_value)
                     .or(*where_clause)
@@ -4533,6 +4659,8 @@ impl<'a> ResolveWalker<'a> {
                 else_branch,
             } => {
                 self.walk_expression(*condition, scope, AccessMode::Read);
+                let then_start = self.ctx.pools.stmt(*then_branch).span.start;
+                self.read_ranges(stmt.span, then_start, scope);
                 self.walk_statement(self.ctx.pools.stmt(*then_branch), scope);
                 if let Some(eb) = else_branch {
                     self.walk_statement(self.ctx.pools.stmt(*eb), scope);
@@ -4544,6 +4672,11 @@ impl<'a> ResolveWalker<'a> {
                 otherwise,
             } => {
                 self.walk_expression(*expression, scope, AccessMode::Read);
+                if let Some(first) = when_branches.first() {
+                    let body = self.ctx.pools.stmt_iter(first.body).next();
+                    let end = body.map_or(stmt.span.end, |first| first.span.start);
+                    self.read_ranges(stmt.span, end, scope);
+                }
                 for wb in when_branches {
                     for &v in self.ctx.pools.exprs(wb.values) {
                         self.walk_expression(v, scope, AccessMode::Read);
@@ -4586,8 +4719,22 @@ impl<'a> ResolveWalker<'a> {
                         }
                     }
                 }
+                // The action block is a unit of its own, and so is the table
+                // that a table event or a field event opens in it.
+                let unit = trigger_unit(kind);
+                if let Some((unit, _)) = unit
+                    && let Some(driver) = self.driver()
+                {
+                    driver.enter_unit(unit, false);
+                }
                 if let OnKind::DbEvent { event, target, .. } = kind {
-                    self.note_trigger_table(*event, target, scope);
+                    let place = match unit {
+                        Some((_, Some(event))) => Place::Event(event),
+                        _ => Place::Unread,
+                    };
+                    self.in_place(place, |walker| {
+                        walker.note_trigger_table(*event, target, scope);
+                    });
                 }
                 match kind {
                     OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. } => match action
@@ -4597,6 +4744,9 @@ impl<'a> ResolveWalker<'a> {
                                 .find_child_scope(scope, stmt.id, ScopeKind::Trigger)
                                 .unwrap_or(scope);
                             self.walk_statement(self.ctx.pools.stmt(*body), ts);
+                            if let Some(driver) = self.driver() {
+                                driver.leave_unit();
+                            }
                         }
                         OnAction::PersistentRun {
                             procedure,
@@ -4629,7 +4779,10 @@ impl<'a> ResolveWalker<'a> {
                 }
             }
             StatementKind::TriggerProcedure(def) => {
-                self.note_trigger_table(def.event, &def.target, scope);
+                let event = trigger_event(def.event);
+                self.in_place(Place::Event(event), |walker| {
+                    walker.note_trigger_table(def.event, &def.target, scope);
+                });
             }
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);
@@ -4904,14 +5057,23 @@ impl<'a> ResolveWalker<'a> {
                             AccessMode::ReadWrite
                         }
                     };
-                    self.walk_expression(arg.expression, scope, mode);
+                    let arg_expr = self.ctx.pools.expr(arg.expression);
+                    let is_buffer = matches!(arg_expr.kind, ExpressionKind::Identifier(_))
+                        || self.is_buffer_phrase(arg.expression);
+                    let operand = if is_buffer {
+                        Operand::BufferArgument
+                    } else {
+                        Operand::FieldArgument
+                    };
+                    self.at_operand(operand, |walker| {
+                        walker.walk_expression(arg.expression, scope, mode);
+                    });
                     // A write-back argument means the callee assigns into the
                     // caller's variable — a genuine use of the binding even
                     // when the call site never reads it back. Reuse the
                     // resolution `walk_expression` just recorded rather than
                     // resolving again; non-identifier and unresolved arguments
                     // simply miss and are a no-op.
-                    let arg_expr = self.ctx.pools.expr(arg.expression);
                     if mode != AccessMode::Read
                         && matches!(arg_expr.kind, ExpressionKind::Identifier(_))
                         && let Some(Resolution::Resolved(sym)) = self.references.get(arg_expr.id)
@@ -5059,13 +5221,14 @@ impl<'a> ResolveWalker<'a> {
                 assignments,
                 ..
             } => {
-                self.resolve_record_ident(source, scope, &[NamespaceId::Buffers], AccessMode::Read);
-                self.resolve_record_ident(
-                    target,
-                    scope,
-                    &[NamespaceId::Buffers],
-                    AccessMode::Write,
-                );
+                self.at_operand(Operand::Source, |walker| {
+                    let namespaces = [NamespaceId::Buffers];
+                    walker.resolve_record_ident(source, scope, &namespaces, AccessMode::Read);
+                });
+                self.at_operand(Operand::Target, |walker| {
+                    let namespaces = [NamespaceId::Buffers];
+                    walker.resolve_record_ident(target, scope, &namespaces, AccessMode::Write);
+                });
                 for pair in self.ctx.pools.assigns(*assignments) {
                     self.walk_expression(pair.target, scope, AccessMode::Write);
                     self.walk_expression(pair.value, scope, AccessMode::Read);
@@ -5077,8 +5240,12 @@ impl<'a> ResolveWalker<'a> {
                 result_var,
                 ..
             } => {
-                self.resolve_record_ident(source, scope, &[NamespaceId::Buffers], AccessMode::Read);
-                self.resolve_record_ident(target, scope, &[NamespaceId::Buffers], AccessMode::Read);
+                for (record, operand) in [(source, Operand::Source), (target, Operand::Target)] {
+                    self.at_operand(operand, |walker| {
+                        let namespaces = [NamespaceId::Buffers];
+                        walker.resolve_record_ident(record, scope, &namespaces, AccessMode::Read);
+                    });
+                }
                 if let Some(rv) = result_var {
                     self.resolve_statement_ident(
                         rv,
@@ -5122,6 +5289,7 @@ impl<'a> ResolveWalker<'a> {
                     self.walk_expression(*handle, scope, mode);
                     if let Some(t) = *for_table {
                         self.walk_lenient_operand(t, scope);
+                        self.note_runtime_table(t);
                     }
                     for e in [*widget_pool, *class].into_iter().flatten() {
                         self.walk_expression(e, scope, AccessMode::Read);
@@ -5139,7 +5307,9 @@ impl<'a> ResolveWalker<'a> {
                         for trigger in triggers {
                             match &trigger.action {
                                 OnAction::Block(body) => {
-                                    self.walk_statement(self.ctx.pools.stmt(*body), ts)
+                                    self.in_unit(UnitKind::WidgetTrigger, |walker| {
+                                        walker.walk_statement(walker.ctx.pools.stmt(*body), ts);
+                                    });
                                 }
                                 OnAction::PersistentRun {
                                     procedure,
@@ -5268,6 +5438,54 @@ impl<'a> ResolveWalker<'a> {
     // ------------------------------------------------------------------
 
     fn walk_expression(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) {
+        let is_argument = matches!(
+            self.driver().map(|driver| driver.at.place),
+            Some(Place::Operand(Operand::BufferArgument, _))
+        );
+        if !is_argument && self.ctx.schema.is_multi() && self.is_buffer_phrase(expr_id) {
+            return self.at_operand(Operand::BufferAttribute, |walker| {
+                walker.walk_expression_parts(expr_id, scope, mode);
+            });
+        }
+        self.walk_expression_parts(expr_id, scope, mode);
+    }
+
+    /// Walk `BUFFER db.t`, which names a record and no field, if the
+    /// expression is that.
+    fn walk_buffer_record(&mut self, expr_id: ExprId, scope: ScopeId) -> bool {
+        let is_record = self.ctx.schema.is_multi()
+            && matches!(
+                self.ctx.pools.expr(expr_id).kind,
+                ExpressionKind::FieldAccess { .. }
+            )
+            && self.is_buffer_phrase(expr_id);
+        if is_record {
+            let expr = self.ctx.pools.expr(expr_id);
+            let mut taken = false;
+            self.at_operand(Operand::BufferAttribute, |walker| {
+                taken = walker.resolve_db_qualified_record(expr, scope);
+            });
+            return taken;
+        }
+        false
+    }
+
+    /// Whether the expression is `BUFFER t`.
+    fn is_buffer_phrase(&self, expr_id: ExprId) -> bool {
+        let expr = self.ctx.pools.expr(expr_id);
+        if !matches!(
+            expr.kind,
+            ExpressionKind::Identifier(_) | ExpressionKind::FieldAccess { .. }
+        ) {
+            return false;
+        }
+        let text = &self.ctx.source.as_bytes()[expr.span.start as usize..expr.span.end as usize];
+        text.get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case(b"buffer"))
+            && text.get(6).is_some_and(u8::is_ascii_whitespace)
+    }
+
+    fn walk_expression_parts(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) {
         let expr = self.ctx.pools.expr(expr_id);
         self.note_site_as(expr.span, SiteTarget::Reference(expr.id), mode);
         match &expr.kind {
@@ -5397,9 +5615,11 @@ impl<'a> ResolveWalker<'a> {
                         })
                     };
                 // The operand of `AVAILABLE` and its siblings is a record.
-                let takes_record = args.len() == 1
-                    && is_record_operand_function(callee)
-                    && !matches!(self.references.get(expr.id), Some(Resolution::Resolved(_)));
+                let record_operand = record_operand_function(callee).filter(|_| {
+                    args.len() == 1
+                        && !matches!(self.references.get(expr.id), Some(Resolution::Resolved(_)))
+                });
+                let takes_record = record_operand.is_some();
                 // The arguments of `NEXT-VALUE` / `CURRENT-VALUE` are a sequence
                 // name and a logical database name, neither a symbol.
                 if !sequence.is_some_and(|op| op.is_static) {
@@ -5415,7 +5635,13 @@ impl<'a> ResolveWalker<'a> {
                             Some((id, raw)) if *id == a.id => {
                                 self.resolve_type_operand(a, raw, scope);
                             }
-                            _ if takes_record && self.resolve_db_qualified_record(a, scope) => {}
+                            _ if let Some(operand) = record_operand => {
+                                self.at_operand(operand, |walker| {
+                                    if !walker.resolve_db_qualified_record(a, scope) {
+                                        walker.walk_expression(a_id, scope, AccessMode::Read);
+                                    }
+                                });
+                            }
                             _ => {
                                 let arg_mode = match target {
                                     Some((index, access)) if index == i => access,
@@ -5613,13 +5839,16 @@ impl<'a> ResolveWalker<'a> {
                 where_clause,
                 ..
             } => {
-                self.resolve_expr_ident(
-                    buffer,
-                    expr.id,
-                    scope,
-                    &[NamespaceId::Buffers, NamespaceId::Tables],
-                    AccessMode::Read,
-                );
+                self.at_operand(Operand::CanFind, |walker| {
+                    let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+                    walker.resolve_expr_ident(
+                        buffer,
+                        expr.id,
+                        scope,
+                        &namespaces,
+                        AccessMode::Read,
+                    );
+                });
                 self.soften_record_miss_without_schema(expr.id);
                 if let Some(w) = *where_clause {
                     self.walk_expression(w, scope, AccessMode::Read);
@@ -5780,6 +6009,15 @@ impl<'a> ResolveWalker<'a> {
         // Function calls (Functions/Procedures) never reach this fallback —
         // a call named like a table stays `NotInScope`.
         // The name may carry its database: `CAN-FIND(sports.customer ...)`.
+        let is_multi = self.ctx.schema.is_multi();
+        if self.ctx.schema_loaded
+            && namespaces.contains(&NamespaceId::Buffers)
+            && is_multi
+            && (atom.contains('.') || !self.ctx.schema.tables_named(&atom).is_empty())
+            && self.resolve_multi_name(&atom, id, expr_id, mode)
+        {
+            return;
+        }
         if self.ctx.schema_loaded
             && namespaces.contains(&NamespaceId::Buffers)
             && let Some((tid, table_atom)) = self.schema_table_of(&atom)
@@ -5819,6 +6057,12 @@ impl<'a> ResolveWalker<'a> {
             }
             // An abbreviated table name, tried last so that any field of a
             // record in scope wins over it.
+            if self.ctx.schema_loaded
+                && is_multi
+                && self.resolve_multi_name(&atom, id, expr_id, mode)
+            {
+                return;
+            }
             if self.ctx.schema_loaded
                 && let Some(tid) = self.ctx.schema.resolve_table(&atom)
             {
@@ -6980,7 +7224,9 @@ impl<'a> ResolveWalker<'a> {
         ]
         .iter()
         .any(|ns| self.tree.resolve_name(scope, *ns, &first).is_some())
-            || (self.ctx.schema_loaded && !self.ctx.schema.tables_named(&first).is_empty())
+            || (self.ctx.schema_loaded
+                && (!self.ctx.schema.tables_named(&first).is_empty()
+                    || self.ctx.schema.database_named(&first).is_some()))
         {
             return;
         }
@@ -7032,6 +7278,7 @@ impl<'a> ResolveWalker<'a> {
         if self.ctx.schema_loaded {
             let schema = self.ctx.schema;
             if !schema.tables_named(&first).is_empty()
+                || schema.database_named(&first).is_some()
                 || segments
                     .next()
                     .is_some_and(|second| !schema.tables_named(&fold_atom(second)).is_empty())
@@ -7171,7 +7418,26 @@ impl<'a> ResolveWalker<'a> {
                 }
             }
         }
+        if self.under_not_known_record(scope) {
+            return BareField::Unknown;
+        }
         BareField::Absent
+    }
+
+    /// Whether a record in scope at `scope` has a table that is not known, so
+    /// any name could be a field of it. A temp-table that is `LIKE` such a one
+    /// has it in scope too.
+    fn under_not_known_record(&self, scope: ScopeId) -> bool {
+        if !self.symbols.has_not_known() {
+            return false;
+        }
+        self.tree.ancestors(scope).any(|sid| {
+            let buffers = self.tree.get(sid).bindings.get(NamespaceId::Buffers);
+            buffers
+                .into_iter()
+                .flat_map(BindingMap::iter)
+                .any(|(_, buffer)| self.symbols.is_not_known(buffer))
+        })
     }
 
     fn temp_table_field(&self, tt: SymbolId, name: &str, depth: u8) -> Option<FieldHit> {
@@ -7234,6 +7500,7 @@ impl<'a> ResolveWalker<'a> {
                 }
                 self.soften_unresolved_to_external(expr.id);
             }
+            ExpressionKind::FieldAccess { .. } if self.walk_buffer_record(expr_id, scope) => {}
             ExpressionKind::FieldAccess { qualifier, field } => {
                 // Soften each link of a package path; still attempt real
                 // buffer/table field resolution first.
@@ -7473,6 +7740,34 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// The table that the string literal of `CREATE BUFFER ... FOR TABLE`
+    /// names when the program runs, with two or more databases.
+    fn note_runtime_table(&mut self, operand: ExprId) {
+        let schema = self.ctx.schema;
+        if !(self.ctx.schema_loaded && schema.is_multi()) {
+            return;
+        }
+        let ExpressionKind::Literal(Literal::String(literal)) = &self.ctx.pools.expr(operand).kind
+        else {
+            return;
+        };
+        let Some((resolution, key)) = runtime_table_use(schema, self.ctx.pools.name(literal.value))
+        else {
+            return;
+        };
+        let records = self.records();
+        match resolution {
+            Some(resolution) => {
+                records
+                    .table_resolutions
+                    .insert(literal.span, (resolution, key));
+            }
+            None => {
+                records.unanswered_lookups.insert((literal.span, key));
+            }
+        }
+    }
+
     /// Resolve an `Identifier` in a **statement** position (buffer name in
     /// `DELETE`, stream name in `DISPLAY STREAM`, etc.). Statement-level
     /// identifiers don't carry their own NodeId in v1, so no entry is
@@ -7554,6 +7849,48 @@ impl<'a> ResolveWalker<'a> {
                 "link_inherited_record changes a buffer source after the bare-field cache of its scope was built"
             );
             self.symbols.get_mut(implicit).table_id = self.symbols.get(member).table_id;
+            if self.symbols.is_not_known(member) {
+                self.symbols.record_not_known(implicit);
+            }
+        }
+    }
+
+    /// The table resolution of a `FOR` record, which the walk reads as a
+    /// buffer in scope. A `DEFINE BUFFER` of the name has none.
+    fn note_for_record(&mut self, owner: NodeId, id: &Identifier, block: ScopeId) {
+        let buffer = self
+            .fid(id)
+            .and_then(|folded| self.tree.resolve(block, NamespaceId::Buffers, folded));
+        let Some(buffer) = buffer else {
+            return;
+        };
+        let symbol = self.symbols.get(buffer);
+        let own = symbol.declaration == owner;
+        if !own && !symbol.flags.contains(SymbolFlags::DEFAULT_RECORD) {
+            return;
+        }
+        let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+        if self.lookup_inherited_ident(id, &namespaces).is_some() {
+            return;
+        }
+        let text = self.ctx.pools.ident(*id);
+        let mut found = MultiTable::Absent;
+        self.in_place(Place::Header(StatementForm::ForEach), |walker| {
+            found = walker.multi_table(text, id.span);
+        });
+        // The declare pass knows no default buffer, so its table may differ.
+        if own {
+            if found == MultiTable::NotKnown {
+                self.symbols.record_not_known(buffer);
+            }
+            let symbol = self.symbols.get_mut(buffer);
+            symbol.table_id = match found {
+                MultiTable::One(table) => Some(table),
+                MultiTable::NotKnown | MultiTable::Absent => None,
+            };
+            symbol
+                .flags
+                .set(SymbolFlags::DEFAULT_RECORD, symbol.table_id.is_some());
         }
     }
 
@@ -7724,11 +8061,15 @@ impl<'a> ResolveWalker<'a> {
             return None;
         }
         let schema = self.ctx.schema;
-        let (tid, atom) = [Some(raw), strip_db_qualifier(raw)]
-            .into_iter()
-            .flatten()
-            .map(fold_atom)
-            .find_map(|atom| Some((schema.resolve_table(&atom)?, atom)))?;
+        let (tid, atom) = if schema.is_multi() {
+            (self.record_table(raw, span)?, fold_atom(raw))
+        } else {
+            [Some(raw), strip_db_qualifier(raw)]
+                .into_iter()
+                .flatten()
+                .map(fold_atom)
+                .find_map(|atom| Some((schema.resolve_table(&atom)?, atom)))?
+        };
         let sym =
             self.synth_table_buffer_symbol_at(tid, &atom, VirtualSpan::new(span.start, span.end));
         self.note_site_as(span, SiteTarget::Symbol(sym), mode);
@@ -7741,10 +8082,14 @@ impl<'a> ResolveWalker<'a> {
             return None;
         }
         let schema = self.ctx.schema;
-        let table = [Some(written), strip_db_qualifier(written)]
-            .into_iter()
-            .flatten()
-            .find_map(|name| schema.resolve_table(&fold_atom(name)))?;
+        let table = if schema.is_multi() {
+            self.record_table(written, span)?
+        } else {
+            [Some(written), strip_db_qualifier(written)]
+                .into_iter()
+                .flatten()
+                .find_map(|name| schema.resolve_table(&fold_atom(name)))?
+        };
         self.note_written_table(table, span);
         Some(table)
     }
@@ -7771,12 +8116,18 @@ impl<'a> ResolveWalker<'a> {
             && let Some(table) = symbol.table_id
         {
             self.note_written_table(table, span);
+            // A trigger inside the block has buffers of its own.
+            if self.driver().is_some_and(|driver| driver.in_trigger())
+                && let Some(written) = self.ctx.source.get(span.start as usize..span.end as usize)
+            {
+                self.multi_table(written, span);
+            }
         }
     }
 
     fn note_lookup(&mut self, lookup: SemanticLookup) {
         let lazy = self.lazy.get_or_insert_with(Default::default);
-        lazy.lookups.push(lookup);
+        lazy.records.lookups.push(lookup);
     }
 
     fn note_written_field(&mut self, table: TableId, name: &str, span: Span) {
@@ -7853,6 +8204,13 @@ impl<'a> ResolveWalker<'a> {
         scope: ScopeId,
         whole_table: bool,
     ) {
+        if !whole_table
+            && self.ctx.schema_loaded
+            && self.ctx.schema.is_multi()
+            && self.like_field_position(written, source, scope)
+        {
+            return;
+        }
         let (table_name, table_span) = if whole_table {
             (written, source)
         } else {
@@ -7867,11 +8225,18 @@ impl<'a> ResolveWalker<'a> {
                 },
             )
         };
-        let local = self.lookup_name(
-            table_name,
-            scope,
-            &[NamespaceId::Buffers, NamespaceId::Tables],
-        );
+        let local = self
+            .lookup_name(
+                table_name,
+                scope,
+                &[NamespaceId::Buffers, NamespaceId::Tables],
+            )
+            // `DEFINE TEMP-TABLE ... LIKE` reads a table, see `like_source_of`.
+            .filter(|&sym| {
+                !(whole_table
+                    && self.ctx.schema.is_multi()
+                    && self.symbols.get(sym).kind == SymbolKind::Buffer)
+            });
         let record = match local {
             Some(sym) => {
                 self.note_site(table_span, SiteTarget::Symbol(sym));
@@ -7967,6 +8332,13 @@ impl<'a> ResolveWalker<'a> {
                     Some(RecordSource::Schema(id)) => Some(id),
                     _ => None,
                 },
+                None if self.ctx.schema.is_multi() => {
+                    let table_span = Span {
+                        start: span.start + byte_count(name.start),
+                        end: span.start + byte_count(name.start + table.len()),
+                    };
+                    self.record_table(table, table_span)
+                }
                 None => [Some(table), strip_db_qualifier(table)]
                     .into_iter()
                     .flatten()
@@ -8023,7 +8395,7 @@ impl<'a> ResolveWalker<'a> {
                 Some(RecordSource::Schema(table)) => Some(table),
                 _ => None,
             },
-            None => self.ctx.schema.resolve_table(&fold_atom(written)),
+            None => self.record_table(written, buffer.span),
         };
         let Some(table) = table else {
             return;
@@ -8080,10 +8452,17 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// Whether the table names that only a word of the text gives are read.
+    /// One database reads them; with more, the operands of a statement are read
+    /// from its tokens instead.
+    fn reads_table_words(&self) -> bool {
+        self.ctx.schema_loaded && !self.ctx.schema.is_multi()
+    }
+
     /// [`Self::note_unmodelled_schema_tables`] over the names in source text
     /// the parser passed over. See [`unmodelled_names`].
     fn note_unmodelled_text(&mut self, span: Span, scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         for (name, name_span) in unmodelled_names(self.ctx.source, span) {
@@ -8094,7 +8473,7 @@ impl<'a> ResolveWalker<'a> {
     /// [`Self::note_unmodelled_text`] for the rest of a `FOR EACH` header,
     /// whose joins name records that may be `db.table`.
     fn note_record_text(&mut self, span: Span, scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         let Some(text) = self.ctx.source.get(span.start as usize..span.end as usize) else {
@@ -8115,7 +8494,7 @@ impl<'a> ResolveWalker<'a> {
     /// keyword is followed by `FOR` or `PRESELECT` is lexed past that token.
     fn note_block_records(&mut self, span: Span, scope: ScopeId) {
         use oxabl_lexer::Kind;
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         let Some(text) = self.ctx.source.get(span.start as usize..span.end as usize) else {
@@ -8144,7 +8523,7 @@ impl<'a> ResolveWalker<'a> {
     /// record (`UPDATE customer`) and a field (`PUT customer.name`). No read
     /// is credited: the statement is not modelled, so neither is its access.
     fn note_unmodelled_schema_tables(&mut self, names: &[Identifier], scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         for id in names {
@@ -8155,7 +8534,7 @@ impl<'a> ResolveWalker<'a> {
     /// [`Self::note_unmodelled_schema_tables`] for a statement whose records
     /// [`Self::note_skipped_records`] read: the other names are no use.
     fn note_unmodelled_schema_buffers(&mut self, names: &[Identifier], scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         for id in names {
@@ -8217,7 +8596,7 @@ impl<'a> ResolveWalker<'a> {
     /// statement can use no other table.
     fn note_skipped_records(&mut self, span: Span, scope: ScopeId) -> bool {
         use oxabl_lexer::Kind;
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return false;
         }
         let source = self.ctx.source;
@@ -8433,6 +8812,73 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// [`Self::credit_target_of`], and the link that the default buffers give.
+    fn credit_buffer_target(&mut self, buffer: &Identifier, target: &Identifier, scope: ScopeId) {
+        self.credit_target_of(buffer, target, scope);
+        if self.ctx.schema.is_multi() {
+            self.link_buffer_to_bound_table(buffer, target, scope);
+        }
+    }
+
+    /// Point the buffer at the table that its `FOR` name means here. The
+    /// declare pass knows no default buffer.
+    fn link_buffer_to_bound_table(
+        &mut self,
+        buffer: &Identifier,
+        target: &Identifier,
+        scope: ScopeId,
+    ) {
+        let resolved = self
+            .lazy
+            .as_ref()
+            .and_then(|lazy| lazy.records.table_resolutions.get(&target.span));
+        // A name that a buffer or temp-table in scope answers has none.
+        let table = match resolved {
+            Some((TableResolution::One(table), _)) => Some(*table),
+            Some(_) => None,
+            None => return,
+        };
+        let symbol = self
+            .fid(buffer)
+            .and_then(|folded| self.tree.resolve(scope, NamespaceId::Buffers, folded));
+        if let Some(symbol) = symbol
+            && self.symbols.get(symbol).name_span == identifier_span(buffer)
+        {
+            self.symbols.get_mut(symbol).table_id = table;
+            if table.is_none() {
+                self.symbols.record_not_known(symbol);
+            }
+        }
+    }
+
+    /// Point the `LIKE` of a temp-table at the table that its name means
+    /// here. The declare pass knows no default buffer.
+    fn link_temp_table_to_bound_table(
+        &mut self,
+        temp_table: &Identifier,
+        like: &Identifier,
+        scope: ScopeId,
+    ) {
+        let resolved = self
+            .lazy
+            .as_ref()
+            .and_then(|lazy| lazy.records.table_resolutions.get(&like.span));
+        // A name that a temp-table in scope answers has none.
+        let table = match resolved {
+            Some((TableResolution::One(table), _)) => Some(*table),
+            Some(_) => None,
+            None => return,
+        };
+        let symbol = self
+            .fid(temp_table)
+            .and_then(|folded| self.tree.resolve(scope, NamespaceId::Buffers, folded));
+        if let Some(symbol) = symbol
+            && self.symbols.get(symbol).name_span == identifier_span(temp_table)
+        {
+            self.symbols.relink_temp_table(symbol, table);
+        }
+    }
+
     /// Credit one read on the table or temp-table a buffer definition names
     /// (#130): `DEFINE BUFFER b FOR tt.` and `DEFINE PARAMETER BUFFER b FOR tt.`
     ///
@@ -8442,7 +8888,7 @@ impl<'a> ResolveWalker<'a> {
     /// in the very namespace this lookup searches first. Without the guard the
     /// target resolves to the buffer being declared and credits it a read for
     /// existing — which would silence every count-gated rule for that symbol.
-    fn credit_buffer_target(&mut self, buffer: &Identifier, target: &Identifier, scope: ScopeId) {
+    fn credit_target_of(&mut self, buffer: &Identifier, target: &Identifier, scope: ScopeId) {
         let target_name = self.ctx.pools.ident(*target);
         if self
             .ctx
@@ -8491,6 +8937,42 @@ impl<'a> ResolveWalker<'a> {
         mode: AccessMode,
     ) {
         self.note_field_sites(qualifier_id, field, expr_id, mode);
+        let qualifier = self.ctx.pools.expr(qualifier_id);
+        let ExpressionKind::Identifier(qid) = &qualifier.kind else {
+            self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
+            return;
+        };
+        if !(self.ctx.schema_loaded && self.ctx.schema.is_multi()) {
+            self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
+            return;
+        }
+        let x = self.ctx.pools.ident(*qid);
+        let span = Span {
+            start: qid.span.start,
+            end: field.span.end,
+        };
+        let step = self.field_position_database(x, self.ctx.pools.ident(*field), span, scope);
+        if let FieldPosition::Record(table) = step {
+            self.take_database_record((qualifier.id, qid), (expr_id, field), table);
+            return;
+        }
+        self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
+        match step {
+            FieldPosition::Field { no_file } => {
+                self.settle_database_field(qualifier.id, expr_id, no_file);
+            }
+            _ => self.note_field_qualifier(x, qid.span, qualifier.id),
+        }
+    }
+
+    /// The field `field` of the record that `qualifier_id` names.
+    fn resolve_qualified_field(
+        &mut self,
+        qualifier_id: ExprId,
+        (expr_id, field): (NodeId, &Identifier),
+        scope: ScopeId,
+        mode: AccessMode,
+    ) {
         let qualifier = self.ctx.pools.expr(qualifier_id);
         // The qualifier is typically an Identifier (table/buffer name).
         // Non-identifier qualifiers (e.g. `foo():bar.baz`) are walked
@@ -8570,6 +9052,37 @@ impl<'a> ResolveWalker<'a> {
                 // resolved-qualifier arm. Without this, bare table.field
                 // references were a double false positive (LINT0001 on the
                 // qualifier *and* LINT0003 on the field).
+                if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+                    let span = Span {
+                        start: qid.span.start,
+                        end: field.span.end,
+                    };
+                    if !self.is_chain_link(span)
+                        && self.names_no_record(&qatom)
+                        && self.read_unknown_qualifier(&qatom, self.ctx.pools.ident(*field), span)
+                    {
+                        let field_atom = self.atom_of(field);
+                        self.suppress([(qualifier.id, qatom), (expr_id, field_atom)]);
+                        return;
+                    }
+                    match self.multi_table(&qatom, qid.span) {
+                        MultiTable::One(tid) => {
+                            let bsym = self.synth_table_buffer_symbol(tid, &qatom, qid);
+                            self.references
+                                .insert(qualifier.id, Resolution::Resolved(bsym));
+                            self.bump_count(bsym, AccessMode::Read);
+                            let resolution = self.field_resolution(bsym, field, mode);
+                            self.references.insert(expr_id, resolution);
+                            return;
+                        }
+                        MultiTable::NotKnown => {
+                            let field_atom = self.atom_of(field);
+                            self.suppress([(qualifier.id, qatom), (expr_id, field_atom)]);
+                            return;
+                        }
+                        MultiTable::Absent => {}
+                    }
+                }
                 if self.ctx.schema_loaded
                     && let Some(tid) = self.ctx.schema.resolve_table(&qatom)
                 {
@@ -8657,6 +9170,11 @@ impl<'a> ResolveWalker<'a> {
         let ExpressionKind::Identifier(db) = &db_expr.kind else {
             return false;
         };
+        let is_database = self
+            .ctx
+            .schema
+            .database_named(&fold_atom(self.ctx.pools.ident(*db)))
+            .is_some();
 
         // Someone has already answered for this node, so this is not a fresh
         // `database.table.field`: it is the tail of a walk that has its own
@@ -8675,20 +9193,20 @@ impl<'a> ResolveWalker<'a> {
         // A name that is bound in this scope is a real symbol, not a
         // database: `b.field.attribute` must keep its current meaning.
         let db_name = self.fid(db);
-        let bound = db_name.is_some_and(|db_name| {
-            [
-                NamespaceId::Buffers,
-                NamespaceId::Tables,
-                NamespaceId::Values,
-            ]
-            .iter()
-            .any(|ns| self.tree.resolve(scope, *ns, db_name).is_some())
-        });
-        if bound {
+        // A database wins over a name in scope (`database.table.field`).
+        if !is_database && db_name.is_some_and(|name| self.is_bound(name, scope)) {
             return false;
         }
 
         let table_atom = self.atom_of(table);
+        if self.ctx.schema.is_multi() {
+            return self.resolve_multi_field_access(
+                (db_expr.id, db),
+                (qualifier.id, table),
+                (expr_id, field),
+                mode,
+            );
+        }
         let Some(tid) = self.ctx.schema.resolve_table(&table_atom) else {
             return false;
         };
@@ -8742,6 +9260,492 @@ impl<'a> ResolveWalker<'a> {
         true
     }
 
+    /// Whether `name` is a record or a value in `scope`.
+    fn is_bound(&self, name: FoldedNameId, scope: ScopeId) -> bool {
+        [
+            NamespaceId::Buffers,
+            NamespaceId::Tables,
+            NamespaceId::Values,
+        ]
+        .iter()
+        .any(|ns| self.tree.resolve(scope, *ns, name).is_some())
+    }
+
+    /// [`Self::resolve_db_qualified_field_access`] with two or more databases.
+    /// Under a qualifier that names a database, `q.t` is the record whatever
+    /// its fields are. Any other qualifier takes the chain only when a table
+    /// that `t` may be has the field, or may have it: a package-qualified type
+    /// has the same shape.
+    fn resolve_multi_field_access(
+        &mut self,
+        (db_node, db): (NodeId, &Identifier),
+        (record_node, table): (NodeId, &Identifier),
+        (expr_id, field): (NodeId, &Identifier),
+        mode: AccessMode,
+    ) -> bool {
+        let schema = self.ctx.schema;
+        let db_atom = self.atom_of(db);
+        let table_atom = self.atom_of(table);
+        let field_atom = self.atom_of(field);
+        if schema.database_named(&db_atom).is_none() {
+            let (candidates, _) = schema.table_candidates(&table_atom);
+            let has_field = candidates.iter().any(|&id| {
+                schema.get_by_id(id).is_some_and(|row| {
+                    matches!(row.resolve_field(&field_atom), FieldResolution::Unique(_))
+                })
+            });
+            if !has_field {
+                return false;
+            }
+        }
+        let written = [db_atom.as_ref(), table_atom.as_ref()].join(".");
+        let span = Span {
+            start: db.span.start,
+            end: table.span.end,
+        };
+        match self.multi_table(&written, span) {
+            MultiTable::One(tid) => {
+                self.suppress([(db_node, db_atom)]);
+                let bsym = self.synth_table_buffer_symbol(tid, &table_atom, table);
+                self.references
+                    .insert(record_node, Resolution::Resolved(bsym));
+                self.bump_count(bsym, AccessMode::Read);
+                let resolution = self.field_resolution(bsym, field, mode);
+                self.references.insert(expr_id, resolution);
+                true
+            }
+            MultiTable::NotKnown => {
+                self.suppress([
+                    (db_node, db_atom),
+                    (record_node, table_atom),
+                    (expr_id, field_atom),
+                ]);
+                true
+            }
+            MultiTable::Absent => false,
+        }
+    }
+
+    /// Resolve the bare name `atom` as a record of a schema of two or more
+    /// databases. `false` when no database holds it and none could.
+    fn resolve_multi_name(
+        &mut self,
+        atom: &OxablAtom,
+        id: &Identifier,
+        expr_id: NodeId,
+        mode: AccessMode,
+    ) -> bool {
+        match self.multi_table(atom, id.span) {
+            MultiTable::One(tid) => {
+                let bsym = self.synth_table_buffer_symbol(tid, atom, id);
+                self.references.insert(expr_id, Resolution::Resolved(bsym));
+                self.bump_count(bsym, mode);
+            }
+            MultiTable::NotKnown => self.suppress([(expr_id, atom.clone())]),
+            MultiTable::Absent => return false,
+        }
+        true
+    }
+
+    /// Record each node as `External`, the state that no rule reports.
+    fn suppress<const N: usize>(&mut self, nodes: [(NodeId, OxablAtom); N]) {
+        for (node, name) in nodes {
+            self.references.insert(
+                node,
+                Resolution::Unresolved {
+                    name,
+                    reason: UnresolvedReason::External,
+                },
+            );
+        }
+    }
+
+    /// The record that `written` at `span` names in a schema of two or more
+    /// databases, kept in [`Semantic::table_resolutions`](crate::Semantic).
+    fn multi_table(&mut self, written: &str, span: Span) -> MultiTable {
+        self.multi_table_as(written, span, LookupKind::Record)
+    }
+
+    /// [`Self::multi_table`] with the kind of lookup that the key records.
+    fn multi_table_as(&mut self, written: &str, span: Span, kind: LookupKind) -> MultiTable {
+        let Some((resolution, key)) = self.multi_resolve(written, span, kind) else {
+            return MultiTable::Absent;
+        };
+        let found = match resolution {
+            TableResolution::One(id) => MultiTable::One(id),
+            TableResolution::Uncertain { .. }
+            | TableResolution::Ambiguous { .. }
+            | TableResolution::NotKnown { .. } => MultiTable::NotKnown,
+        };
+        self.records()
+            .table_resolutions
+            .entry(span)
+            .or_insert((resolution, key));
+        found
+    }
+
+    fn records(&mut self) -> &mut ResolveRecords {
+        &mut self.lazy.get_or_insert_with(Default::default).records
+    }
+
+    /// Keep an answer that no lookup gave: the field-position order found
+    /// that the name is not known.
+    fn record_not_known(
+        &mut self,
+        written: &str,
+        span: Span,
+        resolution: TableResolution,
+        key: LookupKey,
+    ) {
+        let schema = self.ctx.schema;
+        if let Some(driver) = self.driver() {
+            driver.refer(schema, written, &resolution, &key);
+        }
+        self.records()
+            .table_resolutions
+            .entry(span)
+            .or_insert((resolution, key));
+    }
+
+    /// What `written` at `span` means where the walk stands: a bound default
+    /// buffer comes before the schema. The bindings get the use.
+    fn multi_resolve(
+        &mut self,
+        written: &str,
+        span: Span,
+        kind: LookupKind,
+    ) -> Option<(TableResolution, LookupKey)> {
+        let schema = self.ctx.schema;
+        debug_assert!(schema.is_multi());
+        let (mut found, mut key) = table_use(schema, written)?;
+        key.kind = kind;
+        if let Some(TableResolution::NotKnown {
+            qualifier_key: Some(qualifier_key),
+            ..
+        }) = &mut found
+        {
+            qualifier_key.kind = kind;
+        }
+        let (binding, row) = self
+            .driver()
+            .map_or((Binding::None, Binding::None), |driver| {
+                driver.lookup(schema, written)
+            });
+        if row != Binding::None {
+            let lazy = self.lazy.get_or_insert_with(Default::default);
+            lazy.records.table_bindings.entry(span).or_insert(row);
+        }
+        let includer = self.ctx.source_context.is_include_fragment() && self.in_main_block;
+        let resolution = match bound_resolution(schema, written, binding) {
+            // The includer of this file may bind the name.
+            Some(TableResolution::NotKnown {
+                candidates,
+                truncated,
+                reason: NotKnownReason::Binding,
+                qualifier_key,
+            }) if includer => TableResolution::NotKnown {
+                candidates,
+                truncated,
+                reason: NotKnownReason::Fragment,
+                qualifier_key,
+            },
+            Some(bound) => bound,
+            None => {
+                let Some(found) = found else {
+                    self.records().unanswered_lookups.insert((span, key));
+                    return None;
+                };
+                self.doubt_unread(written, found)
+            }
+        };
+        if let Some(driver) = self.driver() {
+            driver.refer(schema, written, &resolution, &key);
+        }
+        Some((resolution, key))
+    }
+
+    fn driver(&mut self) -> Option<&mut Driver> {
+        self.lazy.as_mut()?.driver.as_deref_mut()
+    }
+
+    /// Start the bound default buffers of a schema of two or more databases.
+    fn start_bindings(&mut self, program: StmtList) {
+        if !self.ctx.schema.is_multi() {
+            return;
+        }
+        debug_assert!(
+            self.ctx.dropped_ranges.is_some(),
+            "a schema of two or more databases needs `with_dropped_ranges`"
+        );
+        let class_file = self.ctx.pools.stmt_iter(program).any(|stmt| {
+            matches!(
+                stmt.kind,
+                StatementKind::Class { .. } | StatementKind::Interface { .. }
+            )
+        });
+        let unit = if class_file {
+            UnitKind::ClassBody
+        } else {
+            UnitKind::Main
+        };
+        let opaque = !class_file && self.ctx.source_context.is_include_fragment();
+        let ranges = self.ctx.dropped_ranges.unwrap_or_default();
+        let driver = Driver::new(self.ctx.source, ranges, unit, opaque);
+        self.lazy.get_or_insert_with(Default::default).driver = Some(driver);
+    }
+
+    /// Read the dropped ranges that no statement holds.
+    fn finish_bindings(&mut self) {
+        if self.driver().is_none() {
+            return;
+        }
+        self.in_main_block = true;
+        self.read_ranges(
+            Span {
+                start: 0,
+                end: u32::MAX,
+            },
+            u32::MAX,
+            ScopeId::ROOT,
+        );
+        debug_assert!(self.driver().is_none_or(|driver| driver.read_all()));
+    }
+
+    /// Walk with the names that `walk` looks up at `place`.
+    fn in_place(&mut self, place: Place, walk: impl FnOnce(&mut Self)) {
+        let outer = self
+            .driver()
+            .map(|driver| std::mem::replace(&mut driver.at.place, place));
+        walk(self);
+        if let (Some(outer), Some(driver)) = (outer, self.driver()) {
+            driver.at.place = outer;
+        }
+    }
+
+    /// [`Self::in_place`] for an operand of a statement.
+    fn at_operand(&mut self, operand: Operand, walk: impl FnOnce(&mut Self)) {
+        self.in_place(Place::Operand(operand, TaintAt::Statement), walk);
+    }
+
+    /// Walk a unit that is a part of its statement.
+    fn in_unit(&mut self, unit: UnitKind, walk: impl FnOnce(&mut Self)) {
+        if let Some(driver) = self.driver() {
+            driver.enter_unit(unit, false);
+        }
+        walk(self);
+        if let Some(driver) = self.driver() {
+            driver.leave_unit();
+        }
+    }
+
+    /// The tables that the header of a `DO` or `REPEAT` block names, with two
+    /// or more databases.
+    fn bind_header_records(&mut self, stmt: &Statement, records: HeaderRecordList, scope: ScopeId) {
+        if !self.ctx.schema.is_multi() {
+            return;
+        }
+        for record in self.ctx.pools.stmts.header_records(records) {
+            let form = StatementForm::of_header(&stmt.kind, record.strength);
+            self.bind_header_name(form, &record.name, scope);
+        }
+    }
+
+    /// One table of a block header: a default buffer unless a buffer in scope
+    /// has the name.
+    fn bind_header_name(&mut self, form: StatementForm, name: &Identifier, scope: ScopeId) {
+        let text = self.ctx.pools.ident(*name);
+        if self.is_local_name(text, scope) {
+            return;
+        }
+        self.in_place(Place::Header(form), |walker| {
+            walker.schema_default_buffer_named(text, name.span, AccessMode::Read);
+        });
+    }
+
+    /// Read the header of a block statement before its body: the table
+    /// operands that no node holds.
+    fn read_block_header(&mut self, stmt: &Statement, body: StmtList, scope: ScopeId) {
+        if !self.ctx.schema.is_multi() {
+            return;
+        }
+        let first = self.ctx.pools.stmt_iter(body).next();
+        let end = first.map_or(stmt.span.end, |first| first.span.start);
+        self.read_operands(stmt, end, scope);
+    }
+
+    /// Read the table operands of `stmt` that no node holds, up to `end`.
+    fn read_operands(&mut self, stmt: &Statement, end: u32, scope: ScopeId) {
+        let (source, pools) = (self.ctx.source, self.ctx.pools);
+        let ranges = self.ctx.dropped_ranges.unwrap_or_default();
+        let Some(driver) = self.driver() else {
+            return;
+        };
+        let claimed = driver.claim(ranges, stmt.span.start, end);
+        let operands = statement_operands(stmt, &pools.stmts, &claimed, &driver.tokens, source);
+        if operands.truncated {
+            driver.give_up();
+        }
+        let (form, at) = match &stmt.kind {
+            StatementKind::ForEach { .. } => (StatementForm::ForEach, TaintAt::Header),
+            StatementKind::Do { records, .. } | StatementKind::Repeat { records, .. } => pools
+                .stmts
+                .header_records(*records)
+                .first()
+                .map_or((driver.at.form, TaintAt::Statement), |record| {
+                    let form = StatementForm::of_header(&stmt.kind, record.strength);
+                    (form, TaintAt::Header)
+                }),
+            _ => (driver.at.form, TaintAt::Statement),
+        };
+        for operand in &operands.operands {
+            self.read_operand(operand, form, at, scope);
+        }
+    }
+
+    /// Read the dropped ranges of `span`, up to `end`, that no statement has read.
+    fn read_ranges(&mut self, span: Span, end: u32, scope: ScopeId) {
+        let source = self.ctx.source;
+        let ranges = self.ctx.dropped_ranges.unwrap_or_default();
+        let Some(driver) = self.driver() else {
+            return;
+        };
+        for range in driver.claim(ranges, span.start, end) {
+            let Some(driver) = self.driver() else {
+                return;
+            };
+            let operands = range_operands(range, &driver.tokens, source);
+            if operands.truncated {
+                driver.give_up();
+            }
+            let form = driver.at.form;
+            for operand in &operands.operands {
+                self.read_operand(operand, form, TaintAt::Statement, scope);
+            }
+        }
+    }
+
+    /// One operand of the text of a statement of `form`.
+    fn read_operand(
+        &mut self,
+        operand: &TableOperand,
+        form: StatementForm,
+        at: TaintAt,
+        scope: ScopeId,
+    ) {
+        // The walk reads an `OF` operand from the AST.
+        if operand.place == Operand::Of {
+            return;
+        }
+        let Some(written) = self.operand_table(&operand.written, scope) else {
+            return;
+        };
+        let Some(driver) = self.driver() else {
+            return;
+        };
+        let outer = driver.at;
+        driver.at = Position {
+            form,
+            place: Place::Operand(operand.place, at),
+        };
+        if let Some(found) = self.multi_resolve(written, operand.span, LookupKind::Record) {
+            let lazy = self.lazy.get_or_insert_with(Default::default);
+            lazy.records.operand_resolutions.insert(operand.span, found);
+        }
+        if let Some(driver) = self.driver() {
+            driver.at = outer;
+        }
+    }
+
+    /// The part of the dotted name `written` that names a table of a database,
+    /// if any does: `t`, `t` of `t.f`, or `db.t`.
+    fn operand_table<'t>(&mut self, written: &'t str, scope: ScopeId) -> Option<&'t str> {
+        let schema = self.ctx.schema;
+        let mut parts = written.split('.');
+        let first = parts.next()?;
+        if self.is_local_name(first, scope) {
+            return None;
+        }
+        let Some(second) = parts.next() else {
+            return Some(first);
+        };
+        let through_second = written.get(..first.len() + 1 + second.len())?;
+        match parts.next() {
+            // `db.t.f`
+            Some(_) => parts.next().is_none().then_some(through_second),
+            None => {
+                let second_atom = fold_atom(second);
+                // A database is read before a field of the same spelling.
+                if let Some(database) = schema.database_named(&fold_atom(first))
+                    && !matches!(
+                        schema
+                            .lookup_table(&second_atom, DatabaseScope::In(database))
+                            .lookup,
+                        Lookup::None
+                    )
+                {
+                    return Some(written);
+                }
+                let has_field = schema.tables_named(&fold_atom(first)).iter().any(|&id| {
+                    schema.get_by_id(id).is_some_and(|table| {
+                        matches!(
+                            table.resolve_field(&second_atom),
+                            FieldResolution::Unique(_)
+                        )
+                    })
+                });
+                if has_field {
+                    Some(first)
+                } else if schema.database_named(&fold_atom(first)).is_some() {
+                    Some(written)
+                } else if table_use(schema, first).is_some_and(|(found, _)| found.is_some()) {
+                    Some(first)
+                } else {
+                    Some(written)
+                }
+            }
+        }
+    }
+
+    /// `resolution`, or `NotKnown` when a buffer that oxabl did not read, one
+    /// of an includer or of a base class, may answer the unqualified `written`.
+    fn doubt_unread(&mut self, written: &str, resolution: TableResolution) -> TableResolution {
+        let fragment = self.ctx.source_context.is_include_fragment();
+        let (candidates, truncated, reason) = match resolution {
+            TableResolution::Ambiguous {
+                candidates,
+                truncated,
+            } if fragment => (candidates, truncated, NotKnownReason::Fragment),
+            TableResolution::Ambiguous {
+                candidates,
+                truncated,
+            } if self.in_opaque_class() => (candidates, truncated, NotKnownReason::UnreadBase),
+            TableResolution::One(id)
+                if fragment && self.in_main_block && abbreviates(self.ctx.schema, written, id) =>
+            {
+                ([id].into_iter().collect(), false, NotKnownReason::Fragment)
+            }
+            other => return other,
+        };
+        TableResolution::NotKnown {
+            candidates,
+            truncated,
+            reason,
+            qualifier_key: None,
+        }
+    }
+
+    /// The table of the record name `written` at `span`, when one is certain.
+    /// One database takes the name or an abbreviation of it.
+    fn record_table(&mut self, written: &str, span: Span) -> Option<TableId> {
+        if !self.ctx.schema.is_multi() {
+            return self.ctx.schema.resolve_table(&fold_atom(written));
+        }
+        match self.multi_table(written, span) {
+            MultiTable::One(id) => Some(id),
+            MultiTable::NotKnown | MultiTable::Absent => None,
+        }
+    }
+
     /// Resolve `database.table` where only a record can stand, as in
     /// `AVAILABLE sports.customer`. It has the shape of `table.field`, so the
     /// ordinary path reports the database and the table as unknown names.
@@ -8762,6 +9766,9 @@ impl<'a> ResolveWalker<'a> {
             return false;
         };
         let db_text = self.ctx.pools.ident(*db);
+        if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+            return self.resolve_multi_record(operand.id, (db_expr.id, db), table, scope);
+        }
         if !self.ctx.schema_loaded || self.is_local_name(db_text, scope) {
             return false;
         }
@@ -8789,6 +9796,57 @@ impl<'a> ResolveWalker<'a> {
             .insert(operand.id, Resolution::Resolved(record));
         self.note_site_as(table.span, SiteTarget::Symbol(record), AccessMode::Read);
         self.bump_count(record, AccessMode::Read);
+        true
+    }
+
+    /// [`Self::resolve_db_qualified_record`] with two or more databases. A
+    /// qualifier that names a database makes `q.t` the record. Any other one
+    /// does so only if it is no name in scope and no table with a field `t`.
+    fn resolve_multi_record(
+        &mut self,
+        operand: NodeId,
+        (db_node, db): (NodeId, &Identifier),
+        table: &Identifier,
+        scope: ScopeId,
+    ) -> bool {
+        let schema = self.ctx.schema;
+        let db_text = self.ctx.pools.ident(*db);
+        let table_atom = self.atom_of(table);
+        let span = Span {
+            start: db.span.start,
+            end: table.span.end,
+        };
+        match self.field_position_database(db_text, self.ctx.pools.ident(*table), span, scope) {
+            FieldPosition::Record(found) => {
+                self.take_database_record((db_node, db), (operand, table), found);
+                return true;
+            }
+            FieldPosition::Field { .. } => return false,
+            FieldPosition::NoDatabase => {
+                let is_field = schema.tables_named(&fold_atom(db_text)).iter().any(|&id| {
+                    schema.get_by_id(id).is_some_and(|row| {
+                        matches!(row.resolve_field(&table_atom), FieldResolution::Unique(_))
+                    })
+                });
+                if is_field || self.is_local_name(db_text, scope) {
+                    return false;
+                }
+            }
+        }
+        let written = format!("{db_text}.{}", self.ctx.pools.ident(*table));
+        let database = (db_node, self.atom_of(db));
+        match self.multi_table_as(&written, span, LookupKind::FieldPosition) {
+            MultiTable::One(id) => {
+                self.suppress([database]);
+                let record = self.synth_table_buffer_symbol(id, &table_atom, table);
+                self.references
+                    .insert(operand, Resolution::Resolved(record));
+                self.note_site_as(table.span, SiteTarget::Symbol(record), AccessMode::Read);
+                self.bump_count(record, AccessMode::Read);
+            }
+            MultiTable::NotKnown => self.suppress([database, (operand, table_atom)]),
+            MultiTable::Absent => return false,
+        }
         true
     }
 
@@ -8881,6 +9939,9 @@ impl<'a> ResolveWalker<'a> {
     /// `NoSchema` rather than a claim that the name is undefined.
     fn resolve_sequence_operand(&mut self, op: &crate::SequenceOperand) {
         self.note_site(op.span, SiteTarget::Reference(op.expr.id));
+        if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+            return self.resolve_sequence_of_databases(op);
+        }
         let atom = fold_atom(op.name);
         let resolution = if !self.ctx.schema_loaded {
             Resolution::Unresolved {
@@ -8888,25 +9949,7 @@ impl<'a> ResolveWalker<'a> {
                 reason: UnresolvedReason::NoSchema,
             }
         } else if self.ctx.schema.get_sequence(&atom).is_some() {
-            let cache = &mut self
-                .lazy
-                .get_or_insert_with(Default::default)
-                .synth_sequences;
-            let sym = match cache.get(&atom) {
-                Some(&sym) => sym,
-                None => {
-                    let sym = self.symbols.insert(Symbol::synthesized(
-                        atom.clone(),
-                        NamespaceId::Values,
-                        SymbolKind::Sequence,
-                        VirtualSpan::new(op.span.start, op.span.end),
-                    ));
-                    cache.insert(atom, sym);
-                    sym
-                }
-            };
-            self.bump_count(sym, AccessMode::Read);
-            Resolution::Resolved(sym)
+            Resolution::Resolved(self.read_sequence(atom.clone(), atom, op.span))
         } else {
             Resolution::Unresolved {
                 name: atom,
@@ -8914,6 +9957,65 @@ impl<'a> ResolveWalker<'a> {
             }
         };
         self.references.insert(op.expr.id, resolution);
+    }
+
+    fn resolve_sequence_of_databases(&mut self, op: &crate::SequenceOperand) {
+        let schema = self.ctx.schema;
+        let name = fold_atom(op.name);
+        let external = Resolution::Unresolved {
+            name: name.clone(),
+            reason: UnresolvedReason::External,
+        };
+        let resolution = match sequence_use(schema, op) {
+            None => external,
+            Some((None, key)) => {
+                self.records().unanswered_lookups.insert((op.span, key));
+                Resolution::Unresolved {
+                    name,
+                    reason: UnresolvedReason::NotInScope,
+                }
+            }
+            Some((Some(found), key)) => {
+                let resolution = match found {
+                    SequenceResolution::One(id) => {
+                        let cached = schema.qualified_sequence_key(id).clone();
+                        Resolution::Resolved(self.read_sequence(cached, name, op.span))
+                    }
+                    SequenceResolution::Uncertain { .. }
+                    | SequenceResolution::Ambiguous { .. }
+                    | SequenceResolution::NotKnown { .. } => external,
+                };
+                self.records()
+                    .sequence_resolutions
+                    .insert(op.span, (found, key));
+                resolution
+            }
+        };
+        self.references.insert(op.expr.id, resolution);
+    }
+
+    /// The symbol of one sequence of the schema, which `cached` tells from
+    /// every other, with one more read of it.
+    fn read_sequence(&mut self, cached: OxablAtom, name: OxablAtom, span: Span) -> SymbolId {
+        let cache = &mut self
+            .lazy
+            .get_or_insert_with(Default::default)
+            .synth_sequences;
+        let sym = match cache.get(&cached) {
+            Some(&sym) => sym,
+            None => {
+                let sym = self.symbols.insert(Symbol::synthesized(
+                    name,
+                    NamespaceId::Values,
+                    SymbolKind::Sequence,
+                    VirtualSpan::new(span.start, span.end),
+                ));
+                cache.insert(cached, sym);
+                sym
+            }
+        };
+        self.bump_count(sym, AccessMode::Read);
+        sym
     }
 
     /// Return the synthesized `Field` symbol for `(tid, field_atom)`,
@@ -9130,7 +10232,10 @@ impl<'a> ResolveWalker<'a> {
                 .expect("the entry was read above")
                 .candidates,
         );
-        let table_id = record.and_then(|_| self.inherited_buffer_table(class, atom));
+        let (table_id, table_not_known) = match record {
+            Some(_) => self.inherited_buffer_table(class, atom),
+            None => (None, false),
+        };
         // The declared type goes onto the symbol, exactly as a local
         // declaration's would. For a method, each candidate is its own symbol
         // with its own type and parameter list, linked as an overload set
@@ -9149,6 +10254,9 @@ impl<'a> ResolveWalker<'a> {
                 }
                 InheritedCandidate::Builtin { row, .. } => self.row_overload(row),
             };
+            if let (Overload::Symbol(sym), true) = (overload, table_not_known) {
+                self.symbols.record_not_known(sym);
+            }
             minted.push(overload);
         }
         let sym = match minted.first() {
@@ -9682,18 +10790,23 @@ impl<'a> ResolveWalker<'a> {
     /// binding is the one [`inherited_records`] gives: the declaring class's
     /// temp-tables hide a schema table, and a class that cannot be read keeps
     /// the table unknown.
-    fn inherited_buffer_table(&mut self, class: SymbolId, name: &OxablAtom) -> Option<TableId> {
+    fn inherited_buffer_table(
+        &mut self,
+        class: SymbolId,
+        name: &OxablAtom,
+    ) -> (Option<TableId>, bool) {
         if !self.ctx.schema_loaded {
-            return None;
+            return (None, false);
         }
         let chain = self.record_chain(class);
-        let record = chain.records.iter().find(|r| r.name.as_atom() == name)?;
-        match &record.binding {
-            InheritedBinding::Table(table) => {
-                schema_table_named(self.ctx.schema, &fold_atom(table))
-            }
-            InheritedBinding::TempTable(_) | InheritedBinding::Unknown(_) => None,
-        }
+        let record = chain.records.iter().find(|r| r.name.as_atom() == name);
+        let Some(InheritedBinding::Table(table)) = record.map(|record| &record.binding) else {
+            return (None, false);
+        };
+        let schema = self.ctx.schema;
+        let id = schema_table_named(schema, &fold_atom(table));
+        let not_known = id.is_none() && schema.is_multi() && could_name_a_table(schema, table);
+        (id, not_known)
     }
 
     /// The records `class` inherits, walked once.
@@ -10313,10 +11426,23 @@ impl<'a> ResolveWalker<'a> {
 /// unique leading abbreviation, in the application schema and the built-in
 /// metaschema. A database qualifier is stripped as [`strip_db_qualifier`] says.
 fn schema_table_named(schema: &oxabl_schema::Schema, atom: &OxablAtom) -> Option<TableId> {
+    if schema.is_multi() {
+        return certain_table(schema, atom);
+    }
     schema.resolve_table_with_metaschema(atom).or_else(|| {
         let bare = strip_db_qualifier(atom)?;
         schema.resolve_table_with_metaschema(&fold_atom(bare))
     })
+}
+
+/// What a record name of a schema of two or more databases is to the walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MultiTable {
+    One(TableId),
+    /// No finding may rest on the name or on a field read through it.
+    NotKnown,
+    /// No database holds it, and none could.
+    Absent,
 }
 
 /// Strip a leading database qualifier from a dotted table name, returning the
@@ -10873,33 +11999,37 @@ fn pseudo_function_target(name: &str) -> Option<(usize, AccessMode)> {
     }
 }
 
-/// Built-ins whose single operand names a record or buffer, with their
-/// abbreviations.
-fn is_record_operand_function(name: &str) -> bool {
-    // (keyword, shortest abbreviation)
-    const RECORD_FUNCTIONS: &[(&str, usize)] = &[
-        ("ambiguous", 5),
-        ("available", 5),
-        ("buffer-group-id", 15),
-        ("buffer-group-name", 17),
-        ("buffer-partition-id", 19),
-        ("buffer-tenant-id", 16),
-        ("buffer-tenant-name", 18),
-        ("current-changed", 15),
-        ("data-source-modified", 20),
-        ("error", 5),
-        ("locked", 6),
-        ("new", 3),
-        ("recid", 5),
-        ("record-length", 13),
-        ("rejected", 8),
-        ("row-state", 9),
-        ("rowid", 5),
+/// The operand kind of a built-in whose single argument names a record or
+/// buffer; its name may be abbreviated.
+fn record_operand_function(name: &str) -> Option<Operand> {
+    use Operand::{Available, BufferGroupFunction, MarkedFunction, RecordFunction};
+    // (keyword, shortest abbreviation, operand kind)
+    const RECORD_FUNCTIONS: &[(&str, usize, Operand)] = &[
+        ("ambiguous", 5, RecordFunction),
+        ("available", 5, Available),
+        ("buffer-group-id", 15, BufferGroupFunction),
+        ("buffer-group-name", 17, BufferGroupFunction),
+        ("buffer-partition-id", 19, BufferGroupFunction),
+        ("buffer-tenant-id", 16, RecordFunction),
+        ("buffer-tenant-name", 18, BufferGroupFunction),
+        ("current-changed", 15, RecordFunction),
+        ("data-source-modified", 20, RecordFunction),
+        ("error", 5, RecordFunction),
+        ("locked", 6, MarkedFunction),
+        ("new", 3, MarkedFunction),
+        ("recid", 5, MarkedFunction),
+        ("record-length", 13, RecordFunction),
+        ("rejected", 8, RecordFunction),
+        ("row-state", 9, RecordFunction),
+        ("rowid", 5, RecordFunction),
     ];
-    RECORD_FUNCTIONS.iter().any(|(keyword, shortest)| {
-        (*shortest..=keyword.len()).contains(&name.len())
-            && keyword.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
-    })
+    RECORD_FUNCTIONS
+        .iter()
+        .find(|(keyword, shortest, _)| {
+            (*shortest..=keyword.len()).contains(&name.len())
+                && keyword.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+        })
+        .map(|(_, _, operand)| *operand)
 }
 
 /// `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE`: the two functions that read a
@@ -16052,6 +17182,7 @@ mod class_site_guard_tests {
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
         assert!(program.errors.is_empty(), "{:?}", program.errors);
         let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
+            .with_dropped_ranges(&program.dropped_ranges)
             .with_index(&AnyClass);
         let (tree, mut symbols, _, rev) = declare_pass(program.statements, &ctx);
         resolve_pass(program.statements, &ctx, &tree, &mut symbols, rev);
