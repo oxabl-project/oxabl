@@ -374,3 +374,98 @@ export async function schemaConfigAbove(ctx) {
     await server.close();
   }
 }
+
+// Two databases, `dba` and `dbb`, that both read `shared.df`: the view has a node for
+// each, the shared file is under both, and the details page of its table lists the
+// programs of the table of that database only. The gate variable turns on the
+// multi-database mode of a test build.
+export async function schemaDatabases(ctx) {
+  const name = "schema-databases";
+  const oxabl = process.env.OXABL_E2E_OXABL;
+  if (!oxabl) throw new Error("OXABL_E2E_OXABL must name the oxabl binary");
+  if (!process.env.OXABL_E2E_RUNTIME) throw new Error("OXABL_E2E_RUNTIME must name a short directory");
+  const runtimeDir = path.resolve(process.env.OXABL_E2E_RUNTIME);
+  fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  const profile = makeProfile(name, {
+    settings: {
+      "oxabl.updates": "off",
+      "oxabl.server.path": path.resolve(oxabl),
+      "oxabl.build.enable": false,
+      "explorer.openEditors.visible": 0,
+    },
+  });
+  const table = (table, field) => `ADD TABLE "${table}"\n  AREA "Data"\n\nADD FIELD "${field}" OF "${table}" AS integer\n  ORDER 10\n`;
+  const files = {
+    "oxabl.toml": [
+      "[workspace]",
+      'name = "two"',
+      "[workspace.schema]",
+      'files = ["db/dba.df", "db/dbb.df", "db/shared.df"]',
+      'database = { "db/shared.df" = ["dba", "dbb"] }',
+      "[workspace.preprocessor]",
+      'databases = ["dba", "dbb"]',
+      "",
+    ].join("\n"),
+    "db/dba.df": table("item", "id"),
+    "db/dbb.df": table("item", "id"),
+    "db/shared.df": table("journal", "stamp"),
+    "main.p": "FIND FIRST dba.journal NO-LOCK NO-ERROR.\nFIND LAST dbb.journal NO-LOCK NO-ERROR.\n",
+  };
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(profile.workspace, file)), { recursive: true });
+    fs.writeFileSync(path.join(profile.workspace, file), text);
+  }
+  installVsix(ctx.exe, profile, ctx.vsix);
+  const server = await startFakeGitHub();
+  const vs = await launch(ctx.exe, profile, {
+    open: ["main.p"],
+    env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir, OXABL_TEST_MULTI_DATABASE: "1" },
+  });
+  const page = vs.page;
+  try {
+    const lang = await waitForLanguage(page, "ABL");
+    check(`${name}: the language is ABL`, lang.ok, `status bar shows ${lang.seen}`);
+    await until("the ABL Schema view in the Explorer", async () => (await tabs(page, ".pane-header")).some((t) => t.includes("ABL Schema")), 60_000);
+    await runCommand(page, "Explorer: Focus on ABL Schema View");
+    const folders = page.locator(".pane-header", { hasText: "workspace" }).first();
+    if ((await folders.getAttribute("aria-expanded")) === "true") await folders.click();
+
+    // The labels of the rows, in order, without their descriptions.
+    const labels = async () => (await schemaRows(page)).map((r) => /^(dba|dbb|shared|item|journal)/.exec(r)?.[1] ?? r);
+    const want = ["dba", "dba", "item", "shared", "journal", "dbb", "dbb", "item", "shared", "journal"].join(" ");
+    let seen = [];
+    const grouped = await until("the two databases and their files", async () => ((seen = await labels()), seen.join(" ") === want), 60_000);
+    check(`${name}: each database has its files, the shared file under both`, grouped, `rows: ${seen.join(" | ")}`);
+    await screenshot(page, `${name}-tree`);
+
+    for (const [at, database, line, other] of [
+      [0, "dba", 1, 2],
+      [1, "dbb", 2, 1],
+    ]) {
+      await runCommand(page, "Explorer: Focus on ABL Schema View");
+      const row = page.locator(".pane .monaco-list-row", { hasText: "journal" }).nth(at);
+      await row.hover();
+      await row.locator('.action-label[aria-label="Show Table Details"]').click();
+      const title = `journal (${database}: shared)`;
+      const opened = await until(`the tab ${title}`, async () => (await tabs(page, ".tab")).some((t) => t.includes(title)));
+      check(`${name}: Show Table Details under ${database} opens its page`, opened, `tabs: ${(await tabs(page, ".tab")).join(" | ")}`);
+      let text = "";
+      const listed = await until(
+        `the programs of ${database}.journal`,
+        async () => {
+          const frame = await usageFrame(page, "journal");
+          text = (await frame?.locator("body").textContent()) ?? "";
+          return text.includes(`main — main.p:${line}`) && text.includes("Index use");
+        },
+        60_000,
+      );
+      check(`${name}: the page of ${database}.journal lists only its own reader`, listed && !text.includes(`main — main.p:${other}`), `page: ${text}`);
+      await screenshot(page, `${name}-${database}`);
+    }
+  } finally {
+    await vs.close();
+    await sleep(1500);
+    await stopDaemons(name, runtimeDir);
+    await server.close();
+  }
+}

@@ -14,6 +14,10 @@ export interface UsageLocation {
   range: Range | null;
 }
 
+/** The table a usage request asks about; `database` chooses it among two or more, and is absent with one. */
+export const usageSubject = (table: string, database?: string): { table: string; database?: string } =>
+  database ? { table, database } : { table };
+
 /** Which schema the answer read. */
 export interface SchemaIdentity {
   revision: number;

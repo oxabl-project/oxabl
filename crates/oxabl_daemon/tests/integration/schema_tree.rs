@@ -68,8 +68,11 @@ struct Daemon {
 
 impl Daemon {
     fn start(root: &Path) -> Daemon {
+        Daemon::start_on(root, SessionHost::new())
+    }
+
+    fn start_on(root: &Path, host: SessionHost) -> Daemon {
         let dispatch = default_dispatch();
-        let host = SessionHost::new();
         let mut client = ClientContext::default();
         dispatch
             .call(
@@ -220,10 +223,15 @@ fn a_table_request_gives_the_table_of_that_database() {
     let dir = workspace();
     let mut daemon = Daemon::start(dir.path());
     let base = oxabl_common::canonical_path(dir.path().join("db/base.df")).unwrap();
-    let (expected_database, expected_table) =
-        schema_view_table(dir.path(), &ConfigOverrides::default(), &base, "customer")
-            .expect("the request")
-            .expect("the table");
+    let (expected_database, expected_table) = schema_view_table(
+        dir.path(),
+        &ConfigOverrides::default(),
+        &base,
+        None,
+        "customer",
+    )
+    .expect("the request")
+    .expect("the table");
 
     let answer = daemon.call(json!({
         "table": {"database": base, "table": "CUSTOMER"}
@@ -321,4 +329,116 @@ fn an_anchor_outside_the_root_is_invalid_params() {
     )
     .expect_err("an anchor outside the root is refused");
     assert_eq!(error.code, -32602, "{error}");
+}
+
+/// Both databases have `item`, and both read `shared.df`, which adds a field to
+/// it and to `onlyb`, a table of `dbb`.
+fn two_databases() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let item = |field: &str| {
+        format!("ADD TABLE \"item\"\n\nADD FIELD \"{field}\" OF \"item\" AS integer\n  ORDER 10\n")
+    };
+    let shared = "ADD FIELD \"late\" OF \"item\" AS integer\n  ORDER 20\n\n\
+                  ADD FIELD \"z\" OF \"onlyb\" AS integer\n  ORDER 20\n";
+    let onlyb = "\nADD TABLE \"onlyb\"\n";
+    for (name, text) in [
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\n[workspace.schema]\n\
+             files = [\"dba.df\", \"dbb.df\", \"shared.df\"]\n\
+             database = { \"shared.df\" = [\"dba\", \"dbb\"] }\n\n\
+             [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n"
+                .to_string(),
+        ),
+        ("dba.df", item("a")),
+        ("dbb.df", item("b") + onlyb),
+        ("shared.df", shared.to_string()),
+    ] {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn two_databases_give_each_file_once_per_database_with_its_logical_name() {
+    let dir = two_databases();
+    let host = SessionHost::with_overrides(ConfigOverrides {
+        allow_multi_database: true,
+        ..ConfigOverrides::default()
+    });
+    let mut daemon = Daemon::start_on(dir.path(), host);
+    let tree = daemon.tree(json!({}));
+
+    let fields = |table: &SchemaTreeTable| {
+        table
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let shown: Vec<_> = tree
+        .databases
+        .iter()
+        .map(|database| {
+            (
+                database.name.as_str(),
+                database.logical_name.as_deref(),
+                fields(&database.tables[0]),
+            )
+        })
+        .collect();
+    let owned = |name: &str| vec![name.to_string()];
+    assert_eq!(
+        shown,
+        [
+            ("dba", Some("dba"), owned("a")),
+            ("dbb", Some("dbb"), owned("b")),
+            ("shared", Some("dba"), owned("late")),
+            ("shared", Some("dbb"), owned("late")),
+        ]
+    );
+
+    let shared = oxabl_common::canonical_path(dir.path().join("shared.df")).unwrap();
+    let mut table = |logical: Value| {
+        let answer = daemon.call(json!({
+            "table": {"database": shared, "logicalName": logical, "table": "item"}
+        }));
+        let SchemaTreeAnswer::Table(Some(found)) = answer.answer else {
+            panic!("no table answer: {:?}", answer.answer);
+        };
+        found.database.logical_name
+    };
+    assert_eq!(table(json!("DBB")).as_deref(), Some("dbb"));
+    assert_eq!(table(Value::Null).as_deref(), Some("dba"));
+
+    // The shared file is read after the files of the database the request names.
+    let mut found = |logical: &str| {
+        let answer = daemon.call(json!({
+            "table": {"database": shared, "logicalName": logical, "table": "onlyb"}
+        }));
+        matches!(answer.answer, SchemaTreeAnswer::Table(Some(_)))
+    };
+    assert!(found("dbb"));
+    assert!(!found("dba"));
+}
+
+#[test]
+fn a_logical_name_that_does_not_read_the_file_is_invalid_params() {
+    let dir = two_databases();
+    let host = SessionHost::with_overrides(ConfigOverrides {
+        allow_multi_database: true,
+        ..ConfigOverrides::default()
+    });
+    let mut daemon = Daemon::start_on(dir.path(), host);
+    let base = oxabl_common::canonical_path(dir.path().join("dba.df")).unwrap();
+    let error = daemon
+        .dispatch
+        .call(
+            &daemon.host,
+            &mut daemon.client,
+            method::SCHEMA_TREE,
+            json!({"table": {"database": base, "logicalName": "dbb", "table": "item"}}),
+        )
+        .expect_err("dbb does not read dba.df");
+    assert!(error.to_string().contains("database dbb"), "{error}");
 }

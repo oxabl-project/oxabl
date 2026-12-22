@@ -322,6 +322,9 @@ pub struct SchemaTreeRequest {
 pub struct SchemaTableQuery {
     /// The `path` of a database in the tree answer.
     pub database: PathBuf,
+    /// Its `logicalName` there, which chooses the database of a shared file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_name: Option<String>,
     /// A table name, case-insensitive.
     pub table: String,
 }
@@ -2807,6 +2810,7 @@ mod tests {
             one.table,
             Some(SchemaTableQuery {
                 database: PathBuf::from("/proj/db/sports.df"),
+                logical_name: None,
                 table: "Customer".to_string(),
             })
         );
