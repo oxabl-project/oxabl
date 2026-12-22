@@ -15,6 +15,9 @@ use oxabl_semantic::{
 };
 use oxabl_workspace::InMemoryFileSystem;
 
+#[path = "multi_database/programs.rs"]
+mod programs;
+
 /// A database, its sequences, and whether a schema file describes it.
 type Spec<'a> = (&'a str, Option<&'a [&'a str]>);
 
