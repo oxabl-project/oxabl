@@ -476,8 +476,7 @@ impl<W: Write> Adapter<W> {
             true => self.end_launch(),
             false => {
                 self.keep_debuggee = true;
-                self.release_debuggee();
-                Ok(())
+                self.release_debuggee()
             }
         };
         self.out.respond(request, result.map(|()| Value::Null));
@@ -536,10 +535,13 @@ impl<W: Write> Adapter<W> {
     }
 
     // The AVM keeps running after the adapter: the wrapper is not needed any more.
-    fn release_debuggee(&mut self) {
-        if let Some(process) = self.debuggee_mut() {
-            process.remove_wrapper();
-        }
+    fn release_debuggee(&mut self) -> Result<(), String> {
+        let Some(process) = self.debuggee_mut() else {
+            return Ok(());
+        };
+        process
+            .keep()
+            .map_err(|error| format!("the AVM ends with the adapter: {error}"))
     }
 
     // Ends the AVM and tells the editor when it cannot show that the AVM ended: an output event

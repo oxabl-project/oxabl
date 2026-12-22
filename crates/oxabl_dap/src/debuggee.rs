@@ -892,6 +892,10 @@ pub enum Ended {
 #[derive(Debug)]
 pub struct Debuggee {
     child: Child,
+    /// Ends the process, and each process that it started, when the adapter ends for any reason.
+    /// `None` when the process had ended before it could join.
+    #[cfg(windows)]
+    job: Option<oxabl_sys::job::JobObject>,
     wrapper_file: PathBuf,
     wrapper_dir_made: Option<PathBuf>,
     /// The ini file that gives the AVM its PROPATH, written beside the wrapper.
@@ -949,6 +953,9 @@ fn start_process(
     let mut child = command.spawn().map_err(|error| {
         io::Error::new(error.kind(), format!("cannot start {program}: {error}"))
     })?;
+    // Right after the spawn: a process that the child starts before it joins is not in the job.
+    #[cfg(windows)]
+    let job = hold_in_job(&mut child, program)?;
     let stdin = child
         .stdin
         .take()
@@ -961,6 +968,8 @@ fn start_process(
     }
     let debuggee = Debuggee {
         child,
+        #[cfg(windows)]
+        job,
         wrapper_file: plan.wrapper_file.clone(),
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
         propath_ini: plan.propath_ini.as_ref().map(|ini| ini.file.clone()),
@@ -972,7 +981,47 @@ fn start_process(
     Ok((debuggee, stdin))
 }
 
+// Puts the started process in a job that ends with the adapter. A process that no job holds would
+// run on after a killed adapter, so it is stopped and the launch fails.
+#[cfg(windows)]
+fn hold_in_job(child: &mut Child, program: &str) -> io::Result<Option<oxabl_sys::job::JobObject>> {
+    let held = oxabl_sys::job::JobObject::new_kill_on_close()
+        .and_then(|job| job.assign_process(child).map(|()| job));
+    let error = match held {
+        Ok(job) => return Ok(Some(job)),
+        Err(error) => error,
+    };
+    // A process that has ended cannot join a job, and its output says why it ended.
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return Ok(None);
+    }
+    if child.kill().is_err() {
+        // Ended meanwhile.
+    }
+    if child.wait().is_err() {
+        // Nothing more to do.
+    }
+    Err(io::Error::new(
+        error.kind(),
+        format!("cannot put {program} in a job that ends with the adapter: {error}"),
+    ))
+}
+
 impl Debuggee {
+    /// Lets the AVM run on after the adapter has ended. It removes the wrapper.
+    ///
+    /// # Errors
+    ///
+    /// Windows only: the job of the process keeps its limit, so the AVM ends with the adapter.
+    pub fn keep(&mut self) -> io::Result<()> {
+        self.remove_wrapper();
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.release()?;
+        }
+        Ok(())
+    }
+
     /// The debug port that this session claimed on this machine, if it did.
     #[must_use]
     pub fn claimed_port(&self) -> Option<u16> {

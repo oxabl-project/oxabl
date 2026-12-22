@@ -889,6 +889,93 @@ fn disconnect_that_keeps_the_debuggee_leaves_the_avm_running() {
     assert!(!Path::new(&project.path("oxabl_debug_wrapper.p")).exists());
 }
 
+/// An AVM of a launch on Windows, known by the process id that the fake AVM writes. The guard
+/// ends it when the test ends, so a test leaves no AVM behind.
+#[cfg(windows)]
+struct WindowsAvm(u32);
+
+#[cfg(windows)]
+impl WindowsAvm {
+    // Launches `loop.p` with `command` and runs to the breakpoint before its long `PAUSE`.
+    fn stopped(dap: &mut Dap, project: &Project, command: Value) -> WindowsAvm {
+        let pid_file = project.path("avm.pid");
+        let mut arguments = project.launch_arguments("loop.p");
+        arguments["command"] = command;
+        arguments["env"] = json!({"OXABL_FAKE_AVM_PID_FILE": pid_file});
+        dap.ok("initialize", json!({}));
+        dap.ok("launch", arguments);
+        dap.event("initialized");
+        // The fake writes its id before it says that it listens, and the launch waits for that.
+        let text = fs::read_to_string(&pid_file).expect("the process id of the AVM");
+        let avm = WindowsAvm(text.parse().expect("a process id"));
+        assert_eq!(run_to(dap, project, "loop.p", 3)["reason"], "breakpoint");
+        assert!(avm.runs());
+        avm
+    }
+
+    fn runs(&self) -> bool {
+        oxabl_sys::process::wait_process_exited(self.0) == Some(false)
+    }
+
+    fn ends_within(&self, wait: Duration) -> bool {
+        let deadline = std::time::Instant::now() + wait;
+        while self.runs() {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        true
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsAvm {
+    fn drop(&mut self) {
+        if self.runs() && oxabl_sys::process::terminate_process(self.0, true).is_err() {
+            // Ended meanwhile.
+        }
+    }
+}
+
+// The adapter's job ends the AVM, also one that a command in front of it started. Without the job
+// the AVM loses the connection and runs its program to the end, here through a `PAUSE 60`.
+#[cfg(windows)]
+#[test]
+fn a_killed_adapter_leaves_no_avm_behind() {
+    let fake = fake_avm().to_string_lossy().into_owned();
+    let commands = [
+        json!([fake, "-p", "{wrapper}"]),
+        json!(["cmd.exe", "/C", fake, "-p", "{wrapper}"]),
+    ];
+    for command in commands {
+        let project = Project::new();
+        let mut dap = Dap::spawn();
+        let avm = WindowsAvm::stopped(&mut dap, &project, command.clone());
+        dap.kill();
+        assert!(
+            avm.ends_within(Duration::from_secs(20)),
+            "the AVM of {command} runs on"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn disconnect_that_keeps_the_debuggee_lifts_it_out_of_the_job() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    let command = json!([fake_avm().to_string_lossy(), "-p", "{wrapper}"]);
+    let avm = WindowsAvm::stopped(&mut dap, &project, command);
+    let response = dap.request("disconnect", json!({"terminateDebuggee": false}));
+    assert_eq!(response["success"], true, "{response}");
+    assert!(dap.wait_exit().success());
+    assert!(
+        !avm.ends_within(Duration::from_millis(700)),
+        "the AVM was stopped"
+    );
+}
+
 #[test]
 fn disconnect_of_an_attach_can_end_the_avm_and_the_program_runs_no_further() {
     let project = Project::new();

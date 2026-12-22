@@ -315,6 +315,12 @@ impl Dap {
         }
     }
 
+    /// Ends the adapter from outside, as an editor that kills it does: no handler of it runs.
+    pub fn kill(&mut self) {
+        self.child.kill().expect("the adapter runs");
+        self.child.wait().expect("the adapter ends");
+    }
+
     /// Closes the input of the adapter and waits for it to exit.
     pub fn close_input(&mut self) -> ExitStatus {
         self.stdin = None;

@@ -94,6 +94,11 @@ fn marker_number(text: &str, marker: &str) -> Option<u32> {
 
 pub fn serve(config: Config) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", config.port)).map_err(|e| e.to_string())?;
+    // With `OXABL_FAKE_AVM_PID_FILE` set, a test learns the process id of the AVM, which the
+    // adapter keeps from the editor.
+    if let Some(path) = std::env::var_os("OXABL_FAKE_AVM_PID_FILE") {
+        std::fs::write(path, std::process::id().to_string()).map_err(|e| e.to_string())?;
+    }
     Avm::print(&format!(
         "Use port {} for the Debugger to connect to. (11725)",
         config.port
