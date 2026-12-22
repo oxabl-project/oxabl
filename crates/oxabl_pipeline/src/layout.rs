@@ -9,9 +9,9 @@ use oxabl_common::{Diagnostic, FileId, FileSpan, path_starts_with_windows_str, w
 use oxabl_index::search::normalize_lexically;
 use oxabl_schema::{
     DATABASES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, SCHEMA0040, SCHEMA0041, SCHEMA0042,
-    SCHEMA0043, SCHEMA0044, SCHEMA0045,
+    SCHEMA0043, SCHEMA0044, SCHEMA0045, Schema, SchemaLoader,
 };
-use oxabl_workspace::{PreprocessorConfig, WorkspaceConfig, is_logical_name};
+use oxabl_workspace::{FileSystem, PreprocessorConfig, WorkspaceConfig, is_logical_name};
 
 use crate::config::ConfigOverrides;
 
@@ -32,6 +32,61 @@ pub struct MultiLayout {
     pub databases: Vec<DatabaseFiles>,
     /// Each declared alias and its database.
     pub aliases: Vec<(String, DatabaseId)>,
+}
+
+impl MultiLayout {
+    /// The databases that hold the file `id`, each with its position.
+    pub(crate) fn holding(&self, id: FileId) -> impl Iterator<Item = (usize, &DatabaseFiles)> {
+        let held = move |database: &DatabaseFiles| database.files.iter().any(|file| file.id == id);
+        self.databases
+            .iter()
+            .enumerate()
+            .filter(move |(_, database)| held(database))
+    }
+}
+
+/// The id of the file at place `at` of the list of all schema files.
+pub(crate) fn file_id(at: usize) -> FileId {
+    FileId::new(u32::try_from(at + 1).unwrap_or(u32::MAX))
+}
+
+/// The files before one schema file in one of its databases.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Earlier<'a> {
+    /// `None` in single mode.
+    pub(crate) database: Option<&'a str>,
+    /// Each file with its id, in load order.
+    pub(crate) files: Vec<(FileId, &'a Path)>,
+}
+
+/// The files that the file at place `at` of `files` is read after, one entry
+/// for each database that holds it. In single mode, every file before it.
+pub(crate) fn earlier_files_of<'a>(
+    at: usize,
+    files: &'a [PathBuf],
+    layout: &'a SchemaLayout,
+) -> Vec<Earlier<'a>> {
+    match layout {
+        SchemaLayout::Single => vec![Earlier {
+            database: None,
+            files: (0..)
+                .zip(&files[..at])
+                .map(|(place, path)| (file_id(place), path.as_path()))
+                .collect(),
+        }],
+        SchemaLayout::Multi(multi) => multi
+            .holding(file_id(at))
+            .map(|(_, database)| Earlier {
+                database: Some(database.name.as_str()),
+                files: database
+                    .files
+                    .iter()
+                    .take_while(|file| file.id != file_id(at))
+                    .map(|file| (file.id, file.path.as_path()))
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
 /// What decides a [`SchemaLayout`].
@@ -313,6 +368,24 @@ fn multi_layout(
 }
 
 impl SchemaLayout {
+    /// The schema of the database `database` alone, loaded from its files as the
+    /// schema of a one-database project, for what reads one database. `None` in
+    /// single mode, where that is the workspace schema, and for a database that
+    /// the layout does not have.
+    #[must_use]
+    pub fn database_schema(
+        &self,
+        database: DatabaseId,
+        fs: &dyn FileSystem,
+    ) -> Option<(Schema, Vec<Diagnostic>)> {
+        let SchemaLayout::Multi(multi) = self else {
+            return None;
+        };
+        let files = &multi.databases.get(database.index())?.files;
+        let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+        Some(SchemaLoader::load_files(&paths, fs))
+    }
+
     /// The layout of the schema files of `input`, and its problems.
     pub(crate) fn resolve(input: &LayoutInput<'_>) -> (SchemaLayout, Vec<Diagnostic>) {
         let mut diagnostics = Vec::new();

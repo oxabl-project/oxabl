@@ -33,6 +33,7 @@ mod root_relative_paths;
 mod schema_document;
 mod schema_hover_valexp;
 mod schema_impact;
+mod schema_layout_df;
 mod schema_lint;
 mod schema_valexp;
 mod shared_producers;
