@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use oxabl_common::FileId;
 use oxabl_lint::{SchemaObject, SchemaUses};
+use oxabl_pipeline::relations::{RelationOverrides, Relations};
 use oxabl_pipeline::schema_valexp::check_valexp;
 use oxabl_pipeline::usage::{UsageIndex, UsageUses};
 use oxabl_pipeline::{LintPipeline, PipelineConfig, ReferenceMemo, ReverseGraph, Subject};
@@ -287,4 +288,44 @@ fn a_drop_marks_a_file_that_only_has_an_ambiguous_sequence_name() {
     let found = uses.object_uses(Some("dba"), &object, 10).pop().flatten();
     let (places, _) = found.expect("the sequence is known");
     assert_eq!(places, ["a.p:1 (not certain)"]);
+}
+
+/// `acct` is in both databases with the unique key `k`, and `wza` of `dba` has
+/// the field.
+#[test]
+fn two_copies_of_a_table_are_no_name_match() {
+    let keyed = |name: &str| {
+        format!(
+            "ADD TABLE \"{name}\"\n\nADD FIELD \"k\" OF \"{name}\" AS integer\n\n\
+             ADD INDEX \"k\" ON \"{name}\"\n  UNIQUE\n  PRIMARY\n  INDEX-FIELD \"k\" ASCENDING\n\n"
+        )
+    };
+    let dba = format!(
+        "{}ADD TABLE \"wza\"\n\nADD FIELD \"k\" OF \"wza\" AS integer\n\n",
+        keyed("acct")
+    );
+    let mut fs = InMemoryFileSystem::new();
+    let databases: Vec<DatabaseFiles> = [("dba", dba), ("dbb", keyed("acct"))]
+        .into_iter()
+        .zip([FileId::new(1), FileId::new(2)])
+        .map(|((name, text), id)| {
+            let path = PathBuf::from(format!("/{name}.df"));
+            fs.insert(path.clone(), text);
+            DatabaseFiles {
+                name: name.to_string(),
+                files: vec![DatabaseFile { id, path }],
+            }
+        })
+        .collect();
+    let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &[], &fs);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let relations = Relations::infer(&schema, std::iter::empty(), &RelationOverrides::default());
+    let mut found: Vec<(&str, &str)> = relations
+        .all()
+        .iter()
+        .map(|r| (r.from.as_str(), r.to.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found, [("dba.wza", "dba.acct"), ("dba.wza", "dbb.acct")]);
 }

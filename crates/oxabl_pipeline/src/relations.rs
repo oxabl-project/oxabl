@@ -932,7 +932,11 @@ impl<'s> Builder<'s, '_> {
                     }
                     steps += 1;
                     oxabl_common::test_tally::count(NAME_STEP);
-                    if lead.to == from {
+                    // The table itself, or its copy in another database.
+                    if schema
+                        .get_by_id(lead.to)
+                        .is_some_and(|to| to.name == table.name)
+                    {
                         continue;
                     }
                     let Some(from_fields) = matching_fields(table, &positions, &lead.fields) else {
