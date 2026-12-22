@@ -1717,14 +1717,9 @@ impl Navigation<'_, '_> {
                 continue;
             }
             let named = memo.site_keys[at]
-                .get_or_insert_with(|| {
-                    let of_databases = self
-                        .sequence_of_databases(site.span)
-                        .or_else(|| unsettled.get(&site.span.start).cloned());
-                    match of_databases {
-                        Some((keys, _)) => Some(keys),
-                        None => self.site_keys(&site.target, site.span),
-                    }
+                .get_or_insert_with(|| match self.of_databases(site.span, &unsettled) {
+                    Some((keys, _)) => Some(keys),
+                    None => self.site_keys(&site.target, site.span),
                 })
                 .as_ref();
             let resolved = named.as_ref().is_some_and(|keys| !keys.is_empty());
@@ -1762,8 +1757,7 @@ impl Navigation<'_, '_> {
                 self.narrow(site.span, &referent.name)
             };
             if self
-                .sequence_of_databases(site.span)
-                .or_else(|| unsettled.get(&site.span.start).cloned())
+                .of_databases(site.span, &unsettled)
                 .is_some_and(|(_, certain)| !certain)
             {
                 doubted.push((span.start, span.end));
@@ -1788,8 +1782,31 @@ impl Navigation<'_, '_> {
                 None => unplaced += 1,
             }
         }
+        self.add_declarations(keys, memo, &mut found);
+        if table_reach {
+            unplaced += self.add_unsettled_tables(referent, &mut found);
+        }
+        found.sort_by(|a, b| {
+            let key =
+                |o: &Occurrence| (o.place.path.clone(), o.place.span.map(|s| (s.start, s.end)));
+            key(a).cmp(&key(b)).then(b.declaration.cmp(&a.declaration))
+        });
+        found.dedup_by(|later, kept| later.place == kept.place);
+        let unresolved = spelled.values().filter(|resolved| !**resolved).count();
+        (found, unplaced, unresolved)
+    }
+
+    /// Add to `found` each declaration of the unit that `keys` holds.
+    fn add_declarations(
+        &self,
+        keys: &[Key],
+        memo: &mut ReferenceMemo,
+        found: &mut Vec<Occurrence>,
+    ) {
         let declared = memo.declared.get_or_insert_with(|| {
-            symbols
+            self.model
+                .semantic
+                .symbols
                 .iter()
                 .filter(|(_, symbol)| symbol.declaration != oxabl_ast::NodeId::DUMMY)
                 .filter_map(|(_, symbol)| {
@@ -1813,31 +1830,40 @@ impl Navigation<'_, '_> {
                 });
             }
         }
-        if table_reach {
-            for span in self.unsettled_tables(referent) {
-                match self.place_or_site(span) {
-                    Some(place) => found.push(Occurrence {
-                        abbreviated: self
-                            .text(span)
-                            .is_some_and(|text| is_abbreviation(text, &referent.name)),
-                        place,
-                        declaration: false,
-                        write: false,
-                        uncertain: true,
-                        expanded: span,
-                    }),
-                    None => unplaced += 1,
-                }
+    }
+
+    /// The declarations that the name at `span` can mean where the databases
+    /// decide it (a sequence, or a field of a record that is not certain), and
+    /// whether that is certain. `None` for any other name.
+    fn of_databases(
+        &self,
+        span: VirtualSpan,
+        unsettled: &HashMap<u32, (Vec<Key>, bool)>,
+    ) -> Option<(Vec<Key>, bool)> {
+        self.sequence_of_databases(span)
+            .or_else(|| unsettled.get(&span.start).cloned())
+    }
+
+    /// Add to `found` the table names that can mean `referent` and that no site
+    /// holds, as places that are not certain. Returns how many have no place.
+    fn add_unsettled_tables(&self, referent: &Referent, found: &mut Vec<Occurrence>) -> usize {
+        let mut unplaced = 0;
+        for span in self.unsettled_tables(referent) {
+            match self.place_or_site(span) {
+                Some(place) => found.push(Occurrence {
+                    abbreviated: self
+                        .text(span)
+                        .is_some_and(|text| is_abbreviation(text, &referent.name)),
+                    place,
+                    declaration: false,
+                    write: false,
+                    uncertain: true,
+                    expanded: span,
+                }),
+                None => unplaced += 1,
             }
         }
-        found.sort_by(|a, b| {
-            let key =
-                |o: &Occurrence| (o.place.path.clone(), o.place.span.map(|s| (s.start, s.end)));
-            key(a).cmp(&key(b)).then(b.declaration.cmp(&a.declaration))
-        });
-        found.dedup_by(|later, kept| later.place == kept.place);
-        let unresolved = spelled.values().filter(|resolved| !**resolved).count();
-        (found, unplaced, unresolved)
+        unplaced
     }
 
     /// With two or more databases, the declarations that the sequence name at
