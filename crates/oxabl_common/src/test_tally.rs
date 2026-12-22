@@ -18,6 +18,10 @@ pub const SPAN_SCAN: &str = "navigation.span_scan";
 /// a `RUN` name that the search reads.
 pub const OUTGOING_STEP: &str = "references.outgoing_step";
 
+/// The event of one callee body that `oxabl_handles` reads to follow a handle that a
+/// call passes on.
+pub const CALLEE_READ: &str = "handles.callee_read";
+
 /// The event of one analysis of a node in the refresh of `oxabl build`,
 /// counted for the canonical path of the node.
 pub const BUILD_ANALYSIS: &str = "build.analysis";

@@ -1,5 +1,6 @@
 //! The worker pool: parallel start, agreement, the `$DLC` hash phase, shutdown.
 
+use oxabl_common::stopwatch::Stopwatch;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -224,7 +225,7 @@ impl Pool {
     /// agree. A configuration error, a cancel or an environment mismatch
     /// stops every worker again.
     pub fn start(spec: &PoolSpec, cancel: &Cancel) -> Result<Started, PoolError> {
-        let starting = Instant::now();
+        let starting = Stopwatch::start();
         let program = program::materialize(&spec.state_dir, &spec.host_root, &spec.worker_root)
             .map_err(|error| {
                 PoolError::Infra(format!("cannot write the worker program: {error}"))
@@ -313,7 +314,7 @@ impl Pool {
             .iter()
             .map(|d| d.ldb.clone())
             .collect();
-        let workers_ms = starting.elapsed().as_millis() as u64;
+        let workers_ms = starting.elapsed_ms();
         let numbers: Vec<usize> = started.iter().map(|(worker, _, _)| worker.number).collect();
         let imaged = {
             let mut sessions: Vec<&mut Session> = started
@@ -508,7 +509,7 @@ impl Pool {
         &mut self,
         paths: &[String],
     ) -> Result<Vec<(String, FileDigest)>, PoolError> {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         let hashed = self.hash_shares(paths);
         self.dlc_hashing += started.elapsed();
         hashed
@@ -522,7 +523,7 @@ impl Pool {
         limit: u64,
         depth: u64,
     ) -> Result<TreeAnswer, PoolError> {
-        let started = Instant::now();
+        let started = Stopwatch::start();
         let timeout = self.unit_timeout;
         let Some(worker) = self.workers.iter_mut().find(|worker| !worker.is_dead()) else {
             return Err(PoolError::Infra("the pool has no worker".into()));
@@ -670,7 +671,7 @@ fn image_all(
     databases: &[String],
     timeout: Duration,
 ) -> Result<Schemas, WorkerError> {
-    let imaging = Instant::now();
+    let imaging = Stopwatch::start();
     let images = imaging::image_databases(sessions, databases, timeout)?;
     Ok(Schemas {
         images,
@@ -680,7 +681,7 @@ fn image_all(
             imaged: databases.to_vec(),
         },
         raw_ms: 0,
-        imaging_ms: imaging.elapsed().as_millis() as u64,
+        imaging_ms: imaging.elapsed_ms(),
         lost: Vec::new(),
         warnings: Vec::new(),
     })

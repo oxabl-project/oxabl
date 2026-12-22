@@ -4,15 +4,12 @@
 helper crates/oxabl/tests/common/wait.rs
 helper crates/oxabl_daemon/tests/common/wait.rs
 clients/vscode clock 66
-oxabl clock 265
+oxabl clock 256
 oxabl_build clock 14
 oxabl_common clock 2
 oxabl_daemon clock 44
-oxabl_formatter clock 2
-oxabl_handles clock 2
 oxabl_lint clock 2
 oxabl_lsp clock 40
-oxabl_nulls clock 6
 oxabl_pipeline clock 4
 oxabl_preprocessor clock 2
 oxabl_semantic clock 2
