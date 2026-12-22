@@ -12,7 +12,7 @@ use oxabl_index::BatchIndex;
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader};
-use oxabl_semantic::{AnalysisContext, Resolution, analyze_file};
+use oxabl_semantic::{AnalysisContext, Resolution, UnresolvedReason, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -300,12 +300,14 @@ fn diagnostics_each_have_source_tag() {
 }
 
 /// The inherited buffer lives in the workspace index, which this crate has for
-/// its tests.
-#[test]
-fn an_inherited_buffer_keeps_the_table_of_its_database() {
-    const BASE: &str = "CLASS base:\n DEFINE PROTECTED BUFFER acct FOR dbb.acct.\nEND CLASS.";
+/// its tests. `dba.acct` has the field `ka` and `dbb.acct` has `kb`. Returns the
+/// names that are reported as unknown in a method of a child class that runs
+/// `read`, under a base class that defines `acct` for `table`.
+#[track_caller]
+fn inherited_buffer_misses(table: &str, read: &str) -> Vec<String> {
     let mut fs = InMemoryFileSystem::new();
-    fs.insert(PathBuf::from("/src/base.cls"), BASE);
+    let base = format!("CLASS base:\n DEFINE PROTECTED BUFFER acct FOR {table}.\nEND CLASS.");
+    fs.insert(PathBuf::from("/src/base.cls"), base);
     let databases: Vec<DatabaseFiles> = [("dba", "ka", 1), ("dbb", "kb", 2)]
         .into_iter()
         .map(|(name, field, id)| {
@@ -327,33 +329,47 @@ fn an_inherited_buffer_keeps_the_table_of_its_database() {
     let dirs = vec![PathBuf::from("/src")];
     let index = BatchIndex::new(&fs, &dirs);
 
+    let source = format!(
+        "CLASS child INHERITS base:\n METHOD PUBLIC VOID m():\n  {read}\n END METHOD.\nEND CLASS."
+    );
+    let tokens = tokenize(&source);
+    let program = Parser::new(&tokens, &source).parse_program();
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let mut ctx = AnalysisContext::new(FileId::new(3), &source, &schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_index(&index);
+    ctx.schema_loaded = true;
+    let semantic = analyze_file(program.statements, &ctx);
+
+    assert!(semantic.table_resolutions.is_empty(), "{read}");
+    let mut misses: Vec<String> = semantic
+        .references
+        .iter()
+        .filter_map(|(_, resolution)| match resolution {
+            Resolution::Unresolved {
+                name,
+                reason: UnresolvedReason::NotInScope,
+            } => Some(name.to_string()),
+            _ => None,
+        })
+        .collect();
+    misses.sort_unstable();
+    misses
+}
+
+#[test]
+fn an_inherited_buffer_keeps_the_table_of_its_database() {
     for read in [
         "FIND FIRST acct.\n  MESSAGE acct.kb acct.ka.",
         "FOR EACH acct:\n   MESSAGE kb acct.ka.\n  END.",
     ] {
-        let source = format!(
-            "CLASS child INHERITS base:\n METHOD PUBLIC VOID m():\n  {read}\n END METHOD.\nEND CLASS."
-        );
-        let tokens = tokenize(&source);
-        let program = Parser::new(&tokens, &source).parse_program();
-        assert!(program.errors.is_empty(), "{:?}", program.errors);
-        let mut ctx = AnalysisContext::new(FileId::new(3), &source, &schema, &program.pools)
-            .with_dropped_ranges(&program.dropped_ranges)
-            .with_index(&index);
-        ctx.schema_loaded = true;
-        let semantic = analyze_file(program.statements, &ctx);
-
-        assert!(semantic.table_resolutions.is_empty(), "{read}");
-        let mut misses: Vec<&str> = semantic
-            .references
-            .iter()
-            .filter_map(|(_, resolution)| match resolution {
-                Resolution::Unresolved { name, .. } => Some(name.as_ref()),
-                Resolution::Resolved(_) => None,
-            })
-            .collect();
-        misses.sort_unstable();
         // `kb` is a field of the table of `dbb`, `ka` of the table of `dba`.
-        assert_eq!(misses, ["ka"], "{read}");
+        assert_eq!(inherited_buffer_misses("dbb.acct", read), ["ka"], "{read}");
     }
+}
+
+#[test]
+fn a_bare_field_of_an_inherited_buffer_of_an_unknown_table_is_silent() {
+    let misses = inherited_buffer_misses("xx.acct", "FOR EACH acct:\n   MESSAGE kb.\n  END.");
+    assert!(misses.is_empty(), "{misses:?}");
 }

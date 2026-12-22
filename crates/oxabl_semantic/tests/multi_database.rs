@@ -1417,3 +1417,61 @@ fn a_name_under_a_database_is_no_class() {
         assert_eq!(found, classes, "{source}");
     }
 }
+
+/// Whether each bare field of `source` is silent (`external`) or reported.
+#[track_caller]
+fn check_bare(schema: &Schema, source: &str, field: &str, expected: &str) {
+    let semantic = analyze(source, schema);
+    let found = answers(source, &semantic);
+    let prefix = format!("{field}=");
+    let fields: Vec<&str> = found
+        .iter()
+        .filter_map(|answer| answer.strip_prefix(&prefix))
+        .collect();
+    assert_eq!(fields, [expected], "{source}: {found:?}");
+}
+
+#[test]
+fn a_bare_field_under_a_table_that_is_not_known_is_silent() {
+    let schema = tables(false);
+    for source in [
+        "FOR EACH acct:\nDISPLAY ka.\nEND.",
+        "FOR EACH xx.acct:\nDISPLAY ka.\nEND.",
+        "DEFINE BUFFER b FOR acct.\nFOR EACH b:\nDISPLAY ka.\nEND.",
+        "PROCEDURE p:\nDEFINE PARAMETER BUFFER b FOR xx.acct.\nFOR EACH b:\nDISPLAY ka.\nEND.\nEND PROCEDURE.",
+        "DEFINE TEMP-TABLE tt LIKE acct.\nFOR EACH tt:\nDISPLAY ka.\nEND.",
+        "DEFINE TEMP-TABLE tu LIKE xx.acct.\nDEFINE TEMP-TABLE tt LIKE tu.\nFOR EACH tt:\nDISPLAY ka.\nEND.",
+        "DEFINE TEMP-TABLE tt LIKE acct.\nDEFINE BUFFER b FOR tt.\nFOR EACH b:\nDISPLAY ka.\nEND.",
+        "FOR EACH acct:\nFOR EACH dba.onlya:\nDISPLAY ka.\nEND.\nEND.",
+        "ON WRITE OF xx.acct NEW BUFFER nb DO:\nDISPLAY ka.\nEND.",
+    ] {
+        check_bare(&schema, source, "ka", "external");
+    }
+    check_bare(
+        &schema,
+        "ON WRITE OF xx.acct NEW BUFFER nb DO:\nDISPLAY nb.ka.\nEND.",
+        "nb",
+        "resolved",
+    );
+    let audit = tables(true);
+    for source in [
+        "FOR EACH onl:\nDISPLAY ka.\nEND.",
+        "FOR EACH audit.acct:\nDISPLAY ka.\nEND.",
+    ] {
+        check_bare(&audit, source, "ka", "external");
+    }
+}
+
+#[test]
+fn a_bare_field_that_no_table_can_hold_is_reported() {
+    let schema = tables(false);
+    for source in [
+        "FOR EACH nosuch:\nDISPLAY zz.\nEND.",
+        "DEFINE BUFFER b FOR nosuch.\nFOR EACH b:\nDISPLAY zz.\nEND.",
+        "DEFINE TEMP-TABLE tt LIKE nosuch.\nFOR EACH tt:\nDISPLAY zz.\nEND.",
+        "FOR EACH dba.onlya:\nDISPLAY zz.\nEND.",
+        "FOR EACH acct:\nEND.\nFOR EACH dba.onlya:\nDISPLAY zz.\nEND.",
+    ] {
+        check_bare(&schema, source, "zz", "unknown");
+    }
+}

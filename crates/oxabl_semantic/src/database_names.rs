@@ -208,6 +208,12 @@ pub(crate) fn certain_table(schema: &Schema, written: &str) -> Option<TableId> {
     }
 }
 
+/// Whether `written` could name a table of a schema of two or more databases:
+/// a name that no database holds, with every file known, is a plain error.
+pub(crate) fn could_name_a_table(schema: &Schema, written: &str) -> bool {
+    table_use(schema, written).is_some_and(|(found, _)| found.is_some())
+}
+
 /// Whether an unqualified `written` is a leading part of the name of `table`.
 pub(crate) fn abbreviates(schema: &Schema, written: &str, table: TableId) -> bool {
     !written.contains('.') && !schema.tables_named(&fold_atom(written)).contains(&table)

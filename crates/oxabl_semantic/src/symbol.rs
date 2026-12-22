@@ -639,6 +639,9 @@ struct RecordLinks {
     /// The temp-tables and buffers whose `LIKE` or `FOR` names a record the
     /// declare pass could not resolve.
     unlinked: FxHashSet<SymbolId>,
+    /// The temp-tables and buffers whose table is one of two or more databases
+    /// and is not known.
+    not_known: FxHashSet<SymbolId>,
 }
 
 /// The built-in types and member rows that a file uses: what the resolve pass minted a symbol
@@ -2093,6 +2096,25 @@ impl SymbolTable {
         self.records
             .as_deref()
             .is_some_and(|records| records.unlinked.contains(&sym))
+    }
+
+    /// Record that the table of `sym` is not known.
+    pub(crate) fn record_not_known(&mut self, sym: SymbolId) {
+        self.records_mut().not_known.insert(sym);
+    }
+
+    /// Whether the table of `sym` is not known.
+    pub(crate) fn is_not_known(&self, sym: SymbolId) -> bool {
+        self.records
+            .as_deref()
+            .is_some_and(|records| records.not_known.contains(&sym))
+    }
+
+    /// Whether any record of the file has a table that is not known.
+    pub(crate) fn has_not_known(&self) -> bool {
+        self.records
+            .as_deref()
+            .is_some_and(|records| !records.not_known.is_empty())
     }
 
     /// The record buffer-like symbol `sym` reads from: its schema table, the

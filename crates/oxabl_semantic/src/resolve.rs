@@ -59,8 +59,8 @@ use crate::builtin::{
     may_be_object_member,
 };
 use crate::database_names::{
-    ResolveRecords, SequenceResolution, TableResolution, abbreviates, certain_table, sequence_use,
-    table_use,
+    ResolveRecords, SequenceResolution, TableResolution, abbreviates, certain_table,
+    could_name_a_table, sequence_use, table_use,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
@@ -686,9 +686,16 @@ impl<'a> Walker<'a> {
                     .and_then(|t| self.like_source_of(t, scope));
                 let routine = self.tree.var_binding_scope(scope);
                 let unresolved = like_table.is_some() && like.is_none();
+                let not_known = unresolved
+                    && like_table
+                        .as_ref()
+                        .is_some_and(|table| self.table_is_not_known(table));
                 let declared = self.declare_temp_table(stmt, routine, name, fields, like, flags);
                 if let (Some(sym), true) = (declared, unresolved) {
                     self.symbols.record_unlinked(sym);
+                    if not_known {
+                        self.symbols.record_not_known(sym);
+                    }
                 }
             }
 
@@ -1160,15 +1167,27 @@ impl<'a> Walker<'a> {
         target: &Identifier,
         referencing: &oxabl_ast::TriggerReferencing,
     ) {
-        let Some(source) = self.record_source_of(target, scope) else {
+        let source = self.record_source_of(target, scope);
+        let not_known = source.is_none() && self.table_is_not_known(target);
+        if source.is_none() && !not_known {
             return;
-        };
+        }
         for alias in [&referencing.new_buffer, &referencing.old_buffer]
             .into_iter()
             .flatten()
         {
-            self.declare_buffer(stmt, scope, alias, SymbolFlags::empty(), Some(source));
+            let buffer = self.declare_buffer(stmt, scope, alias, SymbolFlags::empty(), source);
+            if let (Some(buffer), true) = (buffer, not_known) {
+                self.symbols.record_not_known(buffer);
+            }
         }
+    }
+
+    /// Whether `table`, which the declare pass linked to nothing, names a table
+    /// of one of two or more databases.
+    fn table_is_not_known(&self, table: &Identifier) -> bool {
+        self.ctx.schema.is_multi()
+            && could_name_a_table(self.ctx.schema, self.ctx.pools.ident(*table))
     }
 
     fn declare_variable(
@@ -1462,7 +1481,7 @@ impl<'a> Walker<'a> {
         name: &Identifier,
         flags: SymbolFlags,
         source: Option<RecordSource>,
-    ) {
+    ) -> Option<SymbolId> {
         let table_id = match source {
             Some(RecordSource::Schema(tid)) => Some(tid),
             _ => None,
@@ -1484,6 +1503,7 @@ impl<'a> Walker<'a> {
             (Some(sym), None) => self.symbols.record_unlinked(sym),
             _ => {}
         }
+        sym
     }
 
     /// The record a table name in a `FOR` / `LIKE` clause names: a temp-table
@@ -7397,7 +7417,26 @@ impl<'a> ResolveWalker<'a> {
                 }
             }
         }
+        if self.under_not_known_record(scope) {
+            return BareField::Unknown;
+        }
         BareField::Absent
+    }
+
+    /// Whether a record in scope at `scope` has a table that is not known, so
+    /// any name could be a field of it. A temp-table that is `LIKE` such a one
+    /// has it in scope too.
+    fn under_not_known_record(&self, scope: ScopeId) -> bool {
+        if !self.symbols.has_not_known() {
+            return false;
+        }
+        self.tree.ancestors(scope).any(|sid| {
+            let buffers = self.tree.get(sid).bindings.get(NamespaceId::Buffers);
+            buffers
+                .into_iter()
+                .flat_map(BindingMap::iter)
+                .any(|(_, buffer)| self.symbols.is_not_known(buffer))
+        })
     }
 
     fn temp_table_field(&self, tt: SymbolId, name: &str, depth: u8) -> Option<FieldHit> {
@@ -7781,6 +7820,9 @@ impl<'a> ResolveWalker<'a> {
                 "link_inherited_record changes a buffer source after the bare-field cache of its scope was built"
             );
             self.symbols.get_mut(implicit).table_id = self.symbols.get(member).table_id;
+            if self.symbols.is_not_known(member) {
+                self.symbols.record_not_known(implicit);
+            }
         }
     }
 
@@ -7809,6 +7851,9 @@ impl<'a> ResolveWalker<'a> {
         });
         // The declare pass knows no default buffer, so its table may differ.
         if own {
+            if found == MultiTable::NotKnown {
+                self.symbols.record_not_known(buffer);
+            }
             let symbol = self.symbols.get_mut(buffer);
             symbol.table_id = match found {
                 MultiTable::One(table) => Some(table),
@@ -8765,6 +8810,9 @@ impl<'a> ResolveWalker<'a> {
             && self.symbols.get(symbol).name_span == identifier_span(buffer)
         {
             self.symbols.get_mut(symbol).table_id = table;
+            if table.is_none() {
+                self.symbols.record_not_known(symbol);
+            }
         }
     }
 
@@ -10121,7 +10169,10 @@ impl<'a> ResolveWalker<'a> {
                 .expect("the entry was read above")
                 .candidates,
         );
-        let table_id = record.and_then(|_| self.inherited_buffer_table(class, atom));
+        let (table_id, table_not_known) = match record {
+            Some(_) => self.inherited_buffer_table(class, atom),
+            None => (None, false),
+        };
         // The declared type goes onto the symbol, exactly as a local
         // declaration's would. For a method, each candidate is its own symbol
         // with its own type and parameter list, linked as an overload set
@@ -10140,6 +10191,9 @@ impl<'a> ResolveWalker<'a> {
                 }
                 InheritedCandidate::Builtin { row, .. } => self.row_overload(row),
             };
+            if let (Overload::Symbol(sym), true) = (overload, table_not_known) {
+                self.symbols.record_not_known(sym);
+            }
             minted.push(overload);
         }
         let sym = match minted.first() {
@@ -10673,18 +10727,23 @@ impl<'a> ResolveWalker<'a> {
     /// binding is the one [`inherited_records`] gives: the declaring class's
     /// temp-tables hide a schema table, and a class that cannot be read keeps
     /// the table unknown.
-    fn inherited_buffer_table(&mut self, class: SymbolId, name: &OxablAtom) -> Option<TableId> {
+    fn inherited_buffer_table(
+        &mut self,
+        class: SymbolId,
+        name: &OxablAtom,
+    ) -> (Option<TableId>, bool) {
         if !self.ctx.schema_loaded {
-            return None;
+            return (None, false);
         }
         let chain = self.record_chain(class);
-        let record = chain.records.iter().find(|r| r.name.as_atom() == name)?;
-        match &record.binding {
-            InheritedBinding::Table(table) => {
-                schema_table_named(self.ctx.schema, &fold_atom(table))
-            }
-            InheritedBinding::TempTable(_) | InheritedBinding::Unknown(_) => None,
-        }
+        let record = chain.records.iter().find(|r| r.name.as_atom() == name);
+        let Some(InheritedBinding::Table(table)) = record.map(|record| &record.binding) else {
+            return (None, false);
+        };
+        let schema = self.ctx.schema;
+        let id = schema_table_named(schema, &fold_atom(table));
+        let not_known = id.is_none() && schema.is_multi() && could_name_a_table(schema, table);
+        (id, not_known)
     }
 
     /// The records `class` inherits, walked once.
