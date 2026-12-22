@@ -3,7 +3,7 @@
 # Regenerate after lowering counts with: cargo xtask test-timing --update
 helper crates/oxabl/tests/common/wait.rs
 clients/vscode clock 66
-oxabl clock 338
+oxabl clock 316
 oxabl_build clock 14
 oxabl_common clock 2
 oxabl_daemon clock 64

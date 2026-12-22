@@ -50,14 +50,14 @@ const SCHEMA_DF: &str = "ADD TABLE \"Customer\"\n\
   INDEX-FIELD \"CustNum\" ASCENDING\n";
 
 #[derive(Debug, Clone, Copy)]
-struct Counts {
-    lexed: u64,
-    parses: u64,
-    parsed: u64,
+pub(crate) struct Counts {
+    pub lexed: u64,
+    pub parses: u64,
+    pub parsed: u64,
 }
 
 impl Counts {
-    fn since(self, before: Counts) -> Counts {
+    pub fn since(self, before: Counts) -> Counts {
         Counts {
             lexed: self.lexed - before.lexed,
             parses: self.parses - before.parses,
@@ -66,7 +66,7 @@ impl Counts {
     }
 }
 
-fn counts(session: &mut Session) -> Counts {
+pub(crate) fn counts(session: &mut Session) -> Counts {
     let answer = session.request("oxabl/testLexParseCounts", Value::Null);
     let result = &answer["result"];
     let field = |name: &str| {
