@@ -1,0 +1,382 @@
+# The programs of docs/design/multi-database.md, "What the compiler does".
+# `db`: a logical name, then `table(field,...)` (`!`: a unique primary index) and `seq:name`.
+# `variant`: the databases in connection order. `+spec` adds to the database before it, `-table`
+# drops one, `session:a=db` creates an alias before the compile, `declare:a=db` configures it.
+# `file variant name text`: another file of the case's directory.
+# A case: name, variant, expectation, program. `ok` compiles, a number is the first error,
+# `run:x` compiles and writes x. `~`: oxabl has no certain answer (`ok~`) or says nothing about a
+# name that the compiler refuses (`425~`). `a|b`: the two connection orders. `{C}`: a class.
+
+db dba acct(k,ka) onlya(x) invoice(n) item(i) p(c!) q(c) seq:seqab seq:seqa
+db dbb acct(k,kb) onlyb(y) invline(n) itemx(i) q(c) seq:seqab seq:seqb
+db dbc onl(x) acct(x) acc(x) wz(x)
+
+variant base dba dbb
+variant kb dba dbb
+variant mn15 dba +dbb(acct,fa) dbb
+variant mn18 dba +dbb(acct,fa,invl,onlyb) dbb
+variant mn21 dba dbb +acc(z) +invz(z)
+variant mn22 dba dbb +_zz(z)
+variant mn23 dba +wza(x) +wzb(x) dbb
+variant mn23c dba +wza(x) +wzb(x) dbb +wzc(w) +invz(z)
+variant mn24 dba dbb +_fix(z) +_qxy(z)
+variant mn25 dba +wza(x) dbb +wzc(w)
+variant mn26 dba dbb dbc
+variant mn27 dba +wza(x) +wzb(x) dbb +wzc(w) dbc
+variant mb25a dba dbb +acc(z)
+variant mb25b dba +acc(z) dbb
+variant ms05 dba +seq:seqlong dbb
+variant dictdbb dba dbb session:dictdb=dbb declare:dictdb=dbb
+variant xx dba dbb session:xx=dbb declare:xx=dbb
+variant xxun dba dbb session:xx=dbb
+variant app dba dbb session:app=dba declare:app=dba
+file kb kb0.cls CLASS kb0: DEFINE PROTECTED BUFFER acct FOR dbb.acct. END CLASS.
+
+# Names
+MN01 base 425 FIND FIRST acct.
+MN02 base ok FIND FIRST dbb.acct. DISPLAY dbb.acct.k.
+MN03 base ok DEFINE BUFFER b FOR dbb.acct. FIND FIRST b. DISPLAY k.
+MN04 base 855 FIND FIRST dbc.acct.
+MN05-onl base 425 FIND FIRST onl.
+MN05-inv base 425 FIND FIRST inv.
+MN06-invo base ok FIND FIRST invo.
+MN06-onlyb base ok FIND FIRST onlyb.
+MN06-dbb base ok FIND FIRST dbb.onl.
+MN07 base run:dba FIND FIRST item NO-ERROR. PUT UNFORMATTED BUFFER item:DBNAME.
+MN08 base 425 DEFINE TEMP-TABLE tt LIKE acct.
+MN08-dbb base ok DEFINE TEMP-TABLE tt LIKE dbb.acct. CREATE tt. DISPLAY tt.kb.
+MN09 base 425 DEFINE VARIABLE v LIKE acct.k.
+MN09-dbb base ok DEFINE VARIABLE v LIKE dbb.acct.kb.
+MN10-buffer base 425 DEFINE BUFFER b FOR acct.
+MN10-query base 425 DEFINE QUERY q FOR acct.
+MN10-canfind base 425 DISPLAY CAN-FIND(FIRST acct).
+MN11-tt base ok DEFINE TEMP-TABLE acct FIELD z AS INTEGER. FIND FIRST acct. DISPLAY acct.z.
+MN11-dba base ok DEFINE TEMP-TABLE acct FIELD z AS INTEGER. FIND FIRST dba.acct. DISPLAY dba.acct.ka.
+MN11-buffer base ok DEFINE BUFFER acct FOR dbb.acct. FIND FIRST acct. DISPLAY acct.kb.
+MN12 base ok FOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK: END.
+MN13-232 base 232 DISPLAY dbb.acct.kb.
+MN13-201 base 201 DISPLAY dba.acct.kb.
+MN14 base 725 FIND FIRST dba.onlyb.
+MN15-field mn15 ok FIND FIRST dbb.acct. DISPLAY dbb.acct.kb.
+MN15-table mn15 ok FIND FIRST dbb. DISPLAY dbb.fa.
+MN15-93 mn15 93 FIND FIRST dbb. DISPLAY dbb.acct.
+MN17-buffer base 93 DEFINE TEMP-TABLE ttx FIELD acct AS INTEGER. DEFINE BUFFER dbb FOR ttx. CREATE dbb. DISPLAY dbb.acct.
+MN17-tt base 93 DEFINE TEMP-TABLE dbb FIELD acct AS INTEGER. CREATE dbb. DISPLAY dbb.acct.
+MN17-find base ok DEFINE TEMP-TABLE ttx FIELD acct AS INTEGER. DEFINE BUFFER dbb FOR ttx. FIND FIRST dbb.acct. DISPLAY dbb.acct.kb.
+MN18-fa mn18 ok FIND FIRST dbb NO-ERROR. DISPLAY dbb.fa.
+MN18-f mn18 ok FIND FIRST dbb NO-ERROR. DISPLAY dbb.f.
+MN18-invl mn18 93 FIND FIRST dbb NO-ERROR. DISPLAY dbb.invl.
+MN18-onlyb mn18 93 FIND FIRST dbb NO-ERROR. DISPLAY dbb.onlyb.
+MN18-zz mn18 201 FIND FIRST dbb NO-ERROR. DISPLAY dbb.zz.
+MN18-invline mn18 ok FIND FIRST dbb NO-ERROR. FIND FIRST dbb.invline NO-ERROR. DISPLAY dbb.invl.
+MN18-dba mn18 ok FIND FIRST dbb NO-ERROR. DISPLAY dba.dbb.fa.
+MN18-assign mn18 ok FIND FIRST dbb NO-ERROR. ASSIGN dbb.fa = 1.
+MN18-like mn18 ok FIND FIRST dbb NO-ERROR. DEFINE VARIABLE v LIKE dbb.fa.
+MN18-buffx mn18 ok DEFINE TEMP-TABLE ttx FIELD fx AS INTEGER FIELD invl AS INTEGER. DEFINE BUFFER dbb FOR ttx. CREATE dbb. DISPLAY dbb.fx.
+MN18-bufinvl mn18 93 DEFINE TEMP-TABLE ttx FIELD fx AS INTEGER FIELD invl AS INTEGER. DEFINE BUFFER dbb FOR ttx. CREATE dbb. DISPLAY dbb.invl.
+MN18-bufzz mn18 201 DEFINE TEMP-TABLE ttx FIELD fx AS INTEGER FIELD invl AS INTEGER. DEFINE BUFFER dbb FOR ttx. CREATE dbb. DISPLAY dbb.zz.
+MN19 base 725 FIND FIRST _fil NO-ERROR.
+MN19-alias dictdbb 725 FIND FIRST _fil NO-ERROR.
+MN20-k base 1762 FOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK: DISPLAY k. END.
+MN20-kb base ok FOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK: DISPLAY kb. END.
+MN20-ka base ok FOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK: DISPLAY ka. END.
+MN20-yk base ok FOR EACH dba.acct NO-LOCK, EACH dbb.onlyb NO-LOCK: DISPLAY y k. END.
+MN21-ka mn21 ok FIND FIRST dba.acc. DISPLAY dba.acc.ka.
+MN21-z mn21 201 FIND FIRST dba.acc. DISPLAY dba.acc.z.
+MN21-inv mn21 725 FIND FIRST dbb.inv.
+MN21-invl mn21 ok FIND FIRST dbb.invl.
+MN21-acc mn21 ok FIND FIRST acc. DISPLAY acc.z.
+MN21-before-inv base ok FIND FIRST dbb.inv.
+MN21-before-acc base 425 FIND FIRST acc.
+MN22 mn22 ok FIND FIRST _zz.
+MN23-725 mn23 725 FIND FIRST wz.
+MN23-wz mn23c run:dbb/wzc FIND FIRST wz NO-ERROR. PUT UNFORMATTED BUFFER wz:DBNAME + "/" + BUFFER wz:TABLE.
+MN23-dba mn23c 725 FIND FIRST dba.wz.
+MN23-dbb mn23c ok FIND FIRST dbb.wz.
+MN23-inv mn23c run:dba/invoice FIND FIRST inv NO-ERROR. PUT UNFORMATTED BUFFER inv:DBNAME + "/" + BUFFER inv:TABLE.
+MN24-sequen base run:dba/_Sequence|run:dbb/_Sequence FIND FIRST _sequen NO-ERROR. PUT UNFORMATTED BUFFER _sequen:DBNAME + "/" + BUFFER _sequen:TABLE.
+MN24-filet base run:dba/_File-Trig|run:dbb/_File-Trig FIND FIRST _file-t NO-ERROR. PUT UNFORMATTED BUFFER _file-t:DBNAME + "/" + BUFFER _file-t:TABLE.
+MN24-dbbsequen base run:dbb/_Sequence FIND FIRST dbb._sequen NO-ERROR. PUT UNFORMATTED BUFFER dbb._sequen:DBNAME + "/" + BUFFER dbb._sequen:TABLE.
+MN24-dbafilet base run:dba/_File-Trig FIND FIRST dba._file-t NO-ERROR. PUT UNFORMATTED BUFFER dba._file-t:DBNAME + "/" + BUFFER dba._file-t:TABLE.
+MN24-dbb._fil base 725 FIND FIRST dbb._fil.
+MN24-dba._fil base 725 FIND FIRST dba._fil.
+MN24-dbb._fi base 725 FIND FIRST dbb._fi.
+MN24-dba._fi base 725 FIND FIRST dba._fi.
+MN24-fi mn24 725 FIND FIRST _fi.
+MN24-fix mn24 ok FIND FIRST _fix.
+MN24-qx mn24 run:dbb/_qxy FIND FIRST _qx NO-ERROR. PUT UNFORMATTED BUFFER _qx:DBNAME + "/" + BUFFER _qx:TABLE.
+MN24-dbbqx mn24 ok FIND FIRST dbb._qx.
+MN25 mn25 425 FIND FIRST wz.
+MN26-onl mn26 run:dbc/onl FIND FIRST onl NO-ERROR. PUT UNFORMATTED BUFFER onl:DBNAME + "/" + BUFFER onl:TABLE.
+MN26-wz mn26 run:dbc/wz FIND FIRST wz NO-ERROR. PUT UNFORMATTED BUFFER wz:DBNAME + "/" + BUFFER wz:TABLE.
+MN26-acct mn26 425 FIND FIRST acct.
+MN27-x mn27 ok FIND FIRST wz NO-ERROR. MESSAGE wz.x.
+MN27-w mn27 201 FIND FIRST wz NO-ERROR. MESSAGE wz.w.
+
+# The default buffer of a qualified name
+MB01 base ok FIND FIRST dba.acct NO-ERROR. DISPLAY acct.k.
+MB01-kb base 201 FIND FIRST dba.acct NO-ERROR. DISPLAY acct.kb.
+MB02-next base run:dba FIND FIRST dba.acct NO-ERROR. FIND NEXT acct NO-ERROR. PUT UNFORMATTED BUFFER acct:DBNAME.
+MB02-first base run:dba FIND FIRST dba.acct NO-ERROR. FIND FIRST acct NO-ERROR. PUT UNFORMATTED BUFFER acct:DBNAME.
+MB03 base 425 FIND FIRST dba.acct. FIND FIRST dbb.acct. DISPLAY acct.k.
+MB04-create base ok CREATE dba.acct. FIND FIRST acct. DISPLAY acct.ka.
+MB04-query base ok DEFINE QUERY q FOR dba.acct. FIND FIRST acct. DISPLAY acct.ka.
+MB04-delete base ok FIND FIRST dba.acct. DELETE dba.acct. FIND FIRST acct. DISPLAY acct.ka.
+MB04-available base ok IF AVAILABLE dba.acct THEN MESSAGE 1. FIND FIRST acct. DISPLAY acct.ka.
+MB04-release base ok RELEASE dba.acct. FIND FIRST acct. DISPLAY acct.ka.
+MB04-validate base ok VALIDATE dba.acct. FIND FIRST acct. DISPLAY acct.ka.
+MB04-rowid base ok FIND dba.acct WHERE ROWID(dba.acct) = ? NO-ERROR. FIND FIRST acct. DISPLAY acct.ka.
+MB04-dictdb base ok|201 FIND FIRST dictdb.acct NO-ERROR. FIND FIRST acct. DISPLAY acct.ka.
+MB04-acc base ok FIND FIRST dba.acc. FIND FIRST acct. FIND FIRST acc.
+MB05-canfind base 425 IF CAN-FIND(FIRST dba.acct) THEN MESSAGE 1. FIND FIRST acct NO-ERROR.
+MB05-buffer base 425 DEFINE BUFFER b FOR dba.acct. FIND FIRST acct NO-ERROR.
+MB05-like base 425 DEFINE VARIABLE v LIKE dba.acct.k. FIND FIRST acct NO-ERROR.
+MB05-tt base 425 DEFINE TEMP-TABLE tt LIKE dba.acct. FIND FIRST acct NO-ERROR.
+MB05-on base 425 ON WRITE OF dba.acct DO: END. FIND FIRST acct NO-ERROR.
+MB05-frame base 425 DEFINE FRAME f dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB05-promptfor base 425 PROMPT-FOR dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB05-pbuffer base 425 PROCEDURE pr: DEFINE PARAMETER BUFFER pb FOR dba.acct. END PROCEDURE. FIND FIRST acct NO-ERROR.
+MB06-dofor base 425 DO FOR dba.acct: END. FIND FIRST acct NO-ERROR.
+MB06-forfirst base 425 FOR FIRST dba.acct: END. FIND FIRST acct NO-ERROR.
+MB06-preselect base 425 REPEAT PRESELECT EACH dba.acct: LEAVE. END. FIND FIRST acct NO-ERROR.
+MB06-foreach base 425 FOR EACH dba.acct: FIND FIRST dbb.acct. END. FIND FIRST acct NO-ERROR.
+MB06-do base ok DO: FIND FIRST dba.acct. END. FIND FIRST acct NO-ERROR.
+MB07-method base ok CLASS {C}: METHOD PUBLIC VOID m(): FIND FIRST dba.acct. FIND NEXT acct. DISPLAY acct.ka. END METHOD. END CLASS.
+MB08-proc base 425 FIND FIRST dba.acct NO-ERROR. PROCEDURE pr: FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB08-two base 425 PROCEDURE p1: FIND FIRST dba.acct. END PROCEDURE. PROCEDURE p2: FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB08-methods base 425 CLASS {C}: METHOD PUBLIC VOID m(): FIND FIRST dba.acct. END METHOD. METHOD PUBLIC VOID n(): FIND FIRST acct NO-ERROR. END METHOD. END CLASS.
+MB09-proc base ok PROCEDURE pr: FIND FIRST dba.acct. END PROCEDURE. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB09-for base ok PROCEDURE pr: FOR EACH dba.acct: END. END PROCEDURE. FIND FIRST acct NO-ERROR.
+MB10 base 425 PROCEDURE p1: FIND FIRST dba.acct. END PROCEDURE. PROCEDURE p2: FIND FIRST dbb.acct. END PROCEDURE. FIND FIRST acct NO-ERROR.
+MB11 base ok FIND FIRST dba.acct. DEFINE TEMP-TABLE tt LIKE acct. DEFINE VARIABLE v LIKE acct.ka. DEFINE BUFFER b FOR acct.
+MB12-tt base 425 DEFINE BUFFER acct FOR dba.acct. DEFINE TEMP-TABLE tt LIKE acct.
+MB12-field base ok DEFINE BUFFER acct FOR dba.acct. DEFINE VARIABLE v LIKE acct.ka.
+MB13 base run:dba|run:dbb FIND FIRST _file. PUT UNFORMATTED BUFFER _file:DBNAME.
+MB13-dbb base ok FIND FIRST dbb._file. FIND FIRST dictdb._file. FIND FIRST _field. FIND FIRST _sequence.
+MB14 base ok DEFINE BUFFER acct FOR dba.acct. PROCEDURE pr: FIND FIRST acct. DISPLAY acct.ka. END PROCEDURE.
+MB15 base ok FIND FIRST dba.onlya. FIND FIRST onl. DISPLAY onl.x.
+MB16 base run:dba/item FIND FIRST dbb.itemx NO-ERROR. FIND FIRST item NO-ERROR. PUT UNFORMATTED BUFFER item:DBNAME + "/" + BUFFER item:TABLE.
+MB17 base ok DEFINE BUFFER acct FOR dbb.acct. FIND FIRST dba.acct. FIND FIRST acct. DISPLAY acct.kb.
+MB18 base ok FIND FIRST dba.acct. FOR EACH dba.acct: END. FIND FIRST acct. DISPLAY acct.ka.
+MB19-insert base ok INSERT dba.acct. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB19-current base ok FIND CURRENT dba.acct NO-ERROR. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB19-source base ok DEFINE DATA-SOURCE ds FOR dba.acct. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB19-compare base ok DEFINE TEMP-TABLE tt LIKE dba.acct. BUFFER-COMPARE dba.acct TO tt. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB19-of base ok FIND FIRST p. FIND FIRST dba.q OF p. FIND FIRST q.
+MB20-preselect base 425 DO PRESELECT EACH dba.acct: END. FIND FIRST acct NO-ERROR.
+MB20-repeat base 425 REPEAT: FIND FIRST dba.acct. LEAVE. END. FIND FIRST acct NO-ERROR.
+MB21 base ok PROCEDURE pr: FOR EACH dba.acct: END. FIND FIRST acct NO-ERROR. DISPLAY acct.ka. END PROCEDURE.
+MB22 base 425 DEFINE BUTTON bt. DEFINE FRAME fr bt. FIND FIRST dba.acct NO-ERROR. ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST acct NO-ERROR. END.
+MB23 base ok ON WRITE OF dba.acct DO: FIND FIRST acct. DISPLAY acct.ka. END.
+MB24-getter base 425 CLASS {C}: METHOD PUBLIC VOID m(): FIND FIRST dba.acct. END METHOD. DEFINE PUBLIC PROPERTY pp AS INTEGER NO-UNDO GET(): FIND FIRST acct NO-ERROR. RETURN 1. END GET. SET. END CLASS.
+MB24-query base 425 CLASS {C}: DEFINE QUERY qq FOR dba.acct. METHOD PUBLIC VOID m(): FIND FIRST acct NO-ERROR. END METHOD. END CLASS.
+MB24-classquery base 425 CLASS {C}: DEFINE QUERY qq FOR acct. END CLASS.
+MB25-dbb mb25a run:dbb/acc FIND FIRST dba.acct NO-ERROR. FIND FIRST acc NO-ERROR. PUT UNFORMATTED BUFFER acc:DBNAME + "/" + BUFFER acc:TABLE.
+MB25-dba mb25b run:dba/acc FIND FIRST dba.acct NO-ERROR. FIND FIRST acc NO-ERROR. PUT UNFORMATTED BUFFER acc:DBNAME + "/" + BUFFER acc:TABLE.
+MB26-proc base 3503 PROCEDURE pr: DO FOR dba.acct: END. END PROCEDURE.
+MB26-func base 5665 FUNCTION fn RETURNS LOGICAL(): DO FOR dba.acct: END. RETURN TRUE. END FUNCTION.
+MB26-preselect base ok PROCEDURE pr: DO PRESELECT EACH dba.acct: END. FIND FIRST acct. DISPLAY acct.ka. END PROCEDURE.
+MB27-in base 425 DEFINE BUTTON bt. DEFINE FRAME fr bt. PROCEDURE pr: FIND FIRST dba.acct. ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST acct NO-ERROR. END. END PROCEDURE.
+MB27-out base 425 DEFINE BUTTON bt. DEFINE FRAME fr bt. PROCEDURE pr: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST dba.acct. END. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB27-main base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. PROCEDURE pr: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST dba.acct. END. END PROCEDURE. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB28-form base 425 FORM dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB28-wt base 425 DEFINE WORK-TABLE wt LIKE dba.acct. FIND FIRST acct NO-ERROR.
+MB28-run base ok PROCEDURE pr: DEFINE PARAMETER BUFFER pb FOR dba.acct. END PROCEDURE. RUN pr (BUFFER dba.acct). FIND FIRST acct NO-ERROR.
+MB28-dataset base 12382 DEFINE DATASET dsx FOR dba.acct.
+MB29-display base ok REPEAT: FIND FIRST dba.acct. LEAVE. END. DISPLAY dba.acct.ka. FIND FIRST acct. DISPLAY acct.ka.
+MB29-assign base ok REPEAT: FIND FIRST dba.acct. LEAVE. END. ASSIGN dba.acct.ka = 1. FIND FIRST acct.
+MB29-find base ok REPEAT: FIND FIRST dba.acct. LEAVE. END. FIND FIRST dba.acct. FIND FIRST acct.
+MB29-before base 425 REPEAT: FIND FIRST dba.acct. LEAVE. END. FIND FIRST acct. DISPLAY dba.acct.ka.
+MB29-frame base 425 REPEAT: FIND FIRST dba.acct. LEAVE. END. DEFINE FRAME f dba.acct.ka. FIND FIRST acct.
+MB29-canfind base 425 REPEAT: FIND FIRST dba.acct. LEAVE. END. DISPLAY CAN-FIND(FIRST dba.acct). FIND FIRST acct.
+MB29-strong base 232 DO FOR dba.acct: END. DISPLAY dba.acct.ka.
+MB29-alone base 232 DISPLAY dba.acct.ka.
+MB30 dictdbb run:dbb FIND FIRST _file NO-ERROR. PUT UNFORMATTED BUFFER _file:DBNAME.
+MB31-method-for base ok CLASS {C}: METHOD PUBLIC VOID m(): FOR EACH dba.acct NO-LOCK: END. FIND FIRST acct NO-LOCK NO-ERROR. END METHOD. END CLASS.
+MB31-func-for base ok FUNCTION fn RETURNS LOGICAL(): FOR EACH dba.acct NO-LOCK: END. FIND FIRST acct NO-LOCK NO-ERROR. RETURN TRUE. END FUNCTION.
+MB31-trigger-for base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: FOR EACH dba.acct NO-LOCK: END. FIND FIRST acct NO-LOCK NO-ERROR. END.
+MB31-method-repeat base ok CLASS {C}: METHOD PUBLIC VOID m(): REPEAT: FIND FIRST dba.acct NO-LOCK NO-ERROR. LEAVE. END. FIND FIRST acct NO-LOCK NO-ERROR. END METHOD. END CLASS.
+MB31-func-repeat base ok FUNCTION fn RETURNS LOGICAL(): REPEAT: FIND FIRST dba.acct NO-LOCK NO-ERROR. LEAVE. END. FIND FIRST acct NO-LOCK NO-ERROR. RETURN TRUE. END FUNCTION.
+MB31-trigger-repeat base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: REPEAT: FIND FIRST dba.acct NO-LOCK NO-ERROR. LEAVE. END. FIND FIRST acct NO-LOCK NO-ERROR. END.
+MB31-method-preselect base ok CLASS {C}: METHOD PUBLIC VOID m(): DO PRESELECT EACH dba.acct NO-LOCK: END. FIND FIRST acct NO-LOCK NO-ERROR. END METHOD. END CLASS.
+MB31-func-preselect base ok FUNCTION fn RETURNS LOGICAL(): DO PRESELECT EACH dba.acct NO-LOCK: END. FIND FIRST acct NO-LOCK NO-ERROR. RETURN TRUE. END FUNCTION.
+MB31-trigger-preselect base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: DO PRESELECT EACH dba.acct NO-LOCK: END. FIND FIRST acct NO-LOCK NO-ERROR. END.
+MB31-func-dofor base 5665 FUNCTION fn RETURNS LOGICAL(): DO FOR dba.acct: END. FIND FIRST acct NO-LOCK NO-ERROR. RETURN TRUE. END FUNCTION.
+MB31-trigger-dofor base 3505 DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: DO FOR dba.acct: END. FIND FIRST acct NO-LOCK NO-ERROR. END.
+MB33 kb ok~ CLASS {C} INHERITS kb0: METHOD PUBLIC VOID m(): FIND FIRST acct NO-LOCK NO-ERROR. MESSAGE acct.kb. END METHOD. END CLASS.
+MB33-ka kb 201 CLASS {C} INHERITS kb0: METHOD PUBLIC VOID m(): FIND FIRST acct NO-LOCK NO-ERROR. MESSAGE acct.ka. END METHOD. END CLASS.
+MB34-213 base 213 FIND FIRST dba.acct NO-ERROR. FOR EACH dbb.acct NO-LOCK: FIND FIRST acct NO-ERROR. END.
+MB34-kb base ok FIND FIRST dba.acct NO-ERROR. FOR EACH dbb.acct NO-LOCK: DISPLAY acct.kb. END.
+MB34-ka base 201 FIND FIRST dba.acct NO-ERROR. FOR EACH dbb.acct NO-LOCK: DISPLAY acct.ka. END.
+MB34-after base ok FIND FIRST dba.acct NO-ERROR. FOR EACH dbb.acct NO-LOCK: END. FIND FIRST acct. DISPLAY acct.ka.
+MB34-repeat base ok FIND FIRST dba.acct NO-ERROR. REPEAT: FIND FIRST dbb.acct. DISPLAY acct.kb. LEAVE. END.
+MB34-do base 425 FIND FIRST dba.acct NO-ERROR. DO: FIND FIRST dbb.acct. FIND FIRST acct. END.
+MB34-nested base ok FOR EACH dba.acct: FOR EACH dbb.acct: DISPLAY acct.kb. END. DISPLAY acct.ka. END.
+MB34-proc base 425 PROCEDURE pr: FIND FIRST dba.acct. FOR EACH dbb.acct: DISPLAY acct.kb. END. END PROCEDURE.
+MB35 base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. FOR EACH dba.onlya: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST dba.acct. END. END. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB35-own base 425 DEFINE BUTTON bt. DEFINE FRAME fr bt. FOR EACH dba.acct: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST acct NO-ERROR. END. END.
+MB36-enable base 425 ENABLE dba.acct.ka WITH FRAME f. FIND FIRST acct NO-ERROR.
+MB36-disable base 425 DISABLE dba.acct.ka WITH FRAME f. FIND FIRST acct NO-ERROR.
+MB36-underline base 425 UNDERLINE dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB36-color base 425 COLOR DISPLAY NORMAL dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB36-choose base 425 CHOOSE FIELD dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB36-param base 425 DEFINE INPUT PARAMETER pp LIKE dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB36-ttfield base 425 DEFINE TEMP-TABLE tt FIELD f LIKE dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB36-onassign base 425 ON ASSIGN OF dba.acct.ka DO: END. FIND FIRST acct NO-ERROR.
+MB36-repeatfor base 425 REPEAT FOR dba.acct: LEAVE. END. FIND FIRST acct NO-ERROR.
+MB36-select base 425 SELECT COUNT(*) FROM dba.acct. FIND FIRST acct NO-ERROR.
+MB36-delete base 425 DELETE FROM dba.acct WHERE dba.acct.k = -99. FIND FIRST acct NO-ERROR.
+MB36-insert base 425 INSERT INTO dba.acct (k) VALUES (-99). FIND FIRST acct NO-ERROR.
+MB36-update base 425 UPDATE dba.acct SET ka = 1 WHERE dba.acct.k = -99. FIND FIRST acct NO-ERROR.
+MB37-handle base ok DEFINE VARIABLE h AS HANDLE NO-UNDO. h = BUFFER dba.acct:HANDLE. FIND FIRST acct NO-ERROR.
+MB37-avail base ok DISPLAY BUFFER dba.acct:AVAILABLE. FIND FIRST acct NO-ERROR.
+MB37-rowid base ok MESSAGE ROWID(dba.acct). FIND FIRST acct NO-ERROR.
+MB37-recid base ok MESSAGE RECID(dba.acct). FIND FIRST acct NO-ERROR.
+MB37-locked base ok MESSAGE LOCKED(dba.acct). FIND FIRST acct NO-ERROR.
+MB37-new base ok MESSAGE NEW(dba.acct). FIND FIRST acct NO-ERROR.
+MB37-tenant base ok MESSAGE BUFFER-TENANT-ID(dba.acct). FIND FIRST acct NO-ERROR.
+MB37-copy base ok DEFINE TEMP-TABLE tt LIKE dba.acct. BUFFER-COPY dba.acct TO tt. FIND FIRST acct NO-ERROR.
+MB37-raw base ok DEFINE TEMP-TABLE tt LIKE dba.acct. RAW-TRANSFER BUFFER dba.acct TO BUFFER tt. FIND FIRST acct NO-ERROR.
+MB38-message base 232 MESSAGE dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB38-if base 232 IF dba.acct.ka > 0 THEN MESSAGE 1. FIND FIRST acct NO-ERROR.
+MB38-put base 232 PUT dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB38-set base 232 SET dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB38-update base 232 UPDATE dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB38-assign base 232 ASSIGN dba.acct.ka = 1. FIND FIRST acct NO-ERROR.
+MB38-export base 93 EXPORT dba.acct. FIND FIRST acct NO-ERROR.
+MB38-display base 93 DISPLAY dba.acct. FIND FIRST acct NO-ERROR.
+MB38-import base 93 IMPORT dba.acct. FIND FIRST acct NO-ERROR.
+MB40-proc-message base ok PROCEDURE pr: MESSAGE dba.acct.ka. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-message base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: MESSAGE dba.acct.ka. FIND FIRST acct NO-ERROR. END.
+MB40-method-message base ok CLASS {C}: METHOD PUBLIC VOID m(): MESSAGE dba.acct.ka. FIND FIRST acct NO-ERROR. END METHOD. END CLASS.
+MB40-proc-if base ok PROCEDURE pr: IF dba.acct.ka > 0 THEN MESSAGE 1. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-if base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: IF dba.acct.ka > 0 THEN MESSAGE 1. FIND FIRST acct NO-ERROR. END.
+MB40-proc-assign base ok PROCEDURE pr: ASSIGN dba.acct.ka = 1. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-assign base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: ASSIGN dba.acct.ka = 1. FIND FIRST acct NO-ERROR. END.
+MB40-method-assign base ok CLASS {C}: METHOD PUBLIC VOID m(): ASSIGN dba.acct.ka = 1. FIND FIRST acct NO-ERROR. END METHOD. END CLASS.
+MB40-proc-update base ok PROCEDURE pr: UPDATE dba.acct.ka. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-update base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: UPDATE dba.acct.ka. FIND FIRST acct NO-ERROR. END.
+MB40-proc-display base ok PROCEDURE pr: DISPLAY dba.acct. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-display base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: DISPLAY dba.acct. FIND FIRST acct NO-ERROR. END.
+MB40-proc-export base ok PROCEDURE pr: EXPORT dba.acct. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-export base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: EXPORT dba.acct. FIND FIRST acct NO-ERROR. END.
+MB40-proc-import base ok PROCEDURE pr: IMPORT dba.acct. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-import base ok~ DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: IMPORT dba.acct. FIND FIRST acct NO-ERROR. END.
+MB40-proc-create base ok PROCEDURE pr: CREATE dba.acct. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB40-trigger-create base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. ON CHOOSE OF bt IN FRAME fr DO: CREATE dba.acct. FIND FIRST acct NO-ERROR. END.
+MB40-method-create base ok CLASS {C}: METHOD PUBLIC VOID m(): CREATE dba.acct. FIND FIRST acct NO-ERROR. END METHOD. END CLASS.
+MB41-buffer base 425 PROCEDURE pr: DEFINE BUFFER b FOR dba.acct. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB41-pbuffer base 425 PROCEDURE pr: DEFINE PARAMETER BUFFER pb FOR dba.acct. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB41-like base 425 PROCEDURE pr: DEFINE INPUT PARAMETER pp LIKE dba.acct.ka. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB41-canfind base 425 PROCEDURE pr: IF CAN-FIND(FIRST dba.acct) THEN MESSAGE 1. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB41-where base ok PROCEDURE pr: FIND FIRST dbb.onlyb WHERE dbb.onlyb.y = dba.acct.ka NO-ERROR. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB41-by base ok~ PROCEDURE pr: FOR EACH dbb.onlyb BY dba.acct.ka: END. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB42-field base ok ON ASSIGN OF dba.acct.ka DO: FIND FIRST acct. DISPLAY acct.ka. END.
+MB42-create base ok ON CREATE OF dba.acct DO: FIND FIRST acct. DISPLAY acct.ka. END.
+MB43-catch base ok DO ON ERROR UNDO, THROW: CATCH e AS Progress.Lang.Error: FIND FIRST dba.acct. END CATCH. END. FIND FIRST acct NO-ERROR.
+MB43-while base ok DEFINE VARIABLE i AS INTEGER NO-UNDO. DO i = 1 TO 1: FIND FIRST dba.acct. END. FIND FIRST acct NO-ERROR.
+MB44 mn26 425 FIND FIRST dba.acct. FIND FIRST dbb.acct. FIND FIRST acct.
+MB44-acc mn26 run:dbc/acc FIND FIRST dba.acct NO-ERROR. FIND FIRST dbb.acct NO-ERROR. FIND FIRST acc NO-ERROR. PUT UNFORMATTED BUFFER acc:DBNAME + "/" + BUFFER acc:TABLE.
+MB45-dbc mn26 ok FIND FIRST dbc.acct NO-ERROR. FIND FIRST acct NO-ERROR. MESSAGE acct.x.
+MB45-xx xxun ok~ FIND FIRST xx.acct NO-ERROR. FIND FIRST acct NO-ERROR. MESSAGE acct.kb.
+MB45-only xxun ok~ FIND FIRST xx.only NO-ERROR. FIND FIRST onl NO-ERROR. MESSAGE onl.y.
+MB45-control xxun 425 FIND FIRST onl NO-ERROR.
+MB46-write base ok ON WRITE OF dba.onlya DO: FOR EACH dba.acct NO-LOCK: END. FIND FIRST acct NO-ERROR. END.
+MB46-two base 425 ON WRITE OF dba.onlya DO: FIND FIRST dba.acct NO-ERROR. CREATE dbb.acct. FIND FIRST acct NO-ERROR. END.
+MB47-message base ok DEFINE VARIABLE dv AS INTEGER NO-UNDO. FOR EACH dba.acct NO-LOCK: END. MESSAGE dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB47-put base ok DEFINE VARIABLE dv AS INTEGER NO-UNDO. FOR EACH dba.acct NO-LOCK: END. PUT dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB47-value base ok DEFINE VARIABLE dv AS INTEGER NO-UNDO. FOR EACH dba.acct NO-LOCK: END. dv = dba.acct.ka. FIND FIRST acct NO-ERROR.
+MB47-export base ok DEFINE VARIABLE dv AS INTEGER NO-UNDO. FOR EACH dba.acct NO-LOCK: END. EXPORT dba.acct. FIND FIRST acct NO-ERROR.
+MB47-where base ok DEFINE VARIABLE dv AS INTEGER NO-UNDO. FOR EACH dba.acct NO-LOCK: END. FOR EACH dbb.onlyb NO-LOCK WHERE dbb.onlyb.y = dba.acct.ka: END. FIND FIRST acct NO-ERROR.
+MB47-control base 425 DEFINE VARIABLE dv AS INTEGER NO-UNDO. FOR EACH dba.acct NO-LOCK: END. MESSAGE 1. FIND FIRST acct NO-ERROR.
+MB48 base 3355 PROCEDURE pr: DEFINE TEMP-TABLE tt LIKE dba.acct. END PROCEDURE.
+MB49-dofor-in base 425 FIND FIRST dba.acct NO-ERROR. DO FOR dba.onlya: FIND FIRST dbb.acct NO-ERROR. FIND FIRST acct NO-ERROR. DISPLAY acct.kb. END.
+MB49-dofor-after base ok DO FOR dba.onlya: FIND FIRST dbb.acct NO-ERROR. END. FIND FIRST acct NO-ERROR. DISPLAY acct.kb.
+MB49-preselect-in base 425 FIND FIRST dba.acct NO-ERROR. DO PRESELECT EACH dba.onlya: FIND FIRST dbb.acct NO-ERROR. FIND FIRST acct NO-ERROR. DISPLAY acct.kb. END.
+MB49-preselect-after base ok DO PRESELECT EACH dba.onlya: FIND FIRST dbb.acct NO-ERROR. END. FIND FIRST acct NO-ERROR. DISPLAY acct.kb.
+MB49-repeatfor-in base ok FIND FIRST dba.acct NO-ERROR. REPEAT FOR dba.onlya: FIND FIRST dbb.acct NO-ERROR. FIND FIRST acct NO-ERROR. DISPLAY acct.kb. END.
+MB49-repeatfor-after base 425 REPEAT FOR dba.onlya: FIND FIRST dbb.acct NO-ERROR. END. FIND FIRST acct NO-ERROR. DISPLAY acct.kb.
+MB49-repeatpre-in base ok FIND FIRST dba.acct NO-ERROR. REPEAT PRESELECT EACH dba.onlya: FIND FIRST dbb.acct NO-ERROR. FIND FIRST acct NO-ERROR. DISPLAY acct.kb. END.
+MB49-repeatpre-after base 425 REPEAT PRESELECT EACH dba.onlya: FIND FIRST dbb.acct NO-ERROR. END. FIND FIRST acct NO-ERROR. DISPLAY acct.kb.
+MB50-for base 425 FOR EACH dba.onlya: FOR EACH dba.acct NO-LOCK: END. DISPLAY dba.acct.ka. END. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB50-dofor base ok DO FOR dba.onlya: FOR EACH dba.acct NO-LOCK: END. DISPLAY dba.acct.ka. END. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB50-repeat base 425 REPEAT: FOR EACH dba.acct NO-LOCK: END. DISPLAY dba.acct.ka. LEAVE. END. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB50-do base ok DO: FOR EACH dba.acct NO-LOCK: END. DISPLAY dba.acct.ka. END. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB50-preselect base ok DO PRESELECT EACH dba.onlya: FOR EACH dba.acct NO-LOCK: END. DISPLAY dba.acct.ka. END. FIND FIRST acct NO-ERROR. DISPLAY acct.ka.
+MB51-after base 425 PROCEDURE pr: ON WRITE OF dba.acct DO: END. FIND FIRST acct NO-ERROR. END PROCEDURE.
+MB51-in base ok PROCEDURE pr: ON WRITE OF dba.acct DO: FIND FIRST acct NO-ERROR. DISPLAY acct.ka. END. END PROCEDURE.
+MB52 base ok PROCEDURE pr: FIND FIRST dba.p NO-ERROR. FIND FIRST dba.q OF dba.p NO-ERROR. FIND FIRST q NO-ERROR. END PROCEDURE.
+MB52-control base 425 PROCEDURE pr: FIND FIRST q NO-ERROR. END PROCEDURE.
+MB53-dofor base 425 DO FOR dba.acct: FIND FIRST dba.acct. END. FIND FIRST acct NO-ERROR.
+MB53-repeatfor base 425 REPEAT FOR dba.acct: FIND FIRST dba.acct. LEAVE. END. FIND FIRST acct NO-ERROR.
+MB53-again base 425 FOR EACH dba.acct: END. DO FOR dba.acct: DISPLAY dba.acct.ka. END. FIND FIRST acct NO-ERROR.
+MB53-nested base 425 DO FOR dba.acct: DO: FIND FIRST dba.acct. END. END. FIND FIRST acct NO-ERROR.
+MB53-unq base 425 DO FOR dba.acct: FIND FIRST acct. END. FIND FIRST acct NO-ERROR.
+MB54 base ok DO FOR dba.acct: FIND FIRST dictdb.acct. END. FIND FIRST acct NO-ERROR.
+MB55 base ok FIND FIRST dba.acct NO-ERROR. FOR EACH dba.onlya: FIND FIRST dbb.acct. FIND FIRST dba.acct. FIND FIRST acct. DISPLAY acct.kb. END.
+MB56 base 425 FOR EACH dba.acct: FIND FIRST dbb.acct. FIND FIRST acct. DISPLAY acct.ka. END.
+MB57-repeat base ok FOR EACH dba.acct: END. REPEAT: FIND FIRST dba.acct. LEAVE. END. FIND FIRST acct NO-ERROR.
+MB57-create base ok FOR EACH dba.acct: END. REPEAT: CREATE dba.acct. LEAVE. END. FIND FIRST acct NO-ERROR.
+MB57-avail base ok FOR EACH dba.acct: END. REPEAT: IF AVAILABLE dba.acct THEN LEAVE. LEAVE. END. FIND FIRST acct NO-ERROR.
+MB57-dofor base ok FOR EACH dba.acct: END. DO FOR dba.onlya: FIND FIRST dba.acct. END. FIND FIRST acct NO-ERROR.
+MB57-header base 425 FOR EACH dba.acct: END. REPEAT: FOR EACH dba.acct: END. LEAVE. END. FIND FIRST acct NO-ERROR.
+MB58-preselect base ok DO PRESELECT EACH dba.acct: END. DISPLAY dba.acct.ka.
+MB58-repeatfor base 232 REPEAT FOR dba.acct: LEAVE. END. DISPLAY dba.acct.ka.
+MB58-after-find base 244 DO FOR dba.acct: END. FIND FIRST dba.acct.
+MB58-after-do base 244 DO FOR dba.acct: END. DO: FIND FIRST dba.acct. END.
+MB58-after-repeat base 232 DO FOR dba.acct: END. REPEAT: DISPLAY dba.acct.ka. LEAVE. END.
+MB58-after-preselect base 425 DO FOR dba.acct: END. DO PRESELECT EACH dba.acct: END. FIND FIRST acct NO-ERROR.
+MB58-after-for base 232 DO FOR dba.acct: END. FOR EACH dba.acct: END. DISPLAY dba.acct.ka.
+MB59-dofor base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. DO FOR dba.onlya: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST dba.acct. END. END. FIND FIRST acct. DISPLAY acct.ka.
+MB59-same base 3508 DEFINE BUTTON bt. DEFINE FRAME fr bt. DO FOR dba.acct: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST dba.acct. END. END. FIND FIRST acct. DISPLAY acct.ka.
+MB59-foreach base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. FOR EACH dba.acct: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST dba.acct. END. END. FIND FIRST acct. DISPLAY acct.ka.
+MB59-repeat base ok DEFINE BUTTON bt. DEFINE FRAME fr bt. REPEAT: ON CHOOSE OF bt IN FRAME fr DO: FIND FIRST dba.acct. END. LEAVE. END. FIND FIRST acct. DISPLAY acct.ka.
+MB60-while base 425 DEFINE VARIABLE v AS INTEGER NO-UNDO. REPEAT WHILE v < 1: FIND FIRST dba.acct NO-ERROR. LEAVE. END. FIND FIRST acct NO-ERROR.
+MB60-forlast base 425 FOR LAST dba.onlya: FIND FIRST dba.acct NO-ERROR. END. FIND FIRST acct NO-ERROR.
+MB60-forjoin base 425 FOR EACH dba.onlya, EACH dba.invoice: FIND FIRST dba.acct NO-ERROR. END. FIND FIRST acct NO-ERROR.
+MB60-dotrans base ok DO TRANSACTION: FIND FIRST dba.acct NO-ERROR. END. FIND FIRST acct NO-ERROR.
+MB60-doerr base ok DO ON ERROR UNDO, LEAVE: FIND FIRST dba.acct NO-ERROR. END. FIND FIRST acct NO-ERROR.
+MB60-dofor2 base ok DO FOR dba.onlya, dba.invoice: FIND FIRST dba.acct NO-ERROR. END. FIND FIRST acct NO-ERROR.
+MB61-do-find base ok DO: FIND FIRST dba.acct NO-ERROR. END. FIND FIRST acct NO-ERROR.
+MB61-for-find base 425 FOR EACH dba.onlya: FIND FIRST dba.acct NO-ERROR. END. FIND FIRST acct NO-ERROR.
+MB61-do-create base ok DO: CREATE dba.acct. END. FIND FIRST acct NO-ERROR.
+MB61-for-create base 425 FOR EACH dba.onlya: CREATE dba.acct. END. FIND FIRST acct NO-ERROR.
+MB61-do-query base ok DO: DEFINE QUERY q FOR dba.acct. END. FIND FIRST acct NO-ERROR.
+MB61-for-query base 425 FOR EACH dba.onlya: DEFINE QUERY q FOR dba.acct. END. FIND FIRST acct NO-ERROR.
+MB61-do-avail base ok DO: IF AVAILABLE(dba.acct) THEN MESSAGE 1. END. FIND FIRST acct NO-ERROR.
+MB61-for-avail base 425 FOR EACH dba.onlya: IF AVAILABLE(dba.acct) THEN MESSAGE 1. END. FIND FIRST acct NO-ERROR.
+MB62 base 425 DEFINE PARAMETER BUFFER pb2 FOR dba.acct. FIND FIRST acct NO-ERROR.
+MB63 base 93 FOR EACH dba.onlya: IMPORT dba.acct. END. FIND FIRST acct NO-ERROR.
+MB64-dictdb app 425 FIND FIRST dictdb.acct. REPEAT: FIND FIRST dbb.acct. FIND FIRST dba.acct. DISPLAY acct.k. LEAVE. END.
+MB64-app app 425 FIND FIRST app.acct. REPEAT: FIND FIRST dbb.acct. FIND FIRST dba.acct. DISPLAY acct.k. LEAVE. END.
+MB64-control app ok FIND FIRST dba.acct. REPEAT: FIND FIRST dbb.acct. FIND FIRST dba.acct. DISPLAY acct.k. LEAVE. END.
+MB65-213 app 213 FOR EACH dictdb.acct: FIND FIRST acct. END.
+MB65-dba app ok FOR EACH app.acct: FIND FIRST dba.acct. END.
+
+# Sequences
+MS01 base 3589 DISPLAY NEXT-VALUE(seqab).
+MS01-after base 3589 DISPLAY NEXT-VALUE(seqab, dbb). DISPLAY NEXT-VALUE(seqab).
+MS02 base ok DISPLAY NEXT-VALUE(seqab, dbb) NEXT-VALUE(seqa) NEXT-VALUE(seqb).
+MS03 base 3587 DISPLAY NEXT-VALUE(seqa, dbb).
+MS04 base ok DISPLAY CURRENT-VALUE(seqab, dictdb).
+MS05-seqlo ms05 3588 DISPLAY NEXT-VALUE(seqlo).
+MS05-seqlodba ms05 3587 DISPLAY NEXT-VALUE(seqlo, dba).
+MS05-seqlong ms05 ok DISPLAY NEXT-VALUE(seqlong).
+MS05-seqzz ms05 3588 DISPLAY NEXT-VALUE(seqzz).
+MS06-dbb base 201 DISPLAY NEXT-VALUE(dbb.seqab).
+MS06-dba base 201 DISPLAY NEXT-VALUE(dba.seqb).
+MS06-own base 201 DISPLAY NEXT-VALUE(dba.seqa).
+MS06-dictdb base 201 DISPLAY CURRENT-VALUE(dictdb.seqab).
+MS06-dbc base 201 DISPLAY NEXT-VALUE(dbc.seqab).
+MS06-247 base 247 DISPLAY NEXT-VALUE(dba.seqab, dbb).
+
+# Aliases and names built at run time
+MA01 base ok|201 FIND FIRST dictdb.acct. DISPLAY dictdb.acct.ka.
+MA02 xx ok FIND FIRST xx.acct.
+MA02-none base 855 FIND FIRST xx.acct.
+MA03 dictdbb 201 FIND FIRST dictdb.acct. DISPLAY dictdb.acct.ka.
+MD01-acct base run:dba|run:dbb DEFINE VARIABLE h AS HANDLE NO-UNDO. CREATE BUFFER h FOR TABLE "acct" NO-ERROR. PUT UNFORMATTED h:DBNAME.
+MD01-dbb base run:dbb DEFINE VARIABLE h AS HANDLE NO-UNDO. CREATE BUFFER h FOR TABLE "dbb.acct" NO-ERROR. PUT UNFORMATTED h:DBNAME.
+MD03-onlyb base run:dbb DEFINE VARIABLE h AS HANDLE NO-UNDO. CREATE BUFFER h FOR TABLE "onlyb" NO-ERROR. PUT UNFORMATTED h:DBNAME.
+MD05 dictdbb run:dba|run:dbb DEFINE VARIABLE h AS HANDLE NO-UNDO. CREATE BUFFER h FOR TABLE "_file" NO-ERROR. PUT UNFORMATTED h:DBNAME.
+MD04 base 12377 DISPLAY DYNAMIC-NEXT-VALUE("seqab").
