@@ -39,6 +39,7 @@ mod command_text_cli;
 mod conformance_cli;
 #[cfg(unix)]
 mod create_triggers;
+mod database_ambiguous_table_cli;
 mod debug_adapter_cli;
 mod debug_pasoe_cli;
 mod debug_paths_cli;

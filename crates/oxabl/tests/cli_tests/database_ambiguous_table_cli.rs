@@ -1,0 +1,183 @@
+//! `database-ambiguous-table` through `oxabl check` on a project with two
+//! databases, and the names of that project after `oxabl check --fix`.
+
+use serde_json::Value;
+use std::path::Path;
+use tempfile::TempDir;
+
+use crate::common::parity::{MULTI_DATABASE, isolated};
+
+const DBA: &str = "ADD TABLE \"acct\"\nADD FIELD \"k\" OF \"acct\" AS integer\n\
+    ADD TABLE \"onlya\"\nADD FIELD \"x\" OF \"onlya\" AS integer\n\
+    ADD TABLE \"invoice\"\nADD FIELD \"kind\" OF \"invoice\" AS integer\n\
+    ADD TABLE \"wzc\"\nADD FIELD \"k\" OF \"wzc\" AS integer\n\
+    ADD TABLE \"wzd\"\nADD FIELD \"k\" OF \"wzd\" AS integer\n\
+    ADD SEQUENCE \"seqab\"\n";
+const DBB: &str = "ADD TABLE \"acct\"\nADD FIELD \"k\" OF \"acct\" AS integer\n\
+    ADD TABLE \"onlyb\"\nADD FIELD \"y\" OF \"onlyb\" AS integer\n\
+    ADD TABLE \"wzc\"\nADD FIELD \"k\" OF \"wzc\" AS integer\n\
+    ADD SEQUENCE \"seqab\"\n";
+
+const CONFIG: &str = "[workspace]\nname = \"two\"\n\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n\n\
+    [workspace.schema]\nfiles = [\"schema/dba.df\", \"schema/dbb.df\"]\n\n\
+    [workspace.lint]\nenable = [\"strict\", \"style\"]\n";
+
+/// Ambiguous names, and abbreviations that `--fix` writes in full: `wz` is
+/// `dbb.wzc`, and the plain name `wzc` is in both databases.
+const MAIN: &str = "FIND FIRST acc NO-LOCK.\n\
+    FIND FIRST onl NO-LOCK.\n\
+    DISPLAY NEXT-VALUE(seqab).\n\
+    FIND FIRST wz NO-LOCK.\n\
+    DISPLAY wz.k.\n\
+    FIND FIRST dbb.onl NO-LOCK.\n\
+    DISPLAY onlyb.y.\n\
+    FIND FIRST invo NO-LOCK.\n\
+    DISPLAY invo.kin.\n\
+    FIND FIRST dba.acc NO-LOCK.\n\
+    DISPLAY acc.k.\n";
+const FIXED: &str = "FIND FIRST acc NO-LOCK.\n\
+    FIND FIRST onl NO-LOCK.\n\
+    DISPLAY NEXT-VALUE(seqab).\n\
+    FIND FIRST dbb.wzc NO-LOCK.\n\
+    DISPLAY wzc.k.\n\
+    FIND FIRST dbb.onlyb NO-LOCK.\n\
+    DISPLAY onlyb.y.\n\
+    FIND FIRST invoice NO-LOCK.\n\
+    DISPLAY invoice.kind.\n\
+    FIND FIRST dba.acct NO-LOCK.\n\
+    DISPLAY acct.k.\n";
+const OTHER: &str = "FIND FIRST acct NO-LOCK.\n\
+    DISPLAY acct.k.\n\
+    FIND FIRST dba.acct NO-LOCK.\n\
+    FIND FIRST dbb.acct NO-LOCK.\n\
+    DISPLAY acct.k.\n";
+
+struct Project {
+    dir: TempDir,
+    home: TempDir,
+}
+
+impl Project {
+    fn new() -> Project {
+        let project = Project {
+            dir: TempDir::new().expect("a temporary directory"),
+            home: TempDir::new().expect("a temporary directory"),
+        };
+        std::fs::create_dir(project.root().join("schema")).expect("a folder");
+        for (name, text) in [
+            ("oxabl.toml", CONFIG),
+            ("schema/dba.df", DBA),
+            ("schema/dbb.df", DBB),
+            ("main.p", MAIN),
+            ("other.p", OTHER),
+        ] {
+            std::fs::write(project.root().join(name), text).expect("a file");
+        }
+        project
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.root().join(name)).expect("a file")
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = isolated(env!("CARGO_BIN_EXE_oxabl"), self.root(), self.home.path())
+            .env(MULTI_DATABASE, "1")
+            .args(args)
+            .output()
+            .expect("oxabl runs");
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "{args:?}: {error}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    }
+
+    /// The LINT0011 rows of a run of `check`.
+    fn ambiguous(&self) -> Vec<Value> {
+        let report = self.json(&["check", "--json", "--no-format", "."]);
+        report["diagnostics"]
+            .as_array()
+            .expect("the diagnostics")
+            .iter()
+            .filter(|row| row["code"] == "LINT0011")
+            .cloned()
+            .collect()
+    }
+}
+
+#[test]
+fn check_json_gives_the_finding_and_a_fix_for_each_database() {
+    let project = Project::new();
+    let found: Vec<_> = project
+        .ambiguous()
+        .iter()
+        .map(|row| {
+            let titles: Vec<_> = row["fixes"]
+                .as_array()
+                .expect("fixes")
+                .iter()
+                .map(|fix| {
+                    assert_eq!(fix["preferred"], false, "{fix}");
+                    fix["title"].as_str().expect("a title").to_owned()
+                })
+                .collect();
+            let path = row["path"]
+                .as_str()
+                .expect("a path")
+                .trim_start_matches("./");
+            let start = row["start"].as_u64().or(row["span"]["start"].as_u64());
+            let start = usize::try_from(start.expect("an offset")).expect("short");
+            let line = project.read(path)[..start].matches('\n').count() + 1;
+            format!("{path}:{line}: {}", titles.join(", "))
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "main.p:1: Write dba.acct, Write dbb.acct",
+            "main.p:2: Write dba.onlya, Write dbb.onlyb",
+            "main.p:3: Write NEXT-VALUE(seqab, dba), Write NEXT-VALUE(seqab, dbb)",
+            "other.p:1: Write dba.acct, Write dbb.acct",
+            "other.p:2: Write dba.acct, Write dbb.acct",
+            "other.p:5: Write dba.acct, Write dbb.acct",
+        ]
+    );
+}
+
+/// The table and the fields of every record effect of `file`.
+fn effects(project: &Project, file: &str) -> Vec<String> {
+    let report = project.json(&["explain", "--json", file]);
+    report["units"]
+        .as_array()
+        .expect("the units")
+        .iter()
+        .flat_map(|unit| unit["effects"].as_array().expect("the effects"))
+        .map(|effect| {
+            format!(
+                "{} {} {} {}",
+                effect["line"], effect["operation"], effect["table"], effect["fields"]["read"]
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn check_fix_leaves_the_table_of_every_name_unchanged() {
+    let project = Project::new();
+    let files = ["main.p", "other.p"];
+    let before = files.map(|file| effects(&project, file));
+    let ambiguous = project.ambiguous().len();
+    project.json(&["check", "--fix", "--json", "--no-format", "."]);
+    assert_eq!(project.read("main.p"), FIXED);
+    assert_eq!(project.read("other.p"), OTHER);
+    assert_eq!(files.map(|file| effects(&project, file)), before);
+    // The choice of a database is the person's.
+    assert_eq!(project.ambiguous().len(), ambiguous);
+}
