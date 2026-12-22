@@ -702,25 +702,19 @@ fn order_renames(
         return Err(stuck);
     }
     // Each rename has at most one blocker, so the chains are paths or cycles.
-    let mut state = vec![0u8; pairs.len()];
+    let mut seen = vec![false; pairs.len()];
     let mut order = Vec::with_capacity(pairs.len());
     for start in 0..pairs.len() {
-        let mut chain = Vec::new();
-        let mut next = Some(start);
-        while let Some(at) = next {
-            match state[at] {
-                2 => break,
-                1 => return Err(chain),
-                _ => {}
-            }
-            state[at] = 1;
-            chain.push(at);
-            next = blocker[at];
+        // The walk ends at a free name or at a rename seen before, so it ends
+        // on a cycle too.
+        let chain: Vec<usize> = std::iter::successors(Some(start), |&at| blocker[at])
+            .take_while(|&at| !std::mem::replace(&mut seen[at], true))
+            .collect();
+        let after = chain.last().and_then(|&last| blocker[last]);
+        if after.is_some_and(|at| chain.contains(&at)) {
+            return Err(chain);
         }
-        while let Some(at) = chain.pop() {
-            state[at] = 2;
-            order.push(at);
-        }
+        order.extend(chain.into_iter().rev());
     }
     Ok(order)
 }

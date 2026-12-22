@@ -463,19 +463,12 @@ impl<'t> Formatter<'t> {
         let tokens = self.tree.tokens();
         let mut end = directive.tokens.end;
         let mut keep = !self.can_reprint(directive);
-        let mut next = end as usize;
-        loop {
-            while tokens
-                .get(next)
-                .is_some_and(|t| t.kind == TreeTokenKind::Whitespace)
-            {
-                next += 1;
-            }
-            match tokens.get(next).map(|t| t.kind) {
-                Some(TreeTokenKind::LineComment | TreeTokenKind::BlockComment) => {
+        for (at, token) in tokens.iter().enumerate().skip(end as usize) {
+            match token.kind {
+                TreeTokenKind::Whitespace => {}
+                TreeTokenKind::LineComment | TreeTokenKind::BlockComment => {
                     keep = true;
-                    next += 1;
-                    end = to_u32(next);
+                    end = to_u32(at + 1);
                 }
                 _ => break,
             }
