@@ -2,7 +2,7 @@
 //! their public members, read in safe Rust with no .NET runtime.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::bytes::to_usize;
 use crate::catalog::{
@@ -13,8 +13,9 @@ use crate::error::MetadataError;
 use crate::metadata::Metadata;
 use crate::pe::PeImage;
 use crate::schema::{
-    self, ASSEMBLY, EVENT, EVENT_MAP, FIELD, GENERIC_PARAM, INTERFACE_IMPL, METHOD_DEF,
-    METHOD_SEMANTICS, MODULE, NESTED_CLASS, PARAM, PROPERTY, PROPERTY_MAP, TYPE_DEF, TYPE_REF,
+    self, ASSEMBLY, ASSEMBLY_REF, EVENT, EVENT_MAP, FIELD, GENERIC_PARAM, INTERFACE_IMPL,
+    METHOD_DEF, METHOD_SEMANTICS, MODULE, NESTED_CLASS, PARAM, PROPERTY, PROPERTY_MAP, TYPE_DEF,
+    TYPE_REF,
 };
 use crate::signature::{self, Scope, TypeNames};
 
@@ -53,6 +54,63 @@ pub struct Assembly {
     pub name: String,
     /// Its public types, in the order of its `TypeDef` table.
     pub types: Vec<DotnetType>,
+    /// Its interfaces that are not public, each with the names that its
+    /// `implements` would hold.
+    hidden: Vec<(InterfaceKey, Vec<String>)>,
+    /// The definition that each name of an `implements` list stands for.
+    targets: Targets,
+}
+
+/// An interface by where it is defined: the assembly in lower case, and the
+/// name as the metadata writes it, with its arity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct InterfaceKey {
+    assembly: String,
+    name: String,
+}
+
+type Targets = HashMap<String, InterfaceKey>;
+
+/// Take the interfaces that are not public out of each `implements` list of
+/// `assemblies`, and put the public interfaces that each one inherits in its
+/// place. ABL cannot name such an interface, so it gives a class no member that
+/// ABL can call, and its name would only leave the hierarchy incomplete. An
+/// interface of an assembly that is not in `assemblies` stays.
+pub(crate) fn leave_out_hidden_interfaces(assemblies: &mut [Assembly]) {
+    let sources: Vec<_> = assemblies
+        .iter_mut()
+        .map(|a| {
+            (
+                std::mem::take(&mut a.targets),
+                std::mem::take(&mut a.hidden),
+            )
+        })
+        .collect();
+    let mut hidden = HashMap::new();
+    for (targets, found) in &sources {
+        for (key, inherited) in found {
+            hidden.entry(key).or_insert((inherited, targets));
+        }
+    }
+    for (assembly, (targets, _)) in assemblies.iter_mut().zip(&sources) {
+        for ty in &mut assembly.types {
+            let mut seen = HashSet::new();
+            let mut pending: VecDeque<_> = ty.implements.drain(..).map(|n| (n, targets)).collect();
+            while let Some((name, targets)) = pending.pop_front() {
+                let found = targets.get(&name).and_then(|key| hidden.get_key_value(key));
+                match found {
+                    // `seen` bounds the walk: each hidden interface once.
+                    Some((key, (inherited, targets))) => {
+                        if seen.insert(*key) {
+                            pending.extend(inherited.iter().map(|n| (n.clone(), *targets)));
+                        }
+                    }
+                    None if ty.implements.contains(&name) => {}
+                    None => ty.implements.push(name),
+                }
+            }
+        }
+    }
 }
 
 /// Read the public types of the assembly in `bytes`, a PE32 or PE32+ file.
@@ -69,10 +127,17 @@ pub fn read_assembly(bytes: &[u8]) -> Result<Assembly, MetadataError> {
         meta: &metadata,
         index: &index,
         budget: AssemblyBudget::default(),
+        targets: Targets::new(),
     };
     let name = context.assembly_name();
     let types = context.public_types()?;
-    Ok(Assembly { name, types })
+    let hidden = context.hidden_interfaces();
+    Ok(Assembly {
+        name,
+        types,
+        hidden,
+        targets: context.targets,
+    })
 }
 
 /// ECMA-335 II.22 requires each list column to be non-decreasing: row `n + 1`
@@ -280,6 +345,7 @@ struct Context<'m, 'a> {
     meta: &'m Metadata<'a>,
     index: &'m Index,
     budget: AssemblyBudget,
+    targets: Targets,
 }
 
 impl Context<'_, '_> {
@@ -333,8 +399,88 @@ impl Context<'_, '_> {
         }
     }
 
+    /// The names of the interfaces of `TypeDef` row `row`, each once. Records
+    /// the definition of each.
+    fn implemented(&mut self, row: u32, type_params: &[String]) -> Vec<String> {
+        let mut implements: Vec<String> = Vec::new();
+        for coded in self.index.interfaces.get(&row).into_iter().flatten() {
+            let Some(name) = self.type_name(*coded, type_params, 0) else {
+                continue;
+            };
+            if !implements.contains(&name) {
+                if let Some(key) = self.interface_key(*coded) {
+                    self.targets.insert(name.clone(), key);
+                }
+                implements.push(name);
+            }
+        }
+        implements
+    }
+
+    fn hidden_interfaces(&mut self) -> Vec<(InterfaceKey, Vec<String>)> {
+        let assembly = self.assembly_name().to_ascii_lowercase();
+        let mut hidden = Vec::new();
+        for row in 1..=self.meta.tables().rows(TYPE_DEF) {
+            let is_interface = self.flags(TYPE_DEF, row, 0) & TYPE_INTERFACE != 0;
+            if !is_interface || self.is_exported(row, 0) {
+                continue;
+            }
+            let Some(name) = self.type_def_name(row, 0, as_written) else {
+                continue;
+            };
+            let type_params = self.index.type_params.get(&row).cloned();
+            let inherited = self.implemented(row, &type_params.unwrap_or_default());
+            let key = InterfaceKey {
+                assembly: assembly.clone(),
+                name,
+            };
+            hidden.push((key, inherited));
+        }
+        hidden
+    }
+
+    /// Where the interface of a coded `TypeDefOrRef` is defined. For a generic
+    /// instance, that of its generic type.
+    fn interface_key(&self, coded: u32) -> Option<InterfaceKey> {
+        let mut coded = coded;
+        if coded & ((1 << TYPE_DEF_OR_REF_TAGS) - 1) == 2 {
+            let row = coded >> TYPE_DEF_OR_REF_TAGS;
+            let blob = self.meta.tables().cell(TYPE_SPEC_TABLE, row, 0)?;
+            coded = signature::generic_base(self.meta.blob(blob)?)?;
+        }
+        let row = coded >> TYPE_DEF_OR_REF_TAGS;
+        let (assembly, name) = match coded & ((1 << TYPE_DEF_OR_REF_TAGS) - 1) {
+            0 => (
+                self.assembly_name(),
+                self.type_def_name(row, 0, as_written)?,
+            ),
+            1 => (
+                self.type_ref_assembly(row, 0)?,
+                self.type_ref_name(row, 0, as_written)?,
+            ),
+            _ => return None,
+        };
+        Some(InterfaceKey {
+            assembly: assembly.to_ascii_lowercase(),
+            name,
+        })
+    }
+
+    /// The simple name of the assembly that `TypeRef` row `row` points into.
+    fn type_ref_assembly(&self, row: u32, depth: u32) -> Option<String> {
+        if depth >= MAX_NESTING_DEPTH || row == 0 || row > self.meta.tables().rows(TYPE_REF) {
+            return None;
+        }
+        let scope = self.flags(TYPE_REF, row, 0);
+        match scope & 3 {
+            2 => Some(self.text(ASSEMBLY_REF, scope >> 2, 6).into_owned()),
+            3 => self.type_ref_assembly(scope >> 2, depth + 1),
+            _ => Some(self.assembly_name()),
+        }
+    }
+
     fn read_type(&mut self, row: u32) -> Result<Option<DotnetType>, MetadataError> {
-        let Some(name) = self.type_def_name(row, 0) else {
+        let Some(name) = self.type_def_name(row, 0, strip_arity) else {
             return Ok(None);
         };
         let flags = self.flags(TYPE_DEF, row, 0);
@@ -358,14 +504,7 @@ impl Context<'_, '_> {
             Some("System.ValueType") => DotnetTypeKind::Struct,
             _ => DotnetTypeKind::Class,
         };
-        let mut implements: Vec<String> = Vec::new();
-        for coded in self.index.interfaces.get(&row).into_iter().flatten() {
-            if let Some(interface) = self.type_name(*coded, &type_params, 0)
-                && !implements.contains(&interface)
-            {
-                implements.push(interface);
-            }
-        }
+        let implements = self.implemented(row, &type_params);
         let members = self.read_members(row, &name, kind, &scope)?;
         let assembly = self.assembly_name();
         Ok(Some(DotnetType {
@@ -667,29 +806,30 @@ impl Context<'_, '_> {
     }
 
     /// The qualified name of `TypeDef` row `row`: `Ns.Name`, or
-    /// `Ns.Outer+Inner` for a nested type, with no arity suffix.
-    fn type_def_name(&self, row: u32, depth: u32) -> Option<String> {
+    /// `Ns.Outer+Inner` for a nested type, each part
+    /// of the name as `segment` gives it.
+    fn type_def_name(&self, row: u32, depth: u32, segment: Segment) -> Option<String> {
         if depth >= MAX_NESTING_DEPTH || row == 0 || row > self.meta.tables().rows(TYPE_DEF) {
             return None;
         }
-        let name = strip_arity(&self.text(TYPE_DEF, row, 1)).to_string();
+        let name = segment(&self.text(TYPE_DEF, row, 1)).to_string();
         if let Some(&outer) = self.index.nested.get(&row) {
-            let outer = self.type_def_name(outer, depth + 1)?;
+            let outer = self.type_def_name(outer, depth + 1, segment)?;
             return Some(format!("{outer}+{name}"));
         }
         Some(qualify(&self.text(TYPE_DEF, row, 2), &name))
     }
 
-    fn type_ref_name(&self, row: u32, depth: u32) -> Option<String> {
+    fn type_ref_name(&self, row: u32, depth: u32, segment: Segment) -> Option<String> {
         if depth >= MAX_NESTING_DEPTH || row == 0 || row > self.meta.tables().rows(TYPE_REF) {
             return None;
         }
-        let name = strip_arity(&self.text(TYPE_REF, row, 1)).to_string();
+        let name = segment(&self.text(TYPE_REF, row, 1)).to_string();
         // ResolutionScope: two tag bits; tag 3 is another `TypeRef`, which
         // makes this one nested in it.
         let scope = self.flags(TYPE_REF, row, 0);
         if scope & 3 == 3 {
-            let outer = self.type_ref_name(scope >> 2, depth + 1)?;
+            let outer = self.type_ref_name(scope >> 2, depth + 1, segment)?;
             return Some(format!("{outer}+{name}"));
         }
         Some(qualify(&self.text(TYPE_REF, row, 2), &name))
@@ -700,8 +840,8 @@ impl TypeNames for Context<'_, '_> {
     fn type_name(&self, coded: u32, type_params: &[String], depth: u32) -> Option<String> {
         let row = coded >> TYPE_DEF_OR_REF_TAGS;
         match coded & ((1 << TYPE_DEF_OR_REF_TAGS) - 1) {
-            0 => self.type_def_name(row, depth),
-            1 => self.type_ref_name(row, depth),
+            0 => self.type_def_name(row, depth, strip_arity),
+            1 => self.type_ref_name(row, depth, strip_arity),
             2 => {
                 let blob = self.meta.tables().cell(TYPE_SPEC_TABLE, row, 0)?;
                 let scope = Scope {
@@ -718,6 +858,13 @@ impl TypeNames for Context<'_, '_> {
 /// The parameter types of an indexer, as the pairs a method signature gives.
 fn accessor_types(index_params: &[String]) -> Vec<(String, bool)> {
     index_params.iter().map(|t| (t.clone(), false)).collect()
+}
+
+/// What a part of a type name becomes: [`strip_arity`] or [`as_written`].
+type Segment = fn(&str) -> &str;
+
+fn as_written(name: &str) -> &str {
+    name
 }
 
 /// The name without its generic arity suffix: ``List`1`` is `List`.

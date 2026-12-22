@@ -151,6 +151,17 @@ pub(crate) fn type_spec<N: TypeNames>(
     sig.read_type(depth)
 }
 
+/// The coded `TypeDefOrRef` of the generic type that a `TypeSpec` blob is an
+/// instance of. `None` when the blob is not a generic instance.
+pub(crate) fn generic_base(blob: &[u8]) -> Option<u32> {
+    let mut reader = Reader::new(blob);
+    // GENERICINST, then CLASS or VALUETYPE.
+    if reader.u8()? != 0x15 || !matches!(reader.u8()?, 0x11 | 0x12) {
+        return None;
+    }
+    reader.compressed()
+}
+
 impl<N: TypeNames> SignatureReader<'_, N> {
     /// A type with its custom modifiers and an optional `BYREF`: the form of a
     /// return type, a parameter and a field. Returns the type and whether it
