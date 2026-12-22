@@ -1275,14 +1275,9 @@ fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
     } else {
         json!(["sh", "-c", "echo bad >&2; exit 3"])
     };
-    arguments["startTimeoutSeconds"] = json!(60);
-    let started = std::time::Instant::now();
+    // Far past the wait of the client, so only the end of the AVM can answer the launch.
+    arguments["startTimeoutSeconds"] = json!(600);
     let response = dap.request("launch", arguments);
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "the launch took {:?}",
-        started.elapsed()
-    );
     assert_eq!(response["success"], false, "{response}");
     let message = response["message"].as_str().unwrap_or("");
     assert!(message.contains("exited with 3"), "{message}");

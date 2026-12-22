@@ -21,6 +21,7 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait;
 use crate::session;
 
 use crate::completion;
@@ -237,20 +238,20 @@ fn wait_for_outcomes(ws: &Ws, count: usize) {
 
 #[track_caller]
 fn wait_until(ws: &Ws, what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(60);
-    while !done() {
+    let finished = wait::poll(|| {
+        let ready = done();
         let stderr = ws.session.stderr();
         assert!(
-            !stderr.contains("prewarm failed") && !stderr.contains("refresh failed"),
+            ready || !stderr.contains("prewarm failed") && !stderr.contains("refresh failed"),
             "a job failed before the daemon logged {what}: {stderr}"
         );
-        assert!(
-            Instant::now() < end,
-            "the daemon never logged {what}: {}",
-            ws.session.stderr()
-        );
-        sleep(Duration::from_millis(20));
-    }
+        ready
+    });
+    assert!(
+        finished,
+        "the daemon never logged {what}: {}",
+        ws.session.stderr()
+    );
 }
 
 fn change(ws: &mut Ws, rel: &str) {

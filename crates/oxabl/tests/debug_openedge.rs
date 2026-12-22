@@ -618,11 +618,7 @@ fn disconnect_that_keeps_the_debuggee_leaves_the_avm_running_to_the_end_of_its_p
     assert_eq!(response["success"], true, "{response}");
     assert!(dap.wait_exit().success());
     // The AVM runs on without a debugger and ends with its program.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !side.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    assert!(side.exists(), "the AVM did not run its program to the end");
+    common::wait::until("the AVM runs its program to the end", || side.exists());
     assert!(ends_within(&address, Duration::from_secs(10)));
 }
 
@@ -636,16 +632,10 @@ fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
         .as_array_mut()
         .expect("a command")
         .push(json!("-h"));
-    arguments["startTimeoutSeconds"] = json!(120);
+    arguments["startTimeoutSeconds"] = json!(600);
     let mut dap = Dap::spawn();
     dap.ok("initialize", json!({}));
-    let started = Instant::now();
     let response = dap.request("launch", arguments);
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "the launch took {:?}",
-        started.elapsed()
-    );
     assert_eq!(response["success"], false, "{response}");
     let message = response["message"].as_str().unwrap_or("");
     assert!(message.contains("exited with"), "{message}");

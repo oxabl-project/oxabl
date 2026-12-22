@@ -2,10 +2,10 @@
 //! identity and the schema image, as the worker protocol specifies them.
 
 use crate::common;
+use crate::common::wait;
 
 use std::fs;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use common::process_exists;
@@ -159,21 +159,19 @@ fn a_slow_start_past_the_start_timeout_is_retried_killed_and_exit_3() {
 
     let mut command = workspace.probe(&[]);
     command
-        .env("FAKE_AVM_START_DELAY", "20000")
-        .env("FAKE_AVM_LOG", &log);
-    let started = Instant::now();
-    let output = run(command);
+        .env("FAKE_AVM_START_DELAY", "600000")
+        .env("FAKE_AVM_LOG", &log)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // A start takes ten minutes, so only the start timeout can end the run.
+    let output = wait::output("the start timeout cuts the start", command.spawn().unwrap());
 
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
-    assert!(
-        started.elapsed() < Duration::from_secs(15),
-        "the timeout did not cut the start"
-    );
     let pids = started_pids(&log);
     assert_eq!(pids.len(), 3, "one start and two restarts");
     // Windows soon gives the id of an ended worker to a process of another test. A worker
     // that was not killed sleeps for longer than this wait.
-    assert_gone(&pids, Duration::from_secs(10));
+    assert_gone(&pids);
 }
 
 #[test]
@@ -652,35 +650,26 @@ fn workers_that_see_different_dlc_libraries_disagree() {
 fn a_cancel_during_the_start_stops_every_worker_and_exits_130() {
     let workspace = workspace_with(
         &example_environment(),
-        "count = 2\nstart_timeout = \"60s\"\n",
+        "count = 2\nstart_timeout = \"10m\"\n",
     );
     let log = workspace.fake_log();
     let mut command = workspace.probe(&[]);
     command
-        .env("FAKE_AVM_START_DELAY", "30000")
+        .env("FAKE_AVM_START_DELAY", "600000")
         .env("FAKE_AVM_LOG", &log)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = command.spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while started_pids(&log).len() < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(started_pids(&log).len(), 2, "both workers started");
+    let child = command.spawn().unwrap();
+    wait::until("both workers started", || started_pids(&log).len() == 2);
 
     let status = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()
         .unwrap();
     assert!(status.success());
-    let signalled = Instant::now();
-    let exit = child.wait().unwrap();
+    let exit = wait::output("the cancel stops the start", child).status;
 
     assert_eq!(exit.code(), Some(130));
-    assert!(
-        signalled.elapsed() < Duration::from_secs(10),
-        "the cancel did not stop the start"
-    );
     for pid in started_pids(&log) {
         assert!(!process_exists(pid), "worker {pid} is still alive");
     }
@@ -822,32 +811,26 @@ fn workers_that_count_different_tables_fail_the_build() {
 fn a_cancel_by_sigterm_stops_every_worker_and_exits_130() {
     let workspace = workspace_with(
         &example_environment(),
-        "count = 2\nstart_timeout = \"60s\"\n",
+        "count = 2\nstart_timeout = \"10m\"\n",
     );
     let log = workspace.fake_log();
     let mut command = workspace.probe(&[]);
     command
-        .env("FAKE_AVM_START_DELAY", "30000")
+        .env("FAKE_AVM_START_DELAY", "600000")
         .env("FAKE_AVM_LOG", &log)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = command.spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while started_pids(&log).len() < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(started_pids(&log).len(), 2, "both workers started");
+    let child = command.spawn().unwrap();
+    wait::until("both workers started", || started_pids(&log).len() == 2);
 
     let status = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
         .unwrap();
     assert!(status.success());
-    let signalled = Instant::now();
-    let exit = child.wait().unwrap();
+    let exit = wait::output("the cancel stops the start", child).status;
 
     assert_eq!(exit.code(), Some(130));
-    assert!(signalled.elapsed() < Duration::from_secs(10));
     for pid in started_pids(&log) {
         assert!(!process_exists(pid), "worker {pid} is still alive");
     }

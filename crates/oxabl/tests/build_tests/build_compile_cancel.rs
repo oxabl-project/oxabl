@@ -8,12 +8,13 @@
 #![cfg(unix)]
 
 use crate::common;
+use crate::common::wait;
 
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::built::{Built, of_kind};
-use common::{process_exists, started_pids};
+use common::{assert_gone, started_pids};
 
 fn signal(child: &Child, name: &str) {
     let status = Command::new("kill")
@@ -25,14 +26,7 @@ fn signal(child: &Child, name: &str) {
 
 /// Waits until the fake has started compiling `count` units.
 fn wait_for_compiles(workspace: &Built, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while workspace.compiled().len() < count && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(
-        workspace.compiled().len() >= count,
-        "the build never compiled"
-    );
+    wait::until("the build compiles", || workspace.compiled().len() >= count);
 }
 
 fn slow_units(workspace: &Built, count: usize) {
@@ -44,16 +38,10 @@ fn slow_units(workspace: &Built, count: usize) {
     }
 }
 
-fn assert_workers_gone(workspace: &Built, within: Duration) {
-    let deadline = Instant::now() + within;
+fn assert_workers_gone(workspace: &Built) {
     let pids = started_pids(&workspace.log());
     assert!(!pids.is_empty());
-    while pids.iter().any(|pid| process_exists(*pid)) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    for pid in pids {
-        assert!(!process_exists(pid), "worker {pid} is still alive");
-    }
+    assert_gone(&pids);
 }
 
 fn cancel_with(name: &str) {
@@ -64,16 +52,10 @@ fn cancel_with(name: &str) {
     wait_for_compiles(&workspace, 1);
 
     signal(&child, name);
-    let signalled = Instant::now();
-    let output = child.wait_with_output().unwrap();
+    let output = wait::output("the cancel ends the build", child);
 
     assert_eq!(output.status.code(), Some(130));
-    assert!(
-        signalled.elapsed() < Duration::from_secs(30 + 10),
-        "the cancel took {:?}",
-        signalled.elapsed()
-    );
-    assert_workers_gone(&workspace, Duration::from_secs(1));
+    assert_workers_gone(&workspace);
     let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -125,22 +107,17 @@ fn a_busy_worker_is_stopped_when_the_grace_runs_out() {
     wait_for_compiles(&workspace, 1);
 
     signal(&child, "INT");
-    let signalled = Instant::now();
-    let output = child.wait_with_output().unwrap();
+    // The unit hangs and its timeout is ten minutes, so only the grace can end it.
+    let output = wait::output("the grace ends the worker", child);
 
     assert_eq!(output.status.code(), Some(130));
-    assert!(
-        signalled.elapsed() < Duration::from_secs(2 + 10),
-        "{:?}",
-        signalled.elapsed()
-    );
-    assert_workers_gone(&workspace, Duration::from_secs(1));
+    assert_workers_gone(&workspace);
 }
 
 #[test]
 fn a_second_signal_kills_every_worker_at_once() {
     let workspace = Built::new();
-    workspace.workers("count = 2\ncancel_grace = \"60s\"");
+    workspace.workers("count = 2\ncancel_grace = \"10m\"");
     for n in 1..=2 {
         workspace.write(&format!("src/h{n}.p"), "/* FAKE-HANG */\nMESSAGE \"h\".\n");
     }
@@ -150,12 +127,11 @@ fn a_second_signal_kills_every_worker_at_once() {
     signal(&child, "INT");
     std::thread::sleep(Duration::from_millis(500));
     signal(&child, "INT");
-    let signalled = Instant::now();
-    let output = child.wait_with_output().unwrap();
+    // The grace is ten minutes, so only the second signal can end the build.
+    let output = wait::output("the second signal ends the build", child);
 
     assert_eq!(output.status.code(), Some(130));
-    assert!(signalled.elapsed() < Duration::from_secs(10));
-    assert_workers_gone(&workspace, Duration::from_secs(2));
+    assert_workers_gone(&workspace);
 }
 
 #[test]
@@ -195,7 +171,7 @@ fn workers_quit_after_their_current_unit_when_oxabl_is_killed() {
     child.kill().unwrap();
     child.wait().unwrap();
 
-    assert_workers_gone(&workspace, Duration::from_secs(15));
+    assert_workers_gone(&workspace);
     let lines = workspace.log_lines();
     for pid in started_pids(&workspace.log()) {
         assert!(

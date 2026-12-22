@@ -3,8 +3,6 @@
 
 use crate::common;
 
-use std::time::{Duration, Instant};
-
 use common::built::{Built, of_kind, unit};
 use serde_json::Value;
 
@@ -203,14 +201,9 @@ fn a_unit_that_hangs_past_the_unit_timeout_fails_and_the_build_ends() {
     workspace.workers("count = 1\nunit_timeout = \"2s\"");
     workspace.write("src/hang.p", "/* FAKE-HANG */\nMESSAGE \"h\".\n");
     workspace.write("src/fine.p", "MESSAGE \"f\".\n");
-    let started = Instant::now();
 
     let run = workspace.build_with(&["--events"]);
 
-    assert!(
-        started.elapsed() < Duration::from_secs(60),
-        "the build did not end"
-    );
     assert_eq!(run.code, 1, "{}", run.stderr);
     let events = run.events();
     let lost = of_kind(&events, "worker-lost");

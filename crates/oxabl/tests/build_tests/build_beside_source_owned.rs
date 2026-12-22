@@ -4,6 +4,7 @@
 //! with; the files on disk only say where a file is.
 
 use crate::common;
+use crate::common::wait::until;
 
 use std::fs;
 #[cfg(unix)]
@@ -12,7 +13,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::time::Duration;
 #[cfg(unix)]
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use common::built::Built;
 use common::fake_runtime;
@@ -336,14 +337,6 @@ fn kill(child: std::process::Child) {
 
 #[cfg(unix)]
 /// Waits until `ready` holds, for up to 30 seconds.
-fn wait_until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !ready() {
-        assert!(Instant::now() < deadline, "never: {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 #[cfg(unix)]
 /// A kill after a unit's r-code is installed and before the store records
 /// it: the manifest holds the path, so when the source is gone the next build
@@ -356,7 +349,7 @@ fn a_kill_after_an_install_leaves_no_rcode_that_runs() {
     workspace.write("src/b.p", "/* FAKE-SLOW */\n/* FAKE-SAY b */\n");
     let started = SystemTime::now();
     let child = workspace.spawn(&[]);
-    wait_until("a.r is installed", || {
+    until("a.r is installed", || {
         fs::metadata(workspace.path("src/a.r"))
             .and_then(|meta| meta.modified())
             .is_ok_and(|at| at >= started)
@@ -405,7 +398,7 @@ fn a_kill_after_the_intents_leaves_nothing_stale() {
     }
     write("v2");
     let child = workspace.spawn(&[]);
-    wait_until("the intents are in the manifest", || {
+    until("the intents are in the manifest", || {
         let lines = manifest(&workspace);
         lines.len() == 3 && lines.iter().all(|(_, hashed)| !hashed)
     });
