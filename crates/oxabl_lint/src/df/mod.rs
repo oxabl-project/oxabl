@@ -139,6 +139,20 @@ pub trait SchemaUses {
         limit: usize,
     ) -> (Vec<String>, usize);
 
+    /// The [`Self::breaking_uses`] of each of `new`, in order. `new` holds all
+    /// the names that one file adds, so an implementation can judge them under
+    /// one copy of the schema.
+    fn breaking_uses_of_each(
+        &self,
+        database: Option<&str>,
+        new: &[SchemaObject<'_>],
+        limit: usize,
+    ) -> Vec<(Vec<String>, usize)> {
+        new.iter()
+            .map(|object| self.breaking_uses(database, object, limit))
+            .collect()
+    }
+
     /// Whether some search of the workspace chooses the index; `None` when it
     /// is not known.
     fn index_chosen(&self, database: Option<&str>, table: &str, index: &str) -> Option<bool>;

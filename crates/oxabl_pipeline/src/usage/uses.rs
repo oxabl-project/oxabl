@@ -493,31 +493,55 @@ impl SchemaUses for UsageUses<'_> {
         new: &SchemaObject<'_>,
         limit: usize,
     ) -> (Vec<String>, usize) {
-        let (table, field) = match *new {
-            SchemaObject::Table(name) => (name, None),
-            SchemaObject::Field { table, name } => (table, Some(name)),
-            // No rule asks what a new index or sequence name takes.
-            SchemaObject::Index { .. } | SchemaObject::Sequence(_) => return (Vec::new(), 0),
-        };
-        let new = NewName {
-            table: self.in_full(database, table).into_owned(),
-            field: field.map(str::to_string),
-            sequence: false,
-        };
-        // `Unsure` is a use the compiler's answer is not known for: it is no
-        // use that would break.
-        let known: Vec<_> = self
-            .index
-            .abbreviation_conflicts(self.schema, &[new])
-            .into_iter()
-            .filter(|conflict| conflict.kind != ConflictKind::Unsure)
-            .collect();
-        let shown = known
+        let each = self.breaking_uses_of_each(database, std::slice::from_ref(new), limit);
+        each.into_iter().next().unwrap_or_default()
+    }
+
+    fn breaking_uses_of_each(
+        &self,
+        database: Option<&str>,
+        new: &[SchemaObject<'_>],
+        limit: usize,
+    ) -> Vec<(Vec<String>, usize)> {
+        let asked: Vec<Option<NewName>> = new
             .iter()
-            .take(limit)
-            .map(|conflict| self.place(&conflict.place.path, conflict.place.start))
+            .map(|object| {
+                let (table, field) = match *object {
+                    SchemaObject::Table(name) => (name, None),
+                    SchemaObject::Field { table, name } => (table, Some(name)),
+                    // No rule asks what a new index or sequence name takes.
+                    SchemaObject::Index { .. } | SchemaObject::Sequence(_) => return None,
+                };
+                Some(NewName {
+                    table: self.in_full(database, table).into_owned(),
+                    field: field.map(str::to_string),
+                    sequence: false,
+                })
+            })
             .collect();
-        (shown, known.len())
+        let names: Vec<NewName> = asked.iter().flatten().cloned().collect();
+        let mut found = self
+            .index
+            .conflicts_of_each(self.schema, &names)
+            .into_iter();
+        asked
+            .iter()
+            .map(|name| {
+                let conflicts = name.as_ref().and_then(|_| found.next()).unwrap_or_default();
+                // `Unsure` is a use the compiler's answer is not known for: it
+                // is no use that would break.
+                let known: Vec<_> = conflicts
+                    .into_iter()
+                    .filter(|conflict| conflict.kind != ConflictKind::Unsure)
+                    .collect();
+                let shown = known
+                    .iter()
+                    .take(limit)
+                    .map(|conflict| self.place(&conflict.place.path, conflict.place.start))
+                    .collect();
+                (shown, known.len())
+            })
+            .collect()
     }
 
     fn object_uses(

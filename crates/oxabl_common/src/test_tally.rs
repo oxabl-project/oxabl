@@ -26,6 +26,10 @@ pub const BUILD_ANALYSIS: &str = "build.analysis";
 /// reads.
 pub const SCHEMA_NAME_READ: &str = "schema.name-read";
 
+/// The event of one copy of a schema with new names, under which
+/// `oxabl_pipeline` judges the uses that the names move.
+pub const SCHEMA_WITH_NAMES: &str = "usage.schema-with-names";
+
 /// The event of one walk of a unit's record names for those that several
 /// databases leave open, in a references search of `oxabl_pipeline`.
 pub const UNSETTLED_WALK: &str = "references.unsettled";
