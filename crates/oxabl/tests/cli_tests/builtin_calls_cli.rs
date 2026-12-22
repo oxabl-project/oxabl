@@ -48,8 +48,9 @@ fn a_super_receiver_is_not_judged_by_the_member_rules() {
     let report = check(&ws, "app/ErrorUser.cls");
     assert_findings(&report, "CL006", vec![]);
     assert_findings(&report, "CL007", vec![]);
-    // The same calls and names that are wrong are not judged either, and a variable of the
-    // built-in type in the same class is: the run is alive.
+    // `CL006` does not judge the same wrong calls either, and judges a variable of the built-in
+    // type in the same class. `CL007` reads the chain of the class of the file for
+    // `THIS-OBJECT`; `SUPER` is not judged.
     ws.write(
         "app/WrongUser.cls",
         "CLASS app.WrongUser INHERITS Progress.Lang.AppError:\n\
@@ -81,11 +82,18 @@ fn a_super_receiver_is_not_judged_by_the_member_rules() {
     assert_findings(
         &report,
         "CL007",
-        vec![finding(
-            "MESSAGE oE:GetMesage(1).",
-            no_member("Progress.Lang.AppError", "GetMesage"),
-            "GetMesage",
-        )],
+        vec![
+            finding(
+                "MESSAGE THIS-OBJECT:GetMesage(1).",
+                "class `app.WrongUser` has no member `GetMesage`".to_string(),
+                "GetMesage",
+            ),
+            finding(
+                "MESSAGE oE:GetMesage(1).",
+                no_member("Progress.Lang.AppError", "GetMesage"),
+                "GetMesage",
+            ),
+        ],
     );
 }
 

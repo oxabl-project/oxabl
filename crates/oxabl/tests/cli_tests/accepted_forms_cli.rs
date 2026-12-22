@@ -163,3 +163,87 @@ fn a_word_short_of_a_lock_mode_is_still_a_name() {
     );
     assert_eq!(found, ["2 LINT0001 undefined symbol `exclusiv`"]);
 }
+
+#[test]
+fn an_ocx_event_procedure_has_a_name_of_three_parts() {
+    no_findings(
+        "procedure CtrlFrame.PSTimer.Tick:\n\
+         \x20 message \"tick\".\n\
+         end procedure.\n\
+         procedure CtrlFrame.TreeView.NodeClick .\n\
+         \x20 define input parameter hNode as com-handle no-undo.\n\
+         \x20 message hNode:Text.\n\
+         end procedure.\n",
+    );
+}
+
+/// The `ON` entries of a definition's `TRIGGERS` phrase are statements, so what
+/// they use is checked, and `END [TRIGGERS]` closes the phrase and not the block
+/// that holds the definition.
+#[test]
+fn a_definition_takes_a_trigger_phrase() {
+    let found = findings(
+        "define variable cState as character no-undo view-as fill-in\n\
+         \x20 triggers:\n\
+         \x20   on leave message cState.\n\
+         \x20   on choose anywhere do:\n\
+         \x20     message inTrigger.\n\
+         \x20   end.\n\
+         \x20 end.\n\
+         define button bEmpty triggers: end triggers.\n\
+         define sub-menu smFile\n\
+         \x20 menu-item miOpen label \"Open\"\n\
+         \x20   triggers:\n\
+         \x20     on choose do: message \"open\". end.\n\
+         \x20   end triggers\n\
+         \x20 menu-item miClose label \"Close\"\n\
+         \x20   triggers:\n\
+         \x20     on choose do: message inSecond. end.\n\
+         \x20   end triggers\n\
+         \x20 menu-item miExit label \"Exit\".\n\
+         do:\n\
+         \x20 define rectangle rOuter triggers:\n\
+         \x20   on mouse-select-click do: message \"r\". end.\n\
+         \x20 end triggers.\n\
+         \x20 define variable lLocal as logical no-undo.\n\
+         \x20 lLocal = true.\n\
+         \x20 message lLocal.\n\
+         end.\n\
+         message inBlock.\n",
+    );
+    assert_eq!(
+        found,
+        [
+            "5 LINT0001 undefined symbol `inTrigger`",
+            "16 LINT0001 undefined symbol `inSecond`",
+            "27 LINT0001 undefined symbol `inBlock`",
+        ]
+    );
+}
+
+#[test]
+fn format_keeps_the_lines_of_a_definition_trigger_phrase() {
+    let source = "DO:\n\
+                  \x20   DEFINE BUTTON b\n\
+                  \x20        LABEL \"x\"\n\
+                  \x20        TRIGGERS:\n\
+                  \x20          ON CHOOSE DO:\n\
+                  \x20             MESSAGE \"x\".\n\
+                  \x20          END.\n\
+                  \x20          ON ENTRY DO:\n\
+                  \x20             MESSAGE \"y\".\n\
+                  \x20          END.\n\
+                  \x20        END TRIGGERS.\n\
+                  \x20   MESSAGE \"after\".\n\
+                  END.\n";
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("t.p");
+    fs::write(&path, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(tmp.path())
+        .args(["format", "t.p"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+}

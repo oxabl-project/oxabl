@@ -1551,7 +1551,7 @@ fn subscriber(subscribe: &str) -> String {
 }
 
 #[test]
-fn a_method_that_a_class_event_subscribes_by_name_never_has_an_exact_count() {
+fn a_method_that_a_class_event_subscribes_by_a_string_never_has_an_exact_count() {
     // The lenses of `Sub`: the class, then `OnChanged`, `OnSym` and `Quiet`.
     let titles_for = |subscribe: &str| {
         let sub = subscriber(subscribe);
@@ -1574,12 +1574,10 @@ fn a_method_that_a_class_event_subscribes_by_name_never_has_an_exact_count() {
     for method in &titles[1..] {
         assert_eq!(method, &short(0, SUBSCRIBE), "{titles:?}");
     }
-    // The symbolic form: the method is marked by its unresolved name.
+    // The symbolic form names the method, so it is a reference like any other.
     let titles = titles_for("p:Changed:Subscribe(OnSym).");
-    assert!(
-        titles[2].starts_with("0+ references · incomplete:"),
-        "{titles:?}"
-    );
+    assert_eq!(titles[2], exact(1), "{titles:?}");
+    assert_eq!(titles[1], exact(0), "{titles:?}");
     // No Subscribe: all exact.
     let titles = titles_for("MESSAGE 1.");
     for method in &titles[1..] {
@@ -2676,16 +2674,20 @@ fn a_persistent_trigger_can_run_the_routine_that_it_names() {
 
 #[test]
 fn a_run_that_the_search_drops_marks_a_routine_of_its_own_file() {
-    for (what, caller) in [
+    // The statements of a `TRIGGERS:` phrase are read, so its `RUN` is counted. Those of an
+    // `EDITING:` block are not.
+    for (what, caller, dropped) in [
         (
             "TRIGGERS",
             "DEFINE BUTTON b TRIGGERS:\n    ON CHOOSE DO:\n        RUN reached.\n    END.\n\
              END TRIGGERS.\n",
+            false,
         ),
         (
             "EDITING",
             "DEFINE VARIABLE i AS INTEGER NO-UNDO.\nUPDATE i EDITING:\n    READKEY.\n    \
              RUN reached.\n    APPLY LASTKEY.\nEND.\n",
+            true,
         ),
     ] {
         let text = format!("{ROUTINES}{caller}");
@@ -2693,7 +2695,10 @@ fn a_run_that_the_search_drops_marks_a_routine_of_its_own_file() {
         let mut session = start(&ws);
         let titles = titles_of(&mut session, &ws, "lib.p", &text);
         for (name, title) in ROUTINE_NAMES.iter().zip(&titles[1..]) {
-            let marked = *name == "reached";
+            let marked = dropped && *name == "reached";
+            if !dropped && *name == "reached" {
+                assert_eq!(title, &exact(1), "{what}");
+            }
             assert_eq!(
                 title.contains("incomplete"),
                 marked,

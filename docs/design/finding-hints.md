@@ -68,7 +68,7 @@ A table name that only a record phrase writes (`FIND FIRST custmer`) has no find
 
 The members of the built-in type and of its supertypes of the same kind: a method for a call with parentheses, else a property, event or enum member. A near member that is `PROTECTED` is named with that word and gets no fix, because the use cannot reach it.
 
-The rule judges no class of the workspace, so those members get no hint.
+For a class of the workspace, the near name is one of the members of the chain, of any kind and access.
 
 ### `signature-mismatch` (CL003)
 

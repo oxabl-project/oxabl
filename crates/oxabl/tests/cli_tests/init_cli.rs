@@ -552,8 +552,10 @@ fn runtime_scan_uses_dlc_path_and_test_roots_without_leaking_host_paths_or_spawn
             &format!("#!/bin/sh\necho ran > \"{}\"\n", marker.display()),
         );
         fs::set_permissions(&fake_exe, fs::Permissions::from_mode(0o755)).unwrap();
-        // Prove the trap script actually works when executed.
-        assert!(Command::new(&fake_exe).status().unwrap().success());
+        // Prove that the trap script works. The shell reads it: to execute a
+        // file that a process of another test still holds open for writing fails.
+        let ran = Command::new("sh").arg(&fake_exe).status().unwrap();
+        assert!(ran.success());
         assert!(marker.exists());
         fs::remove_file(&marker).unwrap();
     }

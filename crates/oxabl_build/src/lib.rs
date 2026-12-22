@@ -15,12 +15,14 @@
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 pub mod cache;
+pub mod clean;
 pub mod config;
 pub mod encode;
 pub mod error;
 pub mod events;
 pub mod files;
 pub mod graph;
+pub mod hygiene;
 pub mod key;
 pub mod kinds;
 pub mod launch;

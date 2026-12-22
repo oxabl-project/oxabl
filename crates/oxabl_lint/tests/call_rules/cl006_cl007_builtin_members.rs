@@ -192,7 +192,7 @@ fn facts_that_are_not_known_give_no_call_finding() {
 }
 
 #[test]
-fn a_class_that_inherits_a_built_in_class_is_not_judged() {
+fn a_class_that_inherits_a_built_in_class_has_its_members_judged_and_not_its_calls() {
     let files = [(
         "/src/app/OrderError.cls",
         "CLASS app.OrderError INHERITS Progress.Lang.AppError:\nEND CLASS.\n",
@@ -205,11 +205,14 @@ fn a_class_that_inherits_a_built_in_class_is_not_judged() {
         ..Setup::default()
     };
     assert!(cl006(rows, &setup).is_empty());
-    assert!(cl007(rows, &setup).is_empty());
+    assert_eq!(
+        cl007(rows, &setup),
+        ["class `app.OrderError` has no member `GetMesage`"]
+    );
 }
 
 #[test]
-fn a_super_or_this_object_receiver_is_not_judged() {
+fn a_super_or_this_object_receiver_is_not_judged_as_a_built_in_type() {
     let class: &str = "CLASS app.ErrorUser INHERITS Progress.Lang.AppError:\n\
                  CONSTRUCTOR PUBLIC ErrorUser():\n\
                  SUPER(1, 2, 3).\n\
@@ -232,18 +235,22 @@ fn a_super_or_this_object_receiver_is_not_judged() {
          MESSAGE oE:GetMesage(1).\n\
          END METHOD.\nEND CLASS.",
     );
-    for setup in [Setup::default(), no_index()] {
+    // With no search path the chain of the class of the file is not read.
+    let own = "class `app.ErrorUser` has no member `GetMesage`";
+    for (setup, own) in [(Setup::default(), Some(own)), (no_index(), None)] {
         assert!(run_with(member_call_mismatch::run, class, &setup).is_empty());
-        assert!(run_with(unknown_member::run, class, &setup).is_empty());
+        let judged = run_with(unknown_member::run, class, &setup);
+        assert_eq!(messages(&judged), Vec::from_iter(own));
         let calls = run_with(member_call_mismatch::run, &control, &setup);
         assert_eq!(
             messages(&calls),
             ["no overload of `Progress.Lang.AppError:GetMessage` takes 2 arguments"]
         );
         let names = run_with(unknown_member::run, &control, &setup);
+        let built_in = "built-in type `Progress.Lang.AppError` has no member `GetMesage`";
         assert_eq!(
             messages(&names),
-            ["built-in type `Progress.Lang.AppError` has no member `GetMesage`"]
+            Vec::from_iter(own.into_iter().chain([built_in]))
         );
     }
 }

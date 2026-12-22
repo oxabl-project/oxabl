@@ -38,6 +38,7 @@ mod class_contracts_cli;
 #[cfg(unix)]
 mod class_members_cli;
 mod class_name_cli;
+mod clean_cli;
 mod command_text_cli;
 mod condition_cli;
 mod config_schema_cli;
@@ -56,7 +57,9 @@ mod deep_nesting;
 mod dotnet_catalog_cli;
 mod effects_cli;
 mod encrypted_source_cli;
+mod event_handler_cli;
 mod exit_codes;
+mod explain_calls_cli;
 mod explain_cli;
 mod explain_fields_cli;
 mod explain_inherited_records_cli;
@@ -80,6 +83,7 @@ mod include_reference_end_cli;
 mod include_strict_cli;
 mod include_widget_pool_cli;
 mod init_cli;
+mod input_frame_cli;
 mod integrity_cli;
 #[cfg(unix)]
 mod large_inputs;
@@ -102,6 +106,7 @@ mod quick_fix_unused_cli;
 mod quick_fix_using_cli;
 mod quick_fixes_json_cli;
 mod quoted_class_name_cli;
+mod rcode_cli;
 mod related_cli;
 // The scripts need a POSIX shell.
 #[cfg(unix)]
@@ -131,7 +136,9 @@ mod substitution_includes;
 mod trigger_buffers_cli;
 mod undefined_macro_expansion;
 mod unjudged_symbols_reporting;
+mod unknown_member_cli;
 mod unseen_qualifier_cli;
+mod unused_cli;
 mod unused_in_skipped_branch_cli;
 mod user_text_cli;
 mod var_modifiers_cli;

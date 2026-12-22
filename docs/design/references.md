@@ -410,7 +410,42 @@ table in that document): every procedure and function is marked, and a program,
 class or member when such a call can reach it. Find references does not show
 these marks.
 
+## Members that nothing calls
+
+`oxabl unused [FILE]... [--root <dir>] [--json]` reports the internal procedures and functions, and the public and protected methods, properties and variables of classes, that this search gives no use of (`oxabl_daemon::tools::unused_members`). A rule of `oxabl check` cannot say this, because it sees one unit.
+
+A use is any place that find references gives, apart from the declaration and the places inside it: a routine that only calls itself has no caller. Each row has one of two answers. `uncalled`: nothing calls it. `incomplete`: nothing calls it, but the row lists why something can all the same:
+
+- each gap of the references answer and each call of the workspace that no search follows (the two sections above), except a file that oxabl cannot read (below), and an index that is out of date or was not built, such as with no include path;
+- a method or property that overrides or implements a member of a supertype, or that oxabl cannot tell about (`may_override`, the hierarchy search). A property has no super-member lookup, so each property of a class with a parent or an interface has this reason;
+- a method that a class which names its class overrides by name, and an abstract method;
+- an annotation before the declaration, an OCX event procedure, and a procedure or function of an AppBuilder file (`&ANALYZE-SUSPEND`): a framework can run it.
+
+A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide, can call any routine or member. In a large workspace such a file almost always exists, and a reason on every row would say nothing about a row. So the report says it once: a note gives the count of these files and the first of them in path order, and `--json` also gives them as `unread_files` (`count`, `first`; `null` when there is none). A row with no other reason is `uncalled`. A gap that names the row's own name, such as a name that did not resolve, stays on the row.
+
+Constructors, destructors, private members and interface members are not reported. A class event method `Subscribe` or `Unsubscribe` that names its handler by the method name (`SUBSCRIBE(onSaved)`, `SUBSCRIBE(oOther:onSaved)`) is a use of the method, so find references, rename and this report count it. A method of a class that has one of these names takes a value, and its argument is read as one.
+
+Callers outside the workspace are never known, and the report says so. `[workspace.unused]` names the entry points to leave out: `entry_files` (globs, as `[workspace.sources].exclude`) and `entry_names` (globs over names, in any case). The files of `[build].entry_classes` are entry files too.
+
+The cost is one analysis of each file that declares something, and one more of each file that can name a member which its own unit does not use, whatever the number of members. A file that declares a method or property with no use is analysed once more for the supertype question. `--json` gives `searched_files` and `analyses`.
+
+## The call map of one file
+
+`oxabl explain --calls <file>[:line] [--json]` shows how the routines of one file are connected (`oxabl_pipeline`, `call_map.rs`). It runs no search of its own and reads no other file for callers:
+
+- the routines and their calls are the units of the effect model, so a call target is the one `explain` and the call graph give;
+- the buffers are the reads and references of the scope analysis. A buffer is shared when the file level owns it. The analysis skips `EMPTY TEMP-TABLE`, so the map reads that statement from the tokens;
+- the classes are the `NEW` expressions.
+
+`Class:Method()` with the name of the file's own class is a call inside the file; the call graph leaves it unresolved. A property access and a callback that `SUBSCRIBE` names make no edge. A call by name reaches each declaration of the name in the file, and the edge says that it is one of several. A name with no body in the file, such as an abstract method, is an unresolved call. Lines are lines of the root file: text of an include counts at its reference.
+
+The map is for one file, so it has no search gaps. It says `incomplete` for the file after a recovered parse, an include that did not expand or more calls than the call extraction holds, and for a routine with the reasons of the effect model. The skill (`crates/oxabl/skill/references/explain.md`) gives the text and JSON forms.
+
 ## Tests
+
+`crates/oxabl/tests/cli_tests/explain_calls_cli.rs` tests `oxabl explain --calls` through the binary.
+
+`crates/oxabl/tests/cli_tests/unused_cli.rs` tests `oxabl unused` through the binary.
 
 `crates/oxabl/tests/lsp_tests/builtin_references_lsp.rs` tests the built-in
 names through `oxabl lsp` on a workspace of four files: the family of a method

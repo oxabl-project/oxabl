@@ -16,7 +16,7 @@
 //! # What is and is not reported
 //!
 //! The sources are a literal, a value from the screen (`UPDATE`, `SET`,
-//! `INSERT`, `ASSIGN name.`, `INPUT name`, `SCREEN-VALUE`), a parameter, and
+//! `INSERT`, `ASSIGN name.`, `INPUT [FRAME f] name`, `SCREEN-VALUE`), a parameter, and
 //! another field: a database field with a class that is not `credential`, or a
 //! field of a temp-table that the file fills with a known source. A part or another form of one of these that a built-in
 //! function gives, a concatenation, and a local variable that holds one on
@@ -235,11 +235,19 @@ impl<'c> Values<'_, 'c> {
         let pools: &'c AstPools = self.ctx.pools;
         let node = pools.expr(expr);
         let first = self.tokens.partition_point(|t| t.start < node.span.start);
-        // The tree does not keep the `INPUT` of `INPUT name`.
-        if self
-            .tokens
-            .get(first)
-            .is_some_and(|t| t.kind == Kind::Input)
+        // The tree does not keep the `INPUT` of `INPUT [FRAME f] name`. It
+        // is part of the name's node, and of each node that starts with it.
+        let named = matches!(
+            node.kind,
+            ExpressionKind::Identifier(_)
+                | ExpressionKind::FieldAccess { .. }
+                | ExpressionKind::ArrayAccess { .. }
+        );
+        if named
+            && self
+                .tokens
+                .get(first)
+                .is_some_and(|t| t.kind == Kind::Input)
         {
             return Judged::of(Value::Plain(SCREEN));
         }
@@ -287,7 +295,12 @@ impl<'c> Values<'_, 'c> {
                     .iter()
                     .enumerate()
                     .filter(|&(at, _)| gives_on(name, at))
-                    .map(|(_, &argument)| of(argument))
+                    // In an argument of a built-in function, `INPUT` can only
+                    // be the screen value, and the tree keeps it as a mode.
+                    .map(|(_, &argument)| match pools.argument_mode(argument) {
+                        Some(ParameterDirection::Input) => Judged::of(Value::Plain(SCREEN)),
+                        _ => of(argument),
+                    })
                     .reduce(Judged::join)
                     .unwrap_or(Judged::UNKNOWN)
             }

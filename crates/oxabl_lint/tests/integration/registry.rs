@@ -270,7 +270,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_seven_strict_groups_schema_style_rename_and_security() {
+fn the_builtin_groups_are_default_seven_strict_groups_schema_style_rename_security_and_rcode() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -287,6 +287,7 @@ fn the_builtin_groups_are_default_seven_strict_groups_schema_style_rename_and_se
             "style",
             "rename",
             "security",
+            "rcode",
         ]
     );
     for group in BUILTIN_GROUPS {

@@ -96,12 +96,15 @@ pub mod fixtures;
 pub mod appbuilder;
 mod builtin_signatures;
 mod builtin_source;
+mod call_map;
 mod effects;
 mod explain;
 pub mod fix;
+pub use call_map::CallMap;
 pub use effects::{EffectFile, Elsewhere, Routine, TableUse, WorkspaceEffects};
 pub mod completion;
 mod config;
+mod declared;
 mod dotnet;
 mod format;
 mod format_range;
@@ -142,6 +145,7 @@ pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
     configured_schema_files, resolve_from_config, resolve_from_config_deferred, set_schema_cache,
 };
+pub use declared::{Declared, DeclaredKind};
 pub use dotnet::DotnetTypes;
 pub use format::{FormatOutcome, FormatPipeline, NotFormatted, NotFormattedKind};
 pub use format_range::{RangeBail, RangeEdit, RangeFailure};
@@ -171,8 +175,8 @@ pub use oxabl_workspace::Excludes;
 pub use oxabl_ast::Span;
 pub use references::{
     CallItem, CallItemKind, DynamicUse, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence,
-    OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming,
-    UnitReferences, dedupe_spans, fold_gaps, includers_of,
+    OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, SearchMemo,
+    UNKNOWN_FILE_SHORT, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps, includers_of,
 };
 pub use rename::{RenameSubject, check_new_name};
 pub use schema_view::{

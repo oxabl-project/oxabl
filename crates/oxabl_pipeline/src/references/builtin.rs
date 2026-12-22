@@ -21,7 +21,9 @@ use oxabl_semantic::builtin::{BuiltinMemberId, BuiltinTypeId, Catalog, Tail};
 use oxabl_semantic::{Resolution, Site, SiteTarget, SymbolFlags, SymbolId, SymbolTable};
 use oxabl_workspace::is_include_fragment;
 
-use super::{Gap, Occurrence, ReferenceMemo, Referent, ReverseGraph, Search, contains_folded};
+use super::{
+    BlockerGaps, Gap, Occurrence, ReferenceMemo, Referent, ReverseGraph, Search, contains_folded,
+};
 use crate::Navigation;
 
 /// What a built-in referent is.
@@ -167,8 +169,11 @@ impl Referent {
                 self.name
             )));
         }
-        let (workspace_gaps, blocking_files, skipped) =
-            self.workspace_search_gaps(graph, &[], 0, workspace_root);
+        let BlockerGaps {
+            gaps: workspace_gaps,
+            blocking_files,
+            skipped,
+        } = BlockerGaps::of(graph, false, workspace_root);
         gaps.extend(workspace_gaps);
         Search {
             units,

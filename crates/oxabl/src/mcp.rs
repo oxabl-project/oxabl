@@ -403,16 +403,17 @@ impl<W: Write> Protocol<W> {
         }
     }
 
-    /// The client is gone: stop every call that waits.
-    fn cancel_all(&self) {
-        for flag in self
-            .in_flight
+    /// The client is gone: stop every call that waits. Gives how many requests
+    /// that were not cancelled before get no answer now. The worker removes a
+    /// request under the same lock before it reads the flag, so a request is
+    /// counted here or answered.
+    fn cancel_all(&self) -> usize {
+        self.in_flight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .values()
-        {
-            flag.store(true, Ordering::Relaxed);
-        }
+            .filter(|flag| !flag.swap(true, Ordering::Relaxed))
+            .count()
     }
 }
 
@@ -425,7 +426,7 @@ impl<W: Write> Protocol<W> {
 /// ends the server, while a call still waits. The end of the input cancels the
 /// calls and ends the server when they have stopped (a call that runs a child
 /// process stops it first, for at most [`EXIT_WAIT`]): no answer is sent to a
-/// request that was not answered by then.
+/// request that was not answered by then, and the error says how many those are.
 fn serve<B, R, W>(backend: B, mut input: R, output: W) -> std::io::Result<()>
 where
     B: Backend + 'static,
@@ -464,10 +465,17 @@ where
     let served = protocol.serve(&incoming);
     // The calls stop, and the worker ends when its queue is closed. Wait for it, so
     // that a call that runs a child process stops the child before this one ends.
-    protocol.cancel_all();
+    let dropped = protocol.cancel_all();
     drop(protocol);
     worker_end.recv_timeout(EXIT_WAIT).ok();
-    served
+    served?;
+    if dropped > 0 {
+        return Err(std::io::Error::other(format!(
+            "the input ended before {dropped} request{} got an answer",
+            if dropped == 1 { "" } else { "s" }
+        )));
+    }
+    Ok(())
 }
 
 impl<W: Write> Protocol<W> {
@@ -695,10 +703,14 @@ mod daemon {
                     "the daemon did not answer the handshake".to_string(),
                 )),
                 Err(Failure::Cancelled) => Err(Unreachable::Refused("cancelled".to_string())),
-                Err(Failure::Refused(error)) => Err(Unreachable::Refused(format!(
-                    "the daemon refused the handshake: {}",
-                    error.message
-                ))),
+                Err(Failure::Refused(error)) => {
+                    // The daemon answers no request on a connection that it refused.
+                    self.lose();
+                    Err(Unreachable::Refused(format!(
+                        "the daemon refused the handshake: {}",
+                        error.message
+                    )))
+                }
             }
         }
 
@@ -1225,10 +1237,12 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the call started");
         wire.close();
-        let ended = wire.ended_within(Duration::from_secs(60));
-        assert!(
-            matches!(ended, Some(Ok(()))),
-            "the server did not end at the end of the input"
+        let ended = wire
+            .ended_within(Duration::from_secs(60))
+            .expect("the server did not end at the end of the input");
+        assert_eq!(
+            ended.map_err(|error| error.to_string()),
+            Err("the input ended before 1 request got an answer".to_string())
         );
         let deadline = Instant::now() + Duration::from_secs(60);
         while !wire.saw_cancel.load(Ordering::Relaxed) {

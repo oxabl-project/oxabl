@@ -211,14 +211,6 @@ impl Visitor for Walk<'_, '_> {
                 self.parameter(stmt);
                 Shape::Reads(Vec::new())
             }
-            StatementKind::Method { parameters, .. }
-            | StatementKind::Constructor { parameters, .. } => {
-                // The walk does not visit the parameters of a signature.
-                for parameter in pools.stmt_iter(*parameters) {
-                    self.parameter(parameter);
-                }
-                Shape::Other
-            }
             StatementKind::Update { targets, .. } | StatementKind::Set { targets, .. } => {
                 Shape::Input(self.variables_of(*targets))
             }

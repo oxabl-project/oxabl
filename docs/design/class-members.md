@@ -248,6 +248,10 @@ surface of a class"). A surface is not complete when:
    as the last level, so `obj:ToString()` is `CHARACTER`, also when the class
    overrides it.
 
+### Unknown members
+
+`CL007` (`unknown-member`, opt-in) reports a member name that no class of the receiver's chain has, for a class of the workspace or of the analysed file (`oxabl_index::absent_member`). It reads the chain again and does not use the surface above, because an absence needs more than a method pick: every class and interface of the chain, through `INHERITS` and `IMPLEMENTS`, must be read with `members_complete`, every supertype must resolve to a workspace class or to a whole built-in type, and an inheritance cycle or more than 64 levels ends the walk. A file that did not parse, an encrypted file, a .NET supertype and an include that did not expand therefore give no finding. A name in any namespace and with any access is a name the class has. The names that a class body declares and that are no member (queries, streams, frames, widgets: `ClassDescriptor::other_names`) count too. `SUPER` receivers, includes analysed alone and runs with no search path are not judged.
+
 ### Includes that hold part of a class
 
 - A class of the analysed file: the pipeline expands its includes before the

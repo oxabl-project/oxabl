@@ -100,7 +100,7 @@ impl<K> Default for Speller<K> {
     }
 }
 
-impl<K: Copy + Eq + Hash> Speller<K> {
+impl<K: Clone + Eq + Hash> Speller<K> {
     /// The near names of `written` at offset `at` among the candidates of `set`,
     /// each with the offset from which it is visible. `candidates` is read
     /// again only for a set that is not one of the last [`SETS_MAX`].
@@ -125,12 +125,13 @@ impl<K: Copy + Eq + Hash> Speller<K> {
         if self.compared == COMPARISONS_MAX {
             return Near::None;
         }
-        let at_set = self.sets.iter().position(|(kept, _)| *kept == set);
+        let at_set = self.sets.iter().position(|(kept, _)| *kept == key.0);
         let at_set = at_set.unwrap_or_else(|| {
             if self.sets.len() == SETS_MAX {
                 self.sets.pop_front();
             }
-            self.sets.push_back((set, Candidates::read(candidates())));
+            let read = Candidates::read(candidates());
+            self.sets.push_back((key.0.clone(), read));
             self.sets.len() - 1
         });
         let names = &self.sets[at_set].1;

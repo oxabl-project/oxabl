@@ -10,6 +10,7 @@ mod log;
 mod message_names;
 mod pass;
 mod prepare;
+pub(crate) use prepare::lock;
 mod record;
 mod release;
 pub mod report;

@@ -265,6 +265,13 @@ pub mod panic_sites {
     /// [`count_requested`](super::count_requested). The marker is in one of the
     /// call's arguments, as the JSON text of the call carries it.
     pub const DAEMON_TOOL: &str = "daemon.tool";
+    /// The daemon's handshake, for [`fault_injected`](super::fault_injected): it
+    /// refuses the client. The marker is in the workspace root path.
+    pub const DAEMON_HANDSHAKE: &str = "daemon.handshake";
+    /// One read of a file by a tool of the daemon, for
+    /// [`fault_injected`](super::fault_injected): the read gives nothing, as one
+    /// that an edit cancelled. The marker is in the file's path.
+    pub const DAEMON_TOOL_READ: &str = "daemon.tool-read";
     /// A usage request in the daemon (`oxabl/tableUsage`, `oxabl/fieldUsage`,
     /// `oxabl/indexUsage`), before it asks for the workspace pass, for
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the

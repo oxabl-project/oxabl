@@ -603,6 +603,29 @@ fn a_credential_stored_from_a_known_source_is_reported() {
 }
 
 #[test]
+fn a_credential_from_an_input_frame_value_is_a_screen_value() {
+    let found = storing(
+        "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         account.pwd = INPUT FRAME f c.\n\
+         account.pwd = INPUT BROWSE b c.\n\
+         account.pwd = TRIM(INPUT FRAME {&FRAME-NAME} c).\n\
+         account.pwd = CAPS(INPUT c).\n\
+         account.oldpwd = INPUT FRAME f account.name.\n\
+         account.pwd = INPUT FRAME f c + ENCODE(c).\n",
+    );
+    assert_eq!(
+        stored(&found),
+        [
+            "3: `account.pwd` gets a value from the screen",
+            "4: `account.pwd` gets a value from the screen",
+            "5: `account.pwd` gets a value from the screen",
+            "6: `account.pwd` gets a value from the screen",
+            "7: `account.oldpwd` gets a value from the screen",
+        ]
+    );
+}
+
+#[test]
 fn a_parameter_of_a_function_a_method_and_a_buffer_copy_clause_are_sources() {
     let procedure = "PROCEDURE save:\n\
                      DEFINE INPUT-OUTPUT PARAMETER pPwd AS CHARACTER.\n\
@@ -634,6 +657,47 @@ fn a_parameter_of_a_function_a_method_and_a_buffer_copy_clause_are_sources() {
             .collect::<Vec<_>>(),
         ["Keeper.cls:4", "Keeper.cls:8", "a.p:4", "a.p:8", "a.p:12"]
     );
+}
+
+/// The parameters that a member declares between its parentheses are read as
+/// the ones of a `DEFINE PARAMETER` statement are.
+#[test]
+fn a_parameter_in_the_signature_of_a_member_is_declared_as_in_a_procedure() {
+    let class = "CLASS Keeper:\n\
+                 DEFINE TEMP-TABLE ttIn FIELD a AS CHARACTER.\n\
+                 DEFINE TEMP-TABLE ttMade FIELD a AS CHARACTER.\n\
+                 DEFINE PUBLIC PROPERTY Secret AS CHARACTER NO-UNDO\n\
+                 GET.\n\
+                 SET (INPUT pv AS CHARACTER):\n\
+                 FIND FIRST account EXCLUSIVE-LOCK.\n\
+                 account.pwd = pv.\n\
+                 END SET.\n\
+                 CONSTRUCTOR PUBLIC Keeper(INPUT TABLE ttMade):\n\
+                 FIND FIRST ttMade.\n\
+                 FIND FIRST account EXCLUSIVE-LOCK.\n\
+                 account.pwd = ttMade.a.\n\
+                 END CONSTRUCTOR.\n\
+                 METHOD PUBLIC VOID Load(INPUT TABLE ttIn):\n\
+                 FIND FIRST ttIn.\n\
+                 FIND FIRST account EXCLUSIVE-LOCK.\n\
+                 account.pwd = ttIn.a.\n\
+                 END METHOD.\n\
+                 METHOD PRIVATE VOID Dump(BUFFER bAccount FOR account):\n\
+                 BUFFER bAccount:WRITE-JSON(\"file\", \"a\").\n\
+                 END METHOD.\n\
+                 END CLASS.\n";
+    let dir = workspace(CREDENTIALS, &[("Keeper.cls", class)]);
+    let places = |code| {
+        check(&dir, code)
+            .iter()
+            .map(|f| f.split_once(' ').unwrap().0.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        places(STORED),
+        ["Keeper.cls:8", "Keeper.cls:13", "Keeper.cls:18"]
+    );
+    assert_eq!(places(SERIALIZED), ["Keeper.cls:21"]);
 }
 
 #[test]

@@ -723,8 +723,13 @@ pub fn calls_rows() -> Vec<CallRow> {
             no_overload_count("OpenEdge.Core.IOModeHelper", "ToString", 3),
             "oH:ToString(1, 2, 3)",
         ),
-        // A class of the workspace that inherits a built-in class is not judged.
-        oe(quiet("MESSAGE oOE:GetMesage(1).")),
+        // A class of the workspace that inherits a built-in class: `CL007` reads its chain,
+        // `CL006` does not judge it.
+        oe(cl007(
+            "MESSAGE oOE:GetMesage(1).",
+            "class `app.OrderError` has no member `GetMesage`".to_string(),
+            "GetMesage",
+        )),
         oe(quiet("MESSAGE oOE:GetMessage(1, 2).")),
         // An include that did not expand may hold the argument.
         quiet("MESSAGE oErr:GetMessage({missing-arg.i})."),
