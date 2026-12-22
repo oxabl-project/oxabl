@@ -11,6 +11,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use crate::wait::{Deadline, HANG_LIMIT};
 use lsp_server::{Connection, Message, Notification, Request, RequestId};
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, FileChangeType, FileEvent,
@@ -58,13 +59,9 @@ fn notify(client: &Connection, method: &str, params: serde_json::Value) {
 }
 
 fn recv_publish(client: &Connection, timeout: Duration) -> Option<PublishDiagnosticsParams> {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Deadline::after(timeout);
     loop {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        match client.receiver.recv_timeout(deadline - now) {
+        match client.receiver.recv_timeout(deadline.left()?) {
             Ok(Message::Notification(n)) if n.method == "textDocument/publishDiagnostics" => {
                 return Some(serde_json::from_value(n.params).unwrap());
             }
@@ -149,28 +146,9 @@ fn watcher_registration_covers_the_original_globs_and_every_root_extension() {
     handshake(&client);
     open(&client, &file_uri(&main), "MESSAGE \"hi\".\n");
 
-    // Drain until the registration arrives (diagnostics publishes interleave).
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    let mut globs: Vec<String> = Vec::new();
-    while std::time::Instant::now() < deadline && globs.is_empty() {
-        let Ok(Message::Request(req)) = client
-            .receiver
-            .recv_timeout(deadline - std::time::Instant::now())
-        else {
-            continue;
-        };
-        if req.method != "client/registerCapability" {
-            continue;
-        }
-        globs = req.params["registrations"][0]["registerOptions"]["watchers"]
-            .as_array()
-            .expect("watchers is an array")
-            .iter()
-            .map(|w| w["globPattern"].as_str().unwrap().to_string())
-            .collect();
-    }
+    let globs = registered_globs(&client);
 
-    for original in ["**/*.i", "**/*.df", "**/oxabl.toml"] {
+    for original in ["**/*.i", "**/*.df", "**/*.toml"] {
         assert!(
             globs.iter().any(|g| g == original),
             "the pre-existing glob {original} must still be registered, got {globs:?}"
@@ -190,12 +168,10 @@ fn watcher_registration_covers_the_original_globs_and_every_root_extension() {
 
 /// The globs of the server's watch registration, after opening `main`.
 fn registered_globs(client: &Connection) -> Vec<String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while std::time::Instant::now() < deadline {
-        let Ok(Message::Request(req)) = client
-            .receiver
-            .recv_timeout(deadline - std::time::Instant::now())
-        else {
+    // Diagnostics publishes interleave.
+    let deadline = Deadline::after(HANG_LIMIT);
+    while let Some(left) = deadline.left() {
+        let Ok(Message::Request(req)) = client.receiver.recv_timeout(left) else {
             continue;
         };
         if req.method == "client/registerCapability" {
@@ -289,7 +265,7 @@ fn an_rcode_change_on_disk_recomputes_nothing() {
         &uri,
         "{dep.i}\nMESSAGE foo.\nRUN x.p.\nRUN x.r.\nDEFINE VARIABLE o AS pkg.Foo NO-UNDO.\no = NEW pkg.Foo().\n",
     );
-    recv_publish(&client, Duration::from_secs(2)).expect("a first publish");
+    recv_publish(&client, HANG_LIMIT).expect("a first publish");
 
     for rcode in ["main.r", "x.r", "pkg/Foo.r", "dep.r"] {
         let path = root.join(rcode);
@@ -304,7 +280,7 @@ fn an_rcode_change_on_disk_recomputes_nothing() {
     std::fs::write(&dep, "DEFINE VARIABLE bar AS INTEGER NO-UNDO.\n").unwrap();
     watched_change(&client, &dep);
     assert!(
-        recv_publish(&client, Duration::from_secs(2)).is_some(),
+        recv_publish(&client, HANG_LIMIT).is_some(),
         "the include change after it recomputes the buffer"
     );
 
@@ -327,7 +303,7 @@ fn oxabl_toml_change_reresolves_lint_config() {
 
     let uri = file_uri(&main);
     open(&client, &uri, "DEFINE VARIABLE x AS INTEGER NO-UNDO.\n");
-    let first = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let first = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         has_lint(&first, "LINT0002"),
         "unused-variable on by default"
@@ -341,7 +317,7 @@ fn oxabl_toml_change_reresolves_lint_config() {
     .unwrap();
     watched_change(&client, &toml);
 
-    let after = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let after = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         !has_lint(&after, "LINT0002"),
         "oxabl.toml change must re-resolve [lint] and drop LINT0002: {:?}",
@@ -377,7 +353,7 @@ fn malformed_oxabl_toml_after_edit_fails_closed() {
 
     let uri = file_uri(&main);
     open(&client, &uri, "DEFINE VARIABLE x AS INTEGER NO-UNDO.\n");
-    let first = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let first = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         !has_lint(&first, "LINT0002"),
         "unused-variable = off suppresses LINT0002 initially"
@@ -394,7 +370,7 @@ fn malformed_oxabl_toml_after_edit_fails_closed() {
     // The server fails closed on the malformed config: diagnostics are off until
     // the file is fixed, so LINT0002 does not come back — and, crucially, a
     // publish still arrives: the loop did not crash on the parse error.
-    let after = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let after = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         after.diagnostics.is_empty(),
         "malformed oxabl.toml must turn diagnostics off, not crash or fall back to defaults: {:?}",
@@ -435,7 +411,7 @@ fn schema_change_hot_reloads_diagnostics() {
         &uri,
         "FIND FIRST Customer.\nMESSAGE Customer.Name.\n",
     );
-    let first = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let first = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         has_lint(&first, "LINT0003"),
         "unknown field must flag LINT0003 under the initial schema: {:?}",
@@ -451,7 +427,7 @@ fn schema_change_hot_reloads_diagnostics() {
     .unwrap();
     watched_change(&client, &df);
 
-    let after = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let after = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         !has_lint(&after, "LINT0003"),
         "schema hot-reload must clear LINT0003 once Name is valid: {:?}",
@@ -484,7 +460,7 @@ fn idle_include_change_retriggers_dependent_buffer_only() {
     let uri = file_uri(&main);
     // `foo` is defined by the include and read here → no undefined-symbol.
     open(&client, &uri, "{dep.i}\nMESSAGE foo.\n");
-    let first = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let first = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(!has_lint(&first, "LINT0001"), "foo resolves via include");
 
     // A change to an include NO buffer depends on must not recompute.
@@ -497,7 +473,7 @@ fn idle_include_change_retriggers_dependent_buffer_only() {
     // Change dep.i so foo is no longer defined, then notify the watcher.
     std::fs::write(&dep, "DEFINE VARIABLE bar AS INTEGER NO-UNDO.\n").unwrap();
     watched_change(&client, &dep);
-    let after = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let after = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         has_lint(&after, "LINT0001"),
         "idle include change must re-trigger the dependent buffer (foo now undefined): {:?}",

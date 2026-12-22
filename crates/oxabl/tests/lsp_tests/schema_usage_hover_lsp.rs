@@ -5,6 +5,7 @@
 //!
 //! All fixtures are synthetic.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -164,51 +165,42 @@ fn the_hover_of_a_name_in_a_df_document_has_the_same_line() {
 
 #[test]
 fn a_hover_never_waits_for_the_build_of_the_usage_index() {
-    // The build of the index of a pass is held for 6 s. The hover of ABL code
-    // answers at once while it runs, with no usage line, and a hover after the
-    // build has the line.
+    // The build of the index of a pass is held until the test makes `release`.
+    // The hover of ABL code answers while it is held, with no usage line, and a
+    // hover after the build has the line.
     let ws = workspace();
+    let release = ws.root.join("release");
     std::fs::write(
         ws.root.join("oxabl-relations.toml"),
-        "# OXABL-TEST-HOLD:daemon.usage-index@6000\n",
+        format!(
+            "# OXABL-TEST-HOLD:daemon.usage-index@120000|{}|\n",
+            release.display()
+        ),
     )
     .unwrap();
     let mut session = Session::start(&ws.root);
     let uri = open(&mut session, &ws.root.join("reader.p"), "abl", READER);
     let at = position(READER, "CustName", 2);
     // The first usage request makes the pass keep its rows; the answer comes
-    // after the held build, and the test does not wait for it.
+    // after the held build.
     let id = session.next_request_id();
     session.send(json!({
         "jsonrpc": "2.0", "id": id, "method": "oxabl/tableUsage",
         "params": {"table": "customer"}
     }));
-    // Hover while the pass ends and the build starts: no hover may wait.
-    let started = std::time::Instant::now();
-    let mut hovers = 0;
-    while started.elapsed() < std::time::Duration::from_millis(2500) {
-        let asked = std::time::Instant::now();
+    // No hover may wait, while the pass ends or while the build is held.
+    wait::until("the build of the index is held", || {
         let text = hover(&mut session, &uri, at.clone());
-        let took = asked.elapsed();
-        assert!(
-            took < std::time::Duration::from_millis(2000),
-            "a hover waited {took:?} for the build of the index"
-        );
         assert!(text.contains("FIELD customer.CustName"), "{text}");
-        hovers += 1;
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(hovers > 5, "{hovers}");
+        session.stderr().contains("usage index build held")
+    });
+    let text = hover(&mut session, &uri, at.clone());
+    assert!(text.contains("FIELD customer.CustName"), "{text}");
+    std::fs::write(&release, "").unwrap();
     // After the build, the line is there.
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let text = hover(&mut session, &uri, at.clone());
-        if text.ends_with(FIELD_LINE) {
-            break;
-        }
-        assert!(std::time::Instant::now() < limit, "no usage line: {text}");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    wait::until("the hover has the usage line", || {
+        hover(&mut session, &uri, at.clone()).ends_with(FIELD_LINE)
+    });
 }
 
 #[test]
@@ -218,9 +210,13 @@ fn a_hover_of_a_df_document_never_waits_for_the_build_of_the_usage_index() {
     // that the held build keeps waiting has an answer, and so must a request
     // of an ABL document.
     let ws = workspace();
+    let release = ws.root.join("release");
     std::fs::write(
         ws.root.join("oxabl-relations.toml"),
-        "# OXABL-TEST-HOLD:daemon.usage-index@6000\n",
+        format!(
+            "# OXABL-TEST-HOLD:daemon.usage-index@120000|{}|\n",
+            release.display()
+        ),
     )
     .unwrap();
     let mut session = Session::start(&ws.root);
@@ -234,12 +230,10 @@ fn a_hover_of_a_df_document_never_waits_for_the_build_of_the_usage_index() {
         "jsonrpc": "2.0", "id": usage_id, "method": "oxabl/tableUsage",
         "params": {"table": "customer"}
     }));
-    // The build of the index is on, and the hold has not ended.
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !session.stderr().contains("usage index build held") {
-        assert!(std::time::Instant::now() < limit, "no build started");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // The build of the index is on, and held until the test makes `release`.
+    wait::until("the build of the index is held", || {
+        session.stderr().contains("usage index build held")
+    });
     let mut usage_answered = false;
     for (uri, at, wanted) in [
         (
@@ -273,6 +267,7 @@ fn a_hover_of_a_df_document_never_waits_for_the_build_of_the_usage_index() {
     }
     // The answer of the held request comes when the build ends, and the line
     // is there after it.
+    std::fs::write(&release, "").unwrap();
     let answer = session.wait_for(|m| m["id"] == json!(usage_id));
     assert!(answer.get("error").is_none(), "{answer}");
     let text = hover(&mut session, &df_uri, position(DF, "\"CustName\"", 2));

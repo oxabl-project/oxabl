@@ -1,5 +1,6 @@
 mod blank_lines;
 mod diagnostic;
+mod field_classes;
 mod file_id;
 mod file_span;
 mod lint_severity;
@@ -11,6 +12,7 @@ mod security_policy;
 mod source_map;
 pub mod stack;
 mod stderr;
+pub mod stopwatch;
 mod system_handles;
 mod test_counts;
 pub mod test_hooks;
@@ -23,6 +25,7 @@ pub use diagnostic::{
     Deferred, Diagnostic, DiagnosticCode, Edit, Fix, FixCondition, Label, Severity, SourceResolver,
     render_diagnostics,
 };
+pub use field_classes::{ClassSet, FieldClass, FieldClasses, FieldPattern};
 pub use file_id::{FileId, FileSet};
 pub use file_span::FileSpan;
 pub use lint_severity::{LintLayer, LintRuleRef, LintSeverityMap};

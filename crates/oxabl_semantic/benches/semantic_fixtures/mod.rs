@@ -275,6 +275,7 @@ fn bench_class(name: &str, file: u32, inherits: Option<&str>) -> Arc<ClassDescri
         implements: Vec::new(),
         imports: Arc::default(),
         members_complete: true,
+        other_names: Vec::new(),
         is_abstract: false,
     })
 }
@@ -503,6 +504,7 @@ impl TwinIndex {
             implements: view.interfaces().filter_map(twin).collect(),
             imports: Arc::default(),
             members_complete: true,
+            other_names: Vec::new(),
             is_abstract: view.is_abstract(),
         })
     }
@@ -631,6 +633,8 @@ pub enum Environment {
     Bare,
     /// The two workspace classes of [`BenchIndex`].
     Bench(BenchIndex),
+    /// The same classes, for a source that names neither.
+    Unnamed(BenchIndex),
     /// The built-in types as workspace classes of the package `twin`.
     Twin(TwinIndex),
     /// The two tables of [`bench_df`].
@@ -642,7 +646,7 @@ impl Environment {
     pub fn index(&self) -> Option<&dyn WorkspaceIndex> {
         match self {
             Environment::Bare | Environment::Schema => None,
-            Environment::Bench(index) => Some(index),
+            Environment::Bench(index) | Environment::Unnamed(index) => Some(index),
             Environment::Twin(index) => Some(index),
         }
     }
@@ -692,7 +696,7 @@ pub fn fixtures() -> Vec<Fixture> {
             group: "semantic",
             name: "builtin_members_indexed",
             source: BUILTIN_MEMBERS.to_string(),
-            environment: Environment::Bench(BenchIndex::new()),
+            environment: Environment::Unnamed(BenchIndex::new()),
         },
         twin("builtin_classes_twin", BUILTIN_CLASSES),
         twin("builtin_members_twin", BUILTIN_MEMBERS),

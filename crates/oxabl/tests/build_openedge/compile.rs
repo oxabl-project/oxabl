@@ -1,8 +1,9 @@
 //! Compiling a project on a real AVM.
 
+use crate::common::wait;
 use std::io::{BufRead, BufReader, Lines};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -361,18 +362,16 @@ fn long_build(
 
 /// Waits until no worker of the build runs in `workspace`.
 fn assert_workers_end(target: &Target, workspace: &Compile, within: Duration) {
-    let deadline = Instant::now() + within;
-    loop {
-        let alive = live_workers(target, &workspace.host, &workspace.worker);
-        if alive.is_empty() {
-            return;
+    let mut alive = Vec::new();
+    let ended = wait::poll_within(within, || {
+        alive = live_workers(target, &workspace.host, &workspace.worker);
+        if !alive.is_empty() {
+            // Each look runs a process on the AVM host.
+            std::thread::sleep(Duration::from_secs(2));
         }
-        assert!(
-            Instant::now() < deadline,
-            "workers of the stopped build are alive: {alive:?}"
-        );
-        std::thread::sleep(Duration::from_secs(2));
-    }
+        alive.is_empty()
+    });
+    assert!(ended, "workers of the stopped build are alive: {alive:?}");
 }
 
 /// After `SIGKILL` of oxabl, no worker of that build stays alive.

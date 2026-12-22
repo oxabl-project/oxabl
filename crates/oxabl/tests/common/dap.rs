@@ -9,15 +9,13 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::fake_avm;
-
-/// The longest a test waits for one message.
-pub const WAIT: Duration = Duration::from_secs(30);
+use super::wait::{self, Deadline};
 
 pub struct Dap {
     child: Child,
@@ -122,9 +120,8 @@ impl Dap {
         self.seq
     }
 
-    fn read(&mut self, deadline: Instant) -> Option<Value> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match self.messages.recv_timeout(left) {
+    fn read(&mut self, deadline: Deadline) -> Option<Value> {
+        match self.messages.recv_timeout(deadline.left()) {
             Ok(message) => {
                 self.transcript.push(format!("<= {message}"));
                 if message["event"] == "output" {
@@ -163,7 +160,7 @@ impl Dap {
         if let Some(message) = kept.and_then(|at| self.pending.remove(at)) {
             return message;
         }
-        let deadline = Instant::now() + WAIT;
+        let deadline = Deadline::after(wait::HANG_LIMIT);
         loop {
             let Some(message) = self.read(deadline) else {
                 self.fail(&format!("no response to {command}"));
@@ -186,7 +183,7 @@ impl Dap {
 
     /// The next event with this name, waiting for it. Other messages stay for later calls.
     pub fn event(&mut self, name: &str) -> Value {
-        self.event_within(name, WAIT)
+        self.event_within(name, wait::HANG_LIMIT)
             .unwrap_or_else(|| self.fail(&format!("no {name} event")))
     }
 
@@ -201,7 +198,7 @@ impl Dap {
                 .remove(at)
                 .map(|message| message["body"].clone());
         }
-        let deadline = Instant::now() + wait;
+        let deadline = Deadline::after(wait);
         loop {
             let message = self.read(deadline)?;
             if message["type"] == "event" && message["event"] == name {
@@ -246,7 +243,7 @@ impl Dap {
                 message["body"].clone(),
             );
         }
-        let deadline = Instant::now() + WAIT;
+        let deadline = Deadline::after(wait::HANG_LIMIT);
         loop {
             let Some(message) = self.read(deadline) else {
                 self.fail(&format!("none of the events {names:?}"));
@@ -306,7 +303,7 @@ impl Dap {
 
     /// Reads messages until the output of one category holds `needle`.
     pub fn wait_for_output(&mut self, category: &str, needle: &str) {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Deadline::after(wait::HANG_LIMIT);
         while !self.output(category).contains(needle) {
             let Some(message) = self.read(deadline) else {
                 self.fail(&format!("no {category} output with {needle:?}"));
@@ -328,26 +325,19 @@ impl Dap {
     }
 
     pub fn wait_exit(&mut self) -> ExitStatus {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("try_wait") {
-                return status;
-            }
-            if Instant::now() > deadline {
-                self.child.kill().expect("kill");
-                self.fail("the adapter did not exit");
-            }
-            thread::sleep(Duration::from_millis(20));
+        if let Some(status) = wait::exited_within(&mut self.child, wait::HANG_LIMIT) {
+            return status;
         }
+        self.child.kill().expect("kill");
+        self.fail("the adapter did not exit");
     }
 
     /// Whether the output of the adapter ends within `wait`, as the editor sees it. A process
     /// that holds a copy of that pipe keeps it open after the adapter has exited.
     pub fn output_ends(&mut self, wait: Duration) -> bool {
-        let deadline = Instant::now() + wait;
+        let deadline = Deadline::after(wait);
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.messages.recv_timeout(left) {
+            match self.messages.recv_timeout(deadline.left()) {
                 Ok(message) => self.pending.push_back(message),
                 Err(RecvTimeoutError::Disconnected) => return true,
                 Err(RecvTimeoutError::Timeout) => return false,

@@ -277,6 +277,22 @@ impl Placement {
     }
 }
 
+/// The file of the first of the `earlier` entries that holds `name` in place
+/// of `unit`, as `is_file` answers: the file that hides `unit`.
+pub fn first_holder<'a>(
+    earlier: impl Iterator<Item = &'a str>,
+    name: &str,
+    unit: &str,
+    is_file: impl Fn(&str) -> bool,
+) -> Option<String> {
+    earlier
+        .map(|entry| match entry {
+            "." => name.to_string(),
+            entry => format!("{entry}/{name}"),
+        })
+        .find(|candidate| candidate != unit && is_file(candidate))
+}
+
 /// The compile name of `unit` on `propath`: its path below the first entry
 /// other than `$OUT` that holds it. `base` is the unit's base directory, `own` its
 /// root-relative entries ([`Search::own_entries`]), and `class` says whether
@@ -304,17 +320,11 @@ pub fn place(
     if class && entry != base {
         return Placement::Skipped(format!("{ROOT_OFF_PROPATH}{base}"));
     }
-    for earlier in entries
+    let earlier = entries
         .take(at)
-        .filter(|e| *e == "." || !e.starts_with('$') || is_dlc(e))
-    {
-        let candidate = match earlier.as_str() {
-            "." => name.to_string(),
-            earlier => format!("{earlier}/{name}"),
-        };
-        if candidate != unit && is_file(&candidate) {
-            return Placement::Skipped(format!("shadowed-by: {candidate}"));
-        }
+        .filter(|e| *e == "." || !e.starts_with('$') || is_dlc(e));
+    if let Some(candidate) = first_holder(earlier.map(String::as_str), name, unit, is_file) {
+        return Placement::Skipped(format!("shadowed-by: {candidate}"));
     }
     let output = match !class && own.contains(entry) {
         true => unit,

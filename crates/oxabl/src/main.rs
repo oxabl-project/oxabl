@@ -19,7 +19,9 @@ mod build_run;
 mod build_view;
 mod check_delta;
 mod check_fix;
+mod check_hygiene;
 mod ci_output;
+mod clean_cmd;
 mod display_path;
 mod dotnet_cmd;
 mod effects_cmd;
@@ -36,6 +38,7 @@ mod schema_drift;
 mod schema_inline;
 mod self_update;
 mod skill;
+mod unused_cmd;
 mod usage_walk;
 mod watch;
 
@@ -364,12 +367,20 @@ enum Cli {
         schema: Option<PathBuf>,
     },
     /// Show direct database effects and transitive summaries of each unit.
+    ///
+    /// `--calls` shows the call map of the file instead: for each routine, the
+    /// routines of the file that it calls and that call it, the programs it
+    /// runs and the classes it creates, and the buffers and temp-tables of the
+    /// file level that it reads, positions or writes.
     Explain {
         /// ABL file, optionally followed by a one-based root line number.
         file: String,
         /// Output a versioned JSON document.
         #[arg(long)]
         json: bool,
+        /// Show the call map of the file, not the effects.
+        #[arg(long)]
+        calls: bool,
         /// Include search path (repeatable).
         #[arg(long = "include-path", short = 'I')]
         include_paths: Vec<PathBuf>,
@@ -391,6 +402,17 @@ enum Cli {
     /// one. Exit 0 with a report, 2 for a configuration error, no schema, or a
     /// table the schema does not have.
     Effects(effects_cmd::EffectsArgs),
+    /// The routines and members that nothing in the workspace calls.
+    ///
+    /// Reports the internal procedures and functions, and the public and
+    /// protected methods, properties and variables of classes, that find
+    /// references gives no use of. Each row has one of two answers: nothing
+    /// calls it, or nothing calls it but the answer is incomplete, with the
+    /// reasons (a `RUN VALUE`, a `DYNAMIC-INVOKE`, an override, a
+    /// `SUBSCRIBE`, and so on). Callers outside the workspace are not known.
+    /// `[workspace.unused]` of `oxabl.toml` names the entry points to leave
+    /// out. Exit 0 with a report, 2 for a usage or configuration error.
+    Unused(unused_cmd::UnusedArgs),
     /// Format ABL source: fix layout (indentation, blank-line runs, comment
     /// placement) in place, or check/print without writing.
     ///
@@ -853,6 +875,46 @@ enum Cli {
         #[arg(value_name = "PROGRAM")]
         program: Option<String>,
     },
+    /// List the r-code that has no source, and remove the files of that list
+    /// (docs/design/rcode-hygiene.md). It needs an oxabl.toml.
+    ///
+    /// Without `--remove` it lists and changes no file of the project. The list
+    /// names each file to remove with its reason, and the r-code that cannot be
+    /// judged, which is never removed. `--remove` judges the project again and
+    /// removes a file of the last list only while its reason, size, time and
+    /// bytes are the listed ones. It removes no directory. r-code that
+    /// `oxabl build` owns, r-code below `$DLC` or a directory of
+    /// `[workspace.sources].rcode_only`, and r-code outside the root are never
+    /// removed. No build runs at the same time.
+    ///
+    /// Exit codes: `0` for a list or a removal, `2` on a usage or
+    /// configuration error (`--remove` with no list included), `3` when a file
+    /// cannot be removed or a build holds the workspace.
+    Clean {
+        /// Also list the r-code that is older than its source or an include.
+        /// A checkout sets the times of its files, so they can be wrong.
+        /// `--remove` takes this from the list.
+        #[arg(long, conflicts_with = "remove")]
+        stale: bool,
+
+        /// Remove the files of the last list that are still what it showed.
+        #[arg(long)]
+        remove: bool,
+
+        /// The workspace root; default: the nearest directory above the
+        /// current one that holds an oxabl.toml.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// A TOML file merged over `oxabl.toml`, as `oxabl build --config-overlay`.
+        /// Give it to both runs when the build has one.
+        #[arg(long, value_name = "FILE")]
+        config_overlay: Option<PathBuf>,
+
+        /// Print one JSON document.
+        #[arg(long)]
+        json: bool,
+    },
     /// Build the ABL sources: plan, compile in dependency order, install.
     ///
     /// Refreshes the persisted dependency graph from the working tree (reading
@@ -1278,6 +1340,7 @@ fn main() -> ExitCode {
             | Cli::Fix { .. }
             | Cli::Rename { .. }
             | Cli::Build { .. }
+            | Cli::Clean { .. }
     );
     if matches!(cli, Cli::Lsp) {
         self_update::schedule_if_due();
@@ -1449,10 +1512,12 @@ fn dispatch(cli: Cli) -> ExitCode {
         Cli::Explain {
             file,
             json,
+            calls,
             include_paths,
             schema,
-        } => explain::run(&file, json, &include_paths, schema.as_deref()),
+        } => explain::run(&file, json, calls, &include_paths, schema.as_deref()),
         Cli::Effects(args) => effects_cmd::run(&args),
+        Cli::Unused(args) => unused_cmd::run(&args),
         Cli::Format {
             path,
             check,
@@ -1593,6 +1658,19 @@ fn dispatch(cli: Cli) -> ExitCode {
             print_command,
             json,
             program: program.as_deref(),
+        }),
+        Cli::Clean {
+            stale,
+            remove,
+            root,
+            config_overlay,
+            json,
+        } => clean_cmd::run(clean_cmd::Options {
+            stale,
+            remove,
+            root: root.as_deref(),
+            config_overlay: config_overlay.as_deref(),
+            json,
         }),
         Cli::Build {
             plan,
@@ -1890,11 +1968,13 @@ fn resolve_style_arg(value: &str) -> Result<StyleGuide, String> {
         .map_err(|e| format!("--style `{value}`: invalid style TOML: {e}"))
 }
 
-/// The message of an `oxabl.toml` the run could not use, if any: the whole file
-/// was discarded, so continuing would run on defaults the user did not write.
+/// The message of a configuration the run could not use, if any: an
+/// `oxabl.toml`, which is then discarded whole, or a classes file. The command
+/// line stops on both, because it would run with settings the user did not write.
+/// `oxabl lsp` warns, and for a classes file applies the rest.
 fn config_error(warnings: &[ConfigWarning]) -> Option<&str> {
     warnings.iter().find_map(|w| match w {
-        ConfigWarning::Config(msg) => Some(msg.as_str()),
+        ConfigWarning::Config(msg) | ConfigWarning::Classes(msg) => Some(msg.as_str()),
         _ => None,
     })
 }
@@ -2913,7 +2993,11 @@ fn run_check(
     } else {
         Vec::new()
     };
-    if files.is_empty() && fragments.is_empty() && df_targets.is_empty() {
+    // A directory of r-code alone has nothing to analyse and much to judge.
+    let hygiene = (channels.diagnostics && !no_lint && fixing.is_none())
+        .then(|| check_hygiene::wanted(path, &config))
+        .flatten();
+    if files.is_empty() && fragments.is_empty() && df_targets.is_empty() && hygiene.is_none() {
         eprintln!("error: no ABL files found in {}", path.display());
         return ExitCode::from(2);
     }
@@ -3052,6 +3136,11 @@ fn run_check(
     // at any thread count. The fix phase has no fix for them and skips them.
     if fixing.is_none() && channels.diagnostics && !no_lint {
         for unit in df_units(&pass, &config, &fs, &df_targets) {
+            totals.absorb(unit);
+        }
+    }
+    if let Some(ask) = hygiene {
+        for unit in check_hygiene::units(&pass, path, &config, ask) {
             totals.absorb(unit);
         }
     }

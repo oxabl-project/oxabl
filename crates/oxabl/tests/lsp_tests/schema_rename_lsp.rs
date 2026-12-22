@@ -457,11 +457,11 @@ fn prepare_rename_gives_the_name_without_its_quotes_for_a_table_or_a_field_only(
 
 #[test]
 fn prepare_rename_of_a_table_or_field_in_code_waits_for_no_workspace_pass() {
-    // The build of the usage index is held for 5 s: only the rename itself
-    // needs it, and the editor shows its rename box before that.
+    // The build of the usage index is held, past the wait for an answer: only the
+    // rename itself needs it, and the editor shows its rename box before that.
     let ws = Workspace::new(&[(
         "oxabl-relations.toml",
-        "# OXABL-TEST-HOLD:daemon.usage-index@5000\n",
+        "# OXABL-TEST-HOLD:daemon.usage-index@600000\n",
     )]);
     let mut session = start(&ws);
     let uri = file_uri(&ws.path("reads.p"));
@@ -474,7 +474,6 @@ fn prepare_rename_of_a_table_or_field_in_code_waits_for_no_workspace_pass() {
         ("customer.CustName", 11, "CustName"),
         ("customer.CustNa.", 11, "CustNa"),
     ] {
-        let asked = std::time::Instant::now();
         let answer = session.request(
             "textDocument/prepareRename",
             json!({"textDocument": {"uri": uri}, "position": position(READS, needle, 0, shift)}),
@@ -483,11 +482,6 @@ fn prepare_rename_of_a_table_or_field_in_code_waits_for_no_workspace_pass() {
             answer["result"]["placeholder"],
             json!(placeholder),
             "{answer}"
-        );
-        assert!(
-            asked.elapsed() < std::time::Duration::from_millis(2500),
-            "prepareRename of {needle} waited {:?}",
-            asked.elapsed()
         );
     }
     // A name that is no table or field of the schema is no rename of one.

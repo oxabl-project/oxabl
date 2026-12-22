@@ -458,17 +458,16 @@ fn the_report_says_where_the_setup_time_went() {
         "dlc_dir": workspace.path("dlc"),
         "databases": [{ "ldb": "ledger", "schema": [["db", "_db-type=PROGRESS"], ["table", "t1"]] }],
     }));
-    workspace.worker_env("FAKE_AVM_START_DELAY", "300");
-    workspace.worker_env("FAKE_AVM_SCHEMA_DELAY_MS", "300");
+    // Each phase then counts the requests to the AVM that it covers, as its milliseconds.
+    workspace.env("OXABL_TEST_PHASE_CLOCK", Some("requests"));
     workspace
         .build_with(&["--report", "first.json"])
         .succeeded();
     let first: serde_json::Value = serde_json::from_str(&workspace.read("first.json")).unwrap();
     assert!(
-        first["timing"]["setup"]["imaging_ms"].as_u64().unwrap() >= 300,
+        first["timing"]["setup"]["imaging_ms"].as_u64().unwrap() > 0,
         "the first build images the database: {first}"
     );
-    workspace.worker_env("FAKE_AVM_REQUEST_DELAY_MS", "200");
 
     let run = workspace.build_with(&["--report", "report.json"]);
 
@@ -481,14 +480,14 @@ fn the_report_says_where_the_setup_time_went() {
             .as_u64()
             .unwrap_or_else(|| panic!("no {field}: {timing}"))
     };
-    assert!(ms("workers_ms") >= 300, "{timing}");
+    assert!(ms("workers_ms") > 0, "{timing}");
     assert_eq!(
         ms("imaging_ms"),
         0,
         "the second build reuses the image: {timing}"
     );
-    assert!(ms("raw_digest_ms") >= 300, "{timing}");
-    assert!(ms("dlc_hash_ms") >= 200, "{timing}");
+    assert!(ms("raw_digest_ms") > 0, "{timing}");
+    assert!(ms("dlc_hash_ms") > 0, "{timing}");
     assert!(ms("keys_ms") >= ms("dlc_hash_ms"), "{timing}");
     for field in ["refresh_ms", "plan_ms", "prune_ms"] {
         ms(field);

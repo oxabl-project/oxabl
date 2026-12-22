@@ -32,25 +32,27 @@
 //!
 //! # What is and is not reported
 //!
-//! One diagnostic per `RUN VALUE` statement, anchored on the target
-//! expression. A `RUN` with a literal target — quoted or not, with or without
-//! `IN handle` — is never reported, even when the handle is dynamic: the
-//! *procedure* is still named. The same goes for `RUN VALUE("prog.p")`, whose
-//! argument is a bare string literal. Any other argument, including a
-//! concatenation of literals, is reported. Dispatch through `DYNAMIC-FUNCTION` and the
+//! One diagnostic per place that the rename of a routine counts as a computed
+//! program, anchored on the expression: `RUN VALUE`, a trigger's `PERSISTENT
+//! RUN VALUE`, also in the `TRIGGERS:` of a widget `CREATE` and in an
+//! `EDITING:` block, and `CREATE CALL`, which `dynamic-invoke` (CL002) reports
+//! too. `RUN VALUE("prog.p")` names its callee, but the rename of a routine
+//! refuses on it all the same, so it is reported with a message of its own. A
+//! static `RUN` is never reported, even when the handle is dynamic: the
+//! *procedure* is still named. Dispatch through `DYNAMIC-FUNCTION` and the
 //! other dynamic calls belongs to `dynamic-invoke` (CL002).
 //!
-//! `ON ... PERSISTENT RUN proc` only accepts a procedure name, so it cannot
-//! be dynamic. `RUN VALUE` inside a statement the parser does not model
-//! (`StatementKind::Skipped`) cannot be seen; `RUN` itself is always modelled,
-//! so in practice nothing is lost.
+//! The places come from [`FileCalls::blockers`](oxabl_index::calls::FileCalls),
+//! the facts that the rename reads.
 
-use oxabl_ast::{ExpressionKind, Literal, RunTarget, Statement, StatementKind, StmtList};
+use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
+use oxabl_index::calls::Cause;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::CL001;
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
+use crate::RunShared;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "run-value";
@@ -61,51 +63,42 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.
 pub const DESCRIPTION: &str = "RUN VALUE(...) calls a procedure chosen at run time";
 
+/// [`check`] with nothing shared with other rules.
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
 /// Entry point.
-pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
-    let mut v = RunValues {
-        ctx,
-        diags: Vec::new(),
-    };
-    walk_block(&mut v, ctx.pools, program);
-    v.diags
-}
-
-struct RunValues<'a> {
-    ctx: &'a AnalysisContext<'a>,
-    diags: Vec<Diagnostic>,
-}
-
-impl Visitor for RunValues<'_> {
-    fn statement(&mut self, stmt: &Statement) -> bool {
-        if let StatementKind::Run {
-            target: RunTarget::Dynamic(target),
-            ..
-        } = &stmt.kind
-        {
-            let target = self.ctx.pools.expr(*target);
-            // `RUN VALUE("prog.p")` still names its callee.
-            if matches!(&target.kind, ExpressionKind::Literal(Literal::String(_))) {
-                return true;
-            }
-            let span = if target.span.start < target.span.end {
-                target.span
-            } else {
-                stmt.span
-            };
-            self.diags.push(
-                Diagnostic::warning(
-                    CL001,
-                    "`RUN VALUE(...)` calls a procedure chosen at run time".to_string(),
-                    file_span(self.ctx, span),
-                )
-                .with_help(
+pub fn check(
+    program: StmtList,
+    _sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
+    let blockers = &shared.calls(program, ctx).blockers;
+    blockers
+        .iter()
+        .filter_map(|blocker| {
+            let (message, help) = match blocker.cause {
+                Cause::RunValue { literal: false } => (
+                    "`RUN VALUE(...)` calls a procedure chosen at run time",
                     "Name the procedure in a static `RUN`, or choose between known procedures \
-                     with a `CASE`, so analysis can follow the call."
-                        .to_string(),
+                     with a `CASE`, so analysis can follow the call.",
                 ),
-            );
-        }
-        true
-    }
+                Cause::RunValue { literal: true } => (
+                    "`RUN VALUE` with a literal name blocks the rename of every routine",
+                    "Write the name in a static `RUN`.",
+                ),
+                Cause::CreateCall => (
+                    "`CREATE CALL` runs a procedure chosen at run time",
+                    "Name the procedure in a static `RUN`, so analysis can follow the call.",
+                ),
+                _ => return None,
+            };
+            Some(
+                Diagnostic::warning(CL001, message.to_string(), file_span(ctx, blocker.at))
+                    .with_help(help.to_string()),
+            )
+        })
+        .collect()
 }

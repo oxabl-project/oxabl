@@ -1374,10 +1374,11 @@ impl Parser<'_> {
         if Self::can_be_identifier(self.peek_nth_non_comment(2).kind) {
             self.advance(); // consume the widget type
             let name = self.parse_identifier()?;
-            let tail = self.skip_tail_to_statement_end();
+            let range = self.skip_definition_tail();
+            let tail = self.skipped_tail(range);
             return Ok(self.stmt_with_tail(StatementKind::DefineWidget { name }, tail));
         }
-        let (_, hi) = self.skip_to_statement_end();
+        let (_, hi) = self.skip_definition_tail();
         Ok(self.skipped_stmt(hi))
     }
 
@@ -1507,9 +1508,9 @@ impl Parser<'_> {
                 // remaining variable options are entirely UI-related.  Skip to the statement
                 // end using the field-access-aware helper so that dots inside numeric
                 // size specs (e.g. 24.4 or .62) are not mistaken for the terminator.
-                Kind::ViewAs | Kind::Size => {
+                Kind::ViewAs | Kind::Size | Kind::Triggers => {
                     // AppBuilder-style declarations put NO-UNDO after the UI options.
-                    let (lo, hi) = self.skip_to_statement_end();
+                    let (lo, hi) = self.skip_definition_tail();
                     *no_undo |= self
                         .tokens
                         .get(lo..hi)
@@ -3919,10 +3920,10 @@ impl Parser<'_> {
             name.span.end = end;
         }
 
-        // Dotted method-name suffix: e.g. "Procedure Dataset.Fill:" where Dataset is a keyword.
-        // Only consume a plain identifier or can_be_identifier that touches the period. Block
-        // keywords like END/WHEN/THEN must not be consumed here.
-        if self.check(Kind::Period) && self.period_is_field_access() {
+        // Dotted suffixes, as in `Dataset.Fill` and in the `frame.control.event` of an OCX
+        // event. Only a word that touches the period is a part, so that a period which
+        // opens the body is left.
+        while self.check(Kind::Period) && self.period_is_field_access() {
             self.advance(); // consume '.'
             let seg = self.advance();
             let suffix = seg.slice(self.source);
@@ -4091,6 +4092,7 @@ impl Parser<'_> {
                 let direction = match self.peek().kind {
                     Kind::Input => {
                         self.advance();
+                        self.skip_screen_frame();
                         ParameterDirection::Input
                     }
                     Kind::Output => {
@@ -7993,6 +7995,7 @@ impl Parser<'_> {
                 let direction = match self.peek().kind {
                     Kind::Input => {
                         self.advance();
+                        self.skip_screen_frame();
                         ParameterDirection::Input
                     }
                     Kind::Output => {

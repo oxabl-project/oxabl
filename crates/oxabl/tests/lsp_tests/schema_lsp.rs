@@ -4,6 +4,8 @@
 //!
 //! All fixtures are synthetic.
 
+#[cfg(unix)]
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::Path;
@@ -1171,8 +1173,8 @@ fn replaced_while_reading(files: &str, order: &[&str]) {
     session.send(json!({"jsonrpc": "2.0", "id": second, "method": "oxabl/schema", "params": {}}));
     std::thread::sleep(std::time::Duration::from_millis(300));
     let (mut old, mut new) = (None, None);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while (old.is_none() || new.is_none()) && std::time::Instant::now() < deadline {
+    let deadline = Deadline::after(wait::HANG_LIMIT);
+    while (old.is_none() || new.is_none()) && !deadline.passed() {
         feed(&pipe, BASE);
         while let Some(message) = session.try_next(std::time::Duration::from_millis(100)) {
             if message["id"] == json!(first) {

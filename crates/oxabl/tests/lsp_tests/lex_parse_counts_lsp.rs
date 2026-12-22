@@ -9,6 +9,7 @@
 //! of the buffer and its include. The outline with includes outlines the
 //! include file alone, which is a text of its own.
 
+use crate::common::wait;
 use crate::session;
 
 use std::fmt::Write as _;
@@ -50,14 +51,14 @@ const SCHEMA_DF: &str = "ADD TABLE \"Customer\"\n\
   INDEX-FIELD \"CustNum\" ASCENDING\n";
 
 #[derive(Debug, Clone, Copy)]
-struct Counts {
-    lexed: u64,
-    parses: u64,
-    parsed: u64,
+pub(crate) struct Counts {
+    pub lexed: u64,
+    pub parses: u64,
+    pub parsed: u64,
 }
 
 impl Counts {
-    fn since(self, before: Counts) -> Counts {
+    pub fn since(self, before: Counts) -> Counts {
         Counts {
             lexed: self.lexed - before.lexed,
             parses: self.parses - before.parses,
@@ -66,7 +67,7 @@ impl Counts {
     }
 }
 
-fn counts(session: &mut Session) -> Counts {
+pub(crate) fn counts(session: &mut Session) -> Counts {
     let answer = session.request("oxabl/testLexParseCounts", Value::Null);
     let result = &answer["result"];
     let field = |name: &str| {
@@ -229,18 +230,16 @@ fn features_of_one_revision_with(
         }
     }
     if completes {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !session
-            .stderr()
-            .contains("oxabl-test: completion base prewarm made")
-        {
-            assert!(
-                std::time::Instant::now() < end,
-                "the first completion base was not made: {}",
-                session.stderr()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let made = wait::poll(|| {
+            session
+                .stderr()
+                .contains("oxabl-test: completion base prewarm made")
+        });
+        assert!(
+            made,
+            "the first completion base was not made: {}",
+            session.stderr()
+        );
     }
     counts(&mut session).since(before)
 }

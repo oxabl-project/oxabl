@@ -13,12 +13,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-/// A run of `oxabl check` that must end within this time.
-const LIMIT: Duration = Duration::from_secs(60);
+use crate::common::wait;
 
 fn write(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
@@ -75,7 +73,7 @@ fn tree(consumer: &str) -> TempDir {
 }
 
 /// `oxabl check -j <jobs>` in `dir`. The test fails, and the process is
-/// killed, when it does not end within [`LIMIT`].
+/// killed, when it hangs.
 fn check(dir: &Path, jobs: &str) -> Output {
     let capture = TempDir::new().unwrap();
     let file = |name: &str| fs::File::create(capture.path().join(name)).unwrap();
@@ -88,18 +86,17 @@ fn check(dir: &Path, jobs: &str) -> Output {
         .stderr(Stdio::from(file("err")))
         .spawn()
         .unwrap();
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if started.elapsed() > LIMIT {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("oxabl check -j {jobs} did not end within {LIMIT:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let mut status = None;
+    let ended = wait::poll(|| {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    if !ended {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("oxabl check -j {jobs} did not end");
+    }
+    let status = status.expect("the process ended");
     Output {
         status,
         stdout: fs::read(capture.path().join("out")).unwrap(),

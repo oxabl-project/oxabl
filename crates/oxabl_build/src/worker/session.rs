@@ -126,6 +126,7 @@ impl Session {
     /// Writes one request.
     pub fn send(&mut self, request: &Request<'_>) -> Result<(), WorkerError> {
         let lines = request.lines(&self.codec).map_err(WorkerError::Protocol)?;
+        oxabl_common::stopwatch::request_sent();
         let stdin = self
             .stdin
             .as_mut()

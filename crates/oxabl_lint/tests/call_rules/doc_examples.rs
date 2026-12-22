@@ -1,7 +1,9 @@
-//! The `abl` blocks of the module docs of CL003, CL004, CL006 and CL007: the first is the
+//! The `abl` blocks of the module docs of CL003, CL004, CL006, CL007 and CL015: the first is the
 //! bad example and must fire its rule; the second is the fixed one and must not.
 
-use oxabl_lint::{member_call_mismatch, signature_mismatch, unknown_member, unresolved_call};
+use oxabl_lint::{
+    member_call_mismatch, output_overwritten, signature_mismatch, unknown_member, unresolved_call,
+};
 
 use super::{RuleFn, Setup, run_with};
 
@@ -46,6 +48,7 @@ fn examples(name: &str, rule: RuleFn, module: &str) {
         ("CL004", unresolved_call::run as RuleFn),
         ("CL006", member_call_mismatch::run as RuleFn),
         ("CL007", unknown_member::run as RuleFn),
+        ("CL015", output_overwritten::run as RuleFn),
     ] {
         let fixed = run_with(f, &blocks[1], &setup);
         assert!(
@@ -90,5 +93,14 @@ fn cl007_examples() {
         "CL007",
         unknown_member::run,
         include_str!("../../src/rules/unknown_member.rs"),
+    );
+}
+
+#[test]
+fn cl015_examples() {
+    examples(
+        "CL015",
+        output_overwritten::run,
+        include_str!("../../src/rules/output_overwritten.rs"),
     );
 }

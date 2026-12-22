@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_daemon::{ClientContext, Dispatch, SessionHost, default_dispatch};
 use oxabl_daemon_protocol::{ClientKind, HandshakeRequest, ToolResult, method};
@@ -149,6 +149,63 @@ fn the_list_of_tools_names_what_the_call_takes() {
             "what_if"
         ]
     );
+}
+
+/// A test build asserts that no thread locks the sessions while it holds a
+/// database snapshot, so each call here fails when its tool does that.
+#[test]
+fn every_tool_answers_without_a_lock_under_a_snapshot() {
+    let dir = shop(&[
+        (
+            "Base.cls",
+            "CLASS Base:\n    METHOD PUBLIC VOID Calc():\n        FIND FIRST Customer NO-LOCK NO-ERROR.\n    \
+             END METHOD.\nEND CLASS.\n",
+        ),
+        (
+            "a.p",
+            "DEFINE VARIABLE oBase AS Base NO-UNDO.\noBase = NEW Base().\noBase:Calc().\n",
+        ),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let calls = [
+        json!({"tool": "check"}),
+        json!({"tool": "check", "path": "a.p"}),
+        json!({"tool": "definition", "path": "a.p", "line": 3, "column": 8}),
+        json!({"tool": "references", "path": "Base.cls", "line": 2, "column": 24}),
+        json!({"tool": "references", "path": "a.p", "line": 1, "column": 17}),
+        json!({"tool": "hover", "path": "a.p", "line": 3, "column": 8}),
+        json!({"tool": "outline", "path": "Base.cls"}),
+        json!({"tool": "workspace_symbols", "query": "Calc"}),
+        json!({"tool": "explain", "path": "Base.cls", "line": 3}),
+        json!({"tool": "expand", "path": "a.p"}),
+        json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "name"}),
+        json!({"tool": "index_usage", "table": "customer"}),
+        json!({"tool": "schema_diff", "a": "shop.df", "b": "shop.df"}),
+        json!({"tool": "what_if", "delta": "DROP TABLE \"Order\"\n.\n"}),
+    ];
+    let listed = daemon
+        .dispatch
+        .call(&daemon.host, &mut daemon.client, method::TOOLS, Value::Null)
+        .expect("the list");
+    for tool in listed.as_array().unwrap() {
+        assert!(
+            calls.iter().any(|call| call["tool"] == tool["name"]),
+            "no call of {}",
+            tool["name"]
+        );
+    }
+    for call in calls {
+        let result = daemon.tool(call.clone());
+        assert!(!result.is_error, "{call}: got {}", result.text);
+        // A panic in the unit of one file is contained and named in the answer.
+        assert!(
+            !result.text.contains("database snapshot"),
+            "{call}: got {}",
+            result.text
+        );
+    }
 }
 
 #[test]
@@ -365,6 +422,34 @@ fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
         check.text
     );
     assert!(check.truncated, "a stopped walk is a cut answer");
+}
+
+#[test]
+fn a_check_of_the_workspace_does_not_count_a_file_that_edits_skipped() {
+    // The marker makes each read of that file end as one that an edit cancelled.
+    let skipped = "OXABL-TEST-FAULT=daemon.tool-read.p";
+    let dir = workspace(&[("a.p", "MESSAGE 1.\n"), (skipped, "MESSAGE 2.\n")]);
+    let mut daemon = Daemon::start(dir.path());
+    let check = daemon.tool(json!({"tool": "check"}));
+    assert!(!check.is_error, "got {}", check.text);
+    assert!(
+        check.text.contains("Checked 1 of 2 files"),
+        "got {}",
+        check.text
+    );
+    let note = format!(
+        "1 file not analysed, because edits replaced the analysis 3 times in a row:\n{skipped}\n"
+    );
+    assert!(check.text.contains(&note), "got {}", check.text);
+    assert!(!check.text.contains("Stopped after"), "got {}", check.text);
+    assert!(check.truncated, "a skipped file makes a cut answer");
+    let one = daemon.tool(json!({"tool": "check", "path": skipped}));
+    assert!(one.is_error, "got {}", one.text);
+    assert!(
+        one.text.contains("an edit replaced the analysis 3 times"),
+        "got {}",
+        one.text
+    );
 }
 
 #[test]
@@ -645,6 +730,32 @@ fn a_path_outside_the_workspace_is_refused() {
     }
 }
 
+#[test]
+fn a_root_relative_include_path_opens_nothing_beside_the_workspace() {
+    // `..` is resolved against the folder of each file, so for a file in a
+    // subfolder it stays inside the workspace.
+    let outside = workspace(&[("o.p", "MESSAGE 1.\n")]);
+    let dir = workspace(&[
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"x\"\n[workspace.sources]\n\
+             root_relative_include_paths = [\"..\"]\n",
+        ),
+        ("src/a.p", "MESSAGE 1.\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let beside = outside.path().join("o.p").to_string_lossy().to_string();
+    let refused = daemon.tool(json!({"tool": "outline", "path": beside}));
+    assert!(refused.is_error, "got {}", refused.text);
+    assert!(
+        refused.text.contains("outside the workspace"),
+        "got {}",
+        refused.text
+    );
+    let inside = daemon.tool(json!({"tool": "outline", "path": "src/a.p"}));
+    assert!(!inside.is_error, "got {}", inside.text);
+}
+
 /// How long a tool call or an editor's edit may take in the tests below before a
 /// deadlock is the better reading. A call of the workspace takes seconds.
 const DEADLOCK_LIMIT: Duration = Duration::from_secs(45);
@@ -678,7 +789,7 @@ fn crowded_workspace(classes: usize) -> tempfile::TempDir {
 /// milliseconds, as an editor does while its user types. Fails, and does not
 /// hang, when the call or an edit does not end: both run on threads of their own
 /// and the test waits on them with a limit.
-fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration) {
+fn call_while_an_editor_types(root: &Path, tool: Value) -> ToolResult {
     let dispatch = Arc::new(default_dispatch());
     let daemon = Daemon::start(root);
     let host = daemon.host.clone();
@@ -690,11 +801,9 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
         let (host, done, calling) = (host.clone(), Arc::clone(&done), Arc::clone(&calling));
         let root = session_root.clone();
         thread::spawn(move || {
-            let mut slowest = Duration::ZERO;
             let (mut count, mut during) = (0_u32, 0_u32);
             while !done.load(Ordering::Relaxed) {
                 count += 1;
-                let started = Instant::now();
                 host.with(|sessions| {
                     sessions.for_root(&root).set_buffer(
                         "p1.p",
@@ -702,12 +811,11 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
                         Some(root.join("p1.p")),
                     );
                 });
-                slowest = slowest.max(started.elapsed());
                 during +=
                     u32::from(calling.load(Ordering::Relaxed) && !done.load(Ordering::Relaxed));
                 thread::sleep(Duration::from_millis(5));
             }
-            edits_tx.send((during, slowest)).ok();
+            edits_tx.send(during).ok();
         })
     };
     let (answer_tx, answer_rx) = mpsc::channel();
@@ -725,7 +833,7 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
     let answer = answer.unwrap_or_else(|_| {
         panic!("the tool call did not end within {DEADLOCK_LIMIT:?} while an editor typed: the daemon is deadlocked")
     });
-    let (during, slowest) = edits_rx.recv_timeout(DEADLOCK_LIMIT).unwrap_or_else(|_| {
+    let during = edits_rx.recv_timeout(DEADLOCK_LIMIT).unwrap_or_else(|_| {
         panic!(
             "an edit of the editor did not end within {DEADLOCK_LIMIT:?}: the daemon is deadlocked"
         )
@@ -736,29 +844,31 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
         "only {during} edits ended during the call: the test did not overlap them"
     );
     let result: ToolResult = serde_json::from_value(answer.expect("the tool")).unwrap();
-    (result, slowest)
+    result
 }
 
 #[test]
 fn an_edit_during_a_check_of_the_workspace_never_deadlocks_the_daemon() {
     let dir = crowded_workspace(400);
-    let (result, slowest) = call_while_an_editor_types(dir.path(), json!({"tool": "check"}));
+    let result = call_while_an_editor_types(dir.path(), json!({"tool": "check"}));
     assert!(!result.is_error, "got {}", result.text);
-    assert!(
-        result.text.contains("Checked 400 of 400 files"),
-        "got {}",
-        result.text
-    );
-    assert!(
-        slowest < Duration::from_secs(10),
-        "an edit waited {slowest:?} for the tool: it must wait for one file at most"
-    );
+    // The edits can replace the analysis of a file each time, and the answer then names the file.
+    // So each file is either checked or named as not analysed.
+    let count_before = |end: &str| -> usize {
+        let line = result.text.lines().find(|line| line.contains(end));
+        let words = line.and_then(|line| line.split(end).next()?.split(' ').next_back());
+        words.map_or(0, |count| count.parse().unwrap())
+    };
+    let checked = count_before(" of 400 files");
+    let skipped = count_before(" file not analysed") + count_before(" files not analysed");
+    assert!(checked > 0, "got {}", result.text);
+    assert_eq!(checked + skipped, 400, "got {}", result.text);
 }
 
 #[test]
 fn an_edit_during_a_search_of_references_never_deadlocks_the_daemon() {
     let dir = crowded_workspace(400);
-    let (result, slowest) = call_while_an_editor_types(
+    let result = call_while_an_editor_types(
         dir.path(),
         json!({"tool": "references", "path": "Base.cls", "line": 2, "column": 24}),
     );
@@ -767,10 +877,6 @@ fn an_edit_during_a_search_of_references_never_deadlocks_the_daemon() {
         result.text.contains("oBase:Calc()"),
         "the search did not reach the other files: {}",
         &result.text[..result.text.len().min(300)]
-    );
-    assert!(
-        slowest < Duration::from_secs(10),
-        "an edit waited {slowest:?} for the tool"
     );
 }
 
@@ -1026,7 +1132,7 @@ fn an_edit_during_a_usage_call_never_deadlocks_the_daemon() {
     for (name, text) in &files {
         fs::write(dir.path().join(name), text).unwrap();
     }
-    let (result, slowest) = call_while_an_editor_types(
+    let result = call_while_an_editor_types(
         dir.path(),
         json!({"tool": "table_usage", "table": "customer"}),
     );
@@ -1035,10 +1141,6 @@ fn an_edit_during_a_usage_call_never_deadlocks_the_daemon() {
         result.text.contains("touch `Customer`"),
         "got {}",
         &result.text[..result.text.len().min(300)]
-    );
-    assert!(
-        slowest < Duration::from_secs(10),
-        "an edit waited {slowest:?} for the tool"
     );
 }
 

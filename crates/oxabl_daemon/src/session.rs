@@ -55,7 +55,9 @@
 //! drifting is publishing a stale answer.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -1330,11 +1332,38 @@ impl SessionHost {
     /// has already had its request failed, and the sessions behind it are a cache of
     /// per-root state that a partial update leaves usable.
     pub fn with<T>(&self, body: impl FnOnce(&mut Sessions) -> T) -> T {
+        debug_assert!(
+            SNAPSHOTS_HELD.get() == 0,
+            "a thread locks the sessions while it holds a database snapshot: \
+             a write that waits for the snapshot holds that lock"
+        );
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         body(&mut sessions)
+    }
+}
+
+thread_local! {
+    static SNAPSHOTS_HELD: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Marks its thread as one that reads a database snapshot, while it lives.
+/// [`SessionHost::with`] asserts that its caller has none: a write waits under
+/// the lock of the host until every snapshot drops.
+pub(crate) struct HeldSnapshot(PhantomData<*const ()>);
+
+impl HeldSnapshot {
+    pub(crate) fn mark() -> HeldSnapshot {
+        SNAPSHOTS_HELD.set(SNAPSHOTS_HELD.get() + 1);
+        HeldSnapshot(PhantomData)
+    }
+}
+
+impl Drop for HeldSnapshot {
+    fn drop(&mut self) {
+        SNAPSHOTS_HELD.set(SNAPSHOTS_HELD.get() - 1);
     }
 }
 
@@ -1761,7 +1790,7 @@ fn a_waiter_parks_until_the_pass_finishes() {
 /// not left parked for a wake that already happened.
 #[test]
 fn a_finished_pass_releases_a_late_waiter_immediately() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let progress = WorkspaceProgress::default();
     // The failure path finishes without ever calling `complete`, so a waiter must
@@ -1769,12 +1798,15 @@ fn a_finished_pass_releases_a_late_waiter_immediately() {
     // than the polling this replaced.
     progress.finish();
 
-    let started = Instant::now();
-    progress.wait_until_finished(Duration::from_secs(30));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "a waiter arriving after the signal must not block"
-    );
+    // The limit of the waiter is longer than the wait of the test for it.
+    let (returned, waited) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        progress.wait_until_finished(Duration::from_secs(3600));
+        let _ = returned.send(());
+    });
+    waited
+        .recv_timeout(Duration::from_secs(60))
+        .expect("a waiter arriving after the signal must not block");
 }
 
 /// Only one caller can claim a pass, so the loser never starts a second one.

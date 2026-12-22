@@ -126,6 +126,8 @@ use salsa::{Setter, Storage};
 /// owns the constant and both point here.
 pub use oxabl_pipeline::ROOT_FILE_ID;
 
+use crate::session::HeldSnapshot;
+
 /// Per-file salsa input: the open buffer's current text, and the path it is a
 /// buffer *of*.
 ///
@@ -651,6 +653,24 @@ impl AnalysisDatabase {
         let sink = move |event: salsa::Event| {
             if let salsa::EventKind::WillExecute { database_key } = event.kind {
                 executed.lock().unwrap().push(format!("{database_key:?}"));
+            }
+        };
+        AnalysisDatabase {
+            storage: Storage::new(Some(Box::new(sink))),
+            config,
+        }
+    }
+
+    /// A database that counts the checks for a pending write. Test-only, as
+    /// [`recording`](Self::recording).
+    #[cfg(test)]
+    pub(crate) fn counting_checks(
+        config: AnalysisConfig,
+        checks: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        let sink = move |event: salsa::Event| {
+            if matches!(event.kind, salsa::EventKind::WillCheckCancellation) {
+                checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         };
         AnalysisDatabase {
@@ -1318,7 +1338,13 @@ fn file_effect_summaries(
     let run = LintPipeline::new(&db.config().pipeline, &fs).with_preprocess(db.config().preprocess);
     let handle = run.with_file(&path);
     let summaries = match fs.read(&path) {
-        Ok(text) => handle.build_effect_summaries(&handle.expand(&text), &[]),
+        Ok(text) => {
+            if oxabl_common::count_requested("daemon.file-summaries", &text) {
+                let built = path.display();
+                crate::stderr::log(&format!("oxabl-test: file summaries built {built}"));
+            }
+            handle.build_effect_summaries(&handle.expand(&text), &[])
+        }
         Err(_) => oxabl_pipeline::WorkspaceEffects::default(),
     };
     for path in fs.paths.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -2303,6 +2329,7 @@ pub fn with_navigation<T>(
     overlay: HashMap<PathBuf, Arc<str>>,
     answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
 ) -> Option<Result<T, String>> {
+    let _held = HeldSnapshot::mark();
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         let _revision = schema.revision(snapshot);
         let config = snapshot.config();
@@ -2523,6 +2550,7 @@ pub fn with_hierarchy<T>(
     overlay: HashMap<PathBuf, Arc<str>>,
     answer: impl FnOnce(&HierarchyUnit<'_>) -> T,
 ) -> Option<T> {
+    let _held = HeldSnapshot::mark();
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         let config = snapshot.config();
         let unit = HierarchyUnit {
@@ -3090,6 +3118,62 @@ mod tests {
         buffer.set_text(&mut db).to(text);
         let e2 = expanded_text_for_test(&db, buffer);
         assert_eq!(e1, e2, "byte-identical edit must yield identical expansion");
+    }
+
+    /// The checks for a pending write of one computation of the diagnostics of
+    /// `statements` statements after `head`, with the rule `off` turned off.
+    fn checks_of(head: &str, statements: usize, off: Option<&str>) -> usize {
+        let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        fs.insert(
+            PathBuf::from("/inc.i"),
+            "DEFINE VARIABLE y AS INTEGER NO-UNDO.\n",
+        );
+        let mut config = config_with(fs);
+        if let Some(rule) = off {
+            let severities = &mut Arc::make_mut(&mut config.pipeline).lint_severities;
+            severities.base_mut().set_rule(rule, None);
+        }
+        let db = AnalysisDatabase::counting_checks(config, Arc::clone(&checks));
+        let text = format!(
+            "{head}DEFINE VARIABLE x AS INTEGER NO-UNDO.\n{}MESSAGE x.\n",
+            "x = x + 1.\n".repeat(statements)
+        );
+        let buffer = Buffer::new(&db, text, None);
+        let schema = SchemaHandle::new(&db, 0);
+        compute_diagnostics(&db, buffer, schema).unwrap();
+        checks.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A write to a buffer waits until a running analysis stops, and it stops
+    /// only where it checks for the write. So the parse and each walk of the
+    /// statements must check at each statement: an analysis of a large file
+    /// then never makes an edit wait for its end.
+    #[test]
+    fn an_analysis_checks_for_a_pending_write_at_each_statement_of_each_walk() {
+        // Without an include the parse of the text serves the analysis; with
+        // one the expansion is parsed.
+        for head in ["", "{/inc.i}\n"] {
+            let (small, large) = (checks_of(head, 100, None), checks_of(head, 1100, None));
+            // The parse, the two passes of the resolve and the check.
+            assert!(
+                large - small >= 4 * 1000,
+                "{head:?}: a walk of the statements does not check: {small} checks, then \
+                 {large} with 1000 statements more"
+            );
+        }
+    }
+
+    /// Each lint rule walks the whole file, so the analysis also checks before
+    /// each rule that runs.
+    #[test]
+    fn an_analysis_checks_for_a_pending_write_at_each_lint_rule() {
+        let all = checks_of("", 100, None);
+        let without = checks_of("", 100, Some("LINT0002"));
+        assert!(
+            without < all,
+            "a rule that runs does not check: {all} checks with it, {without} without it"
+        );
     }
 
     /// The property the two-phase split exists for (KTD2): after a byte-identical

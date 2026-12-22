@@ -70,7 +70,8 @@ pub use inherited::{
     InheritedBinding, InheritedKind, InheritedRecord, InheritedRecords, inherited_records,
 };
 pub use misfit::{
-    CallMisfit, MisfitKind, UnknownBuiltinMember, builtin_call_misfit, unknown_builtin_member,
+    CallMisfit, MisfitKind, TypeStop, UnknownBuiltinMember, builtin_call_misfit,
+    unknown_builtin_member, unreached_member,
 };
 pub use namespace::{NUM_NAMESPACES, NamespaceId};
 pub use operators::{binary_op_result, unary_negate_result, unary_not_result};
@@ -227,8 +228,23 @@ pub struct AnalysisContext<'a> {
     /// Whether the project's OpenEdge is newer than the catalog of built-in types, so that
     /// the absence of a member or an overload there proves nothing.
     pub builtin_catalog_behind: bool,
+    /// What the preprocessor chose of [`source`](Self::source). `None` when
+    /// nothing was expanded.
+    pub build_choices: Option<&'a dyn BuildChoices>,
     /// Interned names and flat expression arena for the parsed AST.
     pub pools: &'a AstPools,
+}
+
+/// What the preprocessor chose of an expanded source, asked for one byte at a
+/// time so that a run that never asks pays nothing.
+pub trait BuildChoices {
+    /// Whether the byte at `offset` is part of the value of a `{&name}` or an
+    /// include argument, or stands in a branch of an `&IF`.
+    fn chosen(&self, offset: u32) -> bool;
+
+    /// Whether an `&IF` chain starts or ends between the bytes at `after` and
+    /// `before`, so that another build can have other text there.
+    fn chain_between(&self, after: u32, before: u32) -> bool;
 }
 
 impl<'a> AnalysisContext<'a> {
@@ -265,8 +281,15 @@ impl<'a> AnalysisContext<'a> {
             dotnet: None,
             class_file: None,
             builtin_catalog_behind: false,
+            build_choices: None,
             pools,
         }
+    }
+
+    /// Attach what the preprocessor chose (builder-style).
+    pub fn with_build_choices(mut self, choices: &'a dyn BuildChoices) -> Self {
+        self.build_choices = Some(choices);
+        self
     }
 
     /// Record the blocks that the end of the text closed (builder-style).
@@ -638,6 +661,7 @@ mod tests {
                 IndexAnswer::Found(Arc::new(ClassDescriptor {
                     name: name.clone(),
                     members_complete: true,
+                    other_names: Vec::new(),
                     is_abstract: false,
                     file: IndexedFileId::new(3),
                     kind: ClassKind::Class,

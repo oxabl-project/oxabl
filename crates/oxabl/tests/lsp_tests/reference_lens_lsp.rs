@@ -3,6 +3,7 @@
 //! a count that can be short says so, and the setting is the user's own, apart
 //! from the effect lenses.
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -67,8 +68,14 @@ struct Workspace {
 
 impl Workspace {
     fn new(files: &[(&str, &str)]) -> Workspace {
+        Workspace::new_under("ws", files)
+    }
+
+    /// A workspace whose root directory has the name `name`.
+    fn new_under(name: &str, files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = oxabl_common::canonical_path(dir.path()).unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap().join(name);
+        std::fs::create_dir(&root).unwrap();
         for (name, text) in files {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -234,15 +241,6 @@ fn count_of(title: &str) -> usize {
         .unwrap_or_else(|| panic!("`{title}` starts with no count"))
 }
 
-/// What the count of a routine says when a call through a handle can name it.
-const HANDLES: &str = "calls through a handle are not followed";
-
-/// The title of a lens of a procedure or function with `n` found references:
-/// a call that no search follows can reach any of them.
-fn routine_title(n: usize) -> String {
-    short(n, HANDLES)
-}
-
 /// The title of a lens with `n` references and no gap.
 fn exact(n: usize) -> String {
     format!("{n} reference{}", if n == 1 { "" } else { "s" })
@@ -352,21 +350,15 @@ fn the_count_of_each_lens_is_the_length_of_find_references() {
                 assert_eq!(listed_places(&program), want, "{name}: the RUN places");
             }
         }
-        for (((header, symbol), (_, got)), lens) in symbols
+        for (((_, symbol), (_, got)), lens) in symbols
             .iter()
             .zip(found.iter().skip(skip))
             .zip(lenses(&mut session, &file).iter().skip(skip))
         {
             let (uses, with_declaration) = find_references(&mut session, &file, text, symbol);
             assert_eq!(count_of(got), uses, "{name} `{symbol}`: `{got}`");
-            // The workspace has no dynamic call: only a routine is marked.
-            let routine = header.starts_with("PROCEDURE") || header.starts_with("FUNCTION");
-            let want = if routine {
-                routine_title(uses)
-            } else {
-                exact(uses)
-            };
-            assert_eq!(got, &want, "{name} `{symbol}`");
+            // The workspace has no dynamic call.
+            assert_eq!(got, &exact(uses), "{name} `{symbol}`");
             // The list the lens opens is the answer of find references.
             let listed = listed_places(&resolve(&mut session, lens));
             assert_eq!(listed.len(), uses, "{name} `{symbol}`: the list");
@@ -400,9 +392,9 @@ fn counts_are_the_uses_in_the_workspace() {
         titles,
         [
             "4 references · used by 3 files".to_string(),
-            routine_title(2),
-            routine_title(1),
-            routine_title(0),
+            exact(2),
+            exact(1),
+            exact(0),
         ]
     );
     let calc = ws.path("app/Calc.cls");
@@ -437,7 +429,7 @@ fn the_lenses_have_no_count_until_they_resolve() {
     }
     let resolved = resolve(&mut session, &listed[1]);
     assert_eq!(resolved["range"], listed[1]["range"]);
-    assert_eq!(title(&resolved), routine_title(2));
+    assert_eq!(title(&resolved), exact(2));
 }
 
 #[test]
@@ -487,7 +479,7 @@ fn a_count_that_can_be_short_says_so() {
     let mut session = start(&ws);
     session.open(&main, MAIN);
     let titles = resolved_titles(&mut session, &main);
-    assert_eq!(titles[1].1, routine_title(1), "{titles:?}");
+    assert_eq!(titles[1].1, exact(1), "{titles:?}");
 }
 
 #[test]
@@ -531,7 +523,7 @@ fn a_stale_lens_is_refused() {
     assert_eq!(answer["error"]["code"], -32801, "{answer}");
     // The lenses of the new text resolve.
     let found = resolved_titles(&mut session, &util);
-    assert_eq!(found[1].1, routine_title(2));
+    assert_eq!(found[1].1, exact(2));
 }
 
 #[test]
@@ -668,7 +660,7 @@ fn effect_lenses_and_reference_lenses_are_apart() {
         both.iter().any(|t| t.starts_with("reads customer")),
         "{both:?}"
     );
-    assert!(both.iter().any(|t| *t == routine_title(1)), "{both:?}");
+    assert!(both.iter().any(|t| *t == exact(1)), "{both:?}");
     assert!(
         both.iter().any(|t| t == "0 references · used by 0 files"),
         "{both:?}"
@@ -738,10 +730,10 @@ fn a_routine_that_a_handle_can_call_never_has_an_exact_count() {
     assert_eq!(titles[0].1, "1 reference · used by 1 file", "{titles:?}");
     // `b.p` calls `doWork` through a handle it gets as a parameter, and `c.p`
     // through a super procedure: no bare number.
-    let routine = &titles[1].1;
-    assert!(
-        routine.contains('+') && routine.contains(&format!("incomplete: {HANDLES}")),
-        "a bare number for a routine a handle can call: {routine}"
+    assert_eq!(
+        titles[1].1,
+        short(0, &format!("{UNFOLLOWED} (+1 more)")),
+        "a routine that two calls no search follows can reach"
     );
 }
 
@@ -781,9 +773,23 @@ fn a_standing_gap_is_written_to_the_log_once() {
     );
 }
 
-/// The text of `util.p` with a marker that holds each search of its lenses.
-fn held_util() -> String {
-    format!("{UTIL}/* OXABL-TEST-HOLD:lsp.reference-lens@1500 */\n")
+/// A marker that makes a test build log each search that it runs for the lenses of a file.
+const COUNT_SEARCHES: &str = "/* OXABL-TEST-COUNT:lsp.reference-lens */\n";
+
+/// The answer of a resolve of `lens`, with the number of searches that ran for it.
+/// The line of a search comes before the answers it made.
+fn resolve_counting(session: &mut Session, lens: &Value) -> (Value, usize) {
+    let id = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": id, "method": "codeLens/resolve", "params": lens
+    }));
+    let mut searches = 0;
+    let answer = session.wait_for(|message| {
+        let line = message["params"]["message"].as_str().unwrap_or_default();
+        searches += usize::from(line.contains(" reference lenses searched "));
+        message["id"] == json!(id) && message.get("method").is_none()
+    });
+    (answer["result"].clone(), searches)
 }
 
 #[test]
@@ -791,25 +797,13 @@ fn a_second_resolve_of_an_unchanged_lens_runs_no_new_search() {
     let ws = Workspace::standard();
     let util = ws.path("lib/util.p");
     let mut session = start(&ws);
-    session.open(&util, &held_util());
+    session.open(&util, &format!("{UTIL}{COUNT_SEARCHES}"));
     let listed = lenses(&mut session, &util);
-    let timed = |session: &mut Session| {
-        let started = std::time::Instant::now();
-        let lens = resolve(session, &listed[1]);
-        (started.elapsed(), title(&lens))
-    };
-    // The marker holds a search for 1.5 s; an answer from the cache does not.
-    let (first, first_title) = timed(&mut session);
-    assert!(
-        first >= std::time::Duration::from_millis(1400),
-        "the first resolve ran no search: {first:?}"
-    );
-    let (second, second_title) = timed(&mut session);
-    assert!(
-        second < std::time::Duration::from_millis(1000),
-        "the second resolve of an unchanged lens ran a search again: {second:?}"
-    );
-    assert_eq!(first_title, second_title);
+    let (first, searches) = resolve_counting(&mut session, &listed[1]);
+    assert_eq!(searches, 1, "the first resolve ran no search");
+    let (second, searches) = resolve_counting(&mut session, &listed[1]);
+    assert_eq!(searches, 0, "a resolve of an unchanged lens searched again");
+    assert_eq!(title(&first), title(&second));
 }
 
 #[test]
@@ -821,7 +815,7 @@ fn a_change_in_another_file_makes_a_new_search() {
     session.open(&util, UTIL);
     session.open(&other, OTHER);
     let listed = lenses(&mut session, &util);
-    assert_eq!(title(&resolve(&mut session, &listed[1])), routine_title(2));
+    assert_eq!(title(&resolve(&mut session, &listed[1])), exact(2));
     // `other.p` stops calling `doWork`; the lens of `util.p` has the same
     // version and the same text.
     session.send(json!({
@@ -831,7 +825,7 @@ fn a_change_in_another_file_makes_a_new_search() {
             "contentChanges": [{"text": "RUN lib/util.p.\n"}]
         }
     }));
-    assert_eq!(title(&resolve(&mut session, &listed[1])), routine_title(1));
+    assert_eq!(title(&resolve(&mut session, &listed[1])), exact(1));
 }
 
 #[test]
@@ -882,14 +876,14 @@ fn a_change_of_a_file_on_disk_makes_a_new_search() {
     let mut session = start(&ws);
     session.open(&util, UTIL);
     let listed = lenses(&mut session, &util);
-    assert_eq!(title(&resolve(&mut session, &listed[1])), routine_title(2));
+    assert_eq!(title(&resolve(&mut session, &listed[1])), exact(2));
     // `other.p` is not open: only the watcher tells of the change.
     std::fs::write(&other, "RUN lib/util.p.\n").unwrap();
     session.send(json!({
         "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
         "params": {"changes": [{"uri": file_uri(&other), "type": 2}]}
     }));
-    assert_eq!(title(&resolve(&mut session, &listed[1])), routine_title(1));
+    assert_eq!(title(&resolve(&mut session, &listed[1])), exact(1));
 }
 
 /// What a count shows for a call that no search follows.
@@ -911,73 +905,6 @@ fn titles_of(session: &mut Session, ws: &Workspace, name: &str, text: &str) -> V
         .collect()
 }
 
-/// The library that the calls of the next tests can reach: a program with two
-/// procedures and a function.
-const LIB: &str = "PROCEDURE helper:\nEND PROCEDURE.\nPROCEDURE onEvt:\nEND PROCEDURE.\n\
-    FUNCTION fx RETURNS INTEGER ():\n    RETURN 1.\nEND FUNCTION.\n";
-
-#[test]
-fn a_routine_that_a_call_no_search_follows_can_reach_never_has_an_exact_count() {
-    // Each file runs a routine of `lib.p` in a way that the search does not
-    // follow. The program count stays exact where no `RUN VALUE` exists.
-    let cases: [(&str, &[(&str, &str)]); 5] = [
-        (
-            "a static RUN that a super procedure answers",
-            &[(
-                "main.p",
-                "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN lib.p PERSISTENT SET h.\n\
-                 SESSION:ADD-SUPER-PROCEDURE(h).\nRUN helper.\n",
-            )],
-        ),
-        (
-            "an event that a PUBLISH sends to a SUBSCRIBE",
-            &[
-                ("lib2.p", "SUBSCRIBE TO \"onEvt\" ANYWHERE.\n"),
-                ("main.p", "PUBLISH \"onEvt\".\n"),
-            ],
-        ),
-        (
-            "a persistent trigger",
-            &[(
-                "main.p",
-                "DEFINE BUTTON b LABEL \"x\".\nDEFINE VARIABLE h AS HANDLE NO-UNDO.\n\
-                 ON CHOOSE OF b PERSISTENT RUN helper IN h.\n",
-            )],
-        ),
-        (
-            "a callback",
-            &[(
-                "main.p",
-                "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nDEFINE VARIABLE q AS HANDLE NO-UNDO.\n\
-                 q:SET-CALLBACK-PROCEDURE(\"OFF-END\", \"helper\", h).\n",
-            )],
-        ),
-        (
-            "a RUN VALUE in another file",
-            &[(
-                "main.p",
-                "DEFINE VARIABLE c AS CHARACTER NO-UNDO INITIAL \"helper\".\nRUN VALUE(c).\n",
-            )],
-        ),
-    ];
-    for (what, files) in cases {
-        let mut all = vec![("oxabl.toml", CONFIG), ("lib.p", LIB)];
-        all.extend_from_slice(files);
-        let ws = Workspace::new(&all);
-        let mut session = start(&ws);
-        let titles = titles_of(&mut session, &ws, "lib.p", LIB);
-        // The program, `helper`, `onEvt` and `fx`.
-        assert_eq!(titles.len(), 4, "{what}: {titles:?}");
-        for routine in &titles[1..] {
-            assert!(
-                routine.starts_with("0+ references")
-                    && routine.contains(&format!("incomplete: {HANDLES}")),
-                "{what}: a routine that a call no search follows can reach shows `{routine}`"
-            );
-        }
-    }
-}
-
 #[test]
 fn a_program_that_a_run_value_can_run_has_no_exact_count() {
     const PROG: &str = "PROCEDURE hello:\nEND PROCEDURE.\n";
@@ -995,7 +922,7 @@ fn a_program_that_a_run_value_can_run_has_no_exact_count() {
         titles[0],
         format!("1+ references · used by 1+ files · incomplete: {RUN_VALUE}")
     );
-    assert_eq!(titles[1], routine_title(0), "{titles:?}");
+    assert_eq!(titles[1], short(0, RUN_VALUE), "{titles:?}");
 
     // The call goes: the program count is exact again.
     std::fs::write(ws.path("menu.p"), "RUN caller.p.\n").unwrap();
@@ -1065,6 +992,26 @@ fn a_file_that_cannot_be_analysed_makes_a_program_count_incomplete() {
         titles[0],
         format!("0+ references · used by 0+ files · incomplete: {UNKNOWN_FILE}")
     );
+}
+
+/// Such a file can hold any call, so the lens of each routine stays marked.
+#[test]
+fn a_file_that_cannot_be_read_whole_makes_every_routine_count_incomplete() {
+    for (what, bytes) in [
+        ("no text", &[0xff, 0xfe, 0x00, 0xff][..]),
+        ("an unresolved include", b"{nowhere.i}\n"),
+    ] {
+        let ws = Workspace::new(&[("oxabl.toml", CONFIG), ("lib.p", ROUTINES)]);
+        std::fs::write(ws.path("other.p"), bytes).unwrap();
+        let mut session = start(&ws);
+        let titles = titles_of(&mut session, &ws, "lib.p", ROUTINES);
+        for (name, title) in ROUTINE_NAMES.iter().zip(&titles[1..]) {
+            assert!(
+                title.ends_with(UNKNOWN_FILE),
+                "{what}: `{name}` shows `{title}`"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1213,9 +1160,9 @@ fn a_change_on_disk_during_a_search_is_not_kept_as_its_answer() {
 
 /// Whether the server asks for the lenses again within `wait`.
 fn refresh_comes(session: &Session, wait: std::time::Duration) -> bool {
-    let deadline = std::time::Instant::now() + wait;
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        match session.try_next(left) {
+    let deadline = Deadline::after(wait);
+    while !deadline.passed() {
+        match session.try_next(deadline.left()) {
             Some(message) if message["method"] == "workspace/codeLens/refresh" => return true,
             Some(_) => {}
             None => return false,
@@ -1232,7 +1179,6 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
     let mut session = start(&ws);
     session.open(&util, UTIL);
     let _ = lenses(&mut session, &util);
-    let wait = std::time::Duration::from_secs(10);
     let quiet = std::time::Duration::from_millis(2500);
     // Nothing changed yet.
     assert!(!refresh_comes(&session, quiet), "a refresh with no change");
@@ -1255,7 +1201,10 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
         "jsonrpc": "2.0", "method": "textDocument/didSave",
         "params": {"textDocument": {"uri": file_uri(&util)}}
     }));
-    assert!(refresh_comes(&session, wait), "no refresh after a save");
+    assert!(
+        refresh_comes(&session, wait::HANG_LIMIT),
+        "no refresh after a save"
+    );
 
     // A change on disk.
     std::fs::write(&other, "RUN lib/util.p.\n").unwrap();
@@ -1264,7 +1213,7 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
         "params": {"changes": [{"uri": file_uri(&other), "type": 2}]}
     }));
     assert!(
-        refresh_comes(&session, wait),
+        refresh_comes(&session, wait::HANG_LIMIT),
         "no refresh after a disk change"
     );
 
@@ -1278,7 +1227,7 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
         }
     }));
     assert!(
-        refresh_comes(&session, wait),
+        refresh_comes(&session, wait::HANG_LIMIT),
         "no refresh after an edit of another file"
     );
 }
@@ -1302,16 +1251,14 @@ fn a_burst_of_changes_asks_for_the_lenses_once() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     // The three saves are one burst: one request, and no second one after it.
-    let mut refreshes = 0;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3500);
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        if let Some(message) = session.try_next(left)
-            && message["method"] == "workspace/codeLens/refresh"
-        {
-            refreshes += 1;
-        }
-    }
-    assert_eq!(refreshes, 1, "refresh requests for one burst of saves");
+    assert!(
+        refresh_comes(&session, wait::HANG_LIMIT),
+        "no refresh after a burst of saves"
+    );
+    assert!(
+        !refresh_comes(&session, std::time::Duration::from_millis(3500)),
+        "a second refresh for one burst of saves"
+    );
 }
 
 /// `Calc.cls` with markers that hold the start of each search for 1 s and
@@ -1332,7 +1279,7 @@ fn a_title_that_a_clear_overtook_is_not_kept_though_the_pass_is_the_same() {
     ]);
     let calc = ws.path("app/Calc.cls");
     let mut session = start(&ws);
-    session.open(&calc, &held_twice_calc());
+    session.open(&calc, &format!("{}{COUNT_SEARCHES}", held_twice_calc()));
     let listed = lenses(&mut session, &calc);
     let id = session.next_request_id();
     session.send(json!({
@@ -1347,14 +1294,9 @@ fn a_title_that_a_clear_overtook_is_not_kept_though_the_pass_is_the_same() {
     }));
     let first = session.wait_for(|m| m["id"] == json!(id));
     assert_eq!(title(&first["result"]), exact(1));
-    // A kept title answers at once. A search waits 1 s at its start.
-    let started = std::time::Instant::now();
-    assert_eq!(title(&resolve(&mut session, &listed[ADD])), exact(1));
-    assert!(
-        started.elapsed() >= std::time::Duration::from_millis(900),
-        "the answer that the clear overtook was kept: {:?}",
-        started.elapsed()
-    );
+    let (again, searches) = resolve_counting(&mut session, &listed[ADD]);
+    assert_eq!(title(&again), exact(1));
+    assert_eq!(searches, 1, "the answer that the clear overtook was kept");
 }
 
 #[test]
@@ -1366,27 +1308,19 @@ fn an_answer_that_a_later_request_can_change_is_not_kept() {
     let mut session = start(&ws);
     session.open(
         &calc,
-        &format!(
-            "{CALC}/* OXABL-TEST-HOLD:lsp.reference-lens@1000 */\n\
-             /* OXABL-TEST-HOLD:lsp.closing-reference-lens@1000 */\n"
-        ),
+        &format!("{CALC}{COUNT_SEARCHES}/* OXABL-TEST-HOLD:lsp.closing-reference-lens@1000 */\n"),
     );
     let listed = lenses(&mut session, &calc);
     // The marker keeps the first batch open after its answer, so the second
     // resolve always comes while the batch is open.
     for time in 0..2 {
-        let started = std::time::Instant::now();
-        let lens = resolve(&mut session, &listed[ADD]);
+        let (lens, searches) = resolve_counting(&mut session, &listed[ADD]);
         assert!(
             title(&lens).contains("incomplete: other files are not searched"),
             "{}",
             title(&lens)
         );
-        assert!(
-            started.elapsed() >= std::time::Duration::from_millis(900),
-            "resolve {time} came from the cache: {:?}",
-            started.elapsed()
-        );
+        assert_eq!(searches, 1, "resolve {time} came from the cache");
     }
 }
 
@@ -1617,7 +1551,7 @@ fn subscriber(subscribe: &str) -> String {
 }
 
 #[test]
-fn a_method_that_a_class_event_subscribes_by_name_never_has_an_exact_count() {
+fn a_method_that_a_class_event_subscribes_by_a_string_never_has_an_exact_count() {
     // The lenses of `Sub`: the class, then `OnChanged`, `OnSym` and `Quiet`.
     let titles_for = |subscribe: &str| {
         let sub = subscriber(subscribe);
@@ -1640,12 +1574,10 @@ fn a_method_that_a_class_event_subscribes_by_name_never_has_an_exact_count() {
     for method in &titles[1..] {
         assert_eq!(method, &short(0, SUBSCRIBE), "{titles:?}");
     }
-    // The symbolic form: the method is marked by its unresolved name.
+    // The symbolic form names the method, so it is a reference like any other.
     let titles = titles_for("p:Changed:Subscribe(OnSym).");
-    assert!(
-        titles[2].starts_with("0+ references · incomplete:"),
-        "{titles:?}"
-    );
+    assert_eq!(titles[2], exact(1), "{titles:?}");
+    assert_eq!(titles[1], exact(0), "{titles:?}");
     // No Subscribe: all exact.
     let titles = titles_for("MESSAGE 1.");
     for method in &titles[1..] {
@@ -1761,12 +1693,10 @@ fn resolve_at_once(session: &mut Session, listed: &[Value]) -> (Vec<Value>, Vec<
         .collect();
     let mut answers = vec![Value::Null; ids.len()];
     let mut logged = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     while answers.iter().any(Value::is_null) {
-        let left = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .expect("every resolve has an answer in 60 s");
-        let Some(message) = session.try_next(left) else {
+        assert!(!deadline.passed(), "a resolve has no answer, so hung");
+        let Some(message) = session.try_next(deadline.left()) else {
             continue;
         };
         if let Some(line) = message["params"]["message"]
@@ -1948,20 +1878,16 @@ fn waiting_resolves_and_searches_hold_no_threads_of_their_own() {
     }
     let mut most = before;
     let mut left = ids.len();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while left > 0 {
+    wait::until("each resolve has its answer", || {
         most = most.max(threads_of(pid));
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{left} answers missing"
-        );
         while let Some(message) = session.try_next(std::time::Duration::from_millis(20)) {
             if ids.iter().any(|id| message["id"] == json!(id)) && message.get("method").is_none() {
                 assert!(message.get("error").is_none(), "{message}");
                 left -= 1;
             }
         }
-    }
+        left == 0
+    });
     // A runner for each of the three batches, a thread for each find
     // references request, and a thread for each of these six that waits for
     // the workspace pass. No thread for a resolve that waits, and no new
@@ -1974,15 +1900,9 @@ fn waiting_resolves_and_searches_hold_no_threads_of_their_own() {
     );
     // The threads of the searches end soon after them, and the memory that
     // they freed goes back with them.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while threads_of(pid) > idle {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{} threads 15 s after the searches, {idle} before them",
-            threads_of(pid)
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    wait::until("the threads of the searches end", || {
+        threads_of(pid) <= idle
+    });
 }
 
 /// A class `app.<name>` with a lens for the class, `Size`, `Run` and `Stop`,
@@ -2035,19 +1955,13 @@ fn send_resolve(session: &mut Session, lens: &Value) -> u64 {
     id
 }
 
-/// The messages until `done` says that all are in, or `limit` passes.
-fn messages_until(
-    session: &Session,
-    limit: std::time::Duration,
-    mut done: impl FnMut(&[Value]) -> bool,
-) -> Vec<Value> {
-    let deadline = std::time::Instant::now() + limit;
+/// The messages until `done` says that all are in.
+fn messages_until(session: &Session, mut done: impl FnMut(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     let mut seen = Vec::new();
     while !done(&seen) {
-        let left = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .unwrap_or_else(|| panic!("no end in {limit:?}: {seen:#?}"));
-        if let Some(message) = session.try_next(left) {
+        assert!(!deadline.passed(), "no end, so hung: {seen:#?}");
+        if let Some(message) = session.try_next(deadline.left()) {
             seen.push(message);
         }
     }
@@ -2111,7 +2025,7 @@ fn a_batch_whose_resolves_are_all_cancelled_stops() {
     for id in &ids {
         session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}));
     }
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         ids.iter().all(|&id| answer_to(seen, id).is_some()) && searched_files(seen).is_some()
     });
     for &id in &ids {
@@ -2170,7 +2084,7 @@ fn a_kept_title_and_a_short_batch_do_not_wait_for_a_long_batch() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     let kept = send_resolve(&mut session, &c[2]);
     let short = send_resolve(&mut session, &e[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         answer_to(seen, kept).is_some() && answer_to(seen, short).is_some()
     });
     for id in &long {
@@ -2186,7 +2100,7 @@ fn a_kept_title_and_a_short_batch_do_not_wait_for_a_long_batch() {
         searched_files(&seen).is_none(),
         "the kept title made a new search: {seen:#?}"
     );
-    messages_until(&session, std::time::Duration::from_secs(120), |seen| {
+    messages_until(&session, |seen| {
         long.iter().all(|&id| answer_to(seen, id).is_some())
     });
 }
@@ -2274,7 +2188,7 @@ fn a_cancel_answers_a_resolve_whose_batch_waits_for_a_runner() {
     let queued = send_resolve(&mut session, &b[2]);
     std::thread::sleep(std::time::Duration::from_millis(100));
     session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": queued}}));
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         answer_to(seen, long).is_some() && answer_to(seen, queued).is_some()
     });
     let answer = answer_to(&seen, queued).unwrap();
@@ -2309,7 +2223,7 @@ fn a_batch_waits_while_the_most_runners_run() {
     let long = send_resolve(&mut session, &a[0]);
     std::thread::sleep(std::time::Duration::from_millis(300));
     let next = send_resolve(&mut session, &b[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         answer_to(seen, long).is_some() && answer_to(seen, next).is_some()
     });
     assert!(
@@ -2373,15 +2287,13 @@ fn no_more_than_sixteen_batches_of_a_client_run_at_one_time() {
         .collect();
     std::thread::sleep(std::time::Duration::from_millis(300));
     let last = send_resolve(&mut session, &z[1]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(120), |seen| {
-        answer_to(seen, last).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, last).is_some());
     assert_eq!(title(&answer_to(&seen, last).unwrap()["result"]), exact(0));
     assert!(
         long.iter().any(|&id| answer_to(&seen, id).is_some()),
         "an eighteenth batch ran while seventeen batches were in progress: {seen:#?}"
     );
-    let more = messages_until(&session, std::time::Duration::from_secs(120), |more| {
+    let more = messages_until(&session, |more| {
         long.iter()
             .all(|&id| answer_to(&seen, id).or(answer_to(more, id)).is_some())
     });
@@ -2410,9 +2322,7 @@ fn a_cancel_answers_a_resolve_whose_kept_title_is_checked() {
     let kept = send_resolve(&mut session, &c[2]);
     std::thread::sleep(std::time::Duration::from_millis(300));
     session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": kept}}));
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, kept).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, kept).is_some());
     let answer = answer_to(&seen, kept).unwrap();
     assert_eq!(
         answer["error"]["code"],
@@ -2437,9 +2347,7 @@ fn a_runner_that_panics_answers_its_batch_and_frees_its_place() {
     let b = open_class(&mut session, &ws, "B", "");
 
     let failed = send_resolve(&mut session, &p[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, failed).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, failed).is_some());
     let answer = answer_to(&seen, failed).unwrap();
     assert_eq!(
         answer["error"]["code"],
@@ -2448,9 +2356,7 @@ fn a_runner_that_panics_answers_its_batch_and_frees_its_place() {
     );
     // The one runner of the client is free again.
     let next = send_resolve(&mut session, &b[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, next).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, next).is_some());
     assert_eq!(title(&answer_to(&seen, next).unwrap()["result"]), exact(0));
 }
 
@@ -2473,9 +2379,7 @@ fn a_checker_that_panics_answers_its_round_and_the_next_title_is_checked() {
     assert_eq!(title(&first[1]), exact(1));
 
     let failed = send_resolve(&mut session, &c[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, failed).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, failed).is_some());
     let answer = answer_to(&seen, failed).unwrap();
     assert_eq!(
         answer["error"]["code"],
@@ -2483,9 +2387,7 @@ fn a_checker_that_panics_answers_its_round_and_the_next_title_is_checked() {
         "the kept title of a checker that panicked gave {answer}"
     );
     let kept = send_resolve(&mut session, &d[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, kept).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, kept).is_some());
     assert_eq!(title(&answer_to(&seen, kept).unwrap()["result"]), exact(1));
     assert!(
         searched_files(&seen).is_none(),
@@ -2533,46 +2435,354 @@ const NEW_CALLER: &str = "DEFINE VARIABLE hNew AS HANDLE NO-UNDO.\n\
     RUN doWork IN hNew.\n";
 
 /// A file that the client reports within the interval of the last walk is in
-/// the next search, and the lens count of the search before is not kept. A walk
-/// is reused for one second, so only a run inside that second shows it: on a
-/// loaded machine the test runs again.
+/// the next search, and the lens count of the search before is not kept. The
+/// name of the workspace makes a test build reuse a walk for ten minutes, so the
+/// next search walks again only because of the report.
 #[test]
 fn a_file_created_within_the_walk_interval_is_searched() {
-    const ATTEMPTS: usize = 10;
-    let inside =
-        (0..ATTEMPTS).any(|_| a_created_file_is_searched_in() < std::time::Duration::from_secs(1));
-    assert!(
-        inside,
-        "no run of {ATTEMPTS} stayed inside the walk interval"
-    );
-}
-
-/// Creates a file after a search, checks the next search and the lens, and gives the
-/// time from the walk to the last answer.
-fn a_created_file_is_searched_in() -> std::time::Duration {
-    let ws = Workspace::standard();
+    let files = [
+        ("oxabl.toml", CONFIG),
+        ("main.p", MAIN),
+        ("lib/util.p", UTIL),
+        ("other.p", OTHER),
+        ("third.p", THIRD),
+        ("app/Calc.cls", CALC),
+        ("app/IShape.cls", SHAPE),
+    ];
+    let ws = Workspace::new_under("OXABL-TEST-LIMIT=daemon.reference-walk@600000", &files);
     let util = ws.path("lib/util.p");
     let mut session = start_watching(&ws);
     session.open(&util, UTIL);
     // The first lens is the one of the program, the second is `doWork`.
     let lens = lenses(&mut session, &util).remove(1);
-    let start = std::time::Instant::now();
     // The first search walks the workspace.
     let before = find_places(&mut session, &util, UTIL, "doWork:");
     let kept = count_of(&title(&resolve(&mut session, &lens)));
     assert_eq!(kept, before.len(), "the lens counts the search before");
 
     std::fs::write(ws.path("new.p"), NEW_CALLER).unwrap();
+    // With no report, the search reuses the walk.
+    let unreported = find_places(&mut session, &util, UTIL, "doWork:");
+    assert_eq!(unreported, before, "the workspace was walked again");
     watched(&mut session, &ws, "new.p", 1);
     let after = find_places(&mut session, &util, UTIL, "doWork:");
     let counted = count_of(&title(&resolve(&mut session, &lens)));
-    let elapsed = start.elapsed();
-    let new_uri = file_uri(&ws.path("new.p"));
+    // The server writes the `=` and `@` of the directory in its own way.
     assert!(
-        after.iter().any(|(uri, _)| *uri == new_uri),
+        after.iter().any(|(uri, _)| uri.ends_with("/new.p")),
         "the new file is not in {after:?}"
     );
     assert_eq!(after.len(), before.len() + 1);
     assert_eq!(counted, after.len(), "the lens keeps the short count");
-    elapsed
+}
+
+/// Two procedures and two functions: each case below reaches some of them.
+const ROUTINES: &str = "PROCEDURE reached:\n\
+    END PROCEDURE.\n\
+    PROCEDURE spare:\n\
+    END PROCEDURE.\n\
+    FUNCTION fnReached RETURNS INTEGER ():\n\
+    \x20   RETURN 1.\n\
+    END FUNCTION.\n\
+    FUNCTION fnSpare RETURNS INTEGER ():\n\
+    \x20   RETURN 2.\n\
+    END FUNCTION.\n";
+
+const ROUTINE_NAMES: [&str; 4] = ["reached", "spare", "fnReached", "fnSpare"];
+
+/// Whether `textDocument/rename` of the routine `name` of `lib.p` makes an
+/// edit.
+fn renames(session: &mut Session, lib: &Path, name: &str) -> bool {
+    let at = nth(ROUTINES, &format!(" {name}"), 0) + 1;
+    let (line, character) = utf16_at(ROUTINES, at);
+    let answer = session.request(
+        "textDocument/rename",
+        json!({
+            "textDocument": {"uri": file_uri(lib)},
+            "position": {"line": line, "character": character},
+            "newName": format!("zz{name}"),
+        }),
+    );
+    answer.get("error").is_none() && !answer["result"].is_null()
+}
+
+/// The lens of each routine of `lib.p` says `reason` when the case reaches it,
+/// and has an exact count when it does not. A rename of the routine is refused
+/// in the first case and made in the second: one rule answers both.
+#[track_caller]
+fn routines_reached(what: &str, caller: &str, reason: &str, reached: &[&str]) {
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("lib.p", ROUTINES),
+        ("main.p", caller),
+    ]);
+    let mut session = start(&ws);
+    let titles = titles_of(&mut session, &ws, "lib.p", ROUTINES);
+    assert_eq!(titles.len(), 5, "{what}: {titles:?}");
+    let lib = ws.path("lib.p");
+    for (name, title) in ROUTINE_NAMES.iter().zip(&titles[1..]) {
+        let marked = reached.contains(name);
+        if marked {
+            assert!(
+                title.contains("+ references · incomplete: ") && title.contains(reason),
+                "{what}: `{name}` can be reached and shows `{title}`"
+            );
+        } else {
+            assert_eq!(
+                *title,
+                exact(count_of(title)),
+                "{what}: nothing reaches `{name}`"
+            );
+        }
+        assert_eq!(
+            renames(&mut session, &lib, name),
+            !marked,
+            "{what}: the rename of `{name}` and its lens `{title}` disagree"
+        );
+    }
+}
+
+const PERSIST: &str = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN lib.p PERSISTENT SET h.\n";
+
+const UNFOLLOWED: &str = "a call through a handle can call it";
+const SUPPLIED: &str = "a super procedure can supply it";
+const BY_STRING: &str = "a string that is its name can run it";
+const COMPUTED_EVENT: &str = "a computed event or callback name can run it";
+const DYNAMIC_FUNCTION: &str = "a DYNAMIC-FUNCTION can call it";
+
+#[test]
+fn a_routine_that_no_dynamic_call_reaches_has_an_exact_count() {
+    routines_reached(
+        "static calls only",
+        &format!("{PERSIST}RUN reached IN h.\nPUBLISH \"other\".\n"),
+        "",
+        &[],
+    );
+    // A class constructor that calls its parent's runs no routine.
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("lib.p", ROUTINES),
+        ("Base.cls", "CLASS Base:\nEND CLASS.\n"),
+        (
+            "Child.cls",
+            "CLASS Child INHERITS Base:\n    CONSTRUCTOR Child():\n        SUPER().\n    \
+             END CONSTRUCTOR.\nEND CLASS.\n",
+        ),
+    ]);
+    let mut session = start(&ws);
+    let titles = titles_of(&mut session, &ws, "lib.p", ROUTINES);
+    assert_eq!(titles[1..], [exact(0), exact(0), exact(0), exact(0)]);
+}
+
+#[test]
+fn a_super_procedure_can_supply_a_routine_of_its_name() {
+    routines_reached(
+        "a RUN with no handle",
+        &format!("{PERSIST}SESSION:ADD-SUPER-PROCEDURE(h).\nRUN reached.\n"),
+        SUPPLIED,
+        &["reached"],
+    );
+    routines_reached(
+        "a RUN through a handle of the program itself",
+        &format!("{PERSIST}SESSION:ADD-SUPER-PROCEDURE(h).\nRUN reached IN h.\n"),
+        "",
+        &[],
+    );
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("lib.p", ROUTINES),
+        ("other.p", "PROCEDURE own:\nEND PROCEDURE.\n"),
+        (
+            "main.p",
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nDEFINE VARIABLE o AS HANDLE NO-UNDO.\n\
+             RUN lib.p PERSISTENT SET h.\nRUN other.p PERSISTENT SET o.\n\
+             o:ADD-SUPER-PROCEDURE(h).\nRUN reached IN o.\n",
+        ),
+    ]);
+    let mut session = start(&ws);
+    let titles = titles_of(&mut session, &ws, "lib.p", ROUTINES);
+    assert_eq!(titles[1], short(0, SUPPLIED), "a RUN IN another program");
+    assert_eq!(titles[2], exact(0), "no call names `spare`");
+    assert!(!renames(&mut session, &ws.path("lib.p"), "reached"));
+}
+
+#[test]
+fn an_event_can_run_the_routine_that_its_subscription_names() {
+    routines_reached(
+        "PUBLISH of a literal name",
+        "SUBSCRIBE TO \"reached\":U ANYWHERE.\nPUBLISH \"reached\":U.\n",
+        BY_STRING,
+        &["reached"],
+    );
+    routines_reached(
+        "PUBLISH of a computed name",
+        "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nSUBSCRIBE TO \"reached\" ANYWHERE.\nPUBLISH c.\n",
+        BY_STRING,
+        &["reached"],
+    );
+    routines_reached(
+        "RUN-PROCEDURE with a variable",
+        "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         SUBSCRIBE TO \"evt\" ANYWHERE RUN-PROCEDURE c.\n",
+        COMPUTED_EVENT,
+        &ROUTINE_NAMES,
+    );
+    routines_reached(
+        "a subscription with a computed event name",
+        "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nSUBSCRIBE TO c ANYWHERE.\n",
+        COMPUTED_EVENT,
+        &ROUTINE_NAMES,
+    );
+}
+
+#[test]
+fn a_persistent_trigger_can_run_the_routine_that_it_names() {
+    routines_reached(
+        "ON ... PERSISTENT RUN through a handle",
+        "DEFINE BUTTON b LABEL \"x\".\nDEFINE VARIABLE h AS HANDLE NO-UNDO.\n\
+         ON CHOOSE OF b PERSISTENT RUN reached IN h.\n",
+        UNFOLLOWED,
+        &["reached"],
+    );
+    // The search does not read a `TRIGGERS:` phrase of a definition.
+    let triggers = |action: &str| {
+        format!(
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nDEFINE BUTTON b TRIGGERS:\n    \
+             ON CHOOSE {action}\nEND TRIGGERS.\n"
+        )
+    };
+    routines_reached(
+        "a persistent trigger of a TRIGGERS phrase",
+        &triggers("PERSISTENT RUN reached IN h."),
+        UNFOLLOWED,
+        &["reached"],
+    );
+    routines_reached(
+        "a RUN in a block of a TRIGGERS phrase",
+        &triggers("DO:\n        RUN reached IN h.\n    END."),
+        UNFOLLOWED,
+        &["reached"],
+    );
+    routines_reached(
+        "a RUN in an EDITING block",
+        "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nDEFINE VARIABLE i AS INTEGER NO-UNDO.\n\
+         UPDATE i EDITING:\n    READKEY.\n    RUN reached IN h.\n    APPLY LASTKEY.\nEND.\n",
+        UNFOLLOWED,
+        &["reached"],
+    );
+}
+
+#[test]
+fn a_run_that_the_search_drops_marks_a_routine_of_its_own_file() {
+    // The statements of a `TRIGGERS:` phrase are read, so its `RUN` is counted. Those of an
+    // `EDITING:` block are not.
+    for (what, caller, dropped) in [
+        (
+            "TRIGGERS",
+            "DEFINE BUTTON b TRIGGERS:\n    ON CHOOSE DO:\n        RUN reached.\n    END.\n\
+             END TRIGGERS.\n",
+            false,
+        ),
+        (
+            "EDITING",
+            "DEFINE VARIABLE i AS INTEGER NO-UNDO.\nUPDATE i EDITING:\n    READKEY.\n    \
+             RUN reached.\n    APPLY LASTKEY.\nEND.\n",
+            true,
+        ),
+    ] {
+        let text = format!("{ROUTINES}{caller}");
+        let ws = Workspace::new(&[("oxabl.toml", CONFIG), ("lib.p", &text)]);
+        let mut session = start(&ws);
+        let titles = titles_of(&mut session, &ws, "lib.p", &text);
+        for (name, title) in ROUTINE_NAMES.iter().zip(&titles[1..]) {
+            let marked = dropped && *name == "reached";
+            if !dropped && *name == "reached" {
+                assert_eq!(title, &exact(1), "{what}");
+            }
+            assert_eq!(
+                title.contains("incomplete"),
+                marked,
+                "{what}: `{name}` shows `{title}`"
+            );
+            assert_eq!(
+                renames(&mut session, &ws.path("lib.p"), name),
+                !marked,
+                "{what}: the rename of `{name}` and its lens `{title}` disagree"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_callback_can_run_the_routine_that_it_names() {
+    const HANDLE: &str =
+        "DEFINE VARIABLE q AS HANDLE NO-UNDO.\nDEFINE VARIABLE c AS CHARACTER NO-UNDO.\n";
+    routines_reached(
+        "SET-CALLBACK-PROCEDURE",
+        &format!("{HANDLE}q:SET-CALLBACK-PROCEDURE(\"OFF-END\", \"reached\":U, q).\n"),
+        BY_STRING,
+        &["reached"],
+    );
+    routines_reached(
+        "SET-CALLBACK",
+        &format!("{HANDLE}q:SET-CALLBACK(\"procedure-complete\", \"reached\", 1, q).\n"),
+        BY_STRING,
+        &["reached"],
+    );
+    routines_reached(
+        "SET-CALLBACK with a computed name",
+        &format!("{HANDLE}q:SET-CALLBACK(\"procedure-complete\", c, 1, q).\n"),
+        COMPUTED_EVENT,
+        &ROUTINE_NAMES,
+    );
+    routines_reached(
+        "a CALL object",
+        &format!("{HANDLE}CREATE CALL q.\nq:CALL-NAME = c.\n"),
+        RUN_VALUE,
+        &ROUTINE_NAMES,
+    );
+}
+
+#[test]
+fn a_computed_run_can_reach_any_routine() {
+    routines_reached(
+        "RUN VALUE in another file",
+        "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nRUN VALUE(c).\n",
+        RUN_VALUE,
+        &ROUTINE_NAMES,
+    );
+    routines_reached(
+        "a RUN of r-code",
+        "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN lib.r PERSISTENT SET h.\n",
+        "a RUN of r-code can run it",
+        &ROUTINE_NAMES,
+    );
+}
+
+#[test]
+fn a_dynamic_function_reaches_functions_only_and_a_literal_name_only_that_one() {
+    routines_reached(
+        "a literal name",
+        &format!("{PERSIST}MESSAGE DYNAMIC-FUNCTION(\"fnReached\":U IN h).\n"),
+        BY_STRING,
+        &["fnReached"],
+    );
+    routines_reached(
+        "a computed name",
+        &format!(
+            "{PERSIST}DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nMESSAGE DYNAMIC-FUNCTION(c IN h).\n"
+        ),
+        DYNAMIC_FUNCTION,
+        &["fnReached", "fnSpare"],
+    );
+}
+
+#[test]
+fn a_run_through_a_handle_of_elsewhere_reaches_the_routine_it_names() {
+    routines_reached(
+        "a parameter",
+        "DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\nRUN reached IN h.\n",
+        UNFOLLOWED,
+        &["reached"],
+    );
 }

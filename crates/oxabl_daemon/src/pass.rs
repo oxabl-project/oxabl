@@ -697,7 +697,11 @@ impl PassContext<'_> {
                 if oxabl_common::INJECTION_ENABLED
                     && let Ok(text) = fs.read(path)
                 {
-                    oxabl_common::hold_if_injected(oxabl_common::panic_sites::PASS_FILE, &text);
+                    oxabl_common::hold_if_injected_with(
+                        oxabl_common::panic_sites::PASS_FILE,
+                        &text,
+                        || crate::stderr::log("oxabl-test: workspace pass held"),
+                    );
                 }
                 self.progress.advance();
                 let builtin = result

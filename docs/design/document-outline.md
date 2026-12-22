@@ -29,8 +29,9 @@ results:
   recovered. A syntax error in one procedure does not remove the other
   procedures.
 
-A trigger phrase outside `CREATE` (`DEFINE BUTTON`, `DEFINE FRAME`,
-`UPDATE ... TRIGGERS:`) is not read by the parser; its block ends the
+The `ON` entries of the `TRIGGERS:` phrase of a widget or variable definition
+are statements of the block that holds the definition. A trigger phrase after
+`DEFINE FRAME` or `UPDATE` is not read by the parser; its block ends the
 enclosing block early.
 
 ## Symbols

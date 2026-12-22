@@ -39,7 +39,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use oxabl_common::{Diagnostic, LintSeverityMap, QUALIFIED_WRITER_KEY};
+use oxabl_common::{Diagnostic, FieldClasses, FieldPattern, LintSeverityMap, QUALIFIED_WRITER_KEY};
 use oxabl_dotnet::DotnetCatalog;
 use oxabl_index::search::normalize_lexically;
 use oxabl_semantic::ClassFile;
@@ -50,10 +50,11 @@ use oxabl_schema::{DatabaseId, MULTI_DATABASE_BUILD, Schema, SchemaCache, Schema
 use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
-    BaselineConfig, EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig,
-    PreprocessorConfig, RejectedLintPattern, SourceDecoding, WorkspaceConfig,
-    default_root_extensions, default_run_extensions, dlc_sources, dlc_sources_from_environment,
-    find_workspace_root, include_entry, normalize_root_extensions, normalize_run_extensions,
+    BaselineConfig, ClassPatterns, ClassesConfig, EncodedFileSystem, Excludes, FeaturesConfig,
+    IncludeEntry, LintConfig, PreprocessorConfig, RejectedLintPattern, SourceDecoding,
+    UnusedConfig, WorkspaceConfig, default_root_extensions, default_run_extensions, dlc_sources,
+    dlc_sources_from_environment, find_workspace_root, include_entry, normalize_root_extensions,
+    normalize_run_extensions,
 };
 
 /// A non-fatal problem hit while resolving configuration.
@@ -114,6 +115,11 @@ pub enum ConfigWarning {
     /// dropped and the rest of the list still applies.
     SourceExclude(String),
 
+    /// The file that `[workspace.schema].classes` names cannot be used: it is
+    /// missing, or holds a class that oxabl does not know. A configuration
+    /// error, but the rest of `oxabl.toml` applies.
+    Classes(String),
+
     /// The catalog of .NET types that `[dotnet].catalog` names could not be
     /// read or is not a catalog. The run goes on with no catalog, so no .NET
     /// type is judged, which is the answer that a missing catalog gives.
@@ -123,7 +129,7 @@ pub enum ConfigWarning {
 impl std::fmt::Display for ConfigWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConfigWarning::Config(msg) => write!(f, "{msg}"),
+            ConfigWarning::Config(msg) | ConfigWarning::Classes(msg) => write!(f, "{msg}"),
             ConfigWarning::Schema(d) => write!(f, "schema: [{}] {}", d.code.0, d.message),
             ConfigWarning::SchemaPath(msg) => write!(f, "schema: {msg}"),
             ConfigWarning::RunExtension(entry) => write!(
@@ -290,6 +296,9 @@ pub struct PipelineConfig {
     /// How `oxabl check` treats its baseline file (`[workspace.baseline]`).
     pub baseline: BaselineConfig,
 
+    /// The entry points that `oxabl unused` leaves out (`[workspace.unused]`).
+    pub unused: UnusedConfig,
+
     /// Whether the workspace may name .NET assemblies (`-assemblies` in a
     /// command or a parameter file it names, or an `assemblies.xml` file in the
     /// workspace root). A parameter file that cannot be read counts as one that
@@ -348,6 +357,7 @@ impl Default for PipelineConfig {
             config_root: None,
             features: FeaturesConfig::default(),
             baseline: BaselineConfig::default(),
+            unused: UnusedConfig::default(),
             has_assemblies: false,
             has_unlisted_include_paths: false,
             external_packages: Vec::new(),
@@ -668,12 +678,15 @@ fn resolve_at(
                 .then(|| SchemaExpansion::of(&config, root, overrides.schema_path.as_ref()));
             let parameter_files = scan_assemblies(&config, root, &oxabl_workspace::RealFileSystem);
             let catalog = dotnet_catalog_path(&config, root);
-            let inputs = collect_config_inputs(
+            let mut inputs = collect_config_inputs(
                 Some(root),
                 expansion.as_ref(),
                 catalog,
                 &parameter_files.files,
             );
+            // Read with the schema, so a change to it must read the
+            // configuration again.
+            inputs.paths.extend(classes_file(&config, root));
             let configured = if with_configured {
                 // The watch filter names the configured schema, not an override.
                 let shared = expansion
@@ -935,6 +948,7 @@ fn derive(
                     config_root,
                     features: config.workspace.features,
                     baseline: config.workspace.baseline,
+                    unused: config.workspace.unused.clone(),
                     has_assemblies,
                     has_unlisted_include_paths,
                     external_packages,
@@ -970,6 +984,17 @@ fn derive(
     if schema_loaded {
         warnings.extend(unmatched_writer_warnings(&lint_severities, &schema));
     }
+    let mut lint_severities = lint_severities;
+    // A deferred run reads the classes when it loads the schema.
+    if schema_loading == SchemaLoading::Load {
+        lint_severities.set_field_classes(field_classes(
+            config,
+            root,
+            &oxabl_workspace::RealFileSystem,
+            schema_loaded.then_some(&schema),
+            &mut warnings,
+        ));
+    }
 
     let dotnet = load_dotnet(config, root, &mut warnings);
 
@@ -998,6 +1023,7 @@ fn derive(
             config_root,
             features: config.workspace.features,
             baseline: config.workspace.baseline,
+            unused: config.workspace.unused.clone(),
             has_assemblies,
             has_unlisted_include_paths,
             external_packages,
@@ -1292,6 +1318,9 @@ pub struct ConfiguredInputs {
     /// A root-relative search path is absolute or leaves the directory of its
     /// root file, so no fixed list of directories says what the analysis reads.
     pub unbounded: bool,
+    /// The file that `[workspace.schema].classes` names, also in `paths`. A
+    /// change of it is a change of the configuration.
+    pub classes_file: Option<PathBuf>,
 }
 
 /// The [`ConfiguredInputs`] of the parsed `config` whose `oxabl.toml` is in
@@ -1328,6 +1357,8 @@ fn configured_inputs_of(
     inputs.paths.extend(parameter_files.iter().cloned());
     // A change of the catalog of .NET types is a change of the configuration.
     inputs.paths.extend(dotnet_catalog_path(config, root));
+    inputs.classes_file = classes_file(config, root);
+    inputs.paths.extend(inputs.classes_file.clone());
     inputs.unbounded = sources.root_relative_include_paths.iter().any(|path| {
         path.is_absolute()
             || path
@@ -1415,6 +1446,13 @@ impl PipelineConfig {
                 &self.schema,
             ));
         }
+        self.lint_severities.set_field_classes(field_classes(
+            config,
+            root,
+            &oxabl_workspace::RealFileSystem,
+            loaded.then_some(&self.schema),
+            &mut warnings,
+        ));
         warnings
     }
 
@@ -1450,6 +1488,13 @@ impl PipelineConfig {
             if self.preprocessor.databases.is_none() {
                 self.preprocessor.inferred_databases = None;
             }
+            self.lint_severities.set_field_classes(field_classes(
+                config,
+                root,
+                fs,
+                None,
+                &mut warnings,
+            ));
             return warnings;
         }
         if self.preprocessor.databases.is_none() {
@@ -1466,6 +1511,13 @@ impl PipelineConfig {
         warnings.extend(unmatched_writer_warnings(
             &self.lint_severities,
             &self.schema,
+        ));
+        self.lint_severities.set_field_classes(field_classes(
+            config,
+            root,
+            fs,
+            Some(&self.schema),
+            &mut warnings,
         ));
         warnings
     }
@@ -1621,6 +1673,92 @@ fn unmatched_writer_warnings(severities: &LintSeverityMap, schema: &Schema) -> V
             ))
         })
         .collect()
+}
+
+/// The file that `[workspace.schema].classes` names.
+fn classes_file(config: &WorkspaceConfig, root: &Path) -> Option<PathBuf> {
+    match config.workspace.schema.classes.as_ref()? {
+        ClassesConfig::File(path) => Some(anchor_to(root, path)),
+        ClassesConfig::Inline(_) => None,
+    }
+}
+
+/// Resolve `[workspace.schema.classes]` against `schema` and the metaschema,
+/// once, for the rules to read. With no schema there is nothing to
+/// classify, but a file that cannot be used is still an error.
+fn field_classes(
+    config: &WorkspaceConfig,
+    root: &Path,
+    fs: &dyn oxabl_workspace::FileSystem,
+    schema: Option<&Schema>,
+    warnings: &mut Vec<ConfigWarning>,
+) -> FieldClasses {
+    let mut classes = FieldClasses::default();
+    let read;
+    let patterns = match &config.workspace.schema.classes {
+        None => return classes,
+        Some(ClassesConfig::Inline(patterns)) => patterns,
+        Some(ClassesConfig::File(path)) => {
+            let file = anchor_to(root, path);
+            let parsed = fs
+                .read(&file)
+                .map_err(|error| error.to_string())
+                .and_then(|text| ClassPatterns::from_toml(&text));
+            match parsed {
+                Ok(patterns) => read = patterns,
+                Err(error) => {
+                    warnings.push(ConfigWarning::Classes(format!(
+                        "`[workspace.schema].classes`: cannot use `{}`: {error}",
+                        file.display()
+                    )));
+                    return classes;
+                }
+            }
+            &read
+        }
+    };
+
+    if schema.is_none() && config.workspace.schema.files.is_empty() {
+        warnings.push(ConfigWarning::Lint(
+            "`[workspace.schema.classes]` classifies no field without a schema: name `.df` files \
+             under `[workspace.schema]`"
+                .to_string(),
+        ));
+    }
+    for (class, written) in patterns.entries() {
+        let pattern = match FieldPattern::parse(written) {
+            Ok(pattern) => pattern,
+            Err(reason) => {
+                warnings.push(ConfigWarning::Lint(format!(
+                    "ignoring `[workspace.schema.classes]` `{}` pattern `{written}`: {reason}",
+                    class.name()
+                )));
+                continue;
+            }
+        };
+        let Some(schema) = schema else { continue };
+        let builtin = oxabl_schema::metaschema();
+        let mut matched = false;
+        for (_, table) in schema.tables().chain(builtin.tables()) {
+            if !pattern.matches_table(&table.display_name) {
+                continue;
+            }
+            for field in &table.fields {
+                if pattern.matches_field(&field.display_name) {
+                    classes.insert(&table.display_name, &field.display_name, class);
+                    matched = true;
+                }
+            }
+        }
+        if !matched {
+            warnings.push(ConfigWarning::Lint(format!(
+                "`[workspace.schema.classes]` `{}` pattern `{written}` matches no field of the \
+                 schema",
+                class.name()
+            )));
+        }
+    }
+    classes
 }
 
 /// A warning for each `[workspace.lint]` name the built-in rule registry does

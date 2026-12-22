@@ -50,9 +50,12 @@ See what the program does to the database: reads, creates, updates, deletes, loc
 ```sh
 oxabl explain src/orders/post.p
 oxabl explain src/orders/post.p:120 --json
+oxabl explain --calls src/orders/Orders.cls
 ```
 
-`:120` picks the innermost procedure, function or method at that line of the file. Lines in the output are expanded lines (after includes). A unit marked `partial` may miss effects; its reasons say why. Details: `references/explain.md`.
+`:120` picks the innermost procedure, function or method at that line of the file. Lines in the output are expanded lines (after includes). A unit marked `partial` may miss effects; its reasons say why.
+
+`--calls` shows how the routines of one file are connected: what each calls, who calls it, and the shared buffers and temp-tables it touches. Use it before you split a large class or program. Details of both: `references/explain.md`.
 
 To see what a change of a `.df` schema did, compare the two versions (files or folders). Exit `1` means they differ; `references/schema.md` has the output:
 
@@ -65,6 +68,15 @@ To list the units a change to an include or class reaches (no OpenEdge, no compi
 ```sh
 oxabl build --plan --files src/inc/ledger.i
 ```
+
+To find code that nothing calls (internal procedures, functions, public and protected members):
+
+```sh
+oxabl unused
+oxabl unused src/orders/post.p --json
+```
+
+A row says `nothing calls it`, or that the answer is incomplete and why (`RUN VALUE`, `DYNAMIC-INVOKE`, an override, a `SUBSCRIBE`). Do not delete an incomplete row without reading each reason. A file that oxabl cannot read can call any of them, so no row says it: a note of the report, and `unread_files` in `--json`, give the count of such files and the first of them. No row knows the callers outside the workspace either, so ask before you delete anything that another application can call. `[workspace.unused]` (`entry_files`, `entry_names`) leaves known entry points out.
 
 ## With an MCP host
 
@@ -116,7 +128,7 @@ Only update a baseline when the person asks; it hides findings. The one exceptio
 - `references/check.md`: check JSON fields, include files, baselines, format, fix.
 - `references/rules.md`: every rule code, group and severity.
 - `references/explain.md`: the `explain` text and JSON fields.
-- `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback, and `oxabl run` (a session for a person).
+- `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback, `oxabl clean` (r-code with no source) and `oxabl run` (a session for a person).
 - `references/schema.md`: `oxabl db diff`, the changes between two `.df` schemas, and the rename file.
 - `references/mcp.md`: register the MCP server, its tools, bounds and errors.
 - Docs: https://docs.oxabl.org/llms.txt, https://docs.oxabl.org/toolchain/configure/oxabl-toml/, https://docs.oxabl.org/toolchain/commands/check/

@@ -2,6 +2,7 @@
 //! callee does with its parameter, method receivers, `COPY-LOB` targets by
 //! definition, and the statement named as the raise of a loop.
 
+use oxabl_common::test_tally;
 use oxabl_handles::{EscapeKind, FileHandles, Object, OpaqueReason, Verdict};
 
 fn analyze(source: &str) -> FileHandles {
@@ -583,7 +584,7 @@ END PROCEDURE.
 }
 
 #[test]
-fn many_callees_that_hand_a_handle_to_each_other_stay_fast() {
+fn many_callees_that_hand_a_handle_to_each_other_are_read_a_bounded_number_of_times() {
     const N: usize = 60;
     let mut src = String::new();
     for i in 0..N {
@@ -600,11 +601,17 @@ fn many_callees_that_hand_a_handle_to_each_other_stay_fast() {
         src.push_str(&format!("  RUN p{j} (INPUT hq).\n"));
     }
     src.push_str("END PROCEDURE.\n");
-    let start = std::time::Instant::now();
-    let o = only(&src);
-    let took = start.elapsed();
+    let label = "callees that call each other";
+    let o = test_tally::within(|| label.to_string(), || only(&src));
     assert_eq!(o.verdict, Verdict::Unknown);
     assert!(reasons(&o).iter().all(|&r| r == OpaqueReason::Callee));
-    // Unbounded, this shape costs seconds at N = 60 even in a release build.
-    assert!(took.as_millis() < 1500, "{took:?}");
+    let reads: usize = test_tally::counts()
+        .expect("a test build counts")
+        .iter()
+        .filter(|(l, event, _)| l == label && *event == test_tally::CALLEE_READ)
+        .map(|(_, _, n)| n)
+        .sum();
+    // Each of the N parameters is read with a budget of 1000 callee bodies. Without it,
+    // this shape reads millions.
+    assert!((N..=N * 1000).contains(&reads), "{reads}");
 }

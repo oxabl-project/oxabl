@@ -42,6 +42,13 @@ pub fn register_handshake(dispatch: &mut Dispatch) {
             });
         }
 
+        let site = oxabl_common::panic_sites::DAEMON_HANDSHAKE;
+        if oxabl_common::INJECTION_ENABLED
+            && oxabl_common::fault_injected(site, &request.workspace_root)
+        {
+            return Err(MethodError::invalid_request("injected test refusal"));
+        }
+
         // Resolved before any session is touched, so one tree is one session
         // however the client spelled it (R2), and a root that is not on disk is
         // refused here rather than keyed on and answered about later.

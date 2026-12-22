@@ -176,6 +176,10 @@ pub struct Program {
     /// no node, sorted by start, with no overlap. A range on a statement that
     /// the parser then discarded is here too.
     pub dropped_ranges: Vec<Span>,
+    /// Each definition with a `TRIGGERS:` phrase, from the definition's first
+    /// byte to the end of the phrase. The `ON` entries are statements of the
+    /// enclosing block, but their lines belong to the definition.
+    pub trigger_phrases: Vec<Span>,
 }
 
 /// The result of parsing one ABL expression from a text.
@@ -379,6 +383,9 @@ pub struct Parser<'a> {
     /// `COMPILE` do — so anchoring on the statement start is what lets one
     /// uniform "drop index 0" rule strip the dispatch keyword in both shapes.
     stmt_start_token: usize,
+    /// Set when a definition stops after `TRIGGERS:`. The statement loop that
+    /// stores the definition then reads the phrase.
+    trigger_phrase_open: bool,
     /// Byte ranges of the short names imported by non-wildcard `USING`
     /// statements seen so far. A word token spelled like one of these is a class
     /// name in a type position even when it is also a keyword (`Method`).
@@ -423,6 +430,8 @@ pub struct Parser<'a> {
     unclosed_pending: u32,
     /// See [`Program::unclosed_blocks`].
     unclosed_blocks: Vec<NodeId>,
+    /// See [`Program::trigger_phrases`].
+    trigger_phrases: Vec<Span>,
     /// Token index one past the last `END` that closed a `CASE` block. A
     /// block parsed again after a rewind meets the same `END`, so a count
     /// keyed on the index never counts it twice.
@@ -534,6 +543,7 @@ impl<'a> Parser<'a> {
             scratch: Vec::new(),
             errors: Vec::new(),
             stmt_start_token: current,
+            trigger_phrase_open: false,
             imported_classes: Vec::new(),
             method_name_kinds: None,
             nesting: 0,
@@ -548,6 +558,7 @@ impl<'a> Parser<'a> {
             reread_failed_creates: false,
             unclosed_pending: 0,
             unclosed_blocks: Vec::new(),
+            trigger_phrases: Vec::new(),
             case_end_limit: 0,
             case_ends: 0,
             end_tokens: None,
@@ -991,6 +1002,10 @@ impl<'a> Parser<'a> {
             // every statement.
             if parsed {
                 self.skip_stray_comma();
+                if self.trigger_phrase_open {
+                    self.parse_trigger_phrase();
+                    kept = self.scratch.len();
+                }
             }
         }
 
@@ -1020,6 +1035,7 @@ impl<'a> Parser<'a> {
             comments,
             unclosed_blocks: std::mem::take(&mut self.unclosed_blocks),
             dropped_ranges: merge_overlapping(std::mem::take(&mut self.dropped_ranges)),
+            trigger_phrases: std::mem::take(&mut self.trigger_phrases),
         }
     }
 
@@ -1158,7 +1174,72 @@ impl<'a> Parser<'a> {
     fn parse_block_statement_recovering(&mut self) {
         if self.parse_block_statement() {
             self.skip_stray_comma();
+            if self.trigger_phrase_open {
+                self.parse_trigger_phrase();
+            }
         }
+    }
+
+    /// The `TRIGGERS:` phrase of a definition. Each `ON` entry is a statement
+    /// of the block that holds the definition, and `END [TRIGGERS]` closes the
+    /// phrase and not that block. The rest of the definition can hold another
+    /// phrase (a `MENU-ITEM` of a menu), so this loops: it does not recurse.
+    #[cold]
+    #[inline(never)]
+    fn parse_trigger_phrase(&mut self) {
+        let definition = self.scratch.last().copied();
+        let start = definition.map(|id| self.stmts.get_mut(id).span.start);
+        while std::mem::take(&mut self.trigger_phrase_open) {
+            while self.check(Kind::On) && !self.trigger_phrase_open {
+                if self.parse_block_statement() {
+                    self.skip_stray_comma();
+                }
+            }
+            if self.trigger_phrase_open || !self.check(Kind::End) {
+                continue;
+            }
+            self.stmt_start_token = self.current;
+            self.advance(); // consume END
+            if self.check(Kind::Triggers) {
+                self.advance();
+            }
+            if self.check(Kind::Period) {
+                self.advance();
+                continue;
+            }
+            let lo = self.peek().start;
+            let (_, hi) = self.skip_definition_tail();
+            let rest = self.skipped_stmt(hi);
+            let hi = self.prev_end().max(lo);
+            self.stmt_mut(rest).span = Span { start: lo, end: hi };
+            self.scratch.push(rest);
+        }
+        if let Some(start) = start {
+            let end = self.prev_end().max(start);
+            self.trigger_phrases.push(Span { start, end });
+        }
+    }
+
+    /// [`skip_to_statement_end`](Self::skip_to_statement_end) for the tail of a
+    /// widget or variable definition, which also stops after `TRIGGERS:` and
+    /// leaves the phrase for [`parse_trigger_phrase`](Self::parse_trigger_phrase).
+    #[must_use = "a dispatch site that skips a statement must harvest its identifiers"]
+    pub(crate) fn skip_definition_tail(&mut self) -> (usize, usize) {
+        let start = self.current;
+        while !self.at_end() {
+            if self.check(Kind::Triggers) && self.check_at(1, Kind::Colon) {
+                self.advance(); // consume TRIGGERS
+                self.advance(); // consume ':'
+                self.trigger_phrase_open = true;
+                break;
+            }
+            if self.check(Kind::Period) && !self.period_is_field_access() {
+                self.advance(); // consume the terminating period
+                break;
+            }
+            self.advance();
+        }
+        self.skip_range(start)
     }
 
     /// One statement of a block body, recovering as above; true when it parsed.

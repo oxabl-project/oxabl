@@ -2,8 +2,7 @@
 //! recording cache and the fake AVM: the hook that the cache slice fills.
 
 use crate::common;
-
-use std::time::{Duration, Instant};
+use crate::common::wait;
 
 use common::built::Built;
 use common::remote_double::Remote;
@@ -136,15 +135,11 @@ fn a_cancel_offers_what_was_released_before_it_and_nothing_still_compiling() {
         let cancel = cancel.clone();
         let log = workspace.log();
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while Instant::now() < deadline {
+            wait::until("z1 starts to compile", || {
                 let text = std::fs::read_to_string(&log).unwrap_or_default();
-                if text.lines().any(|line| line.ends_with(" z1.p")) {
-                    cancel.cancel();
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+                text.lines().any(|line| line.ends_with(" z1.p"))
+            });
+            cancel.cancel();
         })
     };
 
@@ -188,15 +183,11 @@ fn a_cancel_releases_nothing_that_no_schema_check_released() {
         let cancel = cancel.clone();
         let log = workspace.log();
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while Instant::now() < deadline {
+            wait::until("z1 starts to compile", || {
                 let text = std::fs::read_to_string(&log).unwrap_or_default();
-                if text.lines().any(|line| line.ends_with(" z1.p")) {
-                    cancel.cancel();
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+                text.lines().any(|line| line.ends_with(" z1.p"))
+            });
+            cancel.cancel();
         })
     };
 
@@ -224,28 +215,26 @@ fn a_slow_cache_does_not_hold_up_the_compiles() {
     let waited = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     {
         let (log, waited) = (workspace.log(), waited.clone());
-        // The first push waits until every unit compiled, or ten seconds.
+        // The first push waits until every unit compiled. Compiles that wait for this push
+        // never all end, and the wait then fails.
         remote.on_push_read(move |_| {
             let mut waited = waited.lock().unwrap();
             if !waited.is_empty() {
                 return;
             }
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let all = loop {
+            let mut compiled = 0;
+            wait::poll(|| {
                 let text = std::fs::read_to_string(&log).unwrap_or_default();
-                let compiled = names
+                compiled = names
                     .iter()
                     .filter(|name| {
                         text.lines()
                             .any(|line| line.ends_with(&format!(" {name}.p")))
                     })
                     .count();
-                if compiled == names.len() || Instant::now() >= deadline {
-                    break compiled;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            };
-            waited.push(all);
+                compiled == names.len()
+            });
+            waited.push(compiled);
         });
     }
 

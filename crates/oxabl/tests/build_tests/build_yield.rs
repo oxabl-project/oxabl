@@ -2,9 +2,9 @@
 //! not yield. The worker is the fake AVM.
 
 use crate::common;
+use crate::common::wait;
 
 use std::process::Child;
-use std::time::{Duration, Instant};
 
 use common::built::Built;
 
@@ -24,11 +24,9 @@ fn slow_workspace() -> Built {
 
 /// Waits until the fake has started compiling a unit.
 fn wait_for_compile(workspace: &Built) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while workspace.compiled().is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(!workspace.compiled().is_empty(), "the build never compiled");
+    wait::until("the build compiles a unit", || {
+        !workspace.compiled().is_empty()
+    });
 }
 
 fn exit_output(child: Child) -> (Option<i32>, String, String) {

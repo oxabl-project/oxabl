@@ -298,7 +298,7 @@ its use.
 | --- | --- | --- |
 | The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed. A watched change of an include it read makes it stale (see "Fresh, stale and cold") |
 | What the requests of a base learned about other classes (`ClassMemo`: the descriptor and the members of each class the walk of a surface read, also a miss) | The `classes` of each `Base` | Any watched file created, changed or deleted, or a change of the configuration or schema (the base keeps no answer of an older epoch). An edit of a class in an open buffer is not read until it is saved and the client sends `workspace/didChangeWatchedFiles`: this needs the file watchers that the server registers, so a client that does not register them shows the old class until the base is replaced (an edit of the document) |
-| The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file or folder created or deleted under the entry drops it, and so does an `.r` file that a client reports (the listing depends on r-code, see above; the server does not ask for r-code events). A `.cls` file changed under it makes it stale: the old list is served as incomplete until a new walk ends. A change of `oxabl.toml` or of the include paths drops every entry. After 60 seconds for an entry outside the watched folders (or when the client watches no files), for an entry whose walk was not whole, and for an entry whose walk saw r-code (no event covers it); after 10 minutes for the others, as a backstop for an event that never came. At most 64 entries are kept (the one used longest ago goes first) and at most one walk of an entry runs |
+| The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file or folder created or deleted under the entry drops it, so does a folder above the entry, and so does an `.r` file that a client reports (the listing depends on r-code, see above; the server does not ask for r-code events). A `.cls` file changed under it is read alone and patched into the list. More than 16 such reads for one event make the list stale: the old list is served as incomplete until a new walk ends. A change of `oxabl.toml` or of the include paths drops every entry. After 60 seconds for an entry outside the watched folders (or when the client watches no files), for an entry whose walk was not whole, and for an entry whose walk saw r-code (no event covers it); after 10 minutes for the others, as a backstop for an event that never came. At most 64 entries are kept (the one used longest ago goes first) and at most one walk of an entry runs |
 | The bases that resolve may read | The two newest bases of each document, by base id | When a newer base replaces them |
 | The directory listings of `RUN` and `{` | `ListingCache` in `oxabl_pipeline::completion` (one per session, in `oxabl_daemon::completion::Bases`), at most 256 directories, the oldest goes first | A watched file created, changed or deleted in the directory (`workspace/didChangeWatchedFiles`), a change of the configuration or schema, or 3 seconds. A listing found older than that is freed and read again, never used |
 | Keyword tables and snippets | Static data | Never |
@@ -835,7 +835,7 @@ path under the entry (`lib/app/Circle.cls` seen from the entry `.` declares
 the compiler cannot load it by that name. A package is a directory that holds
 a listed class at some depth. A file with an include reference or a directive
 before the header has no known kind: it is offered in each position, with the
-detail `kind not known`. The listing stops after 50,000 class files read (a file that is read and not listed counts) and is then incomplete. A walk reads the first 64 KiB of a file; a file that is cut and holds no header there makes the list incomplete. A directory that holds r-code (`Name.r`) with no source of the same name beside it (`.cls`, `.p`, `.w` or `.v`) makes the list incomplete too, because the compiler loads a class from r-code alone (one pass over the directory listing collects the stems of the sources, so the check costs the size of the directory and no more). While it is
+detail `kind not known`. The listing stops after 50,000 class files read (a file that is read and not listed counts) and is then incomplete. A walk reads the whole file and scans only its first 64 KiB for the header, so a long file costs its read and no more lexing; a file that is cut and holds no header there makes the list incomplete, also on each later walk. A directory that holds r-code (`Name.r`) with no source of the same name beside it (`.cls`, `.p`, `.w` or `.v`) makes the list incomplete too, because the compiler loads a class from r-code alone (one pass over the directory listing collects the stems of the sources, so the check costs the size of the directory and no more). While it is
 being made, and when it is incomplete, type lists get `isIncomplete: true`.
 The same qualified name in two entries counts once (the first entry wins, as
 the compiler searches the PROPATH).
@@ -910,11 +910,19 @@ listed, so every type list gets `isIncomplete: true`.
   and no other, and its answer is incomplete with nothing awaiting (it met its
   bounds): it makes no walk for the rest, so it never removes its own entries
   and never waits for a list that cannot be kept.
-- A `.cls` file that a client reports as changed makes the listings under which
-  it is stale: they are served as incomplete, with the old classes, until a
-  new walk ends. A created or deleted path that has a `.cls` or `.r` extension,
+- A `.cls` file that a client reports as changed (each save, in VS Code) walks
+  nothing: the daemon reads that one file as a walk does (the same names,
+  limits and exclusions) and puts what it says in the place of what each listing
+  above it held of it. A listing is not made stale, so the next answer is whole.
+  A file that cannot be read, or is cut before its header, makes the listing
+  incomplete, and the listing is walked again after 60 seconds. A walk that runs
+  may have read the old file, so it walks again. One event reads at most 16
+  files (one for each listing above each file): a larger one, such as a branch
+  switch, makes the listings stale, and they are served as incomplete, with the
+  old classes, until a new walk ends. A created or deleted path that has a `.cls` or `.r` extension,
   or no extension (it can be a folder, which a client may report alone), drops
-  them (the server registers no glob for r-code, because a build writes
+  them: those of the entries above the path, and those of the entries under it,
+  which a folder takes with it (the server registers no glob for r-code, because a build writes
   thousands of files, but a client that reports every file sends these events;
   a changed `.r` file drops nothing). The server registers the glob
   `**/*.cls` and the other root extensions, which
@@ -1332,23 +1340,18 @@ It is measured in two ways:
   9.0 ms to 0.04 ms and 0.8 ms.
 - A black-box test over stdio (`crates/oxabl/tests/lsp_tests/completion_budget_lsp.rs`)
   shows that the request path does not wait for an analysis: the refresh of a
-  source with the marker `OXABL-TEST-HOLD:completion.refresh` waits three
-  seconds before it analyses, in test builds only
-  (`oxabl_common::hold_if_injected`). A completion after an edit answers
-  before the hold ends, from the stale base, with `isIncomplete: true`.
+  source with the marker `OXABL-TEST-HOLD:completion.refresh` waits before it
+  analyses, in test builds only (`oxabl_common::hold_if_injected`). A completion
+  after an edit answers while the refresh is held, from the stale base, with
+  `isIncomplete: true`; the test then releases the hold.
 - A second black-box test (`crates/oxabl/tests/lsp_tests/completion_review_lsp.rs`)
   uses the marker `OXABL-TEST-HOLD:completion.base@<ms>`: the first base of
-  the document waits that long, in test builds only. A `.` at the end of a
-  statement answers before the hold ends, and a request that needs a base
-  waits for it.
-
-- A third black-box test (`crates/oxabl/tests/lsp_tests/completion_speed_lsp.rs`) holds
-  the limit itself. It opens four files of 10,000 lines, asks once (the base),
-  then asks nine times at the same text and nine times after a one-character
-  edit above the cursor, and fails when the median of a series is 100 ms or
-  more. A request that analyses the file takes over 200 ms in a test build, so
-  it fails the test; the contexts are the ones that a test build answers in
-  under 30 ms. The release numbers of the other contexts are in the benches.
+  the document waits, in test builds only. A `.` at the end of a statement
+  answers while the hold lasts, and a request that needs a base has no answer
+  until the test releases it.
+- No test checks the limit of 100 ms itself: a test checks behaviour and never
+  time. The benches of `completion_bench` (CodSpeed) and
+  `scripts/bench/lsp-completion.py` measure it.
 - `scripts/bench/lsp-completion.py <oxabl> <workspace> <runtime dir> [<file>]`
   measures the same through `oxabl lsp` on a file of the `erp` workspace of
   `scripts/bench/gen-workspace`, for eight contexts. Release build, 9,414 lines
@@ -1380,10 +1383,10 @@ older than the analysis (80 to 110 ms for 9,400 lines in a release build). A
 request that comes earlier than that makes its own base and takes as long as
 the analysis (`COMPLETION_SETTLE=0` of the script).
 `crates/oxabl/tests/lsp_tests/completion_prewarm_lsp.rs` asks the first request of four
-files of 10,000 lines after their jobs ended and wants a median under 100 ms
-(a request that analyses takes over 200 ms in a test build); a second test
-holds the job with `OXABL-TEST-HOLD:completion.prewarm@<ms>` and shows that a
-request does not wait for it, a third that at most two jobs run, and that an
+files of 10,000 lines after their jobs ended, and more requests after it, and
+the daemon must parse nothing for them (`oxabl/testLexParseCounts`); a second
+test holds the jobs with `OXABL-TEST-HOLD:completion.prewarm@<ms>` and shows
+that a request does not wait for them, a third that at most two jobs run, and that an
 edit or a close drops one that waits, a fourth that a client with no
 `textDocument.completion` capability gets no job. Further tests show that a
 panic of a job ends no worker and a panic of a refresh leaves the document free
@@ -1412,12 +1415,10 @@ test that counts bases asserts the bound (never more than 4 unread, the newest
 workers run. `lex_parse_counts_lsp.rs`, `edit_waits_lsp.rs` and
 `open_burst_lsp.rs` also run with a client that declares completion.
 
-The budget is held in CI for the cheap contexts only (`completion_speed_lsp.rs`:
-a statement start, `DEFINE `, `FIND FIRST` and a qualified field). The
-expression and `WHERE` contexts take 40 to 90 ms in a test build and would need
-a looser limit, which would not catch a request that analyses; the release
-numbers of the table above hold them, and only a manual run of
-`scripts/bench/lsp-completion.py` on a release build checks them.
+CI holds no time limit for the budget. It holds what makes the budget: a request
+with a base parses nothing, and a request never waits for an analysis that runs
+in the background. The release numbers of the table above need a manual run of
+`scripts/bench/lsp-completion.py` on a release build.
 
 ## Out of scope, and the seams left
 

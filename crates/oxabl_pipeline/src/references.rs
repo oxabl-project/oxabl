@@ -275,17 +275,18 @@ fn bindings_of(
     (elsewhere, bound_here)
 }
 
-/// What a count shows when a call that no search follows can reach the
-/// referent. Any procedure or function can be run by a call that no search
-/// follows (through a handle or a super procedure, `PUBLISH`, a trigger or a
-/// callback), so each of them always shows the first.
 /// The standing gap of every routine: calls through a handle that a file gets
 /// from elsewhere are not followed. A rename does not refuse on it, because it
 /// refuses on the named calls of that kind that the index records
 /// ([`oxabl_index::calls::DynamicCalls::unfollowed_names`]).
 pub const HANDLE_GAP: &str = "a RUN ... IN a handle that a file gets from elsewhere (a parameter, a shared variable, SESSION) is not followed";
 
-const HANDLE_SHORT: &str = "calls through a handle are not followed";
+// What a count shows when a call that no search follows can reach the referent.
+const HANDLE_SHORT: &str = "a call through a handle can call it";
+const SUPER_SHORT: &str = "a super procedure can supply it";
+const STRING_SHORT: &str = "a string that is its name can run it";
+const EVENT_SHORT: &str = "a computed event or callback name can run it";
+const DYNAMIC_FUNCTION_SHORT: &str = "a DYNAMIC-FUNCTION can call it";
 const RUN_VALUE_SHORT: &str = "a RUN VALUE can run it";
 const RCODE_SHORT: &str = "a RUN of r-code can run it";
 const DYNAMIC_NEW_SHORT: &str = "a DYNAMIC-NEW can create it";
@@ -294,7 +295,9 @@ const DYNAMIC_INVOKE_SHORT: &str = "a DYNAMIC-INVOKE can call it";
 const DYNAMIC_PROPERTY_SHORT: &str = "a DYNAMIC-PROPERTY can name it";
 const SUBSCRIBE_SHORT: &str = "a class event Subscribe can call it";
 const REFLECTION_SHORT: &str = "a class reflection call can reach it";
-const UNKNOWN_FILE_SHORT: &str = "a file oxabl cannot read can reach it";
+/// The count that each referent gets when a file of the workspace can hide a
+/// call of it. A report of many referents says it once instead.
+pub const UNKNOWN_FILE_SHORT: &str = "a file oxabl cannot read can reach it";
 
 /// Whether a `RUN` of the workspace names r-code that can be the compiled
 /// `program`. Only the stem is compared: the runtime finds r-code on the
@@ -313,7 +316,7 @@ pub enum Reach {
     Program(PathBuf),
     /// An internal procedure or user-defined function of a program: the files
     /// that `RUN` the program, through a handle it sets.
-    Routine { program: PathBuf },
+    Routine { program: PathBuf, procedure: bool },
     /// A class: the files that name it.
     Class(PathBuf),
     /// A member of a class: the files that name the class or a class that
@@ -678,6 +681,19 @@ impl Referent {
         workspace_root: Option<&Path>,
         limit: usize,
     ) -> Search {
+        let mut memo = SearchMemo::new(workspace_root);
+        self.search_with(graph, origin, limit, &mut memo)
+    }
+
+    /// [`search_in`](Self::search_in) for one of many referents of one
+    /// workspace: `memo` keeps what is the same of all of them.
+    pub fn search_with(
+        &self,
+        graph: &ReverseGraph,
+        origin: &Path,
+        limit: usize,
+        memo: &mut SearchMemo,
+    ) -> Search {
         let origin = search::normalize_lexically(origin);
         let origin_id = graph.file_id(&origin);
         let mut own: Vec<PathBuf> = Vec::new();
@@ -725,7 +741,7 @@ impl Referent {
             done.push(reach.clone());
             // The declaring file can name it too: a recursive call, a local one.
             if let Reach::Program(file)
-            | Reach::Routine { program: file }
+            | Reach::Routine { program: file, .. }
             | Reach::Class(file)
             | Reach::Member { class: file } = &reach
             {
@@ -751,47 +767,76 @@ impl Referent {
                         &mut units,
                     );
                 }
-                Reach::Routine { program } => {
+                Reach::Routine { program, procedure } => {
                     handles = true;
-                    note(HANDLE_SHORT);
+                    // Each call that no search follows and that can reach the
+                    // name: the lens shows the short text, and a rename refuses
+                    // with the long one.
+                    let mut reached_by: Vec<(&str, String)> = Vec::new();
+                    let mut by = |short, long: &str| reached_by.push((short, long.to_string()));
                     if dynamic.run_value {
-                        hide(RUN_VALUE_SHORT);
+                        by(
+                            RUN_VALUE_SHORT,
+                            &format!("{RUN_VALUE_SHORT} (rule `run-value`)"),
+                        );
                     }
                     if runs_rcode(dynamic, &program) {
-                        hide(
+                        by(
+                            RCODE_SHORT,
                             "a RUN of r-code can run the program, and a handle that it sets \
                              can call the routine",
                         );
                     }
-                    if dynamic.dynamic_function {
-                        hide("a DYNAMIC-FUNCTION can call it");
-                    }
-                    if dynamic.unfollowed_names(&self.name) {
-                        hide(
-                            "a call through a handle that oxabl cannot follow, or a super procedure, can call it",
+                    // It calls functions only.
+                    if !procedure && dynamic.dynamic_function_computed {
+                        by(
+                            DYNAMIC_FUNCTION_SHORT,
+                            "a DYNAMIC-FUNCTION can call it (rule `dynamic-invoke`)",
                         );
                     }
-                    if dynamic.supplied_by_super(&self.name) {
-                        hide(
-                            "a program runs `RUN` of this name with no declaration and the workspace \
-                             adds a super procedure, which can supply the routine",
+                    if dynamic.unfollowed_names(&self.name) {
+                        by(
+                            HANDLE_SHORT,
+                            "a call through a handle that oxabl cannot follow, or a super \
+                             procedure, can call it (rule `unfollowed-handle-call`)",
+                        );
+                    }
+                    if dynamic.supplied_by_super(&self.name, &program) {
+                        by(
+                            SUPER_SHORT,
+                            "a program runs `RUN` of this name with no declaration or through \
+                             the handle of another program, and the workspace adds a super \
+                             procedure, which can supply the routine (rule `super-procedure`)",
                         );
                     }
                     if dynamic.event_computed {
-                        hide(
+                        by(
+                            EVENT_SHORT,
                             "a SUBSCRIBE, RUN-PROCEDURE, EVENT-PROCEDURE or callback with a \
-                             computed name can run any routine",
+                             computed name can run any routine (rule `computed-event-name`)",
                         );
                     }
                     // A string that is the name: a callback, an event statement
-                    // (`SUBSCRIBE`, `PUBLISH`, `RUN-PROCEDURE`) or a computed
-                    // `RUN` reads it as a routine name.
+                    // (`SUBSCRIBE`, `PUBLISH`, `RUN-PROCEDURE`), a
+                    // `DYNAMIC-FUNCTION` or a computed `RUN` reads it as a
+                    // routine name.
                     if dynamic.string_names(&self.name) || dynamic.names_event_string(&self.name) {
-                        hide(&format!(
-                            "a string of the workspace is the name `{}`: a callback, an event \
-                             or a `RUN VALUE` can run the routine by it",
-                            self.name
-                        ));
+                        by(
+                            STRING_SHORT,
+                            &format!(
+                                "a string of the workspace is the name `{}`: a callback, an \
+                                 event, a DYNAMIC-FUNCTION or a `RUN VALUE` can run the routine \
+                                 by it",
+                                self.name
+                            ),
+                        );
+                    }
+                    for (short, long) in reached_by {
+                        note(short);
+                        hide(&long);
+                    }
+                    if unknown_calls {
+                        note(UNKNOWN_FILE_SHORT);
                     }
                     if unsure_calls {
                         hide(UNKNOWN_FILE_SHORT);
@@ -874,7 +919,10 @@ impl Referent {
                             OutlineKind::Procedure | OutlineKind::Function
                                 if !is_class_file(&includer) =>
                             {
-                                Some(Reach::Routine { program: includer })
+                                Some(Reach::Routine {
+                                    program: includer,
+                                    procedure: kind == OutlineKind::Procedure,
+                                })
                             }
                             kind if is_member_kind(kind) && is_class_file(&includer) => {
                                 Some(Reach::Member { class: includer })
@@ -941,13 +989,32 @@ impl Referent {
         if handles {
             gaps.push(Gap::standing(HANDLE_GAP.to_string()));
         }
-        let (workspace_gaps, blocking_files, skipped) =
-            self.workspace_search_gaps(graph, &done, unresolved, workspace_root);
-        gaps.extend(workspace_gaps);
+        // A derived reach (a routine of a program, a member of a class) is in
+        // `done` too, so this holds only when every edge the search read is an
+        // include edge.
+        let include_only = !done.is_empty()
+            && done
+                .iter()
+                .all(|reach| matches!(reach, Reach::Included { .. }));
+        if !include_only && unresolved > 0 {
+            gaps.push(Gap::of_referent(format!(
+                "{unresolved} reference(s) in other files that may name `{}` did not resolve",
+                self.name
+            )));
+        }
+        let blockers = memo.blockers[usize::from(include_only)].get_or_insert_with(|| {
+            BlockerGaps::of(graph, include_only, memo.workspace_root.as_deref())
+        });
+        gaps.extend(blockers.gaps.iter().cloned());
+        let (blocking_files, skipped) = if memo.without_file_lists {
+            (Vec::new(), Vec::new())
+        } else {
+            (blockers.blocking_files.clone(), blockers.skipped.clone())
+        };
         // What a count notes for a member is what a rename must refuse.
         if self.is_member() {
             for short in &counts {
-                if short != HANDLE_SHORT && (short != UNKNOWN_FILE_SHORT || unsure_calls) {
+                if short != UNKNOWN_FILE_SHORT || unsure_calls {
                     hide(short);
                 }
             }
@@ -960,87 +1027,6 @@ impl Referent {
             blocking_files,
             skipped,
         }
-    }
-
-    /// Workspace-level graph gaps for `done`, the full formatted list of the
-    /// blocking workspace files for logging, and the full list of the files
-    /// among them that oxabl knows it cannot read.
-    ///
-    /// When the search asked only which units include include files (no
-    /// program, routine, class, member or table edges), only files that can
-    /// hide an include edge count (`ReverseGraph::include_blockers`). Other
-    /// queries keep the whole-workspace counts. The files that oxabl cannot
-    /// read are one gap of their own ([`Gap::unreadable`]).
-    fn workspace_search_gaps(
-        &self,
-        graph: &ReverseGraph,
-        done: &[Reach],
-        unresolved: usize,
-        workspace_root: Option<&Path>,
-    ) -> (Vec<Gap>, Vec<String>, Vec<String>) {
-        let mut gaps = Vec::new();
-        let mut blocking_files = Vec::new();
-        // A derived reach (a routine of a program, a member of a class) is in
-        // `done` too, so this holds only when every edge the search read is an
-        // include edge.
-        let include_only = !done.is_empty()
-            && done
-                .iter()
-                .all(|reach| matches!(reach, Reach::Included { .. }));
-        let (unreadable, unanalysed, degraded) = if include_only {
-            let (unreadable, unsure) = split_unreadable(graph.include_blockers());
-            if !unsure.is_empty() {
-                let header = format!(
-                    "{} file(s) of the workspace can hide an includer",
-                    unsure.len()
-                );
-                let (summary, full) = format_blocking_files(&header, &unsure, workspace_root);
-                gaps.push(Gap::standing(summary));
-                blocking_files.extend(full);
-            }
-            (unreadable, Vec::new(), Vec::new())
-        } else {
-            if unresolved > 0 {
-                gaps.push(Gap::of_referent(format!(
-                    "{unresolved} reference(s) in other files that may name `{}` did not resolve",
-                    self.name
-                )));
-            }
-            let (mut unreadable, unanalysed) = split_unreadable(graph.unanalysed_blockers());
-            let (more, degraded) = split_unreadable(graph.degraded_blockers());
-            unreadable.extend(more);
-            unreadable.sort();
-            (unreadable, unanalysed, degraded)
-        };
-        if !unanalysed.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace could not be analysed",
-                unanalysed.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &unanalysed, workspace_root);
-            gaps.push(Gap::standing(summary));
-            blocking_files.extend(full);
-        }
-        if !degraded.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace have an incomplete dependency set",
-                degraded.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &degraded, workspace_root);
-            gaps.push(Gap::standing(summary));
-            blocking_files.extend(full);
-        }
-        let mut skipped = Vec::new();
-        if !unreadable.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace cannot be read in full",
-                unreadable.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &unreadable, workspace_root);
-            gaps.push(Gap::unreadable(summary));
-            skipped = full;
-        }
-        (gaps, blocking_files, skipped)
     }
 }
 
@@ -1101,6 +1087,112 @@ fn mark_lost_text(
         });
     }
     0
+}
+
+/// What [`Referent::search_with`] says of every referent of a workspace: the
+/// files that can hide a use. Writing the lists costs a pass over all of them,
+/// so a caller with many referents keeps one memo. One memo belongs to one
+/// graph.
+pub struct SearchMemo {
+    /// Paths in the lists are relative to it.
+    workspace_root: Option<PathBuf>,
+    /// For a search that reads more than include edges, and for one that reads
+    /// include edges only.
+    blockers: [Option<BlockerGaps>; 2],
+    without_file_lists: bool,
+}
+
+impl SearchMemo {
+    fn new(workspace_root: Option<&Path>) -> Self {
+        SearchMemo {
+            workspace_root: workspace_root.map(Path::to_path_buf),
+            blockers: [None, None],
+            without_file_lists: false,
+        }
+    }
+
+    /// Leave [`Search::blocking_files`] and [`Search::skipped`] empty: a caller
+    /// that names no file does not pay to copy the lists for each referent.
+    pub fn without_file_lists(workspace_root: Option<&Path>) -> Self {
+        SearchMemo {
+            without_file_lists: true,
+            ..SearchMemo::new(workspace_root)
+        }
+    }
+}
+
+/// The gaps of the workspace graph, the formatted list of the blocking files
+/// for logging, and the list of the files among them that oxabl knows it cannot
+/// read.
+///
+/// When the search asked only which units include include files (no program,
+/// routine, class, member or table edges), only files that can hide an include
+/// edge count (`ReverseGraph::include_blockers`). Other searches count the
+/// whole workspace. The files that oxabl cannot read are one gap of their own
+/// ([`Gap::unreadable`]).
+struct BlockerGaps {
+    gaps: Vec<Gap>,
+    blocking_files: Vec<String>,
+    skipped: Vec<String>,
+}
+
+impl BlockerGaps {
+    fn of(graph: &ReverseGraph, include_only: bool, workspace_root: Option<&Path>) -> Self {
+        let mut gaps = Vec::new();
+        let mut blocking_files = Vec::new();
+        let (unreadable, unanalysed, degraded) = if include_only {
+            let (unreadable, unsure) = split_unreadable(graph.include_blockers());
+            if !unsure.is_empty() {
+                let header = format!(
+                    "{} file(s) of the workspace can hide an includer",
+                    unsure.len()
+                );
+                let (summary, full) = format_blocking_files(&header, &unsure, workspace_root);
+                gaps.push(Gap::standing(summary));
+                blocking_files.extend(full);
+            }
+            (unreadable, Vec::new(), Vec::new())
+        } else {
+            let (mut unreadable, unanalysed) = split_unreadable(graph.unanalysed_blockers());
+            let (more, degraded) = split_unreadable(graph.degraded_blockers());
+            unreadable.extend(more);
+            unreadable.sort();
+            (unreadable, unanalysed, degraded)
+        };
+        if !unanalysed.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace could not be analysed",
+                unanalysed.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unanalysed, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        if !degraded.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace have an incomplete dependency set",
+                degraded.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &degraded, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        let mut skipped = Vec::new();
+        if !unreadable.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace cannot be read in full",
+                unreadable.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unreadable, workspace_root);
+            gaps.push(Gap::unreadable(summary));
+            skipped = full;
+        }
+        BlockerGaps {
+            gaps,
+            blocking_files,
+            skipped,
+        }
+    }
 }
 
 /// The blocking files that oxabl knows it cannot read, and the others, each
@@ -1249,6 +1341,7 @@ impl Navigation<'_, '_> {
                     procedure.clone(),
                     vec![Reach::Routine {
                         program: program.clone(),
+                        procedure: true,
                     }],
                 ),
                 Key::Member { class, name } => {
@@ -1473,6 +1566,7 @@ impl Navigation<'_, '_> {
                 {
                     Some(Reach::Routine {
                         program: path.to_path_buf(),
+                        procedure: symbol.kind == OutlineKind::Procedure,
                     })
                 }
                 OutlineKind::Class | OutlineKind::Interface | OutlineKind::Enum
@@ -2925,7 +3019,7 @@ pub(crate) fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn virtual_span(span: Span) -> VirtualSpan {
+pub(crate) fn virtual_span(span: Span) -> VirtualSpan {
     VirtualSpan {
         start: span.start,
         end: span.end,

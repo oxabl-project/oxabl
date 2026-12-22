@@ -221,6 +221,7 @@ impl<'fs> Preprocessor<'fs> {
             resolved_includes: Vec::new(),
             skipped_includes: Vec::new(),
             skipped_text: Vec::new(),
+            conditional_chains: Vec::new(),
             branches: Vec::new(),
             include_files: Vec::new(),
             tracking: self.branch_tracking,
@@ -277,6 +278,7 @@ impl<'fs> Preprocessor<'fs> {
         processed.resolved_includes = ctx.resolved_includes;
         processed.skipped_includes = ctx.skipped_includes;
         processed.skipped_text = ctx.skipped_text;
+        processed.conditional_chains = ctx.conditional_chains;
         processed.branches = ctx.branches;
         processed.include_files = ctx.include_files;
         processed.missed_expansion = ctx.missed_expansion;
@@ -351,6 +353,8 @@ struct ProcessContext<'a> {
     skipped_includes: Vec<SkippedInclude>,
     /// Stretches of text in branches that were not taken.
     skipped_text: Vec<SkippedText>,
+    /// See [`PreprocessedFile::conditional_chains`].
+    conditional_chains: Vec<FileSpan>,
     /// Every branch of every `&IF` chain, with what is known of it.
     branches: Vec<IfBranch>,
     /// The path of each include expansion, by the file id of its text.
@@ -795,6 +799,7 @@ impl ProcessContext<'_> {
                                         (true, false) => BranchState::NotTaken,
                                     },
                                     body_start: directive.end,
+                                    chain_start: i,
                                     branches_from: self.branches.len(),
                                 });
                                 emitting = emitting && cond_result;
@@ -949,6 +954,7 @@ impl ProcessContext<'_> {
                                 }
                                 if let Some(state) = if_stack.pop() {
                                     self.close_branch(file, &state, i);
+                                    self.note_chain(file, state.chain_start, directive.end);
                                 }
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
@@ -996,8 +1002,8 @@ impl ProcessContext<'_> {
                 }
                 b'{' if emitting => {
                     // Possible include reference or preprocessor variable ref
-                    if i + 1 < len {
-                        if bytes[i + 1] == b'&' {
+                    if let Some(&next_byte) = bytes.get(i + 1) {
+                        if next_byte == b'&' {
                             // Preprocessor variable reference {&name}.
                             // ABL expands undefined {&name} to empty; do not
                             // preserve the literal reference text (#64).
@@ -1079,7 +1085,7 @@ impl ProcessContext<'_> {
                                 &mut chunk_start,
                                 &mut nodes,
                             );
-                        } else if starts_arg_ref(bytes[i + 1]) {
+                        } else if starts_arg_ref(next_byte) {
                             // Argument reference {0}, {1}, {*}, etc.
                             if let Some(next) = self.expand_positional_ref_at(
                                 file,
@@ -1111,22 +1117,21 @@ impl ProcessContext<'_> {
                     let string_start = i;
                     i += 1;
                     let mut in_string = Progress::new();
-                    while i < len {
-                        in_string.at(i);
+                    loop {
                         // Every other byte is plain text inside the string.
                         i = scan::next_string_trigger(bytes, i, quote, emitting);
-                        if i >= len {
+                        let Some(&byte) = bytes.get(i) else {
                             break;
-                        }
-                        if bytes[i] == b'~' && i + 1 < len {
+                        };
+                        in_string.at(i);
+                        if byte == b'~' {
                             i += 2; // ABL tilde escape
-                        } else if bytes[i] == quote {
+                        } else if byte == quote {
                             i += 1;
                             break;
                         } else if emitting
-                            && i + 1 < len
-                            && bytes[i] == b'{'
-                            && bytes[i + 1] == b'&'
+                            && byte == b'{'
+                            && bytes.get(i + 1) == Some(&b'&')
                             && let Some(next) = self.expand_var_ref_at(
                                 Place {
                                     file,
@@ -1146,9 +1151,8 @@ impl ProcessContext<'_> {
                             // `{&name}` inside strings — AVM substitutes these.
                             i = next;
                         } else if emitting
-                            && i + 1 < len
-                            && bytes[i] == b'{'
-                            && starts_arg_ref(bytes[i + 1])
+                            && byte == b'{'
+                            && bytes.get(i + 1).is_some_and(|&next| starts_arg_ref(next))
                             && let Some(next) = self.expand_positional_ref_at(
                                 file,
                                 source,
@@ -1165,26 +1169,26 @@ impl ProcessContext<'_> {
                             // (e.g. `"{1}":U` in ADM2 fn/fnarg).
                             i = next;
                         } else if emitting
-                            && i + 1 < len
-                            && bytes[i] == b'{'
+                            && byte == b'{'
                             && include_ref_start(bytes, i)
                             && let Some(close) = braces.find(source, i)
                             && self.string_include_names_a_file(source, i, close, positional_args)
                         {
+                            let ref_end = close + 1;
                             self.expand_string_include(
                                 Place {
                                     file,
                                     source,
                                     at: i,
                                 },
-                                close + 1,
+                                ref_end,
                                 Expansion {
                                     depth,
                                     args: positional_args,
                                 },
                                 (&mut chunk_start, &mut nodes),
                             );
-                            i = close + 1;
+                            i = ref_end;
                         } else {
                             i += 1;
                         }
@@ -1233,6 +1237,7 @@ impl ProcessContext<'_> {
         for state in if_stack.iter_mut().rev() {
             state.state = BranchState::Undecided;
             self.close_branch(file, state, len);
+            self.note_chain(file, state.chain_start, len);
             self.knowledge.all_uncertain = true;
             let site = FileSpan {
                 file,
@@ -1359,6 +1364,16 @@ impl ProcessContext<'_> {
         }
     }
 
+    fn note_chain(&mut self, file: FileId, start: usize, end: usize) {
+        self.conditional_chains.push(FileSpan {
+            file,
+            span: Span {
+                start: u32::try_from(start).unwrap_or(u32::MAX),
+                end: u32::try_from(end).unwrap_or(u32::MAX),
+            },
+        });
+    }
+
     /// List the text in `[start, end)` of `source`, inside a branch that is not
     /// taken. A stretch of whitespace alone is not listed.
     fn note_skipped_text(
@@ -1452,17 +1467,18 @@ impl ProcessContext<'_> {
     ) {
         let bytes = source.as_bytes();
         let mut braces = BraceMatches::default();
-        let mut open = at;
-        while open < end
-            && let Some(found) = memchr::memchr2(b'~', b'{', &bytes[open..end])
-        {
-            open += found;
-            if bytes[open] == b'~' {
-                open += 2;
+        // Past the last `~` escape or include.
+        let mut resume = at;
+        for found in memchr::memchr2_iter(b'~', b'{', &bytes[at..end]) {
+            let open = at + found;
+            if open < resume {
                 continue;
             }
-            if open + 1 < end
-                && include_ref_start(bytes, open)
+            if bytes[open] == b'~' {
+                resume = open + 2;
+                continue;
+            }
+            if include_ref_start(bytes, open)
                 && let Some(close) = braces.find(source, open)
                 && close < end
                 && self.string_include_names_a_file(source, open, close, args)
@@ -1478,9 +1494,9 @@ impl ProcessContext<'_> {
                     // The compiler reads it whatever the branch.
                     decided: false,
                 });
-                open = close;
+                // The search never stops at the `}` here.
+                resume = close;
             }
-            open += 1;
         }
     }
 
@@ -1519,6 +1535,7 @@ impl ProcessContext<'_> {
                     .line_starts
                     .entry((source.as_ptr() as usize, source.len()))
                     .or_insert_with(|| {
+                        oxabl_common::test_tally::count("preprocessor.line-index");
                         std::iter::once(0)
                             .chain(
                                 source
@@ -2071,8 +2088,7 @@ impl ProcessContext<'_> {
             // A value holding `{file.i}` includes that file where it is
             // referenced, as the AVM does. A name already being expanded is
             // left as text, so a value that names itself ends.
-            let rescan = val_len > 0
-                && depth < MAX_INCLUDE_DEPTH
+            let rescan = depth < MAX_INCLUDE_DEPTH
                 && holds_include_ref(&val)
                 && !self
                     .expanding_vars
@@ -3075,8 +3091,7 @@ impl ProcessContext<'_> {
                 b'~' => i += 1,
                 b'"' | b'\'' if quote == Some(bytes[i]) => quote = None,
                 b'"' | b'\'' if quote.is_none() => quote = Some(bytes[i]),
-                b'{' if i + 1 < bytes.len()
-                    && include_ref_start(bytes, i)
+                b'{' if include_ref_start(bytes, i)
                     && let Some(close) = braces.find(inner, i)
                     // In quotes it is a string, and a name that is itself
                     // built may be empty: either stays text when it names no
@@ -3396,6 +3411,8 @@ struct IfState {
     state: BranchState,
     /// Where the text of the current branch starts.
     body_start: usize,
+    /// Where the chain's `&IF` starts.
+    chain_start: usize,
     /// How many branches the run had recorded when the chain opened.
     branches_from: usize,
 }
@@ -3586,6 +3603,7 @@ impl Knowledge {
             return;
         };
         for &(include, at) in places {
+            oxabl_common::test_tally::count("preprocessor.argument-walk");
             self.arguments[include][at].before = state;
         }
     }
@@ -3695,6 +3713,7 @@ impl Knowledge {
         };
         let list = std::mem::take(&mut self.arguments[around]);
         for argument in &list {
+            oxabl_common::test_tally::count("preprocessor.argument-walk");
             if hidden(&argument.name) {
                 // Saved also when the state does not change, so that the end
                 // of this include restores it after a define below.
@@ -4075,14 +4094,12 @@ fn arg_ref(bytes: &[u8], open: usize) -> Option<(ArgRef, usize)> {
         return None;
     }
     // An index past `usize::MAX` names no argument, as `usize::MAX` does.
-    let mut index = 0usize;
-    let mut close = open + 1;
-    while let Some(digit) = bytes.get(close).filter(|b| b.is_ascii_digit()) {
-        index = index
+    let close = scan::skip_while(bytes, open + 1, |b| b.is_ascii_digit());
+    let index = bytes[open + 1..close].iter().fold(0usize, |index, digit| {
+        index
             .saturating_mul(10)
-            .saturating_add(usize::from(digit - b'0'));
-        close += 1;
-    }
+            .saturating_add(usize::from(digit - b'0'))
+    });
     (bytes.get(close) == Some(&b'}')).then_some((ArgRef::At(index), close + 1))
 }
 

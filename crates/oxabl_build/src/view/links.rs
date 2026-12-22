@@ -2,6 +2,7 @@
 //! jump from the XREF to the source.
 
 use super::messages::Naming;
+use oxabl_common::test_tally;
 
 /// A line of the output that names a source line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,10 +45,9 @@ pub(super) fn xml_links(text: &str, naming: &Naming<'_>) -> Vec<Link> {
         .into_iter()
         .map(|reference| {
             let offset = reference.offset.max(line_at);
-            let breaks = text[line_at..offset]
-                .bytes()
-                .filter(|b| *b == b'\n')
-                .count();
+            let between = &text[line_at..offset];
+            test_tally::count_by(test_tally::XREF_LINK_BYTE, between.len());
+            let breaks = between.bytes().filter(|b| *b == b'\n').count();
             output_line = output_line.saturating_add(u32::try_from(breaks).unwrap_or(u32::MAX));
             line_at = offset;
             Link {
@@ -74,8 +74,8 @@ mod tests {
         }
     }
 
-    /// The links of a large XML XREF take time in proportion to its size and
-    /// each one names the line of its `Reference` element.
+    /// The links of a large XML XREF come in one pass, which reads no byte
+    /// twice, and each one names the line of its `Reference` element.
     #[test]
     fn the_links_of_a_large_xml_xref_come_in_one_pass() {
         const REFERENCES: usize = 30_000;
@@ -89,9 +89,8 @@ mod tests {
         }
         xml.push_str("  </Source>\n</Cross-reference>\n");
 
-        let started = std::time::Instant::now();
-        let links = xml_links(&xml, &naming());
-        let took = started.elapsed();
+        let label = "the links of a large XML XREF";
+        let links = test_tally::within(|| label.to_string(), || xml_links(&xml, &naming()));
 
         assert_eq!(links.len(), REFERENCES);
         for (at, link) in links.iter().enumerate() {
@@ -101,9 +100,16 @@ mod tests {
             }
             assert_eq!(link.line as usize, at + 1);
         }
+        let read: usize = test_tally::counts()
+            .expect("a test build counts")
+            .iter()
+            .filter(|(l, event, _)| l == label && *event == test_tally::XREF_LINK_BYTE)
+            .map(|(_, _, n)| n)
+            .sum();
         assert!(
-            took < std::time::Duration::from_secs(5),
-            "{REFERENCES} references took {took:?}"
+            (1..=xml.len()).contains(&read),
+            "{read} bytes read of {}",
+            xml.len()
         );
     }
 }

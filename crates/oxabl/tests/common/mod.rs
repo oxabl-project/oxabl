@@ -25,6 +25,7 @@ pub mod rule_cases;
 pub mod runtime_cases;
 pub mod two_databases;
 pub mod variable_cases;
+pub mod wait;
 pub mod zip_writer;
 
 use std::fs;
@@ -305,26 +306,23 @@ pub fn started_pids(log: &Path) -> Vec<u32> {
         .collect()
 }
 
-/// Waits until none of `pids` exists, or fails after `within`. A fake worker that
-/// is still there then is killed, so that a failed test leaves no process behind.
-pub fn assert_gone(pids: &[u32], within: std::time::Duration) {
-    let deadline = std::time::Instant::now() + within;
-    while pids.iter().any(|pid| process_exists(*pid)) {
-        if std::time::Instant::now() >= deadline {
-            let alive: Vec<u32> = pids
-                .iter()
-                .copied()
-                .filter(|pid| process_exists(*pid))
-                .collect();
-            for pid in &alive {
-                if is_fake_worker(*pid) {
-                    oxabl_sys::process::terminate_process(*pid, true).ok();
-                }
-            }
-            panic!("a worker is still alive after {within:?}: {alive:?}");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+/// Waits until none of `pids` exists. A fake worker that is still there after the
+/// hang limit is killed, so that a failed test leaves no process behind.
+pub fn assert_gone(pids: &[u32]) {
+    if wait::poll(|| !pids.iter().any(|pid| process_exists(*pid))) {
+        return;
     }
+    let alive: Vec<u32> = pids
+        .iter()
+        .copied()
+        .filter(|pid| process_exists(*pid))
+        .collect();
+    for pid in &alive {
+        if is_fake_worker(*pid) {
+            oxabl_sys::process::terminate_process(*pid, true).ok();
+        }
+    }
+    panic!("a worker is still alive: {alive:?}");
 }
 
 /// Whether the process `pid` exists. A process that ended and waits for its parent
@@ -354,18 +352,15 @@ pub fn is_fake_worker(pid: u32) -> bool {
 /// descriptor. Until the child calls `exec`, each start of the file fails with `ETXTBSY`. The
 /// file is closed when this function is called, so after one good start no later start fails.
 pub fn wait_until_startable(program: &std::path::Path) {
-    const TRIES: u32 = 500;
-    for _ in 0..TRIES {
+    let what = format!("{} is no longer open for writing", program.display());
+    wait::until(&what, || {
         match std::process::Command::new(program)
             .arg("--version")
             .output()
         {
-            Ok(_) => return,
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => false,
             Err(error) => panic!("{} does not start: {error}", program.display()),
         }
-    }
-    panic!("{} is still open for writing", program.display());
+    });
 }

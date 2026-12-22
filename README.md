@@ -146,8 +146,9 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - signature-mismatch
     - unresolved-call
     - run-value and dynamic-invoke
+    - computed-event-name, unfollowed-handle-call and super-procedure (calls that block a rename)
     - shared-state
-    - member-call-mismatch and unknown-member (built-in classes)
+    - member-call-mismatch (built-in classes) and unknown-member (built-in and workspace classes)
 - Integrity (strict.integrity, IG)
     - create-misses-mandatory
     - create-misses-unique-key

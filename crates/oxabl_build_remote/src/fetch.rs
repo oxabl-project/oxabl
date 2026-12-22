@@ -1,5 +1,6 @@
 //! `fetch`: the client's stream of outcomes, delivered one by one.
 
+use oxabl_common::test_tally;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -87,6 +88,10 @@ pub fn run(
     let mut options = client::FetchOptions::new(stage.to_path_buf());
     options.durability = client::Durability::Caller;
     options.idle_timeout = remote.idle_timeout;
+    test_tally::within(
+        || format!("{}ms", options.idle_timeout.as_millis()),
+        || test_tally::count("remote.fetch_idle_timeout"),
+    );
     let mut misses: BTreeMap<&'static str, usize> = BTreeMap::new();
     let taken_count = taken.len();
     let (mut answered, mut cancelled) = (0, false);

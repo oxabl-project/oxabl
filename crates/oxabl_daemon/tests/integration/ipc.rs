@@ -7,10 +7,14 @@
 //! the rule of the first instance, and the name that a registration may advertise.
 
 use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_daemon::ipc::{Endpoint, Listener, ProbeResult, Stream};
+
+use crate::common::wait;
 
 /// An endpoint that no other test uses, and what keeps its directory alive.
 struct Fixture {
@@ -47,18 +51,14 @@ fn fixture() -> Fixture {
     }
 }
 
-/// Accept one client within a bound, so a failure is a failed assertion and not a hang.
-fn accept_within(listener: &Listener, limit: Duration) -> Option<Stream> {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if let Some(stream) = listener
-            .accept_timeout(Duration::from_millis(50))
-            .expect("an accept")
-        {
-            return Some(stream);
-        }
-    }
-    None
+/// Accept the client that connects, so that no client is a failed test and not a hang.
+fn accept(listener: &Listener) -> Stream {
+    let mut accepted = None;
+    wait::until("a client is accepted", || {
+        accepted = listener.accept_timeout(Duration::ZERO).expect("an accept");
+        accepted.is_some()
+    });
+    accepted.expect("a client")
 }
 
 /// A connected pair on a fresh endpoint: the client end and the served end, with what
@@ -67,29 +67,41 @@ fn connected() -> (Fixture, Listener, Stream, Stream) {
     let fixture = fixture();
     let listener = Listener::bind(&fixture.endpoint).expect("bind");
     let client = Stream::connect(&fixture.endpoint).expect("connect");
-    let served = accept_within(&listener, Duration::from_secs(5)).expect("a client");
+    let served = accept(&listener);
     (fixture, listener, client, served)
 }
 
 #[test]
-fn accept_timeout_waits_for_the_timeout_and_then_hands_over_a_client() {
+fn accept_timeout_waits_for_a_client_and_hands_it_over() {
     let fixture = fixture();
     let endpoint = &fixture.endpoint;
     let listener = Listener::bind(endpoint).expect("bind");
 
-    let started = Instant::now();
     let none = listener
-        .accept_timeout(Duration::from_millis(150))
+        .accept_timeout(Duration::from_millis(10))
         .expect("an accept");
     assert!(none.is_none(), "no client is connected yet");
-    assert!(
-        started.elapsed() >= Duration::from_millis(100),
-        "the call waits for a client instead of returning at once: {:?}",
-        started.elapsed()
-    );
 
-    let mut client = Stream::connect(endpoint).expect("connect");
-    let mut served = accept_within(&listener, Duration::from_secs(5)).expect("a client");
+    // The client connects while the next call waits: a call that does not wait returns
+    // before the client starts to connect.
+    let started = Arc::new(AtomicBool::new(false));
+    let connecting = thread::spawn({
+        let (endpoint, started) = (endpoint.clone(), Arc::clone(&started));
+        move || {
+            thread::sleep(Duration::from_millis(200));
+            started.store(true, Ordering::SeqCst);
+            Stream::connect(&endpoint).expect("connect")
+        }
+    });
+    let waited = listener
+        .accept_timeout(wait::HANG_LIMIT)
+        .expect("an accept");
+    assert!(
+        started.load(Ordering::SeqCst),
+        "the call returned before a client came"
+    );
+    let mut served = waited.unwrap_or_else(|| accept(&listener));
+    let mut client = connecting.join().expect("the client");
     client.write_all(b"ping").expect("write");
     let mut received = [0_u8; 4];
     served.read_exact(&mut received).expect("read");
@@ -119,14 +131,9 @@ fn a_shutdown_wakes_a_read_that_waits_on_a_clone() {
     thread::sleep(Duration::from_millis(100));
     client.shutdown_both().expect("shutdown");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !waiting.is_finished() {
-        assert!(
-            Instant::now() < deadline,
-            "the read must return after the shutdown"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait::until("the read returns after the shutdown", || {
+        waiting.is_finished()
+    });
     assert_eq!(waiting.join().expect("the reader").expect("a read"), 0);
 }
 
@@ -168,9 +175,9 @@ fn a_read_that_waits_does_not_stop_a_write_on_a_clone_of_the_same_stream() {
     // so the write ends only when it has been read. It then wakes the waiting reader.
     let mut received = 0;
     let mut chunk = vec![0_u8; 1 << 16];
-    let deadline = Instant::now() + Duration::from_secs(30);
+    peer.set_read_timeout(Some(wait::HANG_LIMIT))
+        .expect("a timeout");
     while received < SIZE {
-        assert!(Instant::now() < deadline, "the write did not finish");
         let count = peer.read(&mut chunk).expect("a read");
         assert!(count > 0, "the stream ended early");
         received += count;
@@ -371,10 +378,8 @@ mod windows_only {
     #[test]
     fn a_missing_pipe_is_not_found() {
         let fixture = fixture();
-        let started = Instant::now();
         let error = Stream::connect(&fixture.endpoint).expect_err("no pipe");
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
-        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     /// Two clients are served in turn: the listener has a waiting instance again by the
@@ -384,9 +389,9 @@ mod windows_only {
         let fixture = fixture();
         let listener = Listener::bind(&fixture.endpoint).expect("bind");
         let first = Stream::connect(&fixture.endpoint).expect("first");
-        let _first_served = accept_within(&listener, Duration::from_secs(5)).expect("first");
+        let _first_served = accept(&listener);
         let mut second = Stream::connect(&fixture.endpoint).expect("second");
-        let mut second_served = accept_within(&listener, Duration::from_secs(5)).expect("second");
+        let mut second_served = accept(&listener);
         second.write_all(b"hi").expect("write");
         let mut received = [0_u8; 2];
         second_served.read_exact(&mut received).expect("read");

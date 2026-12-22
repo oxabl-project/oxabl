@@ -4,9 +4,11 @@
 //! Each entry is walked on a worker thread, which the first type request that
 //! needs the entry starts. A request never waits for the walk: it reads the
 //! listing that exists, and says that it is incomplete. A created or deleted
-//! class file or folder that a client reports drops the listings it is under,
-//! and a changed class file makes them stale: the old list is served, marked
-//! incomplete, until a new walk ends. An entry outside the folders the client
+//! class file or folder that a client reports drops the listings it is under.
+//! A changed class file is read alone and its class is patched into them. More
+//! than [`MAX_PATCHED`] such reads for one event make the listings stale
+//! instead: the old list is served, marked incomplete, until a new walk ends.
+//! An entry outside the folders the client
 //! watches is walked again after [`RELIST`], because nothing tells the daemon
 //! that it changed; one under them after [`WATCHED_RELIST`], as a backstop for
 //! an event that never came, and after [`RELIST`] when its walk was not whole.
@@ -55,13 +57,18 @@ const MAX_DIRECTORIES: usize = 50_000;
 /// The deepest package a walk reads.
 const MAX_DEPTH: usize = 32;
 
-/// The most bytes of a class file that the header scan reads: the header is
-/// among the first statements.
+/// The most bytes of a class file that the header scan lexes: the header is
+/// among the first statements. The whole file is read from the disk first.
 const HEAD_BYTES: usize = 64 * 1024;
 
 /// The most entries the session keeps. An entry per directory of the open
 /// files (`root_relative_include_paths`) would otherwise grow without a bound.
 pub const MAX_ENTRIES: usize = 64;
+
+/// The most class files that one event of changed files reads into the
+/// listings. A larger one, such as a branch switch, makes them stale, and one
+/// walk on a worker thread reads the files.
+pub const MAX_PATCHED: usize = 16;
 
 /// How long the listing of an entry that no file event covers is kept.
 pub const RELIST: Duration = Duration::from_secs(60);
@@ -80,6 +87,8 @@ pub struct ClassListings {
     /// The `[workspace.sources].exclude` patterns of the session's
     /// configuration, replaced when a configuration is installed.
     exclusions: Mutex<Arc<ExcludedPaths>>,
+    /// Held through a [`refresh`](ClassListings::refresh).
+    refreshing: Mutex<()>,
     /// [`RELIST`] and [`WATCHED_RELIST`], unless a test sets another.
     relist: Option<(Duration, Duration)>,
 }
@@ -95,6 +104,8 @@ struct State {
 }
 
 struct Slot {
+    /// Where the walk and the reads of changed files read the entry.
+    fs: Arc<dyn FileSystem>,
     /// Counts the events that made the listing wrong: a walk that started
     /// before the last one keeps nothing.
     generation: u64,
@@ -103,6 +114,27 @@ struct Slot {
     /// A walk of this entry runs now. It lives as long as the slot does, so a
     /// drop never makes a second walk of the same entry.
     walking: bool,
+}
+
+/// The holds that a test build takes from the path of `entry` before its walk.
+fn hold_walk(state: &Mutex<State>, entry: &Path) {
+    let held = entry.to_string_lossy();
+    oxabl_common::hold_if_injected_with(
+        oxabl_common::panic_sites::DAEMON_CLASS_LISTING_WALK,
+        &held,
+        || crate::stderr::log(&format!("oxabl-test: class listing walk held {held}")),
+    );
+    if oxabl_common::INJECTION_ENABLED
+        && lock(state)
+            .entries
+            .get(entry)
+            .is_some_and(|slot| slot.built.is_some())
+    {
+        oxabl_common::hold_if_injected(
+            oxabl_common::panic_sites::DAEMON_CLASS_LISTING_REWALK,
+            &held,
+        );
+    }
 }
 
 struct Built {
@@ -116,6 +148,93 @@ struct Built {
     /// A class file changed since the walk: the list is served as incomplete
     /// until a new walk ends.
     stale: bool,
+}
+
+impl Built {
+    /// Put what `changed` says of its one file in the place of what the list
+    /// held of it.
+    fn patch(&mut self, changed: Changed) {
+        self.complete &= changed.whole;
+        let mut found = self
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, class)| class.name.eq_ignore_ascii_case(&changed.name));
+        let at = found.next().map(|(at, _)| at);
+        if found.next().is_some() {
+            // Two files whose names differ only in case: a walk tells which.
+            self.stale = true;
+            return;
+        }
+        if at.map(|at| &self.classes[at]) == changed.class.as_ref() {
+            return;
+        }
+        let mut classes = self.classes.to_vec();
+        match (at, changed.class) {
+            (Some(at), Some(class)) => classes[at] = class,
+            (Some(at), None) => drop(classes.remove(at)),
+            (None, class) => classes.extend(class),
+        }
+        self.classes = classes.into();
+    }
+}
+
+/// What one changed class file says now.
+struct Changed {
+    /// The name the compiler loads the file by.
+    name: String,
+    class: Option<ClassListing>,
+    /// False when the file cannot be read, or is cut before its header.
+    whole: bool,
+}
+
+/// Read the class file `path` as a walk of `entry` does. `None` when the walk
+/// does not read it.
+fn read_changed(
+    fs: &dyn FileSystem,
+    entry: &Path,
+    path: &Path,
+    exclusions: &ExcludedPaths,
+) -> Option<Changed> {
+    let name = walked_name(entry, path, exclusions)?;
+    let mut walked = Walked {
+        classes: Vec::new(),
+        complete: true,
+        has_rcode: false,
+    };
+    list_class(fs, path, &name, &mut walked);
+    Some(Changed {
+        name,
+        class: walked.classes.pop(),
+        whole: walked.complete,
+    })
+}
+
+/// The name under which a walk of `entry` lists the class file `path`. `None`
+/// when the walk does not read the file.
+fn walked_name(entry: &Path, path: &Path, exclusions: &ExcludedPaths) -> Option<String> {
+    let mut parts = path.strip_prefix(entry).ok()?.iter();
+    let file = parts.next_back()?.to_str()?;
+    let stem = class_stem(file)?;
+    if file.starts_with('.') || exclusions.excludes(path) {
+        return None;
+    }
+    let mut directory = entry.to_path_buf();
+    let mut name = String::new();
+    for (depth, part) in parts.enumerate() {
+        let part = part.to_str()?;
+        directory.push(part);
+        if depth == MAX_DEPTH || part.starts_with('.') || part.contains(['.', ' ']) {
+            return None;
+        }
+        if exclusions.excludes(&directory) {
+            return None;
+        }
+        name.push_str(part);
+        name.push('.');
+    }
+    name.push_str(stem);
+    Some(name)
 }
 
 /// What the entries of a question still wait for.
@@ -231,7 +350,8 @@ impl ClassListings {
                 awaiting.no_list = true;
                 continue;
             }
-            let slot = slots.entry(entry.clone()).or_insert(Slot {
+            let slot = slots.entry(entry.clone()).or_insert_with(|| Slot {
+                fs: Arc::clone(fs),
                 generation: 0,
                 used: *tick,
                 built: None,
@@ -314,16 +434,7 @@ impl ClassListings {
             .spawn(move || {
                 loop {
                     let max_files = max_files_for(&entry);
-                    let held = entry.to_string_lossy();
-                    oxabl_common::hold_if_injected_with(
-                        oxabl_common::panic_sites::DAEMON_CLASS_LISTING_WALK,
-                        &held,
-                        || {
-                            crate::stderr::log(&format!(
-                                "oxabl-test: class listing walk held {held}"
-                            ))
-                        },
-                    );
+                    hold_walk(&state, &entry);
                     let walked =
                         oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files, &exclusions));
                     let mut state = lock(&state);
@@ -372,29 +483,72 @@ impl ClassListings {
     }
 
     /// Drop the listings that a class file or folder at one of `paths`,
-    /// created or deleted, makes wrong: those of the entries the path is under.
+    /// created or deleted, makes wrong: those of the entries the path is under,
+    /// and those of the entries under it, which a moved or deleted folder takes
+    /// with it.
     pub fn forget(&self, paths: &[PathBuf]) {
-        self.invalidate(paths, false);
-    }
-
-    /// Mark stale the listings that a class file at one of `paths` that
-    /// changed may make wrong (its header): they stay until a new walk ends.
-    pub fn refresh(&self, paths: &[PathBuf]) {
-        self.invalidate(paths, true);
-    }
-
-    fn invalidate(&self, paths: &[PathBuf], keep: bool) {
         for (entry, slot) in &mut lock(&self.state).entries {
-            if !paths.iter().any(|path| path.starts_with(entry)) {
+            if paths
+                .iter()
+                .any(|path| path.starts_with(entry) || entry.starts_with(path))
+            {
+                slot.generation += 1;
+                slot.built = None;
+            }
+        }
+    }
+
+    /// Bring the listings up to date with the class files at `paths` that
+    /// changed. Each file is read and patched in, so a save walks nothing. More
+    /// than [`MAX_PATCHED`] reads make the listings stale instead. A walk that
+    /// runs may have read an old file, so it walks again.
+    pub fn refresh(&self, paths: &[PathBuf]) {
+        // Two saves of one file reach the list in the order of their reads.
+        let _in_order = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
+        let above: Vec<(PathBuf, &Path, Arc<dyn FileSystem>)> = lock(&self.state)
+            .entries
+            .iter()
+            .flat_map(|(entry, slot)| {
+                paths
+                    .iter()
+                    .filter(move |path| path.starts_with(entry))
+                    .map(move |path| (entry.clone(), path.as_path(), Arc::clone(&slot.fs)))
+            })
+            .collect();
+        if above.len() > MAX_PATCHED {
+            self.make_stale(above.iter().map(|(entry, ..)| entry));
+            return;
+        }
+        let exclusions = self.exclusions();
+        for (entry, path, fs) in above {
+            if !fs.exists(path) {
+                // R-code of the class may stay, which only a walk sees.
+                self.forget(&[path.to_path_buf()]);
                 continue;
             }
-            slot.generation += 1;
-            if keep {
+            // Read with the state unlocked: a request does not wait for the disk.
+            let Some(changed) = read_changed(&*fs, &entry, path, &exclusions) else {
+                continue;
+            };
+            if let Some(slot) = lock(&self.state).entries.get_mut(&entry) {
+                if slot.walking {
+                    slot.generation += 1;
+                }
+                if let Some(built) = &mut slot.built {
+                    built.patch(changed);
+                }
+            }
+        }
+    }
+
+    fn make_stale<'a>(&self, stale: impl Iterator<Item = &'a PathBuf>) {
+        let mut state = lock(&self.state);
+        for entry in stale {
+            if let Some(slot) = state.entries.get_mut(entry) {
+                slot.generation += 1;
                 if let Some(built) = &mut slot.built {
                     built.stale = true;
                 }
-            } else {
-                slot.built = None;
             }
         }
     }
@@ -852,8 +1006,9 @@ mod tests {
     #[derive(Default)]
     struct Probe {
         files: Mutex<InMemoryFileSystem>,
-        /// While true, the listing of `/w` waits.
+        /// While true, the listing of `held`, or of `/w`, waits.
         gate: Mutex<bool>,
+        held: Mutex<Option<PathBuf>>,
         lists_of_root: std::sync::atomic::AtomicUsize,
         fail_reads: std::sync::atomic::AtomicBool,
     }
@@ -894,12 +1049,32 @@ mod tests {
             if dir == Path::new("/w") {
                 self.lists_of_root
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let held = self.held.lock().unwrap().clone();
+            if dir == held.as_deref().unwrap_or(Path::new("/w")) {
                 while *self.gate.lock().unwrap() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
             }
             self.files.lock().unwrap().list_dir(dir)
         }
+    }
+
+    /// Waits for a walk to end while the walk of `probe` is held, and releases
+    /// it. The limit of the waiter is longer than the wait of the test for it,
+    /// so only the end of the walk wakes it in time.
+    fn woken_by_the_walk(listings: &Arc<ClassListings>, probe: &Probe, seen: u64) -> u64 {
+        let (woke, waited) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(listings);
+        std::thread::spawn(move || {
+            let _ = woke.send(waiter.wait_change(seen, Duration::from_secs(3600)));
+        });
+        // Lets the waiter park, so that the end of the walk has to wake it.
+        std::thread::sleep(Duration::from_millis(50));
+        *probe.gate.lock().unwrap() = false;
+        waited
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the walk ended and the waiter did not wake")
     }
 
     fn count(answer: &ListedClasses) -> usize {
@@ -1046,8 +1221,107 @@ mod tests {
         assert_eq!(probe.lists(), 2, "one walk for the event");
     }
 
+    /// More changed class files under `/w` than one event reads.
+    fn many_changed() -> Vec<PathBuf> {
+        (0..=MAX_PATCHED)
+            .map(|k| PathBuf::from(format!("/w/app/Changed{k}.cls")))
+            .collect()
+    }
+
+    fn sorted(answer: &ListedClasses) -> Vec<(&str, bool)> {
+        let mut classes: Vec<_> = answer
+            .lists
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(|class| (class.name.as_str(), class.is_abstract))
+            .collect();
+        classes.sort_unstable();
+        classes
+    }
+
     #[test]
-    fn a_changed_file_serves_the_old_list_as_incomplete_until_a_new_walk_ends() {
+    fn a_changed_file_is_patched_into_the_list_and_the_entry_is_not_walked() {
+        let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::default();
+        let excludes = Excludes::new(&["gen/**".to_string()]).unwrap();
+        listings.set_excludes(Some(PathBuf::from("/w")), excludes);
+        let entries = [PathBuf::from("/w")];
+        let watched = Some(Path::new("/w"));
+        listed(&listings, &fs, watched, 1);
+        settle(&listings);
+        let changed = |path: &str, text: &str| {
+            probe.put(path, text);
+            listings.refresh(&[PathBuf::from(path)]);
+            listings.classes(&fs, &entries, watched)
+        };
+        let added = changed("/w/app/Part.cls", "CLASS app.Part ABSTRACT:\n");
+        assert!(added.complete);
+        assert_eq!(sorted(&added), [("app.Part", true), ("app.Util", false)]);
+        // Files that a walk does not read.
+        for path in [
+            "/w/gen/Made.cls",
+            "/w/.hidden/X.cls",
+            "/w/a b/Y.cls",
+            "/w/app/.Z.cls",
+        ] {
+            assert_eq!(
+                sorted(&changed(path, "CLASS Other:\n")),
+                sorted(&added),
+                "{path}"
+            );
+        }
+        let gone = changed("/w/app/Part.cls", "x = 1.\n");
+        assert!(gone.complete);
+        assert_eq!(sorted(&gone), [("app.Util", false)]);
+        probe
+            .fail_reads
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let unread = changed("/w/app/Util.cls", "CLASS app.Util:\n");
+        assert!(!unread.complete && sorted(&unread).is_empty());
+        assert_eq!(probe.lists(), 1, "the entry was walked again");
+    }
+
+    /// Its r-code can still be there, which only a walk sees.
+    #[test]
+    fn a_change_of_a_file_that_is_gone_walks_the_entry_again() {
+        let probe = Probe::with(&[("/w/app/Part.cls", "CLASS app.Part:\n")]);
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::default();
+        let watched = Some(Path::new("/w"));
+        listed(&listings, &fs, watched, 1);
+        settle(&listings);
+        *probe.files.lock().unwrap() = InMemoryFileSystem::default();
+        probe.put("/w/app/Part.r", "r");
+        listings.refresh(&[PathBuf::from("/w/app/Part.cls")]);
+        listed(&listings, &fs, watched, 0);
+        settle(&listings);
+        assert_eq!(probe.lists(), 2, "the entry was not walked again");
+    }
+
+    #[test]
+    fn a_change_during_a_walk_is_read_by_a_second_walk() {
+        let probe = Probe::with(&[("/w/A.cls", "CLASS A:\n"), ("/w/z/B.cls", "CLASS z.B:\n")]);
+        // The walk has read `A.cls` when it lists `z`.
+        *probe.held.lock().unwrap() = Some(PathBuf::from("/w/z"));
+        *probe.gate.lock().unwrap() = true;
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::default();
+        let entries = [PathBuf::from("/w")];
+        listings.classes(&fs, &entries, None);
+        while probe.lists() == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        probe.put("/w/A.cls", "CLASS A ABSTRACT:\n");
+        listings.refresh(&[PathBuf::from("/w/A.cls")]);
+        *probe.gate.lock().unwrap() = false;
+        let answer = listed(&listings, &fs, None, 2);
+        assert_eq!(sorted(&answer), [("A", true), ("z.B", false)]);
+    }
+
+    #[test]
+    fn many_changed_files_serve_the_old_list_as_incomplete_until_a_new_walk_ends() {
         let probe = Probe::with(&[("/w/app/Fresh.cls", "")]);
         let fs: Arc<dyn FileSystem> = probe.clone();
         let listings = ClassListings::default();
@@ -1069,7 +1343,7 @@ mod tests {
             0
         );
         *probe.gate.lock().unwrap() = true;
-        listings.refresh(&[PathBuf::from("/w/app/Fresh.cls")]);
+        listings.refresh(&many_changed());
         let during = listings.classes(&fs, &entries, Some(Path::new("/w")));
         assert!(!during.complete, "a stale list is incomplete");
         *probe.gate.lock().unwrap() = false;
@@ -1087,9 +1361,10 @@ mod tests {
     fn an_entry_with_no_list_or_a_stale_list_awaits_its_walk_and_a_waiter_wakes_when_it_ends() {
         let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
         let fs: Arc<dyn FileSystem> = probe.clone();
-        let listings = ClassListings::default();
+        let listings = Arc::new(ClassListings::default());
         let entries = [PathBuf::from("/w")];
         let watched = Some(Path::new("/w"));
+        *probe.gate.lock().unwrap() = true;
         // No list yet: awaiting, and the walk is running.
         let seen = listings.walks_ended();
         let (first, awaiting) = listings.ask(&fs, &entries, watched);
@@ -1103,21 +1378,15 @@ mod tests {
         );
         assert!(listings.walking(&entries));
         // A waiter wakes when the walk ends, not when its limit passes.
-        let waited = Instant::now();
-        assert_ne!(listings.wait_change(seen, Duration::from_secs(20)), seen);
-        assert!(
-            waited.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            waited.elapsed()
-        );
+        assert_ne!(woken_by_the_walk(&listings, &probe, seen), seen);
         assert!(!listings.walking(&entries));
         let (whole, awaiting) = listings.ask(&fs, &entries, watched);
         assert!(whole.complete && !awaiting.any());
         settle(&listings);
-        // A changed class file: the old list is served, incomplete and awaiting,
-        // and a held walk keeps a waiter until it ends.
+        // Many changed class files: the old list is served, incomplete and
+        // awaiting, and a held walk keeps a waiter until it ends.
         *probe.gate.lock().unwrap() = true;
-        listings.refresh(&[PathBuf::from("/w/app/Util.cls")]);
+        listings.refresh(&many_changed());
         let seen = listings.walks_ended();
         let (stale, awaiting) = listings.ask(&fs, &entries, watched);
         assert!(
@@ -1130,22 +1399,7 @@ mod tests {
         );
         assert_eq!(count(&stale), 1);
         assert_eq!(listings.wait_change(seen, Duration::from_millis(100)), seen);
-        let (changed, woke_after) = {
-            let listings = &listings;
-            std::thread::scope(|scope| {
-                let waiter = scope.spawn(move || {
-                    let now = listings.wait_change(seen, Duration::from_secs(20));
-                    (now, Instant::now())
-                });
-                std::thread::sleep(Duration::from_millis(50));
-                let released = Instant::now();
-                *probe.gate.lock().unwrap() = false;
-                let (now, woke) = waiter.join().unwrap();
-                (now != seen, woke.saturating_duration_since(released))
-            })
-        };
-        assert!(changed, "the walk ended and the waiter did not wake");
-        assert!(woke_after < Duration::from_secs(5), "{woke_after:?}");
+        assert_ne!(woken_by_the_walk(&listings, &probe, seen), seen);
         let (after, awaiting) = listings.ask(&fs, &entries, watched);
         assert!(after.complete && !awaiting.any());
         settle(&listings);

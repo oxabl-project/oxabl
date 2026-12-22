@@ -8,6 +8,7 @@
 //! on. A test build reads a low mark from `OXABL_TEST_QUEUE_LIMIT`, so these tests
 //! need only a few MB.
 
+use crate::common::wait;
 use crate::session;
 
 use std::io::{BufRead, BufReader, Write};
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_daemon_protocol::{Registration, canonical_root, registration_path_in};
 use serde_json::{Value, json};
@@ -31,9 +32,6 @@ const WRITE_LIMIT: usize = 64 << 20;
 
 /// How long a held site of the daemon waits, in milliseconds.
 const HOLD_MS: u64 = 3000;
-
-/// The time for each step that the daemon must do.
-const LIMIT: Duration = Duration::from_secs(60);
 
 /// One `oxabl daemon`, with its stderr kept.
 struct Daemon {
@@ -74,14 +72,13 @@ impl Daemon {
         let mut child = command.spawn().unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         keep_stderr(child.stderr.take().unwrap(), Arc::clone(&stderr));
-        let started = Instant::now();
-        while !registration.exists() && started.elapsed() < LIMIT {
+        wait::until("the daemon registers", || {
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "the daemon exited at its start"
             );
-            thread::sleep(Duration::from_millis(10));
-        }
+            registration.exists()
+        });
         let registration: Registration =
             serde_json::from_slice(&std::fs::read(&registration).expect("the daemon registers"))
                 .unwrap();
@@ -118,15 +115,12 @@ impl Daemon {
 
     /// Wait until the daemon's stderr holds `needle` `count` times.
     fn wait_for_stderr(&self, needle: &str, count: usize) {
-        let started = Instant::now();
-        while self.stderr().matches(needle).count() < count {
-            assert!(
-                started.elapsed() < LIMIT,
-                "the daemon did not write `{needle}` {count} times in {LIMIT:?}; its stderr:\n{}",
-                self.stderr()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        let written = wait::poll(|| self.stderr().matches(needle).count() >= count);
+        assert!(
+            written,
+            "the daemon did not write `{needle}` {count} times; its stderr:\n{}",
+            self.stderr()
+        );
     }
 
     /// A connected client that has had its answer to `initialize` and reads every
@@ -141,7 +135,7 @@ impl Daemon {
     /// more until the test asks it to.
     fn silent_client(&self) -> Client {
         let stream = connect(&self.socket).unwrap();
-        stream.set_write_timeout(Some(LIMIT)).unwrap();
+        stream.set_write_timeout(Some(wait::HANG_LIMIT)).unwrap();
         let mut client = Client {
             input: Some(BufReader::new(stream.try_clone().unwrap())),
             stream,
@@ -229,19 +223,17 @@ impl Client {
         self.messages = Some(rx);
     }
 
-    /// The answer to the request `id`, within the time limit.
+    /// The answer to the request `id`.
     fn answer(&self, id: u64) -> Value {
         let messages = self.messages.as_ref().expect("a client that reads");
-        let deadline = Instant::now() + LIMIT;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match messages.recv_timeout(left) {
+            match messages.recv_timeout(wait::HANG_LIMIT) {
                 Ok(message) if message["id"] == json!(id) && message.get("method").is_none() => {
                     return message;
                 }
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("no answer to request {id} within {LIMIT:?}")
+                    panic!("no message while request {id} has no answer")
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     panic!("the daemon closed the connection before it answered request {id}")
@@ -344,7 +336,7 @@ fn assert_serves(daemon: &mut Daemon, after: &str) {
 fn a_client_that_writes_and_never_reads_is_disconnected() {
     let mut daemon = Daemon::start(Some(QUEUE_LIMIT));
     let stream = connect(&daemon.socket).unwrap();
-    stream.set_write_timeout(Some(LIMIT)).unwrap();
+    stream.set_write_timeout(Some(wait::HANG_LIMIT)).unwrap();
     let mut client = Client {
         stream,
         input: None,
@@ -370,7 +362,6 @@ fn a_client_that_writes_and_never_reads_is_disconnected() {
     // Answers this client does not read, so the daemon waits to write them.
     frames.extend((1..=4).map(|id| symbols(id, &uri)));
 
-    let started = Instant::now();
     let mut written = 0usize;
     let mut next = 0usize;
     let refused = loop {
@@ -384,10 +375,9 @@ fn a_client_that_writes_and_never_reads_is_disconnected() {
             Err(error) => break error,
         }
         assert!(
-            written < WRITE_LIMIT && started.elapsed() < LIMIT,
-            "the daemon still reads after {written} bytes in {:?}, with a high-water \
-             mark of {QUEUE_LIMIT} bytes",
-            started.elapsed()
+            written < WRITE_LIMIT,
+            "the daemon still reads after {written} bytes, with a high-water mark of \
+             {QUEUE_LIMIT} bytes"
         );
     };
     assert!(
@@ -492,20 +482,20 @@ fn a_client_that_does_not_read_its_answers_is_disconnected() {
     // One answer larger than the mark, then small requests: each answer that comes
     // while the large one waits finds the queue past the mark.
     stuck.write(&highlights(1, &uri)).unwrap();
-    let started = Instant::now();
     let mut id = 2;
-    let refused = loop {
-        if let Err(error) = stuck.write(&symbols(id, &small)) {
-            break error;
-        }
-        assert!(
-            started.elapsed() < LIMIT,
-            "the daemon kept the connection of a client that read none of {id} answers, \
-             one of them about 2 MB, with a mark of {QUEUE_LIMIT} bytes"
-        );
+    let mut refused = None;
+    let closed = wait::poll(|| {
+        refused = stuck.write(&symbols(id, &small)).err();
         id += 1;
         thread::sleep(Duration::from_millis(100));
-    };
+        refused.is_some()
+    });
+    assert!(
+        closed,
+        "the daemon kept the connection of a client that read none of {id} answers, \
+         one of them about 2 MB, with a mark of {QUEUE_LIMIT} bytes"
+    );
+    let refused = refused.unwrap();
     assert!(
         matches!(
             refused.kind(),
@@ -533,7 +523,6 @@ fn a_client_that_closes_its_read_side_is_disconnected() {
     client.stream.shutdown(std::net::Shutdown::Read).unwrap();
     let text = large_source();
     let uri = daemon.uri("big.p");
-    let started = Instant::now();
     let mut written = 0usize;
     let mut id = 0;
     let refused = loop {
@@ -552,10 +541,8 @@ fn a_client_that_closes_its_read_side_is_disconnected() {
         // A bound on the requests too: each one starts a worker, so a daemon that
         // never closes must not load the machine and fail the other tests.
         assert!(
-            written < WRITE_LIMIT && id < 300 && started.elapsed() < LIMIT,
-            "the daemon still reads the client that does not read after {id} requests in \
-             {:?}",
-            started.elapsed()
+            written < WRITE_LIMIT && id < 300,
+            "the daemon still reads the client that does not read after {id} requests"
         );
         thread::sleep(Duration::from_millis(5));
     };
@@ -585,18 +572,12 @@ fn threads_named(pid: u32, prefixes: &[&str]) -> Vec<String> {
 /// Waits until `pid` has no thread whose name starts with one of `prefixes`.
 #[cfg(target_os = "linux")]
 fn wait_until_ended(pid: u32, prefixes: &[&str]) {
-    let started = Instant::now();
-    loop {
-        let left = threads_named(pid, prefixes);
-        if left.is_empty() {
-            return;
-        }
-        assert!(
-            started.elapsed() < LIMIT,
-            "the threads of the gone client did not end in {LIMIT:?}: {left:?}"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    let ended = wait::poll(|| threads_named(pid, prefixes).is_empty());
+    assert!(
+        ended,
+        "the threads of the gone client did not end: {:?}",
+        threads_named(pid, prefixes)
+    );
 }
 
 /// When the daemon cannot write to a client, the requests of that client that wait

@@ -11,10 +11,10 @@
 //! Variable names are chosen on purpose: `oF` and `oN` lex as the keywords `OF`
 //! and `ON`, so no variable has such a name.
 
+use super::wait;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
@@ -723,8 +723,13 @@ pub fn calls_rows() -> Vec<CallRow> {
             no_overload_count("OpenEdge.Core.IOModeHelper", "ToString", 3),
             "oH:ToString(1, 2, 3)",
         ),
-        // A class of the workspace that inherits a built-in class is not judged.
-        oe(quiet("MESSAGE oOE:GetMesage(1).")),
+        // A class of the workspace that inherits a built-in class: `CL007` reads its chain,
+        // `CL006` does not judge it.
+        oe(cl007(
+            "MESSAGE oOE:GetMesage(1).",
+            "class `app.OrderError` has no member `GetMesage`".to_string(),
+            "GetMesage",
+        )),
         oe(quiet("MESSAGE oOE:GetMessage(1, 2).")),
         // An include that did not expand may hold the argument.
         quiet("MESSAGE oErr:GetMessage({missing-arg.i})."),
@@ -809,11 +814,11 @@ impl Report {
     }
 }
 
-/// `oxabl check --json --no-format file` in `ws`, killed after `limit`. Fails
+/// `oxabl check --json --no-format file` in `ws`, killed when it hangs. Fails
 /// when the file was not checked, when a member name after a colon is reported
 /// as an undefined symbol, or when a type name is.
 #[track_caller]
-pub fn check_within(ws: &Workspace, file: &str, limit: Duration) -> Report {
+pub fn check(ws: &Workspace, file: &str) -> Report {
     let mut child = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .args(["check", "--json", "--no-format", file])
         .current_dir(&ws.root)
@@ -833,17 +838,10 @@ pub fn check_within(ws: &Workspace, file: &str, limit: Duration) -> Report {
         stderr.read_to_string(&mut text).ok();
         text
     });
-    let deadline = Instant::now() + limit;
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("`oxabl check {file}` did not end within {limit:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    if wait::exited_within(&mut child, wait::HANG_LIMIT).is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("`oxabl check {file}` did not end, so hung");
     }
     let stdout = out.join().unwrap();
     let stderr = err.join().unwrap();
@@ -864,11 +862,6 @@ pub fn check_within(ws: &Workspace, file: &str, limit: Duration) -> Report {
     assert_no_member_lint0001(&report);
     assert_no_type_lint0001(&report);
     report
-}
-
-#[track_caller]
-pub fn check(ws: &Workspace, file: &str) -> Report {
-    check_within(ws, file, Duration::from_secs(120))
 }
 
 /// No `LINT0001` names a word that follows a colon in the source: a member is

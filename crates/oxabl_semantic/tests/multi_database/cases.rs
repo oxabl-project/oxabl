@@ -29,6 +29,7 @@ impl WorkspaceIndex for Base {
             inherits: None,
             implements: Vec::new(),
             imports: Default::default(),
+            other_names: Vec::new(),
         }))
     }
 

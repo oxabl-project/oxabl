@@ -11,6 +11,7 @@
 //! A test build of the daemon writes one line to stderr for each workspace pass
 //! when `OXABL_TEST_PASS_COUNTS` is set (see `incremental_pass_lsp.rs`).
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -252,6 +253,27 @@ fn an_event_for_a_file_of_the_root_asks_for_a_refresh() {
     );
 }
 
+/// The client watches `*.toml` for `oxabl.toml` and the classes file.
+#[test]
+fn an_event_for_a_toml_file_that_the_session_does_not_read_does_nothing() {
+    let folders = Folders::new();
+    folders.write("alpha/oxabl.toml", "[workspace]\nname = \"alpha\"\n");
+    folders.write("alpha/a.p", MAIN);
+    folders.write("alpha/other.toml", "");
+    let a = folders.path("alpha/a.p");
+    let mut session = folders.start("alpha");
+    session.open(&a, MAIN);
+    let _ = next_codes(&session, &a);
+    let _ = drain(&session);
+
+    changed(&mut session, &[&folders.path("alpha/other.toml")]);
+    let messages = drain(&session);
+    let published = publications_in(&messages);
+    assert!(published.is_empty(), "published again: {published:?}");
+    let refreshes = refreshes_in(&messages);
+    assert!(refreshes.is_empty(), "asked for a refresh: {refreshes:?}");
+}
+
 #[test]
 fn an_event_for_a_file_on_an_include_path_outside_the_root_still_reaches_the_session() {
     let folders = Folders::new();
@@ -283,9 +305,9 @@ fn an_event_for_a_file_on_an_include_path_outside_the_root_still_reaches_the_ses
 /// `limit`.
 fn next_codes_within(session: &Session, path: &Path, limit: Duration) -> Option<Vec<String>> {
     let uri = file_uri(path);
-    let deadline = std::time::Instant::now() + limit;
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        let message = session.try_next(left)?;
+    let deadline = Deadline::after(limit);
+    while !deadline.passed() {
+        let message = session.try_next(deadline.left())?;
         if message["method"] == "textDocument/publishDiagnostics"
             && message["params"]["uri"] == json!(uri)
         {
@@ -340,7 +362,7 @@ fn an_event_for_an_include_of_an_open_buffer_outside_the_root_still_reaches_the_
     folders.write("other/sub/inc.i", INCLUDE_WITH_VAR);
     changed(&mut session, &[&folders.path("other/sub/inc.i")]);
     assert_eq!(
-        next_codes_within(&session, &b, Duration::from_secs(10)),
+        next_codes_within(&session, &b, wait::HANG_LIMIT),
         Some(Vec::<String>::new()),
         "the include of an open buffer changed and the finding stays"
     );

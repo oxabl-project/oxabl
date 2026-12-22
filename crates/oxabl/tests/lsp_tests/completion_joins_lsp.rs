@@ -5,9 +5,8 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait;
 use crate::completion;
-
-use std::time::{Duration, Instant};
 
 use completion::{Answer, Case, Files, SNIPPET, Ws, label};
 use serde_json::{Value, json};
@@ -263,30 +262,24 @@ fn a_change_of_the_overrides_file_changes_the_next_answer() {
 
 #[test]
 fn a_request_does_not_wait_for_a_pass_that_is_held() {
-    let slow =
-        "/* OXABL-TEST-HOLD:daemon.pass-file@4000 */\nDEFINE VARIABLE iHeld AS INTEGER NO-UNDO.\n";
-    let mut ws = files().file("src/slow.p", slow).start();
+    // The pass is held at `slow.p`, past the wait for an answer, until the test
+    // makes `release`.
+    let scratch = tempfile::tempdir().unwrap();
+    let release = scratch.path().join("release");
+    let slow = format!(
+        "/* OXABL-TEST-HOLD:daemon.pass-file@120000|{}| */\nDEFINE VARIABLE iHeld AS INTEGER NO-UNDO.\n",
+        release.display()
+    );
+    let mut ws = files().file("src/slow.p", &slow).start();
     // The usage request starts a pass, and the pass waits at `slow.p`.
     let id = ws.session.next_request_id();
     ws.session.send(json!({
         "jsonrpc": "2.0", "id": id, "method": "oxabl/tableUsage",
         "params": {"table": "customer"}
     }));
-    let started = Instant::now();
     let answer = ws.complete("main.p", WHERE);
-    let took = started.elapsed();
     assert_eq!(join_labels(&answer), [NAME_MATCH]);
-    assert!(
-        took < Duration::from_millis(2500),
-        "the request waited for the pass: {took:?}"
-    );
-    // The pass is still held: the usage request has not answered.
-    assert!(
-        ws.session
-            .try_next(Duration::from_millis(50))
-            .is_none_or(|message| message["id"] != json!(id)),
-        "the pass ended before the request"
-    );
+    std::fs::write(&release, "").unwrap();
     let _: Value = ws.session.wait_for(|m| m["id"] == json!(id));
 }
 
@@ -310,16 +303,17 @@ fn the_detail_counts_the_of_phrases_that_the_relation_does_not_keep() {
 /// Ask for the completion at `marked` until `ready` holds for the answer. The
 /// relations of a pass are made by a job in the background and a request reads
 /// what is built, so an answer that needs the evidence of a pass comes a
-/// moment after the pass. A bound for a failure, not a measure.
+/// moment after the pass. Gives the last answer when none is ready, for the
+/// assertion of the caller.
 fn complete_until(ws: &mut Ws, marked: &str, ready: impl Fn(&Answer) -> bool) -> Answer {
-    let limit = Instant::now() + Duration::from_secs(30);
-    loop {
+    let mut last = None;
+    wait::poll(|| {
         let answer = ws.complete("main.p", marked);
-        if ready(&answer) || Instant::now() > limit {
-            return answer;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        let done = ready(&answer);
+        last = Some(answer);
+        done
+    });
+    last.expect("one completion at least")
 }
 
 /// The completion of `WHERE` once the evidence of the workspace is in it.
@@ -331,29 +325,29 @@ fn complete_until_usage(ws: &mut Ws) -> Answer {
 
 #[test]
 fn a_completion_does_not_wait_for_the_relations_of_a_pass_that_a_job_builds() {
-    // The build of the relations of each pass waits 4 s: no request may.
-    let held = "# OXABL-TEST-HOLD:daemon.relations@4000\n";
+    // The build of the relations of each pass is held, past the wait for an
+    // answer, until the test makes `release`: no request may wait for it.
+    let scratch = tempfile::tempdir().unwrap();
+    let release = scratch.path().join("release");
+    let held = format!(
+        "# OXABL-TEST-HOLD:daemon.relations@120000|{}|\n",
+        release.display()
+    );
     let mut ws = files()
-        .file("oxabl-relations.toml", held)
+        .file("oxabl-relations.toml", &held)
         .file("src/of.p", OF_JOIN)
         .start();
     ask_usage(&mut ws);
     // A request that reads no relations makes the base of the document.
     ws.complete("main.p", "DISPLAY 1.\nFI|");
-    // The first request for the join items is as fast as the next ones: the
-    // build holds for 4 s, and none of them may wait for it.
-    let started = Instant::now();
+    // The first request for the join items answers while the build is held.
     let answer = ws.complete("main.p", WHERE);
-    let first = started.elapsed();
     assert!(!join_labels(&answer).is_empty(), "{}", answer.summary());
-    assert!(
-        first < Duration::from_millis(1500),
-        "the first completion waited for the relations: {first:?}"
-    );
     // The answer rests on the names while the relations are built.
     let answer = ws.complete("main.p", WHERE);
     assert_eq!(detail(&answer, NAME_MATCH), "relation 50%: name match");
-    // A later request has them.
+    // A request after the build has them.
+    std::fs::write(&release, "").unwrap();
     let answer = complete_until_usage(&mut ws);
     assert_eq!(
         detail(&answer, NAME_MATCH),

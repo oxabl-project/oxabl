@@ -1,21 +1,14 @@
-//! The answers about a large `.df` document never make the server stop answering
-//! requests for other documents, through the real `oxabl lsp`
-//! (`docs/design/df-documents.md`, "The tree").
+//! The answers about a large `.df` document are bounded and built off the loop of
+//! the server, through the real `oxabl lsp` (`docs/design/df-documents.md`, "The
+//! tree").
 //!
 //! A schema dump of a large database has hundreds of thousands of lines, and an
 //! editor asks for the outline, the folds and the semantic tokens after each edit.
 //! The loop that handles every message must only hand over what the parse worker
-//! built, so an ABL request of the session never waits for the cost of the document. The
-//! timing tests send the three requests and then a cheap request for an ABL buffer.
-//! The text is real, and no test marker holds anything: only the real cost shows
-//! whether the answers are built off that loop. The thread test reads which thread
-//! built each answer.
+//! built, so a request for another document never waits for the cost of the
+//! document. A test build says which thread built each answer.
 
 use crate::session;
-
-use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -24,18 +17,13 @@ use session::{Session, file_uri};
 /// symbols. That is over the bound of the outline.
 const TABLES: usize = 1200;
 
-/// The longest the ABL request may take. The answer for the whole outline takes
-/// several times as long in a test build when it is built on the loop.
-const LIMIT: Duration = Duration::from_millis(500);
-
 /// The `rangeLimit` that the client sends, as VS Code does.
 const RANGE_LIMIT: usize = 5000;
 
-const SMALL: &str = "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n";
-
 /// A schema dump: `tables` tables with ten fields and three indexes each.
 fn schema(tables: usize) -> String {
-    let mut text = String::new();
+    // The marker makes a test build say which thread built each answer.
+    let mut text = String::from("/* OXABL-TEST-COUNT:lsp.df-parse */\n");
     for table in 0..tables {
         text.push_str(&format!(
             "ADD TABLE \"t{table}\"\n  AREA \"Data\"\n  DESCRIPTION \"table {table}\"\n  \
@@ -75,22 +63,16 @@ fn capabilities() -> Value {
 struct Setup {
     _dir: tempfile::TempDir,
     session: Session,
-    small: std::path::PathBuf,
     big: std::path::PathBuf,
 }
 
-/// A session with `small.p` open and answered, and the large `.df` open and
-/// parsed: its first outline is answered.
+/// A session with the large `.df` open and parsed: its first outline is answered.
 fn setup(tables: usize) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let root = oxabl_common::canonical_path(dir.path()).unwrap();
     std::fs::write(root.join("oxabl.toml"), "[workspace]\nname = \"waits\"\n").unwrap();
-    let small = root.join("small.p");
     let big = root.join("big.df");
-    std::fs::write(&small, SMALL).unwrap();
     let mut session = Session::start_with(&root, capabilities());
-    session.open(&small, SMALL);
-    probe(&mut session, &small);
     session.send(json!({
         "jsonrpc": "2.0", "method": "textDocument/didOpen",
         "params": {"textDocument": {
@@ -106,30 +88,8 @@ fn setup(tables: usize) -> Setup {
     Setup {
         _dir: dir,
         session,
-        small,
         big,
     }
-}
-
-/// The time of one request for `file`, which is cheap to answer.
-fn probe(session: &mut Session, file: &Path) -> Duration {
-    let start = Instant::now();
-    let answer = session.request(
-        "textDocument/foldingRange",
-        json!({"textDocument": {"uri": file_uri(file)}}),
-    );
-    assert!(answer.get("result").is_some(), "the answer: {answer}");
-    start.elapsed()
-}
-
-/// The tests time requests and each one loads the machine, so they run one at a
-/// time. `cargo test` runs them in one process, and this lock orders them; under
-/// `cargo nextest` each test is a process, and the test group `timing-waits` of
-/// `.config/nextest.toml` orders them.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-fn serial() -> MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What the three requests of an editor for one `.df` document answered.
@@ -140,67 +100,52 @@ struct DfAnswers {
 }
 
 /// Send the requests that an editor sends for `big` after each edit (the outline,
-/// the folds and the semantic tokens), then the request for `small`. Gives the
-/// time from the send until the answer for `small` arrives, and the three answers.
-fn requests_then_probe(session: &mut Session, big: &Path, small: &Path) -> (Duration, DfAnswers) {
-    let methods = [
+/// the folds and the semantic tokens).
+fn editor_requests(session: &mut Session, big: &std::path::Path) -> DfAnswers {
+    let params = || json!({"textDocument": {"uri": file_uri(big)}});
+    let [outline, folds, tokens] = [
         "textDocument/documentSymbol",
         "textDocument/foldingRange",
         "textDocument/semanticTokens/full",
-    ];
-    let ids = methods.map(|_| session.next_request_id());
-    let probe_id = session.next_request_id();
-    let started = Instant::now();
-    for (id, method) in ids.iter().zip(methods) {
-        session.send(json!({
-            "jsonrpc": "2.0", "id": id, "method": method,
-            "params": {"textDocument": {"uri": file_uri(big)}}
-        }));
+    ]
+    .map(|method| session.request(method, params())["result"].clone());
+    DfAnswers {
+        outline,
+        folds,
+        tokens,
     }
-    session.send(json!({
-        "jsonrpc": "2.0", "id": probe_id, "method": "textDocument/foldingRange",
-        "params": {"textDocument": {"uri": file_uri(small)}}
-    }));
-    let mut answers: Vec<Option<Value>> = vec![None; ids.len()];
-    session.wait_for(|m| {
-        if let Some(at) = ids.iter().position(|id| m["id"] == json!(id)) {
-            answers[at] = Some(m["result"].clone());
-        }
-        m["id"] == json!(probe_id)
-    });
-    let took = started.elapsed();
-    let [outline, folds, tokens] = [0, 1, 2].map(|at| {
-        answers[at].take().unwrap_or_else(|| {
-            let id = ids[at];
-            session.wait_for(|m| m["id"] == json!(id))["result"].clone()
-        })
-    });
-    (
-        took,
-        DfAnswers {
-            outline,
-            folds,
-            tokens,
-        },
-    )
+}
+
+/// Each tree and answer was built by a worker of the server, and none by its loop.
+fn assert_built_off_the_loop(session: &Session) {
+    let stderr = session.stderr();
+    let built: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains(" built on thread "))
+        .collect();
+    assert!(!built.is_empty(), "{stderr}");
+    for line in built {
+        let worker = if line.contains("df answer built") {
+            "oxabl-df-answer"
+        } else {
+            "oxabl-df-parse"
+        };
+        assert!(
+            line.ends_with(&format!(" built on thread {worker}")),
+            "{line}"
+        );
+    }
 }
 
 #[test]
-fn a_request_for_an_abl_buffer_after_the_outline_of_a_large_df_is_answered_at_once() {
-    let _serial = serial();
+fn the_answers_about_a_large_df_are_bounded_and_built_off_the_loop() {
     let Setup {
         mut session,
-        small,
         big,
         _dir,
     } = setup(TABLES);
 
-    let (took, answers) = requests_then_probe(&mut session, &big, &small);
-    eprintln!("the request took {took:?}");
-    assert!(
-        took < LIMIT,
-        "a request for an ABL buffer waited {took:?} for the answers about a .df"
-    );
+    let answers = editor_requests(&mut session, &big);
     let outline = answers.outline;
     // Over the bound the answer holds the tables, with no children.
     let tables = outline.as_array().expect("the outline is answered");
@@ -214,15 +159,13 @@ fn a_request_for_an_abl_buffer_after_the_outline_of_a_large_df_is_answered_at_on
         .as_array()
         .expect("the tokens are answered");
     assert!(data.len() > TABLES * 5, "{}", data.len());
+    assert_built_off_the_loop(&session);
 }
 
-/// The timing tests cannot tell the answers that are built on the worker from ones
-/// that are built on the loop when the bounds keep the answers small, so the test
-/// build says which thread built each of them, and which thread copied each
-/// answer for its request.
+/// One line for each tree and each answer: the test build says which thread built
+/// each of them, and which thread copied each answer for its request.
 #[test]
 fn the_answers_are_built_by_the_parse_worker_and_not_on_the_loop() {
-    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let root = oxabl_common::canonical_path(dir.path()).unwrap();
     std::fs::write(root.join("oxabl.toml"), "[workspace]\nname = \"waits\"\n").unwrap();
@@ -267,10 +210,8 @@ fn the_answers_are_built_by_the_parse_worker_and_not_on_the_loop() {
 
 #[test]
 fn the_same_holds_right_after_an_edit_of_the_large_df() {
-    let _serial = serial();
     let Setup {
         mut session,
-        small,
         big,
         _dir,
     } = setup(TABLES);
@@ -286,12 +227,7 @@ fn the_same_holds_right_after_an_edit_of_the_large_df() {
             }]
         }
     }));
-    let (took, answers) = requests_then_probe(&mut session, &big, &small);
-    eprintln!("the request took {took:?}");
-    assert!(
-        took < LIMIT,
-        "a request for an ABL buffer waited {took:?} for the answers about a .df"
-    );
-    let outline = answers.outline;
+    let outline = editor_requests(&mut session, &big).outline;
     assert!(outline.is_array(), "the outline is answered: {outline}");
+    assert_built_off_the_loop(&session);
 }

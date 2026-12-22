@@ -560,6 +560,7 @@ fn include_names(text: &str) -> IncludeNames {
             }
             _ => {
                 if name_end < start {
+                    oxabl_common::test_tally::count("includers.name_end_search");
                     name_end = start
                         + text[start..]
                             .find(|c: char| c.is_whitespace() || c == '}')
@@ -594,6 +595,7 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
 /// `{1}` or `{*}`.
 fn names_by_reference(token: &str) -> bool {
     token.match_indices('{').any(|(i, _)| {
+        oxabl_common::test_tally::count("includers.name_brace");
         token[i + 1..]
             .chars()
             .next()
@@ -622,4 +624,32 @@ fn name_includers(d: &mut Diagnostic, includers: &[String]) {
         }
         None => note,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use oxabl_common::test_tally;
+
+    use super::{NAME_LIMIT, include_names};
+
+    #[test]
+    fn a_long_run_of_braces_costs_no_more_than_its_size() {
+        const BRACES: usize = 20_000;
+        let label = "a run of braces";
+        let braces = "{".repeat(BRACES);
+        let found = test_tally::within(|| label.to_string(), || include_names(&braces));
+        // A token that long is no file name.
+        assert!(found.computed);
+        let of = |event: &str| -> usize {
+            test_tally::counts()
+                .expect("a test build counts")
+                .into_iter()
+                .filter(|(of, counted, _)| of == label && *counted == event)
+                .map(|(_, _, n)| n)
+                .sum()
+        };
+        assert_eq!(of("includers.name_end_search"), 1);
+        // Only the names within the limit are read, however long the run is.
+        assert!(of("includers.name_brace") <= NAME_LIMIT * NAME_LIMIT);
+    }
 }

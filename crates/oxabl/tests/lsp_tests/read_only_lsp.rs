@@ -9,6 +9,7 @@
 //! diagnostics, and the open buffer of the same path, the workspace pass and the
 //! other analyses do not see it.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -669,11 +670,18 @@ fn a_change_of_a_read_only_document_changes_its_tokens_and_nothing_else() {
     assert_eq!(after, of_new);
 }
 
-/// The text of a read-only document whose token job holds the overlay for 3 s.
-const HELD_OLD: &str = "/* OXABL-TEST-HOLD:lsp.semantic-snapshot@3000 */\n\
-    {defs.i}\n{defs.i}\n{defs.i}\n\
-    PROCEDURE OldProc:\n\
-    END PROCEDURE.\n";
+/// The text of a read-only document whose token job holds the overlay until
+/// `release` exists. The bound is above the wait for an answer, so a request
+/// that waits for the job fails.
+fn held_old(millis: u32, release: &Path) -> String {
+    format!(
+        "/* OXABL-TEST-HOLD:lsp.semantic-snapshot@{millis}|{}| */\n\
+         {{defs.i}}\n{{defs.i}}\n{{defs.i}}\n\
+         PROCEDURE OldProc:\n\
+         END PROCEDURE.\n",
+        release.display()
+    )
+}
 
 #[test]
 fn a_request_for_the_file_runs_while_a_token_job_of_the_old_side_holds_its_text() {
@@ -689,22 +697,21 @@ fn a_request_for_the_file_runs_while_a_token_job_of_the_old_side_holds_its_text(
     );
     assert_eq!(links_before.as_array().unwrap().len(), 1, "{links_before}");
     let tokens_before = tokens(&mut session, &file);
-    let of_held = tokens_of_file(
-        &mut session,
-        &ws,
-        "held.p",
-        &HELD_OLD.replace("@3000", "@0"),
-    );
+    let release = ws.path("release");
+    let of_held = tokens_of_file(&mut session, &ws, "held.p", &held_old(0, &release));
 
-    let uri = open_read_only(&mut session, &main, HELD_OLD);
+    let uri = open_read_only(&mut session, &main, &held_old(600_000, &release));
     let held = session.next_request_id();
     session.send(json!({
         "jsonrpc": "2.0", "id": held, "method": "textDocument/semanticTokens/full",
         "params": {"textDocument": {"uri": uri}}
     }));
-    // The worker holds the old text for 3 s; the file's own requests do not wait for it.
-    std::thread::sleep(Duration::from_millis(400));
-    let started = std::time::Instant::now();
+    wait::until("the token job holds the old text", || {
+        session
+            .stderr()
+            .contains("OXABL-TEST-HOLD started: lsp.semantic-snapshot")
+    });
+    // The worker holds the old text; the file's own requests do not wait for it.
     let links = answer(
         &mut session,
         "textDocument/documentLink",
@@ -729,12 +736,8 @@ fn a_request_for_the_file_runs_while_a_token_job_of_the_old_side_holds_its_text(
         names.contains(&"NewProc") && !names.contains(&"OldProc"),
         "{names:?}"
     );
-    assert!(
-        started.elapsed() < Duration::from_millis(2500),
-        "the requests for the file waited for the held job: {:?}",
-        started.elapsed()
-    );
 
+    std::fs::write(&release, "").unwrap();
     let old = session.wait_for(|m| m["id"] == json!(held));
     assert!(old.get("error").is_none(), "{old}");
     assert_eq!(old["result"]["data"], of_held);

@@ -7,10 +7,15 @@ pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
+pub mod class_buffer_moved;
+pub mod class_buffer_unpositioned;
 pub mod class_contracts;
 pub mod class_name;
+pub mod computed_event_name;
+pub mod condition_false;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
+pub mod credential_stored_plain;
 pub mod database_ambiguous_table;
 pub mod default_lock;
 pub mod delete_not_in_finally;
@@ -32,19 +37,27 @@ pub mod missing_no_undo;
 pub mod missing_return;
 pub mod missing_widget_pool;
 pub mod nullable_db_field;
+pub mod output_overwritten;
 pub mod persistent_procedure_leak;
 pub mod procedure_wide_transaction;
 pub mod run_value;
 pub mod scope_widened;
 mod security_support;
+pub mod sensitive_field_logged;
+pub mod sensitive_field_serialized;
 pub mod shared_state;
 pub mod signature_mismatch;
+pub mod super_procedure;
 pub mod table_write_policy;
+// Facts shared by the security rules about classified fields.
+mod local_values;
+mod sensitive_support;
 pub mod transaction_spans_call;
 pub mod transaction_spans_ui;
 pub mod triggers_disabled;
 pub mod type_mismatch_assignment;
 pub mod undefined_symbol;
+pub mod unfollowed_handle_call;
 pub mod unknown_in_comparison;
 pub mod unknown_member;
 pub mod unknown_propagation;
@@ -56,8 +69,15 @@ pub mod unused_variable;
 pub mod valexp_bypassed;
 pub mod whole_index_scan;
 
+mod spelling;
+mod undefined_names;
+
 // The `RUN` statements and call-graph entries the call rules read.
 mod call_support;
+// The class default buffers, for DB008 and DB009.
+pub(crate) mod class_buffer;
+// What each CFG node does to the records of the buffers.
+pub(crate) mod record_state;
 // Wording and anchoring for the handle rules.
 mod handle_support;
 // Shared queries over the scope analysis for the lock and transaction rules.
@@ -117,6 +137,14 @@ pub const CL009: &str = "CL009";
 pub const CL010: &str = "CL010";
 /// Diagnostic code for `override-without-base` (CL011).
 pub const CL011: &str = "CL011";
+/// Diagnostic code for `output-overwritten` (`strict.calls`).
+pub const CL015: &str = "CL015";
+/// Diagnostic code for `computed-event-name` (CL012).
+pub const CL012: &str = "CL012";
+/// Diagnostic code for `unfollowed-handle-call` (CL013).
+pub const CL013: &str = "CL013";
+/// Diagnostic code for `super-procedure` (CL014).
+pub const CL014: &str = "CL014";
 /// Diagnostic code for `implicit-transaction` (TX001).
 pub const TX001: &str = "TX001";
 /// Diagnostic code for `procedure-wide-transaction` (TX002).
@@ -160,6 +188,12 @@ pub const DB005: &str = "DB005";
 pub const DB006: &str = "DB006";
 /// Diagnostic code for `break-group-skipped` (DB007).
 pub const DB007: &str = "DB007";
+/// Diagnostic code for `class-buffer-moved` (DB008).
+pub const DB008: &str = "DB008";
+/// Diagnostic code for `class-buffer-unpositioned` (DB009).
+pub const DB009: &str = "DB009";
+/// Diagnostic code for `condition-always-false` (DB010).
+pub const DB010: &str = "DB010";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";
@@ -191,6 +225,15 @@ pub const ABLSEC018: &str = "ABLSEC018";
 
 /// Diagnostic code for `table-write-policy` (ABLSEC019).
 pub const ABLSEC019: &str = "ABLSEC019";
+
+/// Diagnostic code for `sensitive-field-logged` (ABLSEC020).
+pub const ABLSEC020: &str = "ABLSEC020";
+
+/// Diagnostic code for `sensitive-field-serialized` (ABLSEC021).
+pub const ABLSEC021: &str = "ABLSEC021";
+
+/// Diagnostic code for `credential-stored-plain` (ABLSEC022).
+pub const ABLSEC022: &str = "ABLSEC022";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";

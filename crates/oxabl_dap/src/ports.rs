@@ -329,8 +329,9 @@ mod tests {
 
     #[test]
     fn the_system_offers_a_port_that_can_be_bound_and_one_that_is_taken_is_not_free() {
-        let port = probe_port().unwrap();
-        assert!(is_free("127.0.0.1", port));
+        // Another process can take an offered port before this test binds it, so one of a few is enough.
+        let mut offered = (0..20).map(|_| probe_port().unwrap());
+        assert!(offered.any(|port| is_free("127.0.0.1", port)));
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let taken = listener.local_addr().unwrap().port();
         assert!(!is_free("127.0.0.1", taken));

@@ -9,6 +9,7 @@
 mod cl003_signature_mismatch;
 mod cl004_unresolved_call;
 mod cl006_cl007_builtin_members;
+mod cl015_output_overwritten;
 mod doc_examples;
 mod registry_run;
 

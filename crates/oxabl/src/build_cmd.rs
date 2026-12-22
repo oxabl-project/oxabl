@@ -93,7 +93,7 @@ fn non_empty_variable(name: &str) -> Option<String> {
 
 /// The overlay that `--config-overlay` or, failing that, `OXABL_BUILD_OVERLAY`
 /// names.
-fn overlay_file(flag: Option<&Path>) -> Option<Overlay> {
+pub(crate) fn overlay_file(flag: Option<&Path>) -> Option<Overlay> {
     match (flag, non_empty_variable("OXABL_BUILD_OVERLAY")) {
         (Some(path), _) => Some(Overlay {
             path: path.to_path_buf(),

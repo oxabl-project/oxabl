@@ -1,12 +1,14 @@
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as vsctm from "vscode-textmate";
 import * as onig from "vscode-oniguruma";
+import { corpusFiles, repoRoot, shapes } from "./inputs";
 
-// Fuzzes the TextMate grammar for slow lines and for a rule stack that grows without bound.
+// Fuzzes the TextMate grammar for a rule stack that grows without bound, and for input that it
+// cannot tokenize. It checks no time: `grammar.bench.ts` measures the speed.
 //
 //   OXABL_FUZZ_SEED     seed of the random generators (default 1); a failure prints it
 //   OXABL_FUZZ_SECONDS  time box of each random phase (default 2)
@@ -18,7 +20,6 @@ import * as onig from "vscode-oniguruma";
 // Replay a failure with `OXABL_FUZZ_SEED=<seed> pnpm vitest run test/grammar/fuzz.test.ts`.
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, "../../../..");
 const grammarPath = process.env.OXABL_GRAMMAR ?? resolve(here, "../../syntaxes/abl.tmLanguage.json");
 
 const SEED = Number(process.env.OXABL_FUZZ_SEED ?? 1);
@@ -27,64 +28,10 @@ const SCALE = Number(process.env.OXABL_FUZZ_SCALE ?? 10000);
 const OUT = process.env.OXABL_FUZZ_OUT;
 const LINE_CAP = Number(process.env.OXABL_FUZZ_LINE_CAP ?? 20000);
 
-// The time budgets hold on a machine that runs the calibration in CALIBRATION_MS or less; a
-// slower machine (a CI runner) gets budgets larger by the same factor. The calibration does not
-// use the grammar, so a slow grammar cannot raise its own budget. A grammar that is slow on
-// every line is the corpus test's to catch: its budget is absolute.
-const CALIBRATION_MS = 2.5;
-let speed = 1;
-
-// A line of n characters may take this long. The corpus test holds 50 ms for real lines.
-const lineBudgetMs = (chars: number) => (50 + chars * 0.02) * speed;
-const fileBudgetMs = () => 2000 * speed;
 // Deepest rule stack any input may leave behind. The grammar counts at most 50 nested
 // comments or include references (`x-nesting-limit` in the template); a few outer rules
 // (a `&GLOBAL-DEFINE`, a string) may sit around them. Real files stay below 10.
 const DEPTH_BUDGET = 64;
-
-const EXTENSIONS = new Set([".p", ".w", ".cls", ".i", ".v", ".abl"]);
-const SKIP_DIRS = new Set(["target", "node_modules"]);
-
-function corpusFiles(): string[] {
-  const found: string[] = [];
-  const walk = (dir: string, inTests: boolean) => {
-    for (const name of readdirSync(dir)) {
-      if (SKIP_DIRS.has(name)) continue;
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) {
-        walk(path, inTests || name === "tests");
-      } else if (inTests && EXTENSIONS.has(extname(name).toLowerCase())) {
-        found.push(path);
-      }
-    }
-  };
-  walk(join(repoRoot, "resources"), true);
-  const crates = join(repoRoot, "crates");
-  for (const name of readdirSync(crates)) {
-    const path = join(crates, name);
-    if (statSync(path).isDirectory()) walk(path, false);
-  }
-  return found.sort();
-}
-
-// The best of 20 rounds of a fixed scan: the engine's speed on this machine, not its load.
-function calibrationMs(): number {
-  const text = 'ASSIGN cName = "abc":U + STRING(iCount, ">>9") cNote = SUBSTITUTE("&1", x). '.repeat(250);
-  const scanner = new onig.OnigScanner(["[A-Za-z_][A-Za-z0-9_-]*", '"(?:[^"~]|~.)*"', "\\s+", "\\d+(?:\\.\\d+)?", "."]);
-  const str = new onig.OnigString(text);
-  let best = Infinity;
-  for (let round = 0; round < 20; round++) {
-    const start = performance.now();
-    for (let at = 0; at < text.length; ) {
-      const match = scanner.findNextMatchSync(str, at);
-      at = match ? Math.max(match.captureIndices[0].end, at + 1) : text.length;
-    }
-    best = Math.min(best, performance.now() - start);
-  }
-  str.dispose();
-  scanner.dispose();
-  return best;
-}
 
 // Small, fast, seedable generator.
 function rng(seed: number) {
@@ -119,21 +66,9 @@ beforeAll(async () => {
   const loaded = await registry.loadGrammar("source.abl");
   if (!loaded) throw new Error(`cannot load ${grammarPath}`);
   grammar = loaded;
-  const calibration = calibrationMs();
-  speed = Math.max(1, calibration / CALIBRATION_MS);
-  console.log(`calibration ${calibration.toFixed(2)} ms: budgets x${speed.toFixed(2)}`);
-  // The engine compiles its scanners on first use; time the steady state.
-  let warm = vsctm.INITIAL;
-  for (const line of ["/* c */ DEFINE VARIABLE a AS INTEGER NO-UNDO.", "&SCOPED-DEFINE x 1", 'x = "s":U + {&x}.']) {
-    warm = grammar.tokenizeLine(line, warm).ruleStack;
-  }
 });
 
 interface Run {
-  totalMs: number;
-  worstLineMs: number;
-  worstLine: number;
-  worstLineChars: number;
   maxDepth: number;
   lines: number;
 }
@@ -141,19 +76,11 @@ interface Run {
 function tokenize(text: string): Run {
   const lines = text.split(/\r?\n/);
   let stack = vsctm.INITIAL;
-  const run: Run = { totalMs: 0, worstLineMs: 0, worstLine: 0, worstLineChars: 0, maxDepth: 0, lines: lines.length };
-  for (let n = 0; n < lines.length; n++) {
-    const line = LINE_CAP > 0 ? lines[n].slice(0, LINE_CAP) : lines[n];
-    const start = performance.now();
+  const run: Run = { maxDepth: 0, lines: lines.length };
+  for (const whole of lines) {
+    const line = LINE_CAP > 0 ? whole.slice(0, LINE_CAP) : whole;
     stack = grammar.tokenizeLine(line, stack).ruleStack;
-    const ms = performance.now() - start;
-    run.totalMs += ms;
     run.maxDepth = Math.max(run.maxDepth, stack.depth);
-    if (ms > run.worstLineMs) {
-      run.worstLineMs = ms;
-      run.worstLine = n + 1;
-      run.worstLineChars = line.length;
-    }
   }
   return run;
 }
@@ -164,34 +91,17 @@ interface Finding {
   input: string;
 }
 const findings: Finding[] = [];
-let slowest: Finding | undefined;
 let deepest: Finding | undefined;
 let inputsRun = 0;
 
-// Runs one input, records it, and returns the failures it causes. A slow run is repeated
-// twice: a scheduling pause or a garbage collection is not a slow grammar, so the fastest
-// of the three counts.
+// Runs one input, records it, and returns the failures it causes.
 function check(name: string, input: string, runs?: Run[]): string[] {
-  let run = tokenize(input);
-  for (let retry = 0; retry < 2 && run.worstLineMs > lineBudgetMs(run.worstLineChars); retry++) {
-    const again = tokenize(input);
-    if (again.worstLineMs < run.worstLineMs) run = again;
-  }
+  const run = tokenize(input);
   inputsRun++;
   runs?.push(run);
   const finding = { name, run, input };
-  if (!slowest || run.worstLineMs > slowest.run.worstLineMs) slowest = finding;
   if (!deepest || run.maxDepth > deepest.run.maxDepth) deepest = finding;
   const failures: string[] = [];
-  const budget = lineBudgetMs(run.worstLineChars);
-  if (run.worstLineMs > budget) {
-    failures.push(
-      `${name}: line ${run.worstLine} (${run.worstLineChars} chars) took ${run.worstLineMs.toFixed(1)} ms, budget ${budget.toFixed(0)} ms`,
-    );
-  }
-  if (run.totalMs > fileBudgetMs()) {
-    failures.push(`${name}: input took ${run.totalMs.toFixed(0)} ms, budget ${fileBudgetMs().toFixed(0)} ms`);
-  }
   if (run.maxDepth > DEPTH_BUDGET) failures.push(`${name}: rule stack reached depth ${run.maxDepth}, budget ${DEPTH_BUDGET}`);
   if (failures.length) findings.push(finding);
   return failures;
@@ -204,87 +114,14 @@ function save(label: string, f: Finding | undefined) {
 }
 
 function summary(label: string) {
-  const s = slowest;
   const d = deepest;
-  console.log(
-    `${label}: seed ${SEED}, ${inputsRun} inputs; ` +
-      `slowest line ${s?.run.worstLineMs.toFixed(2)} ms (${s?.run.worstLineChars} chars) in ${s?.name}; ` +
-      `deepest stack ${d?.run.maxDepth} in ${d?.name}`,
-  );
-  save(`${label}-slowest`, s);
+  console.log(`${label}: seed ${SEED}, ${inputsRun} inputs; deepest stack ${d?.run.maxDepth} in ${d?.name}`);
   save(`${label}-deepest`, d);
   findings.forEach((f, i) => save(`${label}-finding-${i}`, f));
-  slowest = deepest = undefined;
+  deepest = undefined;
   inputsRun = 0;
   findings.length = 0;
 }
-
-// Pathological shapes. Each takes a size n and returns a whole input.
-const rep = (s: string, n: number) => s.repeat(n);
-const shapes: Record<string, (n: number) => string> = {
-  "open comments, one line": (n) => rep("/*", n),
-  "open comments, one per line": (n) => rep("/*\n", n),
-  "nested comments with text": (n) => rep("/* a ", n) + rep(" */", n),
-  "closed comments, one line": (n) => rep("/* a */ ", n),
-  "unbalanced double quote": (n) => `x = "${rep("a", n)}`,
-  "unbalanced single quote": (n) => `x = '${rep("a", n)}`,
-  "unbalanced quotes, one per line": (n) => rep('"a\n', n),
-  "quotes alternating": (n) => rep(`"'`, n),
-  "long run of tildes": (n) => rep("~", n),
-  "tildes before quote": (n) => `x = "${rep("~", n)}"`,
-  "tilde quote pairs": (n) => `x = "${rep('~"', n)}`,
-  "open include refs": (n) => rep("{", n),
-  "open preprocessor refs": (n) => rep("{&", n),
-  "preprocessor refs, closed": (n) => rep("{&a}", n),
-  "nested include refs": (n) => rep("{a ", n) + rep("}", n),
-  "open include refs, one per line": (n) => rep("{a\n", n),
-  "strings in open include refs": (n) => "{a " + rep('{"b" ', n),
-  "nested preprocessor refs": (n) => rep("{&a ", n) + rep("}", n),
-  "nested refs, one per line": (n) => rep("{&a\n", n),
-  "&IF run": (n) => rep("&IF ", n),
-  "&IF nest, one per line": (n) => rep("&IF a &THEN\n", n),
-  "&IF nest with ELSE": (n) => rep("&IF a &THEN\n&ELSE\n", n) + rep("&ENDIF\n", n),
-  "&SCOPED-DEFINE run": (n) => rep("&SCOPED-DEFINE a ", n),
-  "&SCOPED-DEFINE run, continued": (n) => rep("&SCOPED-DEFINE a ~\n", n),
-  "open include refs in a define": (n) => "&GLOBAL-DEFINE a {b " + rep("{", n),
-  "open comments in a define, continued": (n) => rep("&GLOBAL-DEFINE a /* ~\n", n),
-  "hyphen run": (n) => rep("-", n),
-  "hyphenated name": (n) => rep("a-", n) + "b",
-  "keyword hyphen chain": (n) => rep("no-undo-", n),
-  "colon run": (n) => rep(":", n),
-  "colon names": (n) => rep("a:", n),
-  "period run": (n) => rep(".", n),
-  "period names": (n) => rep("a.", n),
-  "slash star run": (n) => rep("/", n) + rep("*", n),
-  "star slash run": (n) => rep("*/", n),
-  "block comment lines": (n) => "/*\n" + rep("a\n", n),
-  "dots and colons": (n) => rep(".:", n),
-  "digits and dots": (n) => rep("1.", n),
-  "long numeric": (n) => rep("1", n),
-  "long identifier": (n) => rep("a", n),
-  "long spaces": (n) => `x${rep(" ", n)}y`,
-  "long whitespace tail": (n) => `x = 1.${rep(" ", n)}`,
-  "long tabs": (n) => rep("\t", n),
-  "long line of operators": (n) => rep("+ - * / < > = <> >= <= ", n),
-  "parentheses": (n) => rep("(", n) + rep(")", n),
-  "parentheses, one per line": (n) => rep("(\n", n),
-  "brackets": (n) => rep("[", n),
-  "block nesting": (n) => rep("DO:\n", n) + rep("END.\n", n),
-  "block nesting, one line": (n) => rep("DO: ", n) + rep("END. ", n),
-  "block nesting, unclosed": (n) => rep("IF a THEN DO:\n", n),
-  "procedure nesting": (n) => rep("PROCEDURE p:\n", n),
-  "function nesting": (n) => rep("FUNCTION f RETURNS INTEGER ():\n", n),
-  "method nesting": (n) => rep("METHOD PUBLIC VOID m():\n", n),
-  "class nesting": (n) => rep("CLASS c:\n", n),
-  "define without end": (n) => rep("DEFINE VARIABLE a AS INTEGER ", n),
-  "define chain": (n) => "DEFINE " + rep("VARIABLE ", n),
-  "generic type nesting": (n) => "DEFINE VARIABLE a AS A" + rep("<B", n) + rep(">", n) + ".",
-  "for each nest": (n) => rep("FOR EACH a:\n", n),
-  "string with colon suffix": (n) => rep('"a":U ', n),
-  "unicode": (n) => rep("é€𝄞", n),
-  "nul and control": (n) => rep("\u0000\u0001\u0007", n),
-  "carriage returns": (n) => rep("a\r", n),
-};
 
 // Sizes in steps of ten up to the scale, to expose super-linear growth.
 function sizes(): number[] {
@@ -295,19 +132,15 @@ function sizes(): number[] {
 }
 
 describe("pathological shapes", () => {
-  it("stay inside the line, file and depth budgets", () => {
+  it("stay inside the depth budget", () => {
     const failures: string[] = [];
-    const growth: string[] = [];
+    const depths: string[] = [];
     for (const [name, make] of Object.entries(shapes)) {
       const runs: Run[] = [];
       for (const n of sizes()) failures.push(...check(`${name} x${n}`, make(n), runs));
-      // Ten times the input may cost at most about thirty times the time.
-      const superLinear = runs.some((run, i) => i > 0 && run.totalMs > 30 * Math.max(runs[i - 1].totalMs, 1));
-      growth.push(
-        `${name}: depth ${runs[runs.length - 1].maxDepth}; ${runs.map((run) => run.totalMs.toFixed(1)).join(" / ")} ms for ${sizes().join(" / ")}${superLinear ? "  <-- super-linear" : ""}`,
-      );
+      depths.push(`${name}: depth ${runs[runs.length - 1].maxDepth}`);
     }
-    console.log(`shapes (total ms by size):\n  ${growth.join("\n  ")}`);
+    console.log(`shapes:\n  ${depths.join("\n  ")}`);
     summary("shapes");
     expect(failures, failures.join("\n")).toEqual([]);
   }, 600_000);
@@ -392,7 +225,7 @@ describe("random inputs", () => {
   const tokens = corpusTokens(files);
   const texts = files.map((f) => readFileSync(f, "latin1")).filter((t) => t.length > 0);
 
-  it("random corpus tokens stay inside the budgets", () => {
+  it("random corpus tokens stay inside the depth budget", () => {
     const r = rng(SEED);
     const failures: string[] = [];
     let i = 0;
@@ -401,7 +234,7 @@ describe("random inputs", () => {
     expect(failures.slice(0, 20), failures.slice(0, 20).join("\n")).toEqual([]);
   }, 3_600_000);
 
-  it("mutated corpus files stay inside the budgets", () => {
+  it("mutated corpus files stay inside the depth budget", () => {
     const r = rng(SEED + 1);
     const failures: string[] = [];
     let i = 0;
@@ -413,7 +246,7 @@ describe("random inputs", () => {
     expect(failures.slice(0, 20), failures.slice(0, 20).join("\n")).toEqual([]);
   }, 3_600_000);
 
-  it("a stray opener in a real file stays inside the budgets", () => {
+  it("a stray opener in a real file stays inside the depth budget", () => {
     // What a developer types before they close it: one unbalanced token, the rest of the file below it.
     const openers = ["/*", "*/", "{", "{&", '"', "'", "~", "(", "&IF a &THEN", "DO:", "// ", "/* /*", "{&a"];
     const r = rng(SEED + 2);
@@ -430,8 +263,7 @@ describe("random inputs", () => {
     expect(failures.slice(0, 20), failures.slice(0, 20).join("\n")).toEqual([]);
   }, 3_600_000);
 
-  it("keeps the corpus inside its own budgets after the fuzz", () => {
-    // The scanner caches of the engine must not slow a normal file down after hostile input.
+  it("keeps the corpus inside the depth budget after the fuzz", () => {
     const name = (f: string) => relative(repoRoot, f).split(sep).join("/");
     const failures: string[] = [];
     for (const f of files.slice(0, 40)) failures.push(...check(name(f), readFileSync(f, "latin1")));

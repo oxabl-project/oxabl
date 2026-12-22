@@ -13,6 +13,8 @@ use oxabl_daemon_protocol::{
 use oxabl_pipeline::ConfigOverrides;
 use serde_json::{Value, json};
 
+use crate::common::wait;
+
 const DF: &str = "ADD TABLE \"customer\"\n  AREA \"Data\"\n\n\
     ADD FIELD \"CustNum\" OF \"customer\" AS integer\n  ORDER 10\n\n\
     ADD FIELD \"Region\" OF \"customer\" AS character\n  ORDER 20\n\n\
@@ -229,16 +231,20 @@ fn ended_job(daemon: &Daemon, root: &Path) -> oxabl_daemon::usage::JobStats {
     ended_jobs(daemon, root, 1)
 }
 
+/// Holds `site` in the workspace at `dir` until the file `release` exists.
+fn hold_until(dir: &Path, site: &str, release: &Path) {
+    let marker = format!("# OXABL-TEST-HOLD:{site}@120000|{}|\n", release.display());
+    fs::write(dir.join("oxabl-relations.toml"), marker).unwrap();
+}
+
 /// The jobs of the stored pass, once `started` of them ran and none runs.
 fn ended_jobs(daemon: &Daemon, root: &Path, started: u64) -> oxabl_daemon::usage::JobStats {
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let stats = oxabl_daemon::usage::job_stats(&daemon.host, root).expect("a pass is stored");
-        if (stats.started >= started && !stats.running) || std::time::Instant::now() > limit {
-            return stats;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let stats = || oxabl_daemon::usage::job_stats(&daemon.host, root).expect("a pass is stored");
+    wait::until("the job of the stored pass ends", || {
+        let stats = stats();
+        stats.started >= started && !stats.running
+    });
+    stats()
 }
 
 #[test]
@@ -263,12 +269,9 @@ fn a_stored_pass_with_usage_gets_one_job_that_builds_its_index_and_relations() {
 #[test]
 fn an_edit_that_lands_before_the_job_looks_at_its_pass_ends_the_job() {
     let dir = workspace(&[("a.p", OF_JOIN)]);
-    // The job waits 1.5 s before it looks at its pass.
-    fs::write(
-        dir.path().join("oxabl-relations.toml"),
-        "# OXABL-TEST-HOLD:daemon.usage-job@1500\n",
-    )
-    .unwrap();
+    // The job waits, before it looks at its pass, until the test makes `release`.
+    let release = dir.path().join("release");
+    hold_until(dir.path(), "daemon.usage-job", &release);
     let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let mut daemon = Daemon::start(&root);
     let _: TableUsageResponse = daemon.call(method::TABLE_USAGE, json!({"table": "customer"}));
@@ -280,6 +283,7 @@ fn an_edit_that_lands_before_the_job_looks_at_its_pass_ends_the_job() {
             Some(root.join("a.p")),
         );
     });
+    fs::write(&release, "").unwrap();
     let stats = ended_job(&daemon, &root);
     assert_eq!(stats.started, 1, "{stats:?}");
     assert!(
@@ -297,18 +301,19 @@ fn an_edit_that_lands_before_the_job_looks_at_its_pass_ends_the_job() {
 #[test]
 fn a_job_runs_for_a_pass_once_however_often_it_is_asked_for() {
     let dir = workspace(&[("a.p", OF_JOIN)]);
-    // The relations take 600 ms to build: the job runs while it is asked for.
-    fs::write(
-        dir.path().join("oxabl-relations.toml"),
-        "# OXABL-TEST-HOLD:daemon.relations@600\n",
-    )
-    .unwrap();
+    // The build of the relations waits until the test makes `release`: the job
+    // runs while it is asked for.
+    let release = dir.path().join("release");
+    hold_until(dir.path(), "daemon.relations", &release);
     let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let mut daemon = Daemon::start(&root);
     let _: TableUsageResponse = daemon.call(method::TABLE_USAGE, json!({"table": "customer"}));
     for _ in 0..10 {
         oxabl_daemon::usage::start_job(&daemon.host, &root);
     }
+    let asked = oxabl_daemon::usage::job_stats(&daemon.host, &root).unwrap();
+    assert_eq!((asked.started, asked.running), (1, true), "{asked:?}");
+    fs::write(&release, "").unwrap();
     let stats = ended_job(&daemon, &root);
     assert!(stats.relations_built, "{stats:?}");
     // Built and current: no job starts for the pass.
@@ -322,23 +327,17 @@ fn a_job_runs_for_a_pass_once_however_often_it_is_asked_for() {
 #[test]
 fn a_request_that_waits_for_the_build_of_the_relations_ends_when_it_is_cancelled() {
     let dir = workspace(&[("a.p", OF_JOIN)]);
-    // The build takes 1.5 s.
-    fs::write(
-        dir.path().join("oxabl-relations.toml"),
-        "# OXABL-TEST-HOLD:daemon.relations@1500\n",
-    )
-    .unwrap();
+    // The build waits until the test makes `release`.
+    let release = dir.path().join("release");
+    hold_until(dir.path(), "daemon.relations", &release);
     let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let mut daemon = Daemon::start(&root);
     // The first request makes the pass keep usage, and the job of the pass
     // starts to build the relations.
     let _: TableUsageResponse = daemon.call(method::TABLE_USAGE, json!({"table": "customer"}));
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !oxabl_daemon::usage::job_stats(&daemon.host, &root).is_some_and(|s| s.relations_building)
-    {
-        assert!(std::time::Instant::now() < limit, "no build started");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait::until("the build of the relations starts", || {
+        oxabl_daemon::usage::job_stats(&daemon.host, &root).is_some_and(|s| s.relations_building)
+    });
     // The build is under way: a request that waits for it is cancelled.
     let request: RelationsRequest = serde_json::from_value(json!({})).unwrap();
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
@@ -349,19 +348,19 @@ fn a_request_that_waits_for_the_build_of_the_relations_ends_when_it_is_cancelled
             std::sync::Arc::clone(&cancel),
         );
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let answer = answer_relations(&host, &root, &request, &cancel).unwrap();
-            (answer.is_none(), started.elapsed())
+            answer_relations(&host, &root, &request, &cancel)
+                .unwrap()
+                .is_none()
         })
     };
     std::thread::sleep(std::time::Duration::from_millis(100));
     cancel.store(true, Ordering::Relaxed);
-    let (stopped, waited) = waiter.join().unwrap();
-    assert!(stopped, "the cancelled request answered after {waited:?}");
+    // The build is held, so only the cancel can end the request.
     assert!(
-        waited < std::time::Duration::from_millis(1000),
-        "the cancelled request waited {waited:?} for the build"
+        waiter.join().unwrap(),
+        "the cancelled request waited for the build"
     );
+    fs::write(&release, "").unwrap();
     // The job goes on and builds them.
     let stats = ended_job(&daemon, &root);
     assert!(stats.relations_built, "{stats:?}");

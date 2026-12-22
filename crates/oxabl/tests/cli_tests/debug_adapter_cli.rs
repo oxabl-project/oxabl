@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::dap::{Dap, Project, frame};
 use common::fake_avm;
@@ -71,6 +71,23 @@ fn launch_stops_at_a_breakpoint_and_runs_to_the_end() {
 
 // A program that the project gives by name (`RUN VALUE("main.p")`) is found on the PROPATH, as the
 // AVM finds it, and its stop is in the file that it found.
+/// The disconnect ends the program, so the adapter must not read the session again after it.
+#[test]
+fn a_disconnect_at_a_stop_writes_no_error_to_the_output() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, "main.p");
+    run_to(&mut dap, &project, "main.p", 16);
+    dap.disconnect();
+    // The adapter has exited, so this reads what is left of its output.
+    while dap
+        .event_within("output", common::wait::HANG_LIMIT)
+        .is_some()
+    {}
+    let console = dap.output("console");
+    assert!(!console.contains("is not possible"), "{console}");
+}
+
 #[test]
 fn a_program_given_by_name_is_found_on_the_propath() {
     let project = Project::new();
@@ -466,14 +483,7 @@ impl Avm {
     }
 
     fn ends_within(&self, wait: Duration) -> bool {
-        let deadline = std::time::Instant::now() + wait;
-        while self.runs() {
-            if std::time::Instant::now() > deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        true
+        common::wait::poll_within(wait, || !self.runs())
     }
 }
 
@@ -506,7 +516,7 @@ fn terminate_at_a_breakpoint_ends_the_avm_before_its_next_statement() {
     dap.ok("terminate", Value::Null);
     dap.event("terminated");
     assert!(
-        avm.ends_within(Duration::from_secs(5)),
+        avm.ends_within(common::wait::HANG_LIMIT),
         "the AVM still runs"
     );
     let output = dap.output("stdout");
@@ -521,10 +531,16 @@ fn terminate_at_a_breakpoint_ends_the_avm_before_its_next_statement() {
 #[test]
 fn terminate_in_a_long_statement_kills_the_avm_with_the_terminate_command() {
     let project = Project::new();
+    // A block far longer than the wait below, so that only the kill can end the AVM in it.
+    fs::write(
+        project.path("stuck.p"),
+        "MESSAGE \"blocked started\".\nFAKE-BLOCK 600.\nMESSAGE \"SHOULD-NOT-RUN\".\n",
+    )
+    .expect("the program is written");
     let behind = Behind::new(&project);
     let mut dap = Dap::spawn();
     dap.ok("initialize", json!({}));
-    let mut arguments = behind.launch_arguments(&project, "blocked.p");
+    let mut arguments = behind.launch_arguments(&project, "stuck.p");
     arguments["terminateCommand"] = json!(["kill", "-KILL", "{pid}"]);
     dap.ok("launch", arguments);
     dap.event("initialized");
@@ -535,7 +551,7 @@ fn terminate_in_a_long_statement_kills_the_avm_with_the_terminate_command() {
     dap.ok("terminate", Value::Null);
     dap.event("terminated");
     assert!(
-        avm.ends_within(Duration::from_secs(5)),
+        avm.ends_within(common::wait::HANG_LIMIT),
         "the AVM still runs"
     );
     dap.disconnect();
@@ -585,7 +601,7 @@ fn terminate_during_the_start_fails_the_launch_and_reports_the_end() {
     arguments["command"] = json!([
         "sh",
         "-c",
-        "echo oxabl-debug-pid:$$; echo ready:$$; exec sleep 30"
+        "echo oxabl-debug-pid:$$; echo ready:$$; exec sleep 600"
     ]);
     let launch = dap.send("launch", arguments);
     dap.wait_for_output("stdout", "ready:");
@@ -609,7 +625,7 @@ fn terminate_during_the_start_fails_the_launch_and_reports_the_end() {
     );
     dap.event("terminated");
     assert!(
-        avm.ends_within(Duration::from_secs(5)),
+        avm.ends_within(common::wait::HANG_LIMIT),
         "the process still runs"
     );
     dap.disconnect();
@@ -657,7 +673,7 @@ fn a_marker_line_in_the_output_of_the_program_does_not_name_the_process_to_kill(
     fs::write(
         project.path("spoof.p"),
         format!(
-            "MESSAGE \"oxabl-debug-pid:{}\".\nMESSAGE \"spoof sent\".\nFAKE-BLOCK 8.\n",
+            "MESSAGE \"oxabl-debug-pid:{}\".\nMESSAGE \"spoof sent\".\nFAKE-BLOCK 600.\n",
             bystander.0.id()
         ),
     )
@@ -676,7 +692,7 @@ fn a_marker_line_in_the_output_of_the_program_does_not_name_the_process_to_kill(
     dap.ok("terminate", Value::Null);
     dap.event("terminated");
     assert!(
-        avm.ends_within(Duration::from_secs(5)),
+        avm.ends_within(common::wait::HANG_LIMIT),
         "the AVM still runs"
     );
     assert!(
@@ -925,14 +941,7 @@ impl WindowsAvm {
     }
 
     fn ends_within(&self, wait: Duration) -> bool {
-        let deadline = std::time::Instant::now() + wait;
-        while self.runs() {
-            if std::time::Instant::now() > deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        true
+        common::wait::poll_within(wait, || !self.runs())
     }
 }
 
@@ -967,11 +976,7 @@ fn keep_to_the_end(project: &Project, command: Value) {
 }
 
 fn wait_for_file(path: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !Path::new(path).exists() {
-        assert!(Instant::now() < deadline, "{path} was not written");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    common::wait::until("the program writes its file", || Path::new(path).exists());
 }
 
 #[test]
@@ -1275,14 +1280,9 @@ fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
     } else {
         json!(["sh", "-c", "echo bad >&2; exit 3"])
     };
-    arguments["startTimeoutSeconds"] = json!(60);
-    let started = std::time::Instant::now();
+    // Far past the wait of the client, so only the end of the AVM can answer the launch.
+    arguments["startTimeoutSeconds"] = json!(600);
     let response = dap.request("launch", arguments);
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "the launch took {:?}",
-        started.elapsed()
-    );
     assert_eq!(response["success"], false, "{response}");
     let message = response["message"].as_str().unwrap_or("");
     assert!(message.contains("exited with 3"), "{message}");

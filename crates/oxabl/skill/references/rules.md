@@ -26,9 +26,9 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 
 | Code | Name | Default | Reports |
 |---|---|---|---|
-| LINT0001 | `undefined-symbol` | error | A name that resolves to nothing in scope; the `EXCEPT` list of a `DISPLAY` is `LINT0003`'s. This includes a class name in `NEW Name()`, in a `USING`, and in the type of a declaration (`DEFINE ... AS Name`, `VAR`, `RETURNS`, `CATCH ... AS`). A class name is silent when oxabl cannot rule out a class it does not see: an incomplete class listing (also r-code with no source beside it in a workspace include path), assemblies (`-assemblies`, a `-pf` file that names `-assemblies` or cannot be read, or `assemblies.xml`), a `USING ... FROM ASSEMBLY`, a `$LIB:` procedure library that `[workspace.libraries]` does not declare (a declaration names the packages it holds and makes them external; an empty or blank package entry stays undeclared), a `$DLC` include path with no `dlc` directory, an external package, or a name from the preprocessor. A class name with no `.` has the fix ``Add `USING pkg.Name.` `` when exactly one class of that simple name is under the include paths or among the built-in classes (not when two classes or a `USING` of the file have the name, or when an include or a directive comes before the first statement). |
+| LINT0001 | `undefined-symbol` | error | A name that resolves to nothing in scope; the `EXCEPT` list of a `DISPLAY` is `LINT0003`'s. This includes a class name in `NEW Name()`, in a `USING`, and in the type of a declaration (`DEFINE ... AS Name`, `VAR`, `RETURNS`, `CATCH ... AS`). A class name is silent when oxabl cannot rule out a class it does not see: an incomplete class listing (also r-code with no source beside it in a workspace include path), assemblies (`-assemblies`, a `-pf` file that names `-assemblies` or cannot be read, or `assemblies.xml`), a `USING ... FROM ASSEMBLY`, a `$LIB:` procedure library that `[workspace.libraries]` does not declare (a declaration names the packages it holds and makes them external; an empty or blank package entry stays undeclared), a `$DLC` include path with no `dlc` directory, an external package, or a name from the preprocessor. A class name with no `.` has the fix ``Add `USING pkg.Name.` `` when exactly one class of that simple name is under the include paths or among the built-in classes (not when two classes or a `USING` of the file have the name, or when an include or a directive comes before the first statement). The finding can carry a hint: that the name is defined in another routine or ends with a `CATCH` block, else a clearly near name that the use can see, with the quick fix ``Change to `x` `` when there is one (`--fix` does not apply it). |
 | LINT0002 | `unused-variable` | warning | A variable or parameter that nothing references. Silent when an `&IF` branch that the preprocessor did not take names it, because another compile (another includer, `OPSYS`, a defined name) can take that branch. Has a fix for a variable: it deletes the declaration when that is a statement of its own on its own lines, a `PRIVATE` or local variable, and nothing in an `&IF` branch can read it. `--fix` applies it, so `oxabl check --fix` removes code: limit it with `--fix-only`. |
-| LINT0003 | `unknown-table-or-field` | warning | A field or sequence the loaded schema does not declare, also in the `EXCEPT` list of a `DISPLAY` that names one record: an entry that is no field of it, or that is qualified with another table, a temp-table or an unknown name. A `DISPLAY` with several records before `EXCEPT` is silent (the compiler refuses it with error 1496; oxabl does not report that). Needs a schema. |
+| LINT0003 | `unknown-table-or-field` | warning | A field or sequence the loaded schema does not declare, also in the `EXCEPT` list of a `DISPLAY` that names one record: an entry that is no field of it, or that is qualified with another table, a temp-table or an unknown name. A `DISPLAY` with several records before `EXCEPT` is silent (the compiler refuses it with error 1496; oxabl does not report that). Needs a schema. The finding names a field or sequence that is clearly near the written one, with the quick fix ``Change to `x` `` when there is one (`--fix` does not apply it). |
 | LINT0004 | `type-mismatch-assignment` | warning | An assignment whose value type does not fit the target. |
 | LINT0005 | `block-var-used-outside` | info | A block-defined variable read outside its block before it is set. |
 | LINT0006 | `assigned-but-never-read` | warning | A variable that is written but never read. Silent when an `&IF` branch that the preprocessor did not take names it. |
@@ -59,6 +59,9 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | DB005 | `find-not-unique` | `strict.access` | A FIND with no FIRST, LAST, NEXT or PREV whose condition does not match a unique index in full. |
 | DB006 | `unknown-use-index` | `strict.access` | A USE-INDEX that names no index of the table, or an inactive index. |
 | DB007 | `break-group-skipped` | `strict.access` | A FIRST-OF or LAST-OF test in a BREAK BY loop that a NEXT or a condition on the row can skip, so the group's work never runs. |
+| DB008 | `class-buffer-moved` | `strict.access` | In a class, a record a method found in the default buffer is read or written after a call of a method of the class that positions the same buffer. |
+| DB009 | `class-buffer-unpositioned` | `strict.access` | A method tests AVAILABLE or reads a field of a class default buffer before it positions it, so it answers from an earlier call on the object. |
+| DB010 | `condition-always-false` | `strict.access` | An IF or WHILE condition is never true: AVAILABLE of a buffer that every path released, or a FALSE written by hand. |
 | HD001 | `handle-not-deleted` | `strict.handles` | A dynamic object that some path loses without deleting it. |
 | HD002 | `delete-not-in-finally` | `strict.handles` | A delete that an error between the create and the delete skips. |
 | HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes, or that a public method runs into the same private field again on every call. |
@@ -69,17 +72,21 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | NL003 | `field-after-failed-find` | `strict.nulls` | A buffer field used after a FIND ... NO-ERROR that may have failed, with no AVAILABLE test. |
 | NL004 | `nullable-db-field` | `strict.nulls` | A database field that starts at `?` and is not mandatory, used without a test for `?`. |
 | NL005 | `missing-return` | `strict.nulls` | A method, function or property getter with a return type that has a path to its end with no RETURN, or a `RETURN.` with no value, so it returns `?`. |
-| CL001 | `run-value` | `strict.calls` | RUN VALUE(...) with a target chosen at run time. |
+| CL001 | `run-value` | `strict.calls` | RUN VALUE(...), also with a literal name and after PERSISTENT in a trigger, and CREATE CALL. Each makes the rename of a procedure or a function refuse. |
 | CL002 | `dynamic-invoke` | `strict.calls` | DYNAMIC-FUNCTION, DYNAMIC-INVOKE, DYNAMIC-NEW, DYNAMIC-PROPERTY and CALL objects. |
-| CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. |
+| CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. For a wrong count, the finding names the first argument or parameter that does not fit. |
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
-| CL006 | `member-call-mismatch` | `strict.calls` | A call of a method of a built-in class, or a NEW of a built-in class, that no overload takes. Only a built-in class that the catalog has whole is judged. |
-| CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class does not have. Only a built-in class that the catalog has whole is judged. `CL006` and `CL007` are silent when `proversion` is later than 12.8. |
+| CL006 | `member-call-mismatch` | `strict.calls` | A call of a method of a built-in class, or a NEW of a built-in class, that no overload takes. Only a built-in class that the catalog has whole is judged. The finding names the numbers of arguments that the overloads take, or the first argument that none of them takes. |
+| CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class or a class of the workspace does not have. Only a class whose whole chain is read is judged; a level that did not parse, is encrypted or has an include that did not expand keeps the rule silent. `CL006` and `CL007` are silent when `proversion` is later than 12.8. The finding names a member that is clearly near the written one and that the use can reach, with the quick fix ``Change to `x` `` when there is one (`--fix` does not apply it); a near `PROTECTED` member is named as one and gets no fix. |
 | CL008 | `missing-interface-member` | `strict.calls` | A method, property or event of an interface that the class does not implement. An `ABSTRACT` class needs them too. Has a fix that adds a stub, which `--fix` does not apply. |
 | CL009 | `missing-abstract-member` | `strict.calls` | An `ABSTRACT` member of a superclass that a concrete class does not implement. Has a fix that adds a stub, which `--fix` does not apply. |
 | CL010 | `missing-override` | `strict.calls` | A method with the signature of an inherited method and no `OVERRIDE`. Has a fix that adds `OVERRIDE`. |
 | CL011 | `override-without-base` | `strict.calls` | `OVERRIDE` on a method that no superclass has, with those parameters. |
+| CL012 | `computed-event-name` | `rename` | An event statement or a callback that names its procedure with an expression. A rename of any procedure or function refuses while one is there. |
+| CL013 | `unfollowed-handle-call` | `rename` | A call that oxabl cannot follow to a program: RUN name IN a handle that is not set by RUN program PERSISTENT SET of one program, RUN SUPER or SUPER(...) outside a class, and the calls past the limit of one file. A rename of that name, or of any routine for SUPER and the limit, refuses. |
+| CL014 | `super-procedure` | `rename` | ADD-SUPER-PROCEDURE. A rename of a routine refuses when a RUN of its name has no declaration in its program. |
+| CL015 | `output-overwritten` | `strict.calls` | An OUTPUT argument is overwritten on every path before anything reads it. |
 
 Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, DB002, DB005, DB006, NL003, NL004, IG001, IG002, IG003, ST001). The `strict.transactions`, `strict.locks`, `strict.access` and `strict.integrity` rules also report nothing in a file with a recovered parse or an include that did not expand, because the missing text can hold a block, a buffer, a transaction or a temp-table. In a class whose base class the index cannot read, they report nothing for a table that the base class may shadow with a temp-table.
 
@@ -103,6 +110,9 @@ These rules compare the fields that a statement reads and writes with the schema
 | ABLSEC017 | `triggers-disabled` | `security` | 5.5 | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, in a file that `disable-triggers` does not allow. Silent with no schema or for a table that the schema does not show. Needs a schema. |
 | ABLSEC018 | `metaschema-write` | `security` | 5.5 | A statement that creates, updates or deletes a record of `_User` or another metaschema table, also through a buffer or with a database name. With no schema, some writes of a table that no other statement names are not seen. A write through a dynamic buffer is not seen. |
 | ABLSEC019 | `table-write-policy` | `security` | 5.5 | A statement that creates, updates or deletes a record of a table that `[workspace.lint.security.writers]` lists, in a file that the list does not name. Silent with no list. With no schema, only an entry that names the table applies, not a pattern. |
+| ABLSEC020 | `sensitive-field-logged` | `security` | 5.5 | A classified field (`[workspace.schema].classes`) that `MESSAGE`, `PUT`, `EXPORT`, `LOG-MANAGER:WRITE-MESSAGE`, or a `DISPLAY` to a stream or after an `OUTPUT TO` writes: the field, a part or form of it, or a local variable that holds it on every path. Silent with no classes. A `DISPLAY` to the screen and a value that leaves the routine first are not reported. |
+| ABLSEC021 | `sensitive-field-serialized` | `security` | 5.5 | `WRITE-JSON`, `WRITE-XML` or `SERIALIZE-ROW` of a buffer, temp-table or dataset that holds a classified field, also through a handle variable that holds it on every path. A field that the temp-table hides (`SERIALIZE-HIDDEN`) is left out, and a file that hides fields through a handle is not judged. Which entry point returns the data is not followed. |
+| ABLSEC022 | `credential-stored-plain` | `security` | 8.0 | A `credential` field of the database stored from a literal, a screen value, a parameter or another field, with no digest or encryption function between, also through a built-in function and a local variable. A value from a routine or a method, or one the rule cannot follow, is silent, and so is a field with an `ASSIGN` schema trigger. |
 
 The policy of the group is in `[workspace.lint.security]`. Its paths are globs, relative to the `oxabl.toml` directory. They name the file that holds the statement, which for an include is the include:
 
@@ -120,6 +130,17 @@ AuditLog = []
 ```
 
 A key of `writers` is a table name or a pattern, and letter case does not matter. With two or more databases a key may also be `db.table`, with a logical name or an alias: a key with a `.` is matched against `db.table`, one without against the table name, so `Account` covers `Account` of each database. With one database a key with a `.` is ignored with a warning. An entry that names the table replaces the patterns, and `db.table` replaces `table`. Without one, the lists of the patterns that match are joined. An empty list allows no file. A key that matches no table of the schema gives a warning.
+
+`[workspace.schema].classes` names the fields that hold sensitive data, as `pii`, `secret`, `financial` or `credential`. A pattern is `Table.Field`, each part a name or a glob. The key can also name a TOML file with the same keys (`classes = "classes.toml"`). An unknown class is a configuration error, and a pattern that matches no field is a warning. `oxabl db classify` suggests entries from the names and descriptions of the fields; check each one before you add it.
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.schema.classes]
+pii = ["Customer.Email*"]
+credential = ["*.Password"]
+```
 
 ## Schema rules (.df files)
 
@@ -154,6 +175,29 @@ A rule in group `default` is always on and reports what OpenEdge refuses when it
 | Code | Name | Group | Default | Reports |
 |---|---|---|---|---|
 | DF013 | `delta-drops-used-object` | `schema` | warning | A `DROP` or `RENAME` of a table, field, index or sequence that the code of the workspace uses (a table by a statement, a field or a table name, a field by a reference or a record statement that covers it, an index by a search that chooses it, a sequence by `NEXT-VALUE` or `CURRENT-VALUE`, counted by file). The finding sits on the name of the object, gives the count of the places and the first three. It needs a workspace pass: it is silent in `oxabl check`, which has none, and in the editor until a pass has run. The editor reports only while the dropped object is still in the schema of the last pass (an unsaved delta, or a delta that is not configured): once a configured delta is saved the next pass loads it and the rule is silent, so use `oxabl db check --against HEAD` for that case. `oxabl db check --against <base>` runs it with the uses of the base schema. The count leaves out what a gap hides (a dynamic query, a skipped statement, an include that did not expand or a file that could not be analysed can use the object), so it can be too low; a `USE-INDEX` that names an index with a field's name counts as a use of that field, so it can be too high. An object with a count of 0 gives no finding. An `ADD` and an `UPDATE` never fire. |
+
+## Project rules (group `rcode`, opt-in, default warning)
+
+| Code | Name | Group | Reports |
+|---|---|---|---|
+| BL001 | `shadowed-file` | `rcode` | A source or include file that a file of an earlier entry of `[workspace.sources].include_paths` hides: the same name, or the r-code of that name. A copy with the same bytes is not reported, and neither is a file that only `root_relative_include_paths` puts first. |
+| BL002 | `orphan-rcode` | `rcode` | A `.r` file with no source of its name, beside it or on the PROPATH. |
+| BL003 | `stale-rcode` | `rcode` | A `.r` file that is older than its source or an include file of it, by modification time. A checkout sets the times of its files, so they can be wrong. |
+
+They judge the files of a project, so only `oxabl check <dir>` runs them, after the files. A check of one file, `--watch`, the editor and the MCP server do not. Each finding is on line 1 of the file that it names. They read no r-code content and need no OpenEdge.
+
+r-code that cannot be judged gives no finding: a source of an unknown extension, a `.r` file below no entry of the PROPATH, an include that is not found, a source that is encrypted or does not parse. `[workspace.sources].rcode_only` names the directories of delivered r-code (r-code with no source by design); `$DLC` is always one. The r-code that `oxabl build` owns is not judged.
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.sources]
+rcode_only = ["lib/vendor"]
+
+[workspace.lint]
+enable = ["rcode"]
+```
 
 ## Other codes
 

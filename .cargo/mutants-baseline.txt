@@ -75,7 +75,6 @@ crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContex
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::include_name_is_computed
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::nested_value_nodes
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::note_skipped_include
-crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::process_source
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::report_unterminated_include
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::splice_open_include
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::splice_open_include
@@ -83,15 +82,12 @@ crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContex
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::substitute_computed_names
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in ProcessContext<'_>::include_name_is_computed
 crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in ProcessContext<'_>::note_skipped_include
-crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in ProcessContext<'_>::process_source
 crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in ProcessContext<'_>::expand_preproc_vars
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::expand_defined_preproc_vars
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::expand_preproc_vars
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::expand_var_ref_at
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::find_closer
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::first_argument_fault
-crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::process_source
-crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::process_source
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::try_parse_directive
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in parse_include_args
 crates/oxabl_preprocessor/src/preprocessor.rs: replace < with == in ProcessContext<'_>::try_parse_directive
@@ -100,7 +96,6 @@ crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in ProcessCont
 crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in ProcessContext<'_>::process_source
 crates/oxabl_preprocessor/src/preprocessor.rs: replace > with == in ProcessContext<'_>::report_unterminated_include
 crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::expand_positional_ref_at
-crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::expand_var_ref_at
 crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::report_unterminated_include
 crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::splice_open_include
 crates/oxabl_preprocessor/src/preprocessor.rs: replace Knowledge::forget with ()

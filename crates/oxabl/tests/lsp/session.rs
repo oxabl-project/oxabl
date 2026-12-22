@@ -1,5 +1,5 @@
 //! One `oxabl lsp` session over stdio, for the black-box tests of the language
-//! server. Each test file includes it with `#[path]`.
+//! server. A test binary includes it with `#[path]`, beside `mod common`.
 
 #![allow(dead_code)]
 
@@ -8,17 +8,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_daemon_protocol::{Registration, canonical_root, registration_path_in};
 use serde_json::{Value, json};
+
+use super::common::wait;
 
 const OXABL_BIN: &str = env!("CARGO_BIN_EXE_oxabl");
 
 /// The idle timeout of a test's daemon, unless the test sets its own. A test that
 /// ends without stopping its daemon (a killed test binary) leaves it for this long
-/// at most.
-const TEST_IDLE_TIMEOUT: &str = "2m";
+/// at most. It is above [`wait::HANG_LIMIT`], so that an idle exit cannot pass a
+/// wait for a daemon to end.
+const TEST_IDLE_TIMEOUT: &str = "5m";
 
 /// The `file:` URI of an absolute path, with a space escaped as clients do. A
 /// drive path is `file:///C:/dir/a.p` and a share is `file://server/share/a.p`.
@@ -47,6 +50,15 @@ pub fn uri_path(uri: &str) -> PathBuf {
 pub fn uri_path(uri: &str) -> PathBuf {
     PathBuf::from(
         oxabl_lsp::uri::parse_file_uri_windows(uri).expect("a file URI that names a Windows path"),
+    )
+}
+
+/// A marker that holds `site` in a test build until the test makes the file `release`. The
+/// bound is far above the wait for an answer, so a request that waits for the held step fails.
+pub fn hold_marker(site: &str, release: &Path) -> String {
+    format!(
+        "/* OXABL-TEST-HOLD:{site}@600000|{}| */\n",
+        release.display()
     )
 }
 
@@ -229,14 +241,7 @@ impl Session {
 
     /// The exit status of `oxabl lsp` once it exits within `limit`.
     pub fn wait_exit(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
-        let deadline = Instant::now() + limit;
-        while Instant::now() < deadline {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return Some(status);
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        None
+        wait::exited_within(&mut self.child, limit)
     }
 
     /// Kill `oxabl lsp` and close the read end of its stderr, as an editor does when
@@ -266,9 +271,9 @@ impl Session {
                 thread::sleep(Duration::from_millis(10));
             }
         });
-        let deadline = Instant::now() + limit;
+        let deadline = wait::Deadline::after(limit);
         let mut text = Vec::new();
-        while let Ok(bytes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        while let Ok(bytes) = rx.recv_timeout(deadline.left()) {
             text.extend_from_slice(&bytes);
         }
         String::from_utf8_lossy(&text).into_owned()
@@ -320,14 +325,13 @@ impl Session {
     }
 
     pub fn wait_for(&self, mut wanted: impl FnMut(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = wait::Deadline::after(wait::HANG_LIMIT);
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.messages.recv_timeout(left) {
+            match self.messages.recv_timeout(deadline.left()) {
                 Ok(message) if wanted(&message) => return message,
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("no awaited message from `oxabl lsp` in 60 s")
+                    panic!("no awaited message from `oxabl lsp`, so hung")
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let stderr = std::fs::read_to_string(&self.stderr).unwrap_or_default();
@@ -532,7 +536,7 @@ fn names_daemon(_pid: u32) -> bool {
 /// Stop each `oxabl daemon` of this build among `pids`: `SIGTERM` on Unix, and
 /// `SIGKILL` when it is still there after 5 s. Windows has one way to end a process
 /// from outside, which is the first and the last step. Any other process is left
-/// alone. It returns when each process has ended, or after 10 s more: a process
+/// alone. It returns when each process has ended, or after the hang limit: a process
 /// that a kill was sent to is still there until the system has ended it, and a
 /// caller checks that it is gone.
 pub fn stop_processes(pids: &[u32]) {
@@ -545,19 +549,14 @@ pub fn stop_processes(pids: &[u32]) {
     for &pid in pids {
         oxabl_sys::process::terminate_process(pid, false).ok();
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while pids.iter().any(|&pid| is_running(pid)) && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    let ended = || !pids.iter().any(|&pid| is_running(pid));
+    wait::poll_within(Duration::from_secs(5), ended);
     for &pid in pids {
         if is_running(pid) {
             oxabl_sys::process::terminate_process(pid, true).ok();
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while pids.iter().any(|&pid| is_running(pid)) && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait::poll(ended);
 }
 
 /// Whether the process `pid` exists and has not ended. A process that ended and

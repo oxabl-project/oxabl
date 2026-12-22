@@ -8,6 +8,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use oxabl_analyze::ExpandedFile;
 use oxabl_ast::Span;
@@ -41,6 +43,16 @@ impl ViewKind {
     }
 }
 
+/// A statement that another file than the shown one wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewPlace {
+    pub path: PathBuf,
+    /// In the bytes of `path`.
+    pub span: Span,
+    /// The text of `path` as the run read it, for a client that counts lines.
+    pub text: Arc<str>,
+}
+
 /// One transaction block or buffer scope, in the shown file's own bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewBlock {
@@ -52,6 +64,8 @@ pub struct ViewBlock {
     /// The statements of the block run in a transaction.
     pub in_transaction: bool,
     pub cause: Option<Span>,
+    /// The cause, when another file wrote it; `cause` is then `None`.
+    pub cause_file: Option<ViewPlace>,
     /// The index of the closest block around this one; a buffer scope is
     /// never a parent.
     pub parent: Option<u32>,
@@ -101,6 +115,8 @@ pub(crate) fn not_preprocessed(asked: bool) -> TransactionView {
 pub(crate) struct Places<'a> {
     /// Its place, when the shown file's own bytes wrote it.
     pub own: &'a dyn Fn(Span) -> Option<Span>,
+    /// Its place, when another file wrote it.
+    pub elsewhere: &'a dyn Fn(Span) -> Option<ViewPlace>,
     /// For a shown root, the `{...}` in it that brought the span in; `None`
     /// for a shown include, whose main block belongs to the root.
     pub site: Option<&'a dyn Fn(Span) -> Option<Span>>,
@@ -452,10 +468,14 @@ impl<'a> Builder<'a> {
         if start >= end {
             return None;
         }
-        let cause = match block.transaction.kind {
-            TxKind::Implicit(update) if !kind.is_scope() => (self.places.own)(update.at),
+        let update = match block.transaction.kind {
+            TxKind::Implicit(update) if !kind.is_scope() => Some(update.at),
             _ => None,
         };
+        let cause = update.and_then(self.places.own);
+        let cause_file = update
+            .filter(|_| cause.is_none())
+            .and_then(self.places.elsewhere);
         let locks = if kind.is_scope() || !in_transaction {
             Vec::new()
         } else {
@@ -479,6 +499,7 @@ impl<'a> Builder<'a> {
                 reason,
                 in_transaction,
                 cause,
+                cause_file,
                 parent: None,
                 locks,
                 excluded,

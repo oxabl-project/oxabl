@@ -368,7 +368,7 @@ fn a_name_that_does_not_resolve_has_no_token() {
 }
 
 #[test]
-fn a_span_with_a_keyword_in_it_has_no_token() {
+fn a_token_holds_the_name_and_not_its_keyword() {
     let ws = Workspace::new();
     let file = ws.path("arguments.p");
     std::fs::write(&file, ARGUMENTS).unwrap();
@@ -383,8 +383,7 @@ fn a_span_with_a_keyword_in_it_has_no_token() {
             token.text
         );
     }
-    // `BUFFER bCust` is spanned whole, with its keyword, and the name in it has
-    // no token; `iA` in `INPUT iA` has its own span.
+    // The token of `BUFFER bCust` is on `bCust`, as that of `INPUT iA` is on `iA`.
     let d = &["declaration"][..];
     let none = &[][..];
     assert_eq!(
@@ -397,6 +396,7 @@ fn a_span_with_a_keyword_in_it_has_no_token() {
             token(3, "pbCust", "buffer", d),
             token(3, "Customer", "table", none),
             token(5, "Fill", "function", none),
+            token(5, "bCust", "buffer", none),
             token(6, "Fill", "function", none),
             token(6, "iA", "variable", none),
         ]
@@ -1066,6 +1066,7 @@ fn a_cancelled_request_runs_again_behind_the_newer_requests() {
         answer.get("error").is_none(),
         "the retry gives the tokens, not an error: {answer}"
     );
+    assert!(session.stderr().contains(WAITS), "{}", session.stderr());
     let tokens = decode(&session, HELD_SHORT, &answer["result"]["data"]);
     assert_eq!(
         tokens.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
@@ -1073,6 +1074,9 @@ fn a_cancelled_request_runs_again_behind_the_newer_requests() {
         "the tokens of the unchanged text"
     );
 }
+
+/// What the server of a test build logs when a job waits to run again.
+const WAITS: &str = "oxabl-test: a semantic tokens job waits to run again";
 
 /// Requests that come together wait for no delay between them: the delay is
 /// for a job that runs again.
@@ -1089,17 +1093,15 @@ fn requests_that_come_together_are_not_delayed_one_after_another() {
     let params = (0..count)
         .map(|_| json!({"textDocument": {"uri": file_uri(&file)}}))
         .collect();
-    let start = std::time::Instant::now();
     let answers = session.request_all("textDocument/semanticTokens/full", params);
-    let took = start.elapsed();
     assert!(
         answers.iter().all(|a| a.get("error").is_none()),
         "{answers:?}"
     );
     assert!(
-        took < Duration::from_millis(50 * count),
-        "{count} requests together took {took:?}; a delay before each would take over {:?}",
-        Duration::from_millis(100 * (count - 1))
+        !session.stderr().contains(WAITS),
+        "a new request waited: {}",
+        session.stderr()
     );
 }
 

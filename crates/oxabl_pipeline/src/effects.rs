@@ -267,6 +267,45 @@ struct Text<'a> {
     unit: Option<&'a ExpandedUnit>,
 }
 
+/// One expanded file with its tokens and its parse.
+pub(crate) struct ParsedFile<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) expanded: &'a oxabl_analyze::ExpandedFile,
+    pub(crate) tokens: &'a [oxabl_lexer::Token],
+    pub(crate) program: &'a oxabl_parser::Program,
+}
+
+/// Run `run` with the analysis context of one file.
+pub(crate) fn with_file_context<R>(
+    config: &PipelineConfig,
+    file: &ParsedFile<'_>,
+    index: &BatchIndex<'_>,
+    run: impl FnOnce(&AnalysisContext<'_>) -> R,
+) -> R {
+    let ParsedFile {
+        path,
+        expanded,
+        tokens,
+        program,
+    } = *file;
+    let text = expanded.text.as_str();
+    let source_context = if is_include_fragment(path) {
+        SourceContext::IncludeFragment
+    } else {
+        SourceContext::CompilationUnit
+    };
+    let mut ctx = AnalysisContext::new(ROOT_FILE_ID, text, &config.schema, &program.pools)
+        .with_source_context(source_context)
+        .with_tokens(tokens)
+        .with_parse_recovered(!program.errors.is_empty())
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_elided(expanded.elided_offsets())
+        .with_elided_includes(expanded.elided_include_offsets())
+        .with_index(index);
+    ctx.schema_loaded = config.schema_loaded;
+    run(&ctx)
+}
+
 fn direct(
     config: &PipelineConfig,
     path: &Path,
@@ -295,23 +334,17 @@ fn direct(
             (parsed.0.as_slice(), &parsed.1)
         }
     };
-    let source_context = if is_include_fragment(path) {
-        SourceContext::IncludeFragment
-    } else {
-        SourceContext::CompilationUnit
+    let file = ParsedFile {
+        path,
+        expanded,
+        tokens,
+        program,
     };
-    let mut ctx = AnalysisContext::new(ROOT_FILE_ID, text, &config.schema, &program.pools)
-        .with_source_context(source_context)
-        .with_tokens(tokens)
-        .with_parse_recovered(!program.errors.is_empty())
-        .with_dropped_ranges(&program.dropped_ranges)
-        .with_elided(expanded.elided_offsets())
-        .with_elided_includes(expanded.elided_include_offsets())
-        .with_index(index);
-    ctx.schema_loaded = config.schema_loaded;
-    let shared = oxabl_lint::RunShared::default();
-    shared.fields_read(detail == oxabl_effects::Detail::Fields);
-    let effects = shared.effects(program.statements, &ctx).clone();
+    let effects = with_file_context(config, &file, index, |ctx| {
+        let shared = oxabl_lint::RunShared::default();
+        shared.fields_read(detail == oxabl_effects::Detail::Fields);
+        shared.effects(program.statements, ctx).clone()
+    });
     let root_units: Vec<Option<oxabl_ast::Span>> = effects
         .units()
         .iter()
@@ -467,6 +500,15 @@ impl LintPipeline<'_> {
         self.summaries_from(None, known, threads, oxabl_effects::Detail::Tables)
     }
 
+    /// A run index over the search path of this pipeline.
+    pub(crate) fn batch_index(&self) -> BatchIndex<'_> {
+        let config = self.config();
+        BatchIndex::new(self.file_system(), &config.include_paths)
+            .with_run_extensions(&config.run_extensions)
+            .with_preprocessor(&config.preprocessor)
+            .with_dotnet(config.dotnet.as_ref().map(|types| types.catalog()))
+    }
+
     fn summaries_from(
         &self,
         root: Option<(&Path, &Expansion, Option<&ExpandedUnit>)>,
@@ -475,10 +517,7 @@ impl LintPipeline<'_> {
         detail: oxabl_effects::Detail,
     ) -> WorkspaceEffects {
         let config = self.config();
-        let index = BatchIndex::new(self.file_system(), &config.include_paths)
-            .with_run_extensions(&config.run_extensions)
-            .with_preprocessor(&config.preprocessor)
-            .with_dotnet(config.dotnet.as_ref().map(|types| types.catalog()));
+        let index = self.batch_index();
         let mut paths: Vec<PathBuf> = root.map(|(p, _, _)| p.to_path_buf()).into_iter().collect();
         paths.extend(
             known

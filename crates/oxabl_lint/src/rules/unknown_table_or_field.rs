@@ -37,15 +37,27 @@
 //! The operand of `NEXT-VALUE` / `CURRENT-VALUE` (and the dynamic forms with a
 //! string literal) resolves against the schema's sequences the same way: a name
 //! the loaded schema does not declare is reported as an unknown sequence.
+//!
+//! A finding names the field or sequence that is clearly near the written one
+//! (`docs/design/finding-hints.md`).
 
 use oxabl_ast::{
-    ExprId, ExprList, ExpressionKind, OnAction, OnKind, Statement, StatementKind, StmtList,
+    ExprId, ExprList, ExpressionKind, OnAction, OnKind, Span, Statement, StatementKind, StmtList,
     StreamOperation,
 };
 use oxabl_common::{Diagnostic, FileSpan};
+use oxabl_schema::TableId;
 use oxabl_semantic::{AnalysisContext, Resolution, Semantic, UnresolvedReason, sequence_operand};
 
 use super::LINT0003;
+use super::spelling::{Speller, suggest};
+
+/// The names that a finding can mean.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Names {
+    Fields(TableId),
+    Sequences,
+}
 
 /// Entry point.
 pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
@@ -56,6 +68,8 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         sem,
         ctx,
         diags: Vec::new(),
+        speller: Speller::default(),
+        except_record: None,
     };
     v.walk_block(program);
     v.diags
@@ -65,9 +79,65 @@ struct Visitor<'a> {
     sem: &'a Semantic,
     ctx: &'a AnalysisContext<'a>,
     diags: Vec<Diagnostic>,
+    speller: Speller<Names>,
+    /// Set in an `EXCEPT` list: the fields of the displayed record. A hint
+    /// there names no field of another record.
+    except_record: Option<Option<Names>>,
 }
 
 impl Visitor<'_> {
+    /// Report the unknown `name` at `span`, with a hint from `names`. `phrase`
+    /// is the source that a fix of the name changes.
+    fn report(
+        &mut self,
+        message: String,
+        name: &str,
+        span: Span,
+        phrase: Span,
+        names: Option<Names>,
+    ) {
+        let at = |span| FileSpan {
+            file: self.ctx.file_id,
+            span,
+        };
+        let diagnostic = Diagnostic::error(LINT0003, message, at(span));
+        let Some(names) = names else {
+            self.diags.push(diagnostic);
+            return;
+        };
+        let schema = self.ctx.schema;
+        let near = self.speller.near(names, name, 0, || {
+            let (fields, sequences) = match names {
+                Names::Fields(table) => (schema.get_by_id(table), None),
+                Names::Sequences => (None, Some(schema.sequences())),
+            };
+            fields
+                .into_iter()
+                .flat_map(|table| table.fields.iter().map(|f| f.display_name.as_str()))
+                .chain(
+                    sequences
+                        .into_iter()
+                        .flatten()
+                        .map(|s| s.display_name.as_str()),
+                )
+                .map(|name| (name, 0))
+        });
+        self.diags
+            .push(suggest(diagnostic, near, at(span), at(phrase)));
+    }
+
+    /// The fields that a field after `qualifier` can be.
+    fn fields_of(&self, qualifier: ExprId) -> Option<Names> {
+        let qualifier = self.ctx.pools.expr(qualifier);
+        let Some(Resolution::Resolved(record)) = self.sem.references.get(qualifier.id) else {
+            return None;
+        };
+        let names = self.sem.symbols.get(*record).table_id.map(Names::Fields)?;
+        self.except_record
+            .is_none_or(|record| record == Some(names))
+            .then_some(names)
+    }
+
     fn walk_block(&mut self, stmts: StmtList) {
         let pools = self.ctx.pools;
         for stmt in pools.stmt_iter(stmts) {
@@ -230,9 +300,16 @@ impl Visitor<'_> {
                         self.walk_expression(*w);
                     }
                 }
+                debug_assert!(self.except_record.is_none());
+                self.except_record = Some(
+                    items
+                        .first()
+                        .and_then(|item| self.fields_of(item.expression)),
+                );
                 for &entry in self.ctx.pools.exprs(*except) {
                     self.walk_except_entry(entry);
                 }
+                self.except_record = None;
             }
             StatementKind::Message { items, .. }
             | StatementKind::Put { items, .. }
@@ -391,14 +468,10 @@ impl Visitor<'_> {
                 ..
             })
         ) {
-            self.diags.push(Diagnostic::error(
-                LINT0003,
-                format!("unknown field `{}`", pools.ident(*name)),
-                FileSpan {
-                    file: self.ctx.file_id,
-                    span: name.span,
-                },
-            ));
+            let written = pools.ident(*name);
+            let message = format!("unknown field `{written}`");
+            let names = self.except_record.flatten();
+            self.report(message, written, name.span, expr.span, names);
         }
     }
 
@@ -418,14 +491,10 @@ impl Visitor<'_> {
                     UnresolvedReason::NoSchema | UnresolvedReason::NotInScope
                 )
             {
-                self.diags.push(Diagnostic::error(
-                    LINT0003,
-                    format!("unknown field `{}`", pools.ident(*field)),
-                    FileSpan {
-                        file: self.ctx.file_id,
-                        span: field.span,
-                    },
-                ));
+                let names = self.fields_of(*qualifier);
+                let written = pools.ident(*field);
+                let message = format!("unknown field `{written}`");
+                self.report(message, written, field.span, expr.span, names);
             }
             return;
         }
@@ -466,14 +535,8 @@ impl Visitor<'_> {
                         })
                     )
                 {
-                    self.diags.push(Diagnostic::error(
-                        LINT0003,
-                        format!("unknown sequence `{}`", op.name),
-                        FileSpan {
-                            file: self.ctx.file_id,
-                            span: op.span,
-                        },
-                    ));
+                    let message = format!("unknown sequence `{}`", op.name);
+                    self.report(message, op.name, op.span, expr.span, Some(Names::Sequences));
                 }
                 if sequence_operand(name, *arguments, pools).is_some_and(|op| op.is_static) {
                     return;

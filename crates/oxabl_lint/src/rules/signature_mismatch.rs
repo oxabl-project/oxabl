@@ -87,6 +87,9 @@
 //! - in an include checked alone, and in a file with an include that did not
 //!   arrive, a bare name that may be a procedure of the includer.
 //!
+//! A count that differs has a hint that names the first argument or parameter
+//! that does not fit (`docs/design/finding-hints.md`).
+//!
 //! The `TABLE` parameter's temp-table definition and the `BIND`, `APPEND` and
 //! `BY-REFERENCE` options are not compared.
 
@@ -257,7 +260,7 @@ fn compare(
         if callee.signature.from_include && !callee.include_in_call {
             return;
         }
-        diags.push(report(
+        let diagnostic = report(
             ctx,
             callee.target,
             format!(
@@ -267,61 +270,146 @@ fn compare(
                 params.len()
             ),
             "Pass one argument for each `DEFINE ... PARAMETER`, in order.",
-        ));
+        );
+        diags.push(diagnostic.with_hint(first_unfit(arguments, params, sem, ctx, tokens)));
         return;
     }
     for (i, (arg, param)) in arguments.iter().zip(params).enumerate() {
         let n = i + 1;
         let expr = ctx.pools.expr(arg.expression);
-        let span = expr.span;
-        let shape = argument_shape(tokens, expr);
-        if !shapes_fit(shape, param.shape) {
-            diags.push(report(
-                ctx,
-                span,
+        let Some(unfit) = unfit(sem, tokens, expr, arg, param) else {
+            continue;
+        };
+        let (message, help) = match unfit {
+            Unfit::Shape(shape) => (
                 format!(
                     "argument {n} of `RUN {name}` is {}, but the parameter is {}",
                     shape_name(shape),
                     shape_name(param.shape)
                 ),
                 "Pass the argument in the form the parameter is defined in.",
-            ));
-            continue;
-        }
-        let mode = argument_mode(&arg.direction);
-        if param.shape != ParamShape::Buffer && mode != param.mode {
-            diags.push(report(
-                ctx,
-                span,
+            ),
+            Unfit::Mode(mode) => (
                 format!(
                     "argument {n} of `RUN {name}` is passed as {}, but the parameter is {}",
                     mode_name(mode),
                     mode_name(param.mode)
                 ),
                 "Write the argument's mode to match the parameter: `INPUT`, `OUTPUT` or `INPUT-OUTPUT`.",
-            ));
-            continue;
-        }
-        if mode != ParamMode::Input && is_expression(expr) {
-            diags.push(report(
-                ctx,
-                span,
+            ),
+            Unfit::NotWritable(mode) => (
                 format!(
                     "argument {n} of `RUN {name}` is an expression, but {} needs a variable or field the procedure can write",
                     mode_name(mode)
                 ),
                 "Pass a variable, field or array element.",
-            ));
-            continue;
-        }
-        if let Some(message) = type_mismatch(sem, expr, mode, param, n, name) {
-            diags.push(report(
-                ctx,
-                span,
-                message,
+            ),
+            Unfit::Type(have, want) => (
+                format!(
+                    "argument {n} of `RUN {name}` is {}, but the parameter is {}",
+                    type_name(have),
+                    type_name(want)
+                ),
                 "Pass a value of the parameter's type, or change the parameter.",
-            ));
-        }
+            ),
+        };
+        diags.push(report(ctx, expr.span, message, help));
+    }
+}
+
+/// How one argument fails to fit its parameter.
+enum Unfit {
+    /// The argument's kind.
+    Shape(ParamShape),
+    /// The argument's mode.
+    Mode(ParamMode),
+    /// An expression for a parameter of this mode, which writes it.
+    NotWritable(ParamMode),
+    /// The argument's type and the parameter's.
+    Type(PrimitiveTy, PrimitiveTy),
+}
+
+/// The first way in which `arg` does not fit `param`.
+fn unfit(
+    sem: &Semantic,
+    tokens: &[Token],
+    expr: &Expression,
+    arg: &RunArgument,
+    param: &Param,
+) -> Option<Unfit> {
+    let shape = argument_shape(tokens, expr);
+    if !shapes_fit(shape, param.shape) {
+        return Some(Unfit::Shape(shape));
+    }
+    let mode = argument_mode(&arg.direction);
+    if param.shape != ParamShape::Buffer && mode != param.mode {
+        return Some(Unfit::Mode(mode));
+    }
+    if mode != ParamMode::Input && is_expression(expr) {
+        return Some(Unfit::NotWritable(mode));
+    }
+    type_clash(sem, expr, mode, param).map(|(have, want)| Unfit::Type(have, want))
+}
+
+/// The hint of a count that differs: the first argument that does not fit its
+/// parameter, else the first one of either list that has no partner.
+fn first_unfit(
+    arguments: &[RunArgument],
+    params: &[Param],
+    sem: &Semantic,
+    ctx: &AnalysisContext,
+    tokens: &[Token],
+) -> String {
+    debug_assert_ne!(arguments.len(), params.len());
+    for (i, (arg, param)) in arguments.iter().zip(params).enumerate() {
+        let expr = ctx.pools.expr(arg.expression);
+        let Some(unfit) = unfit(sem, tokens, expr, arg, param) else {
+            continue;
+        };
+        let what = match unfit {
+            Unfit::Shape(shape) => format!(
+                "it is {}, and the parameter is {}",
+                shape_name(shape),
+                shape_name(param.shape)
+            ),
+            Unfit::Mode(mode) => format!(
+                "it is passed as {}, and the parameter is {}",
+                mode_name(mode),
+                mode_name(param.mode)
+            ),
+            Unfit::NotWritable(mode) => format!(
+                "it is an expression, and the parameter is {}",
+                mode_name(mode)
+            ),
+            Unfit::Type(have, want) => format!(
+                "it is {}, and the parameter is {}",
+                type_name(have),
+                type_name(want)
+            ),
+        };
+        return format!("argument {} is the first that does not fit: {what}.", i + 1);
+    }
+    match params.get(arguments.len()) {
+        Some(param) => format!(
+            "parameter {} is the first with no argument: it is {}.",
+            arguments.len() + 1,
+            parameter_name(param)
+        ),
+        None => format!(
+            "argument {} is the first with no parameter.",
+            params.len() + 1
+        ),
+    }
+}
+
+/// What the callee wants at a parameter.
+fn parameter_name(param: &Param) -> String {
+    let mode = mode_name(param.mode);
+    match param.shape {
+        ParamShape::Scalar(Some(ty)) => format!("{mode}, of type {}", type_name(ty)),
+        ParamShape::Scalar(None) => mode.to_string(),
+        ParamShape::Buffer => shape_name(param.shape).to_string(),
+        shape => format!("{mode}, {}", shape_name(shape)),
     }
 }
 
@@ -438,16 +526,14 @@ fn is_expression(expr: &Expression) -> bool {
     )
 }
 
-/// The message for an argument whose primitive type cannot convert to the
-/// parameter's, or `None` when it may or either side is not known.
-fn type_mismatch(
+/// The argument's primitive type and the parameter's when the first cannot
+/// convert, or `None` when it may or either side is not known.
+fn type_clash(
     sem: &Semantic,
     expr: &Expression,
     mode: ParamMode,
     param: &Param,
-    n: usize,
-    name: &str,
-) -> Option<String> {
+) -> Option<(PrimitiveTy, PrimitiveTy)> {
     let ParamShape::Scalar(Some(want)) = param.shape else {
         return None;
     };
@@ -461,13 +547,7 @@ fn type_mismatch(
         ParamMode::Input | ParamMode::Output => handle_clash(have, want),
         ParamMode::InputOutput => handle_clash(have, want) || handle_clash(want, have),
     };
-    clash.then(|| {
-        format!(
-            "argument {n} of `RUN {name}` is {}, but the parameter is {}",
-            type_name(have),
-            type_name(want)
-        )
-    })
+    clash.then_some((have, want))
 }
 
 /// Whether a handle meets a type it has no conversion to or from. Every other

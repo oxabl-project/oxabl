@@ -10,7 +10,7 @@ use crate::session;
 
 use crate::completion;
 
-use std::time::{Duration, Instant};
+use crate::common::wait;
 
 use completion::{Answer, CLASS, Case, Files, KEYWORD, List, Ws, label, new_text};
 use serde_json::{Value, json};
@@ -53,33 +53,27 @@ fn files(case: Case) -> Files {
 #[track_caller]
 fn until(ws: &mut Ws, file: &str, marked: &str, trigger: Option<&str>, wanted: &str) -> Answer {
     let cursor = ws.open_marked(file, marked);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
+    let mut last = None;
+    wait::poll(|| {
         let answer = ws.complete_at(file, cursor, trigger);
         let found = match &answer {
             Answer::List(list) => list.items.iter().any(|item| label(item) == wanted),
             Answer::Null => false,
         };
-        if found || Instant::now() > limit {
-            return answer;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        last = Some(answer);
+        found
+    });
+    last.expect("one answer")
 }
 
 /// Ask until the listing of the include paths is whole: a dotted word that no
 /// package has gives `null` then, and an incomplete empty list before.
 #[track_caller]
 fn wait_for_whole_listing(ws: &mut Ws) {
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
+    wait::until("the listing is whole", || {
         let answer = ws.complete_trigger("whole.p", "x = NEW nopackage.|", ".");
-        if matches!(answer, Answer::Null) {
-            return;
-        }
-        assert!(Instant::now() < limit, "the listing is never whole");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        matches!(answer, Answer::Null)
+    });
 }
 
 fn has(list: &List, name: &str) -> bool {
@@ -595,15 +589,12 @@ fn a_created_or_deleted_class_file_changes_the_list() {
     assert!(has(answer.list(), "Parcel"), "{}", answer.summary());
     std::fs::remove_file(&path).unwrap();
     file_event(&mut ws, "lib/app/Parcel.cls", 3);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
-        let answer = ws.complete("t.p", "DEFINE VARIABLE o AS Pa|");
-        if !has(answer.list(), "Parcel") {
-            break;
-        }
-        assert!(Instant::now() < limit, "Parcel is still listed");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait::until("Parcel is no longer listed", || {
+        !has(
+            ws.complete("t.p", "DEFINE VARIABLE o AS Pa|").list(),
+            "Parcel",
+        )
+    });
 }
 
 fn file_event(ws: &mut Ws, rel: &str, kind: u8) {
@@ -765,18 +756,50 @@ fn a_changed_class_file_refreshes_the_list_under_a_watched_client() {
     )
     .unwrap();
     file_event(&mut ws, "lib/app/Fresh.cls", 2);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
-        let answer = ws.complete("c.p", marked);
-        if !has(answer.list(), "Fresh") {
-            break;
-        }
-        assert!(
-            Instant::now() < limit,
-            "the abstract class is still offered"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait::until("the abstract class is no longer offered", || {
+        !has(ws.complete("c.p", marked).list(), "Fresh")
+    });
+}
+
+/// T27b: a save reads the one file and patches the list: the entry is not
+/// walked again, so the answer stays whole while a second walk would be held.
+#[test]
+fn a_saved_class_file_patches_the_list_and_walks_nothing() {
+    let dir = "OXABL-TEST-HOLD=daemon.class-listing-rewalk@600000";
+    let config = format!(
+        "[workspace]\nname = \"saved\"\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let file = format!("{dir}/app/Fresh.cls");
+    let mut ws = Files::config_n(Case::Upper)
+        .file("oxabl.toml", &config)
+        .file(&file, "CLASS app.Fresh:\nEND CLASS.\n")
+        .start_watching();
+    wait_for_whole_listing(&mut ws);
+    let marked = "x = NEW Fre|";
+    assert!(has(ws.complete("a.p", marked).list(), "Fresh"));
+    let saved = |ws: &mut Ws, text: &str| {
+        std::fs::write(ws.path(&file), text).unwrap();
+        file_event(ws, &file, 2);
+    };
+    let whole = |ws: &mut Ws| {
+        let answer = ws.complete_trigger("whole.p", "x = NEW nopackage.|", ".");
+        assert!(matches!(answer, Answer::Null), "{}", answer.summary());
+    };
+    // The same header.
+    saved(&mut ws, "CLASS app.Fresh:\n// saved\nEND CLASS.\n");
+    whole(&mut ws);
+    assert!(has(ws.complete("a.p", marked).list(), "Fresh"));
+    // Another header: the first answer after the event has it.
+    saved(&mut ws, "CLASS app.Fresh ABSTRACT:\nEND CLASS.\n");
+    assert!(!has(ws.complete("a.p", marked).list(), "Fresh"));
+    whole(&mut ws);
+    // No header, so no class; and the class again.
+    saved(&mut ws, "");
+    let typed = "DEFINE VARIABLE o AS Fre|";
+    assert!(!has(ws.complete("b.p", typed).list(), "Fresh"));
+    saved(&mut ws, "CLASS app.Fresh:\nEND CLASS.\n");
+    assert!(has(ws.complete("b.p", typed).list(), "Fresh"));
+    whole(&mut ws);
 }
 
 /// T28: a client that reports only the folder of a deleted folder.
@@ -789,18 +812,34 @@ fn a_deleted_folder_takes_its_classes_out_of_the_list() {
     assert!(has(answer.list(), "app.sub.Gone"), "{}", answer.summary());
     std::fs::remove_dir_all(ws.path("lib/app/sub")).unwrap();
     file_event(&mut ws, "lib/app/sub", 3);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
-        let answer = ws.complete("a.p", "x = NEW app.sub.Go|");
-        let still = match &answer {
-            Answer::List(list) => has(list, "app.sub.Gone"),
-            Answer::Null => false,
-        };
-        if !still {
-            break;
+    wait::until("Gone is no longer listed", || {
+        match ws.complete("a.p", "x = NEW app.sub.Go|") {
+            Answer::List(list) => !has(&list, "app.sub.Gone"),
+            Answer::Null => true,
         }
-        assert!(Instant::now() < limit, "Gone is still listed");
-        std::thread::sleep(Duration::from_millis(50));
+    });
+}
+
+/// T28b: a client that reports only a folder above an include path entry, for
+/// a folder that was deleted or moved.
+#[test]
+fn a_deleted_folder_above_an_include_path_takes_its_classes_out_of_the_list() {
+    let config =
+        "[workspace]\nname = \"above\"\n[workspace.sources]\ninclude_paths = [\"deps/lib\"]\n";
+    let mut ws = Files::config_n(Case::Upper)
+        .file("oxabl.toml", config)
+        .file("deps/lib/app/Gone.cls", "CLASS app.Gone:\nEND CLASS.\n")
+        .start_watching();
+    wait_for_whole_listing(&mut ws);
+    let marked = "x = NEW app.Go|";
+    let answer = ws.complete("a.p", marked);
+    assert!(has(answer.list(), "app.Gone"), "{}", answer.summary());
+    std::fs::remove_dir_all(ws.path("deps")).unwrap();
+    file_event(&mut ws, "deps", 3);
+    // The event dropped the list, so the first answer after it has no class.
+    match ws.complete("a.p", marked) {
+        Answer::List(list) => assert!(!has(&list, "app.Gone"), "{}", list.summary()),
+        Answer::Null => {}
     }
 }
 

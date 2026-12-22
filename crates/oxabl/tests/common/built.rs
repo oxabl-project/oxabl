@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::Value;
 use tempfile::TempDir;
@@ -46,6 +46,14 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn of(output: Output) -> Run {
+        Run {
+            code: output.status.code().unwrap_or(-1),
+            stdout: stdout(&output),
+            stderr: stderr(&output),
+        }
+    }
+
     pub fn succeeded(&self) -> &Self {
         assert_eq!(
             self.code, 0,
@@ -323,12 +331,7 @@ impl Built {
     }
 
     pub fn build_with(&self, args: &[&str]) -> Run {
-        let output = run(self.command(args));
-        Run {
-            code: output.status.code().unwrap_or(-1),
-            stdout: stdout(&output),
-            stderr: stderr(&output),
-        }
+        Run::of(run(self.command(args)))
     }
 
     pub fn build(&self) -> Run {

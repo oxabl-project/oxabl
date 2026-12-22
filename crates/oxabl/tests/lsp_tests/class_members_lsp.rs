@@ -4,13 +4,14 @@
 //! `SUPER`. A member of a receiver that does not resolve gives no answer, and
 //! a change of a class file on disk reaches an open program.
 
+use crate::common::wait::{self, Deadline};
 use crate::ws;
 
 use crate::session;
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -389,19 +390,14 @@ fn a_member_of_an_unresolved_receiver_gives_no_answer() {
 // ---------------------------------------------------------------------------
 
 /// The `LINT0004` list of the next publish for `path` that satisfies `wanted`,
-/// within `limit`; fails with the last list seen.
+/// fails with the last list seen.
 #[track_caller]
-fn publish_where(
-    session: &Session,
-    path: &Path,
-    limit: Duration,
-    wanted: impl Fn(&[(u64, String)]) -> bool,
-) {
+fn publish_where(session: &Session, path: &Path, wanted: impl Fn(&[(u64, String)]) -> bool) {
     let uri = json!(file_uri(path));
-    let deadline = Instant::now() + limit;
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     let mut last = None;
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        let Some(message) = session.try_next(left) else {
+    while !deadline.passed() {
+        let Some(message) = session.try_next(deadline.left()) else {
             break;
         };
         if message["method"] == json!("textDocument/publishDiagnostics")
@@ -414,9 +410,7 @@ fn publish_where(
             last = Some(found);
         }
     }
-    panic!(
-        "no publish for {path:?} within {limit:?} satisfied the wait; the last LINT0004 list: {last:?}"
-    );
+    panic!("no publish for {path:?} satisfied the wait, so hung; the last LINT0004 list: {last:?}");
 }
 
 fn notify_changed(session: &mut Session, path: &Path) {
@@ -439,19 +433,18 @@ fn a_change_of_a_class_file_on_disk_reaches_an_open_program() {
     let mut session = Session::start(&ws.root);
     session.open(&file, text);
 
-    let limit = Duration::from_secs(20);
     let finding = vec![(2, mismatch("CHARACTER", "INTEGER"))];
-    publish_where(&session, &file, limit, |found| *found == finding);
+    publish_where(&session, &file, |found| *found == finding);
 
     let changed = PERSON.replace("Name AS CHARACTER", "Name AS INTEGER");
     assert_ne!(changed, PERSON);
     std::fs::write(&person, &changed).unwrap();
     notify_changed(&mut session, &person);
-    publish_where(&session, &file, limit, |found| found.is_empty());
+    publish_where(&session, &file, |found| found.is_empty());
 
     std::fs::write(&person, PERSON).unwrap();
     notify_changed(&mut session, &person);
-    publish_where(&session, &file, limit, |found| *found == finding);
+    publish_where(&session, &file, |found| *found == finding);
 }
 
 #[test]

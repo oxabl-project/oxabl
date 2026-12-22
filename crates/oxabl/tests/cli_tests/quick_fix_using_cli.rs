@@ -1,6 +1,7 @@
 //! The `USING` fix of `undefined-symbol` (LINT0001), through `oxabl check
 //! --json`, `oxabl check --fix` and `oxabl lsp`. Synthetic ABL only.
 
+use crate::common::wait::{self, Deadline};
 use crate::project;
 use crate::session;
 
@@ -337,20 +338,15 @@ fn s8_a_new_class_file_is_seen() {
         "params": {"changes": [{"uri": file_uri(&project.root().join("src/app/util/Helper.cls")), "type": 1}]}
     }));
     // The listing drops on the event and the fix appears with the next request.
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
+    wait::until("the USING fix appears", || {
         let actions = using_actions(&mut session, &uri, 1);
-        if let Some(action) = actions.first() {
-            assert_eq!(action["title"], "Add `USING app.util.Helper.`");
-            assert_eq!(action["isPreferred"], true);
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < limit,
-            "the USING fix never appeared"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+        let Some(action) = actions.first() else {
+            return false;
+        };
+        assert_eq!(action["title"], "Add `USING app.util.Helper.`");
+        assert_eq!(action["isPreferred"], true);
+        true
+    });
 }
 
 // The type of a declaration and the class of a `NEW` that resolve to no class,
@@ -1164,6 +1160,10 @@ fn project_with_a_slow_listing() -> Project {
 
 const NOPE: &str = "DEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n";
 
+/// The start of the name of a project root with which a request that waits for
+/// a class listing waits for longer than the test waits for an answer.
+const LONG_USING_WAIT: &str = "OXABL-TEST-LIMIT=lsp.using-wait@600000-";
+
 fn published_finding(m: &Value, uri: &str) -> bool {
     m["method"] == "textDocument/publishDiagnostics"
         && m["params"]["uri"] == json!(uri)
@@ -1176,22 +1176,26 @@ fn published_finding(m: &Value, uri: &str) -> bool {
 
 /// Wait until the daemon logged `line`.
 fn wait_for_log(session: &Session, line: &str) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !session.stderr().contains(line) {
-        assert!(
-            std::time::Instant::now() < end,
-            "the daemon never logged `{line}`:\n{}",
-            session.stderr()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    assert!(
+        wait::poll(|| session.stderr().contains(line)),
+        "the daemon never logged `{line}`:\n{}",
+        session.stderr()
+    );
 }
 
 // An analysis that waits for the class listing holds no database snapshot: a
 // write waits for every snapshot, so an edit would wait for the walk.
 #[test]
 fn an_edit_does_not_wait_for_a_class_listing_walk() {
-    let project = project_with_a_slow_listing();
+    // The walk is held for longer than the test waits for an answer, and the
+    // analysis waits for it as long.
+    let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@600000";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new_under(LONG_USING_WAIT, &config);
+    project.write(&format!("{dir}/A.cls"), "CLASS A:\nEND CLASS.\n");
+    project.write("main.p", NOPE);
     let mut session = lsp_session(&project);
     let path = project.root().join("main.p");
     let uri = file_uri(&path);
@@ -1209,17 +1213,11 @@ fn an_edit_does_not_wait_for_a_class_listing_walk() {
             }]
         }
     }));
-    let started = std::time::Instant::now();
     let answer = session.request(
         "textDocument/foldingRange",
         json!({"textDocument": {"uri": uri}}),
     );
-    let took = started.elapsed();
     assert!(answer.get("result").is_some(), "{answer}");
-    assert!(
-        took < std::time::Duration::from_millis(700),
-        "the request after the edit took {took:?}"
-    );
 }
 
 // The findings that the gate dropped for a listing that was not ready come
@@ -1242,11 +1240,25 @@ fn published_without_finding(m: &Value, uri: &str) -> bool {
 
 const MAIN_WITH_A_CLASS: &str = "DEFINE VARIABLE a AS A NO-UNDO.\nDEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n) STRING(a).\n";
 
-// A class file that is saved makes its listing stale and starts a walk. The
+/// Report a change of `class` and of more class files beside it than the server
+/// reads one by one, as a branch switch does: the listing goes stale.
+fn change_many_class_files(session: &mut Session, class: &std::path::Path) {
+    let mut changes = vec![json!({"uri": file_uri(class), "type": 2})];
+    changes.extend((0..32).map(|k| {
+        let other = class.with_file_name(format!("Other{k}.cls"));
+        json!({"uri": file_uri(&other), "type": 2})
+    }));
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": changes}
+    }));
+}
+
+// Many class files that change make their listing stale and start a walk. The
 // finding goes while the walk runs, and comes back when it ends, with nothing
 // else from the person: the server analyses the buffer again.
 #[test]
-fn a_finding_comes_back_when_a_changed_class_file_is_listed_again() {
+fn a_finding_comes_back_when_changed_class_files_are_listed_again() {
     let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@2500";
     let config = format!(
         "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
@@ -1259,11 +1271,7 @@ fn a_finding_comes_back_when_a_changed_class_file_is_listed_again() {
     let uri = file_uri(&path);
     session.open(&path, MAIN_WITH_A_CLASS);
     session.wait_for(|m| published_finding(m, &uri));
-    let class = project.root().join(dir).join("A.cls");
-    session.send(json!({
-        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
-        "params": {"changes": [{"uri": file_uri(&class), "type": 2}]}
-    }));
+    change_many_class_files(&mut session, &project.root().join(dir).join("A.cls"));
     // The listing is stale and its walk is held: the finding is dropped for now.
     session.wait_for(|m| published_without_finding(m, &uri));
     // The walk ends and the finding returns.
@@ -1360,15 +1368,17 @@ fn a_write_that_cancels_the_read_of_the_entries_makes_the_buffer_analysed_again(
 }
 
 // A code action never waits for a stale listing: a class file that changed
-// gives "no fix now" at once, and the walk that is held does not hold the main
-// loop.
+// gives "no fix now", while the walk that replaces the list is held.
 #[test]
 fn a_code_action_does_not_wait_for_a_stale_class_listing() {
-    let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@4000";
+    // The walk that replaces the list is held for longer than the test waits
+    // for an answer, and each part of an action that waits for it, waits as
+    // long.
+    let dir = "OXABL-TEST-HOLD:daemon.class-listing-rewalk@600000";
     let config = format!(
         "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
     );
-    let project = Project::new(&config);
+    let project = Project::new_under(LONG_USING_WAIT, &config);
     project.write(&format!("{dir}/app/util/Helper.cls"), HELPER);
     project.write("main.p", S1);
     let mut session = lsp_session(&project);
@@ -1378,18 +1388,9 @@ fn a_code_action_does_not_wait_for_a_stale_class_listing() {
     session.wait_for(|m| published_finding(m, &uri));
     assert_eq!(using_actions(&mut session, &uri, 1).len(), 1);
     let class = project.root().join(dir).join("app/util/Helper.cls");
-    session.send(json!({
-        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
-        "params": {"changes": [{"uri": file_uri(&class), "type": 2}]}
-    }));
-    let started = std::time::Instant::now();
+    change_many_class_files(&mut session, &class);
     let actions = using_actions(&mut session, &uri, 1);
-    let took = started.elapsed();
     assert!(actions.is_empty(), "{actions:?}");
-    assert!(
-        took < std::time::Duration::from_millis(1000),
-        "the code action took {took:?}"
-    );
 }
 
 // R-code that appears in an include path directory can be a class that the
@@ -1439,10 +1440,9 @@ fn first_watch_pass(project: &Project) -> String {
         }
     });
     let mut seen = String::new();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let end = Deadline::after(wait::HANG_LIMIT);
     loop {
-        let left = end.saturating_duration_since(std::time::Instant::now());
-        let line = lines.recv_timeout(left);
+        let line = lines.recv_timeout(end.left());
         let done = line.as_ref().map_or(true, |line| line.contains("watching"));
         if let Ok(line) = line {
             seen.push_str(&line);

@@ -6,11 +6,11 @@
 //! as they descend. The syntactic rules share this one so each stays a pair of
 //! hooks rather than a copy of the whole traversal.
 //!
-//! Two things are deliberately not visited, because they are not statements in
-//! the source: the inline parameter list of a `METHOD`, `CONSTRUCTOR`,
-//! `DEFINE EVENT` or computed property `SET`, which the parser stores as
-//! `DefineParameter` statements. (A `FUNCTION` signature is stored in the
-//! function body, so its parameters *are* visited.)
+//! The parameters that a `METHOD`, `CONSTRUCTOR` or computed property `SET`
+//! declares between its parentheses are visited before the body, as the
+//! `DefineParameter` statements that the parser stores. (A `FUNCTION`
+//! signature is stored in the function body.) The signature of a `DEFINE
+//! EVENT` is not visited: it declares no name in any scope.
 
 use oxabl_ast::{
     AstPools, CreateHandle, CreateTarget, ExprId, ExprList, Expression, ExpressionKind, OnAction,
@@ -53,9 +53,19 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
             }
         }
         StatementKind::Property(def) => {
+            walk_block(v, p, def.set_parameters);
             for body in [&def.get_body, &def.set_body].into_iter().flatten() {
                 walk_block(v, p, *body);
             }
+        }
+        StatementKind::Method {
+            parameters, body, ..
+        }
+        | StatementKind::Constructor {
+            parameters, body, ..
+        } => {
+            walk_block(v, p, *parameters);
+            walk_block(v, p, *body);
         }
         StatementKind::Procedure { body, .. }
         | StatementKind::Function { body, .. }
@@ -65,9 +75,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
         | StatementKind::Finally { body }
         | StatementKind::Catch { body, .. }
         | StatementKind::Block(body)
-        | StatementKind::VariableDeclarationList(body)
-        | StatementKind::Method { body, .. }
-        | StatementKind::Constructor { body, .. } => walk_block(v, p, *body),
+        | StatementKind::VariableDeclarationList(body) => walk_block(v, p, *body),
         StatementKind::Do {
             from,
             to,

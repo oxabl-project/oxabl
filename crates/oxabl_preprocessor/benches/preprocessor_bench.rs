@@ -126,6 +126,41 @@ fn bench_multi_path_resolution(
     });
 }
 
+/// Branch tracking in a chain of includes that each pass many named arguments.
+/// Its cost grows with the arguments, not with their square or the square of
+/// the depth.
+fn bench_include_arguments(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    name: &str,
+    (depth, arguments): (usize, usize),
+    includer_unknown: bool,
+) {
+    let mut fs = InMemoryFileSystem::new();
+    for level in 0..depth {
+        let text = if level + 1 == depth {
+            "&IF \"{&a0_0}\" = \"1\" &THEN\nA\n&ENDIF\n".to_string()
+        } else {
+            let arguments: String = (0..arguments)
+                .map(|n| format!(" &a{}_{n}=1", level + 1))
+                .collect();
+            format!("{{f{}.i{arguments}}}\n", level + 1)
+        };
+        fs.insert(PathBuf::from(format!("/inc/f{level}.i")), text);
+    }
+    let source = "{f0.i}\n".repeat(2);
+    let include_paths = vec![PathBuf::from("/inc")];
+    group.throughput(Throughput::Elements((2 * depth * arguments) as u64));
+    group.bench_function(name, |b| {
+        b.iter(|| {
+            Preprocessor::new(&fs as &dyn FileSystem, &include_paths)
+                .with_branch_tracking(true)
+                .with_includer_unknown(includer_unknown)
+                .process(FileId::new(1), black_box(&source))
+                .unwrap()
+        })
+    });
+}
+
 fn preprocessor_benchmarks(c: &mut Criterion) {
     let mut group = c.benchmark_group("preprocessor");
 
@@ -152,6 +187,18 @@ fn preprocessor_benchmarks(c: &mut Criterion) {
         &mut group,
         "tracked/if_eval",
         "bench_preprocessor_micro_if_eval.abl",
+        true,
+    );
+    bench_include_arguments(
+        &mut group,
+        "tracked/include_arguments_deep",
+        (30, 200),
+        false,
+    );
+    bench_include_arguments(
+        &mut group,
+        "tracked/include_arguments_wide",
+        (10, 1500),
         true,
     );
 

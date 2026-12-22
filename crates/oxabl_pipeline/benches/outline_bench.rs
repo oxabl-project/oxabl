@@ -1,7 +1,9 @@
 //! The document outline and the folding and selection syntax of a large file: a
 //! class and a procedure file of several thousand lines each. `parse/*` lex and
 //! parse the same text and stop, so the cost of each walk shows as the gap to
-//! `outline/*` and `syntax/*`.
+//! `outline/*` and `syntax/*`. `syntax/one_line` and `syntax/many_lines` hold
+//! the same statements: a step that scans a line once per statement shows as
+//! the gap between them.
 
 use std::fmt::Write;
 use std::hint::black_box;
@@ -101,5 +103,14 @@ fn bench_outline(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, bench_outline);
+fn bench_long_line(c: &mut Criterion) {
+    for (name, separator) in [("many_lines", "\n"), ("one_line", " ")] {
+        let source = vec!["y = 1."; 20_000].join(separator);
+        c.bench_function(&format!("syntax/{name}"), |b| {
+            b.iter(|| black_box(document_syntax(black_box(&source))))
+        });
+    }
+}
+
+criterion_group!(benches, bench_outline, bench_long_line);
 criterion_main!(benches);

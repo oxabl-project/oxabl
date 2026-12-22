@@ -1558,6 +1558,19 @@ impl ReverseGraph {
         !self.unanalysed.is_empty() || self.degraded.iter().any(hides_calls)
     }
 
+    /// The files that make [`dynamic_calls_unknown`](Self::dynamic_calls_unknown)
+    /// true, in path order.
+    pub fn files_that_can_hide_calls(&self) -> Vec<&Path> {
+        let unanalysed = self.unanalysed.iter().map(|entry| entry.file.as_path());
+        let degraded = self.degraded.iter().filter(|entry| hides_calls(entry));
+        let mut files: Vec<&Path> = unanalysed
+            .chain(degraded.map(|entry| entry.file.as_path()))
+            .collect();
+        files.sort_by(|a, b| cmp_paths(a, b));
+        files.dedup();
+        files
+    }
+
     /// [`dynamic_calls_unknown`](Self::dynamic_calls_unknown) with only the
     /// files that oxabl read and could not follow: a file that oxabl knows it
     /// cannot read ([`BlockingFile::unreadable`]) is left out, because a

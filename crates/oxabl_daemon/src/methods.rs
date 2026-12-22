@@ -446,17 +446,18 @@ fn workspace_graph(
     // A walk for added files is reused for a shorter time than a poll's, so
     // a file added a moment ago is seen without a walk per request.
     let mut workspace = ensure_workspace(host, root, Refresh::IfMoved)?;
-    let mut freshness = workspace_freshness_within(&workspace, REFERENCE_WALK_INTERVAL);
+    let interval = reference_walk_interval(root);
+    let mut freshness = workspace_freshness_within(&workspace, interval);
     if matches!(freshness.state, IndexState::Stale { .. }) {
         // One forced pass at a time for a root. A request that waited for
         // another's checks again: that pass can have made the index current.
         let gate = forced_pass_gate(root);
         let _forcing = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         workspace = ensure_workspace(host, root, Refresh::IfMoved)?;
-        freshness = workspace_freshness_within(&workspace, REFERENCE_WALK_INTERVAL);
+        freshness = workspace_freshness_within(&workspace, interval);
         if matches!(freshness.state, IndexState::Stale { .. }) {
             workspace = ensure_workspace(host, root, Refresh::Again)?;
-            freshness = workspace_freshness_within(&workspace, REFERENCE_WALK_INTERVAL);
+            freshness = workspace_freshness_within(&workspace, interval);
         }
     }
     let gaps = state_gaps(freshness.state);
@@ -495,6 +496,18 @@ fn forced_pass_gate(root: &Path) -> Arc<Mutex<()>> {
 
 /// How long a references search reuses a walk for added files.
 const REFERENCE_WALK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// [`REFERENCE_WALK_INTERVAL`]. A test build takes another one from the path of
+/// the root, so a test of what ends a walk early does not have to be fast.
+fn reference_walk_interval(root: &Path) -> Duration {
+    if oxabl_common::INJECTION_ENABLED
+        && let Some(interval) =
+            oxabl_common::injected_limit_at("daemon.reference-walk", &root.to_string_lossy())
+    {
+        return interval;
+    }
+    REFERENCE_WALK_INTERVAL
+}
 
 /// The best `limit` matches for `query`, and how many matched in total (R19).
 ///

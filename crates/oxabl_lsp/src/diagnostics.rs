@@ -191,7 +191,11 @@ fn to_lsp(
         severity: Some(map_severity(d.severity)),
         code: Some(NumberOrString::String(d.code.0.to_string())),
         source: Some(SOURCE.to_string()),
-        message: d.message.clone(),
+        // `help` is not sent, so the hint goes on a line of the message.
+        message: match &d.hint {
+            Some(hint) => format!("{}\n{hint}", d.message),
+            None => d.message.clone(),
+        },
         related_information,
         ..Default::default()
     }
@@ -227,6 +231,7 @@ mod tests {
                 },
                 labels: Vec::new(),
                 help: None,
+                hint: None,
                 fixes: Vec::new(),
                 needs_complete_class_listing: false,
                 unless_skipped_text_holds: None,

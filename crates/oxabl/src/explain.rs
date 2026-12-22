@@ -7,7 +7,13 @@ use oxabl_pipeline::{
 };
 use oxabl_workspace::RealFileSystem;
 
-pub fn run(file: &str, json: bool, include_paths: &[PathBuf], schema: Option<&Path>) -> ExitCode {
+pub fn run(
+    file: &str,
+    json: bool,
+    calls: bool,
+    include_paths: &[PathBuf],
+    schema: Option<&Path>,
+) -> ExitCode {
     let (file, requested_line) = match file.rsplit_once(':') {
         Some((path, suffix)) if suffix.bytes().all(|b| b.is_ascii_digit()) => {
             match suffix.parse::<usize>() {
@@ -63,6 +69,14 @@ pub fn run(file: &str, json: bool, include_paths: &[PathBuf], schema: Option<&Pa
         let expansion = handle.expand(&source);
         if expansion.expanded().is_none() {
             return Err((3, "preprocessing failed".to_string()));
+        }
+        if calls {
+            let Some(map) = handle.call_map(&source, &expansion) else {
+                return Err((3, "no call map was produced".into()));
+            };
+            return map
+                .render(Path::new(file), root_offset, json)
+                .map_err(|e| (6, e.to_string()));
         }
         let summaries = handle.build_effect_summaries(&expansion, &[]);
         let Some(effects) = summaries.file(path) else {

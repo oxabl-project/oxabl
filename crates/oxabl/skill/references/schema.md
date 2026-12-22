@@ -107,3 +107,11 @@ oxabl db check . --against v1.4 --json
 - Exit codes: `0` nothing is reported; `1` a finding, a use of a dropped or renamed object, an `ambiguous` or `rebinds` name, a new diagnostic, or a root that could not be compared; `2` a usage or configuration error, a base that cannot be read or did not load whole, a root that is not in a git work tree, or a revision that git does not know. An `unsure` conflict, a program in `notKnown` and a gap are printed and do not fail.
 - `--json` prints one document with the lists `findings`, `uses`, `conflicts`, `notKnown` and `diagnostics`.
 - `--renames` is a rename file as for `oxabl db diff`: without a hint a renamed table is a dropped table and an added one.
+
+## Classify
+
+```sh
+oxabl db classify
+```
+
+`oxabl db classify` suggests the fields of the schema that hold sensitive data, from their names and descriptions. It prints a `[workspace.schema.classes]` table for `oxabl.toml` and writes nothing: check each entry before you add it. Fields that the configuration already classifies are left out. The rules of the `security` group read the table (`rules.md`). Exit codes: `0`, or `2` for a configuration error or no schema.

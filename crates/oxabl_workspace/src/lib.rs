@@ -22,11 +22,12 @@ pub use build_config::{
 };
 pub use cached::CachedFileSystem;
 pub use config::{
-    BaselineConfig, DatabaseNames, FeaturesConfig, LOGICAL_NAME_MAX, LibraryConfig, LintConfig,
-    LintOverride, LintRuleSettings, LintSeverity, PreprocessorConfig, RejectedLintPattern,
-    RunExtensions, SchemaConfig, SchemaDelta, SecurityConfig, StatedEnvironment, WorkspaceConfig,
-    default_root_extensions, default_run_extensions, is_logical_name, normalize_root_extensions,
-    normalize_run_extension, normalize_run_extensions,
+    BaselineConfig, ClassPatterns, ClassesConfig, DatabaseNames, FeaturesConfig, LOGICAL_NAME_MAX,
+    LibraryConfig, LintConfig, LintOverride, LintRuleSettings, LintSeverity, PreprocessorConfig,
+    RejectedLintPattern, RunExtensions, SchemaConfig, SchemaDelta, SecurityConfig,
+    StatedEnvironment, UnusedConfig, WorkspaceConfig, default_root_extensions,
+    default_run_extensions, is_logical_name, normalize_root_extensions, normalize_run_extension,
+    normalize_run_extensions,
 };
 pub use discovery::{
     DiscoveredPath, ROOT_EXTENSIONS, discover_path, discover_path_in, discover_path_in_detailed,

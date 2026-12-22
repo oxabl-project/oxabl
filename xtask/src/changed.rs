@@ -882,6 +882,9 @@ impl Accumulator {
         {
             self.job("vscode-client");
         }
+        if inside.starts_with("benches/") {
+            self.job("benches");
+        }
     }
 
     fn vscode_path(&mut self, tests: &UmbrellaTests, rest: &str) {
@@ -1434,6 +1437,11 @@ mod tests {
             select_paths(&["crates/oxabl_wasm/src/lib.rs"])
                 .jobs
                 .contains("wasm")
+        );
+        assert!(
+            select_paths(&["crates/oxabl_semantic/benches/semantic_bench.rs"])
+                .jobs
+                .contains("benches")
         );
         assert!(
             select_paths(&["fuzz/fuzz_targets/lex.rs"])

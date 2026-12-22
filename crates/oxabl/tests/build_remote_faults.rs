@@ -6,15 +6,17 @@
 mod common;
 
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::built::Built;
+use common::built::{Built, Run};
 use common::cache::tree;
 use common::remote::proxy::Mode;
 use common::remote::world::{UNITS, World, project};
+use common::wait;
 use tempfile::TempDir;
 
 const IDLE: &str = "[build.cache]\nidle_timeout = \"2s\"\n";
+const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A world whose cache holds the units of `project`, written by CI.
 fn filled() -> World {
@@ -123,22 +125,23 @@ fn a_server_that_is_down_gives_a_correct_build_and_one_warning() {
 
 #[test]
 fn a_server_that_sends_slowly_without_a_long_gap_is_not_cut_off() {
+    const GAP: Duration = Duration::from_millis(60);
     let world = filled();
     world.proxy.set(Mode::Slow {
         marker: "/objects/",
         piece: 16,
-        gap: Duration::from_millis(60),
+        gap: GAP,
     });
     let (workspace, _local) = fetcher(&world, IDLE);
-    let started = Instant::now();
 
     let run = workspace.build();
 
-    let took = started.elapsed();
     run.succeeded();
+    // The gaps alone make the transfer this long.
+    let gaps = GAP * world.proxy.pieces();
     assert!(
-        took > Duration::from_secs(3),
-        "the transfer took {took:?}, not clearly longer than the idle timeout"
+        gaps > IDLE_TIMEOUT,
+        "the transfer had only {gaps:?} of gaps, not more than the idle timeout"
     );
     assert!(
         workspace.compiled().is_empty(),
@@ -156,14 +159,16 @@ fn a_server_that_stops_sending_leaves_misses_after_the_idle_timeout_and_a_correc
         sent: 64,
     });
     let (workspace, _local) = fetcher(&world, IDLE);
-    let started = Instant::now();
+    // The cache client then logs the idle timeout that each fetch gets.
+    workspace.env("OXABL_TEST_TALLY", Some("1"));
 
-    let run = workspace.build();
+    let output = wait::output("the idle timeout ends the fetch", workspace.spawn(&[]));
 
-    let took = started.elapsed();
+    let run = Run::of(output);
     run.succeeded();
-    assert!(took >= Duration::from_secs(2), "{took:?}");
-    assert!(took < Duration::from_secs(25), "{took:?}");
+    let timeout = format!("remote.fetch_idle_timeout 1 {}ms", IDLE_TIMEOUT.as_millis());
+    assert!(run.stderr.contains(&timeout), "{}", run.stderr);
+    assert!(run.stderr.contains(" timed out)"), "{}", run.stderr);
     assert_eq!(
         workspace.compiled().len(),
         UNITS,
@@ -179,22 +184,21 @@ fn a_cancel_does_not_wait_for_a_remote_fetch_that_is_still_sending() {
     let world = filled();
     world.proxy.set(Mode::Slow {
         marker: "/objects/",
-        piece: 8,
-        gap: Duration::from_millis(100),
+        piece: 1,
+        // A pack takes longer than `HANG_LIMIT` to arrive, so a cancel that waited for
+        // the fetch would fail the test as hung.
+        gap: Duration::from_millis(500),
     });
     let (workspace, _local) = fetcher(&world, "");
     world.proxy.clear();
     let child = workspace.spawn(&[]);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !world
-        .proxy
-        .requests()
-        .iter()
-        .any(|r| r.contains("/objects/"))
-    {
-        assert!(Instant::now() < deadline, "the build never fetched a pack");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait::until("the build fetches a pack", || {
+        world
+            .proxy
+            .requests()
+            .iter()
+            .any(|r| r.contains("/objects/"))
+    });
     std::thread::sleep(Duration::from_millis(300));
 
     let status = Command::new("kill")
@@ -202,13 +206,7 @@ fn a_cancel_does_not_wait_for_a_remote_fetch_that_is_still_sending() {
         .status()
         .unwrap();
     assert!(status.success());
-    let signalled = Instant::now();
-    let output = child.wait_with_output().unwrap();
+    let output = wait::output("the cancel does not wait for the fetch", child);
 
     assert_eq!(output.status.code(), Some(130));
-    assert!(
-        signalled.elapsed() < Duration::from_secs(8),
-        "the cancel took {:?}",
-        signalled.elapsed()
-    );
 }

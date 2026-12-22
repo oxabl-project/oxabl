@@ -1,6 +1,6 @@
 # Security rules
 
-The `security` group holds rules about what a program may do to the database: switch off its triggers, write a metaschema table, or write a table that the project reserves for some of its programs. Issue #942 is the plan for the whole group, which also has sink, taint and reachability rules. This document records what the group does now.
+The `security` group holds rules about what a program may do to the database and its sensitive data: switch off its triggers, write a metaschema table, write a table that the project reserves for some of its programs, send a classified field out of the database, or store a credential as it is given. Issue #942 is the plan for the whole group, which also has sink, taint and reachability rules. This document records what the group does now.
 
 ## The group
 
@@ -18,6 +18,30 @@ The `security` group holds rules about what a program may do to the database: sw
 | ABLSEC017 | `triggers-disabled` | medium |
 | ABLSEC018 | `metaschema-write` | medium |
 | ABLSEC019 | `table-write-policy` | medium |
+| ABLSEC020 | `sensitive-field-logged` | medium |
+| ABLSEC021 | `sensitive-field-serialized` | medium |
+| ABLSEC022 | `credential-stored-plain` | high |
+
+## Field classes
+
+`[workspace.schema].classes` says which fields of the schema hold sensitive data. The rules about such data read it and nothing else: oxabl guesses no class from a name.
+
+```toml
+[workspace.schema]
+files = ["db/app.df"]
+
+[workspace.schema.classes]
+pii = ["Customer.Email*", "Employee.BirthDate"]
+credential = ["*.Password"]
+```
+
+- The classes are `pii`, `secret`, `financial` and `credential`. A field can have more than one. Any other key is a configuration error with its line.
+- A pattern is `Table.Field`, with no database. Each part is a name or a glob, as a key of `writers` is, and letter case does not matter. A pattern of another form gives a warning and is ignored.
+- A pattern is matched against the fields of the loaded schema and of the metaschema, so `_User._Password` can be named. A pattern that matches no field gives a warning. With no schema nothing is classified, with one warning.
+- The key can instead name a TOML file that holds the same keys at its top: `classes = "classes.toml"`, relative to `oxabl.toml`. A file that is missing, is not valid TOML, or holds an unknown key or a value of the wrong type is a configuration error: the command line stops with exit code 2, and `oxabl lsp` shows a warning, judges no field and applies the rest of the configuration. The message gives the place and the kind of the error and quotes nothing from the file, because the path can name any file. `oxabl lsp` reads the configuration again when the file changes; its client watches `*.toml`, so keep that ending. A client watches the files of its workspace folders only: after a change to a classes file outside them, restart the server.
+- The patterns are resolved once, when the schema is loaded, into one table of field to classes. Every rule reads that table.
+
+`oxabl db classify` prints a `classes` table of the fields whose name or description suggests a class (a `Password`, `CreditCardNo` or `EmailAddr`), leaving out the logical fields, the names that describe a value (`PasswordRequired`, `EmailFormat`) and the fields that already have that class. It writes nothing: a person checks each entry.
 
 ## Include files
 
@@ -114,6 +138,83 @@ It is silent:
 An abbreviated table name in the code is resolved by the schema. With no schema it is not, so an entry does not apply to it. A list whose globs are all invalid allows no file, and each bad glob gives a warning.
 
 An include that takes the table as an argument (`CREATE {1}.`) is judged by its own path too. The finding is then at the `{...}` site, and it is allowed only when the list names the include.
+
+## ABLSEC020 `sensitive-field-logged` (#808)
+
+It reports a statement that writes a classified field to a log, a message or a file. With no classes it does nothing.
+
+The sinks are `MESSAGE`, `PUT`, `EXPORT`, `LOG-MANAGER:WRITE-MESSAGE`, and a `DISPLAY` that names a stream or follows an `OUTPUT TO` or `OUTPUT THROUGH` on every path of its routine. `OUTPUT TO` itself takes a destination, not data, so it only opens the sink. `PUT SCREEN` and `PUT CURSOR` write the terminal.
+
+`PUT` and `EXPORT` are reported when no `OUTPUT TO` is in sight, because the redirect is often in another routine. A `PUT`, `EXPORT` or `DISPLAY` is silent when its stream, named or unnamed, is proven to be the terminal: `OUTPUT [STREAM s] TO TERMINAL` is on every path of the routine to the statement, and no `RUN`, method call, `APPLY`, `PUBLISH` or `WAIT-FOR` comes after it. `OUTPUT CLOSE` proves nothing, because the stream returns to what the caller had. A user-defined function that redirects a stream inside an expression is not seen.
+
+What is written is judged by form:
+
+| The value | Reported |
+|---|---|
+| The field, a field of a temp-table that is `LIKE` the table or the field, a whole record at `EXPORT` or `DISPLAY` | Yes |
+| What a built-in function gives of the value: a part (`SUBSTRING`, `ENTRY`), another form (`STRING`, `TRIM`, `CAPS`, `BASE64-ENCODE`), or a concatenation. `ENCODE` and a message digest give no part of the value | Yes, and not for a digest |
+| A comparison, `LENGTH`, `INDEX`, or a call of a routine of the project | No: the result is not the value, and the routine can be the one that masks it |
+| A local variable that every path to the sink gives the field, or a value made of it as above | Yes, and the message names the variable |
+
+"Every path" is about the statements of the routine, not about an expression: after `v = IF x THEN cust.email ELSE "n/a"` the variable holds the field, because the value does leave the program on that path.
+
+A variable is followed only when the flow facts show what it holds: it is `NO-UNDO`, has no extent, is not shared, and one routine alone names it. A statement that can change it in a way the analysis does not read (an `OUTPUT` argument, `UPDATE`, `IMPORT`, a partial assignment) ends what it holds. A statement that can raise an error gives the value from before it too.
+
+A `RUN`, a call, `APPLY`, `PUBLISH` or `WAIT-FOR` may close an output, so after one a `DISPLAY` with no stream is not reported. A value that leaves the routine first (a parameter, a shared variable, a field of a record) is not followed: that is taint analysis, which #942 plans.
+
+`PUT` options and the items after them are not in the syntax tree, so every classified field that the statement names after its first values is taken as written.
+
+### Text that oxabl did not see
+
+An include that was not found and a `{&name}` with no value leave no text, but the compiler may see text there. Where such text stands, every fact of the flow ends: what each variable holds and where each stream goes. So after `v = cust.email. {mask.i v}.` the variable holds nothing that the rule knows, a `DISPLAY` with no stream is not reported, and a `PUT` is reported again although the routine sent the output to `TERMINAL` before. A field that the sink names itself is still reported. ABLSEC020, ABLSEC021 and ABLSEC022 use the same facts.
+
+A file whose parse recovered from an error gets no finding of these three rules. The analysis records that the parse recovered, not where, so the whole file is left unjudged, also an include that is checked alone.
+
+## ABLSEC021 `sensitive-field-serialized` (#809)
+
+It reports `WRITE-JSON`, `WRITE-XML` and `SERIALIZE-ROW` on a buffer, temp-table or dataset that holds a classified field. With no classes it does nothing.
+
+The object is `BUFFER b:`, `TEMP-TABLE t:` or `DATASET d:`, or a handle variable that holds the `HANDLE`, `DEFAULT-BUFFER-HANDLE` or `TABLE-HANDLE` of one of these on every path, followed as ABLSEC020 follows a variable. The fields are those of the database table of a buffer, the fields that a temp-table takes with `LIKE` (the table or a field), and all of them for the buffers of a dataset.
+
+It is silent:
+
+- for a field that the temp-table hides (`SERIALIZE-HIDDEN`, or `XML-NODE-TYPE "HIDDEN"`), and for a temp-table, buffer or dataset that is hidden as a whole;
+- for a whole file that sets `SERIALIZE-HIDDEN` or `XML-NODE-TYPE` through a handle, because the field is not known, and for a whole file with an include that was not found, which can do the same;
+- for a handle from elsewhere (a parameter, `CREATE`, a property), and a temp-table that the file does not define;
+- for a temp-table with two different definitions of its name, which the AVM does not compile: the rule does not guess which one is meant. ABLSEC020 and ABLSEC022 give such a temp-table no class too;
+- for a JSON or XML object of the program, whose `WRITE-JSON` writes what the program put there.
+
+The issue also asks which entry point returns the data. That needs reachability across files, which the group does not have yet (#942), so a record that an entry point returns as an `OUTPUT` parameter is not reported.
+
+## ABLSEC022 `credential-stored-plain` (#810)
+
+It reports a statement that stores a value in a field of the database that has the class `credential`, where the source of the value is known and no digest or encryption function made it. The severity is high: who reads the database, a dump or a backup then has the credential. With no `credential` field it does nothing.
+
+The rule reports only a source that it knows, and reports a field of a statement once, however often the statement names it:
+
+| Source | Forms |
+|---|---|
+| A literal | A string or a number. `""`, `?` and zero (also `0.0`) clear the field and are not reported |
+| A value from the screen | `UPDATE` and `SET` of the field, `UPDATE`, `SET`, `INSERT` and `ASSIGN` of a whole record that holds it, `ASSIGN field.`, `INPUT name`, `INPUT FRAME f name`, `INPUT BROWSE b name`, `SCREEN-VALUE` and `INPUT-VALUE` |
+| A parameter | An `INPUT` or `INPUT-OUTPUT` parameter of the routine, and a field of a temp-table that is an input parameter |
+| Another field | A field of the database that has a class which is not `credential`, and a temp-table field that the file fills with one of the sources above |
+
+The source stays the source through a built-in function that gives a part or another form of it (as for ABLSEC020, so also `HEX-ENCODE` and `BASE64-ENCODE`), through a concatenation and `IF ... THEN ... ELSE`, and through a local variable or parameter that holds it on every path. A screen `UPDATE`, `SET` or `ASSIGN` of a variable makes the variable a screen value.
+
+Every other value is silent. The rule keeps no list of digest and encryption functions: what `ENCODE`, `MESSAGE-DIGEST`, `SHA1-DIGEST`, `ENCRYPT`, a function or a method of the project, or any other call returns is a value that the rule does not know. A concatenation or an `IF` with one such part is silent too.
+
+It is also silent:
+
+- for a temp-table target, which stores nothing;
+- for a whole record that the effects show at `name = value`, and for a statement where a `{...}` reference qualifies a name, as ABLSEC019: a variable or a field can have the name of a table, and an include that is checked alone does not have its declaration;
+- for a source field that is a `credential` itself: it is stored already, as in a password history;
+- for a source field of the database with no class: the rule cannot know that it holds a digest;
+- for a source field that the same file fills with a value that the rule does not know, and for every temp-table source of a file with an include that was not found, which can fill it;
+- for a variable after text that oxabl did not see (above);
+- for a field with an `ASSIGN` schema trigger, which can change the value before it is stored. A `WRITE` trigger is not read;
+- for `IMPORT`, `BUFFER-COPY` without an `ASSIGN` clause, and a dynamic write.
+
+A screen value and a parameter are reported although a trigger of the widget, or the caller, can have changed them: the file does not show that. A project turns the rule off for a directory with a `[[workspace.lint.overrides]]` entry.
 
 ## Lessons that bind later rules
 

@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use oxabl_common::test_tally;
 use oxabl_pipeline::{
     Completeness, DegradedReason, EdgeKind, EdgeTarget, LintPipeline, PipelineConfig, ReverseGraph,
 };
@@ -264,9 +265,9 @@ fn an_unmodelled_statement_naming_a_class_is_an_edge_or_degrades_the_set() {
 }
 
 #[test]
-fn line_number_references_in_a_large_file_do_not_cost_the_file_each() {
+fn line_number_references_of_a_file_index_its_lines_once() {
     let mut source = String::new();
-    for n in 0..60_000 {
+    for n in 0..100 {
         source.push_str(&format!("MESSAGE {{&LINE-NUMBER}} {n}.\n"));
     }
     let fs = InMemoryFileSystem::new();
@@ -274,15 +275,17 @@ fn line_number_references_in_a_large_file_do_not_cost_the_file_each() {
     let run = LintPipeline::new(&config, &fs);
     let pipeline = run.with_file("/proj/big.p");
 
-    let started = std::time::Instant::now();
-    let expansion = pipeline.expand(&source);
-    let elapsed = started.elapsed();
+    let label = "line numbers of big.p";
+    let expansion = test_tally::within(|| label.to_string(), || pipeline.expand(&source));
 
     assert!(expansion.expanded().is_some());
-    assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "60k references took {elapsed:?}"
-    );
+    let built: Vec<usize> = test_tally::counts()
+        .expect("a test build counts")
+        .into_iter()
+        .filter(|(of, event, _)| of == label && *event == "preprocessor.line-index")
+        .map(|(_, _, n)| n)
+        .collect();
+    assert_eq!(built, [1], "the lines of the file are indexed once");
 }
 
 #[test]

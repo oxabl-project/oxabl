@@ -3,10 +3,10 @@
 //! with its operations and lock, direct effects apart from those through a
 //! call, and a summary that may miss effects marked incomplete.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -311,28 +311,20 @@ fn a_method_a_subclass_may_override_is_incomplete() {
     );
 }
 
-/// The hover on the first `needle` of `text`, and how long it took.
-fn timed(session: &mut Session, file: &Path, text: &str, needle: &str) -> (String, Duration) {
-    let started = Instant::now();
-    let hover = markdown(session, file, text, needle);
-    (hover, started.elapsed())
-}
-
 #[test]
 fn the_summaries_of_another_file_are_built_once() {
     let ws = Workspace::new();
-    // A class whose method runs a program with many procedures, so building
-    // its summaries takes a while.
-    let mut big = String::new();
-    for n in 0..3000 {
-        big.push_str(&format!(
-            "PROCEDURE p{n}:\n    FIND FIRST Item NO-LOCK NO-ERROR.\nEND PROCEDURE.\n"
-        ));
-    }
-    std::fs::write(ws.root.join("jobs/big.p"), big).unwrap();
+    // A class whose method runs a program. The marker makes a test build log
+    // each build of the summaries of the class file.
+    std::fs::write(
+        ws.root.join("jobs/big.p"),
+        "PROCEDURE p0:\n    FIND FIRST Item NO-LOCK NO-ERROR.\nEND PROCEDURE.\n",
+    )
+    .unwrap();
     std::fs::write(
         ws.root.join("app/Big.cls"),
-        "CLASS app.Big FINAL:\n    METHOD PUBLIC VOID Go():\n        RUN jobs/big.p.\n    \
+        "/* OXABL-TEST-COUNT:daemon.file-summaries */\n\
+         CLASS app.Big FINAL:\n    METHOD PUBLIC VOID Go():\n        RUN jobs/big.p.\n    \
          END METHOD.\nEND CLASS.\n",
     )
     .unwrap();
@@ -342,19 +334,20 @@ fn the_summaries_of_another_file_are_built_once() {
     let mut session = Session::start(&ws.root);
     session.open(&main, text);
 
-    let (first, cold) = timed(&mut session, &main, text, ":Go()");
+    let first = markdown(&mut session, &main, text, ":Go()");
     assert_eq!(
         effects(&first),
         "**Database effects**\n\nNo database effects."
     );
     for _ in 0..3 {
-        let (again, warm) = timed(&mut session, &main, text, ":Go()");
-        assert_eq!(again, first);
-        assert!(
-            warm * 3 < cold,
-            "a second hover must reuse the summaries: {warm:?} against {cold:?} for the first"
-        );
+        assert_eq!(markdown(&mut session, &main, text, ":Go()"), first);
     }
+    let stderr = session.stderr();
+    let built = stderr.matches("oxabl-test: file summaries built ").count();
+    assert_eq!(
+        built, 1,
+        "a later hover built the summaries again: {stderr}"
+    );
 }
 
 #[test]
@@ -380,18 +373,10 @@ fn a_change_on_disk_reaches_the_summaries_of_another_file() {
         "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
         "params": {"changes": [{"uri": file_uri(&sealed), "type": 2}]}
     }));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    wait::until("the hover shows the new effects", || {
         let hover = markdown(&mut session, &main, MAIN, ":Tally()");
-        if effects(&hover) == "**Database effects**\n- `Item`: read NO-LOCK" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the hover still shows the old effects: {hover}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        effects(&hover) == "**Database effects**\n- `Item`: read NO-LOCK"
+    });
 }
 
 /// The effects part for a routine with no known effects and these reasons.

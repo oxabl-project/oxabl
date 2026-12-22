@@ -5,12 +5,14 @@
 
 use lsp_server::{ErrorCode, Request, Response};
 use lsp_types::{PositionEncodingKind, Range, TextDocumentIdentifier};
+use oxabl_daemon::canonical_path;
 use oxabl_daemon_protocol::{ByteSpan, method};
 use oxabl_pipeline::TransactionView;
 use serde_json::{Value, json};
 
 use crate::Server;
 use crate::position::byte_to_position;
+use crate::uri::ClientUriMap;
 
 pub(crate) const METHOD: &str = method::TRANSACTION_BLOCKS;
 
@@ -48,11 +50,12 @@ impl Server<'_> {
 }
 
 /// `view` as the daemon answers it, with `range`, `headRange`,
-/// `excludedRanges` and `causeRange` in place of the byte spans.
+/// `excludedRanges`, `causeRange` and the `uri` and `range` of `causeFile` in
+/// place of the byte spans and the path.
 pub(crate) fn render(
     view: &TransactionView,
     rope: &ropey::Rope,
-    encoding: &PositionEncodingKind,
+    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
 ) -> Value {
     let wire = oxabl_daemon::transaction_blocks::response(view);
     let range = |span: ByteSpan| {
@@ -64,7 +67,8 @@ pub(crate) fn render(
     let blocks: Vec<Value> = wire
         .blocks
         .iter()
-        .map(|block| {
+        .zip(&view.blocks)
+        .map(|(block, seen)| {
             let mut value = json!(block);
             if let Some(fields) = value.as_object_mut() {
                 for span in ["span", "headSpan", "excludedSpans", "causeSpan"] {
@@ -75,6 +79,15 @@ pub(crate) fn render(
                 let excluded = block.excluded_spans.iter().copied().map(range);
                 fields.insert("excludedRanges".to_string(), excluded.collect());
                 fields.insert("causeRange".to_string(), json!(block.cause_span.map(range)));
+                let elsewhere = seen.cause_file.as_ref().and_then(|place| {
+                    let rope = ropey::Rope::from_str(&place.text);
+                    let at = |byte: u32| byte_to_position(&rope, byte as usize, encoding);
+                    Some(json!({
+                        "uri": uris.uri_for_path(&canonical_path(&place.path))?,
+                        "range": Range { start: at(place.span.start), end: at(place.span.end) },
+                    }))
+                });
+                fields.insert("causeFile".to_string(), json!(elsewhere));
             }
             value
         })
@@ -84,4 +97,54 @@ pub(crate) fn render(
         "unknownScopes": wire.unknown_scopes,
         "incomplete": wire.incomplete,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::str::FromStr;
+
+    use oxabl_ast::Span;
+    use oxabl_pipeline::{ViewBlock, ViewKind, ViewPlace};
+
+    use super::*;
+
+    /// The Windows rules of the map, which run on every system.
+    #[test]
+    fn a_cause_file_goes_back_under_the_drive_that_the_client_uses() {
+        let uris = ClientUriMap::with_windows_rules(true);
+        let root = lsp_types::Uri::from_str("file:///z%3A").unwrap();
+        uris.set_root(Path::new(r"\\fileserver\erp"), &root);
+        let at = Span { start: 0, end: 1 };
+        let cause_file = ViewPlace {
+            path: PathBuf::from(r"\\fileserver\erp\upd.i"),
+            span: at,
+            text: "x".into(),
+        };
+        let block = ViewBlock {
+            kind: ViewKind::Implicit,
+            span: at,
+            head: at,
+            label: String::new(),
+            reason: String::new(),
+            in_transaction: true,
+            cause: None,
+            cause_file: Some(cause_file),
+            parent: None,
+            locks: Vec::new(),
+            excluded: Vec::new(),
+            buffer: None,
+            table: None,
+        };
+        let view = TransactionView {
+            blocks: vec![block],
+            ..TransactionView::default()
+        };
+        let encoding = PositionEncodingKind::UTF16;
+        let answer = render(&view, &ropey::Rope::new(), (&encoding, &uris));
+        assert_eq!(
+            answer["blocks"][0]["causeFile"]["uri"],
+            json!("file:///z%3A/upd.i")
+        );
+    }
 }

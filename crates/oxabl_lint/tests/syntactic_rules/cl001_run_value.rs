@@ -58,9 +58,15 @@ RUN \"quoted.p\".
 RUN dir/sub/prog.p (INPUT 1).
 RUN inner-proc IN h.
 RUN inner-proc PERSISTENT SET h.
-RUN VALUE(\"literal.p\").
 ";
     assert!(check(run, src).is_empty());
+}
+
+#[test]
+fn a_literal_name_is_reported_because_it_blocks_a_rename() {
+    let found = check(run, "RUN VALUE(\"literal.p\").");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].message.contains("literal name"), "{found:?}");
 }
 
 #[test]

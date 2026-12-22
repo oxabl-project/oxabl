@@ -5,6 +5,7 @@
 //!
 //! Each case is a small synthetic program with `‸` where the cursor is.
 
+use crate::common::wait::Deadline;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -1554,9 +1555,9 @@ fn the_rerun_after_an_edit_of_another_file_reads_the_edited_text() {
 
 /// Whether the server asks the client for new hints within `within`.
 fn asks_for_new_hints(session: &Session, within: std::time::Duration) -> bool {
-    let deadline = std::time::Instant::now() + within;
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        if let Some(message) = session.try_next(left)
+    let deadline = Deadline::after(within);
+    while !deadline.passed() {
+        if let Some(message) = session.try_next(deadline.left())
             && message["method"] == "workspace/inlayHint/refresh"
         {
             return true;

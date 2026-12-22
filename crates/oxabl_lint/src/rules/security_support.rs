@@ -18,19 +18,20 @@ pub(super) fn file_of<'a>(ctx: &'a AnalysisContext, statement: Span) -> Option<&
         .or_else(|| ctx.lint_severities.file())
 }
 
-/// Whether the effect is a record written by `name = value`. No statement
+fn assigns_a_record(ctx: &AnalysisContext, effect: &Effect) -> bool {
+    effect.op == Op::Update
+        && effect.fields.written.is_empty()
+        && names_a_value(ctx, &effect.table, effect.at)
+}
+
+/// Whether the record name at `at` stands in `name = value`. No statement
 /// assigns a record that way, so the name is a field, of a record that the
 /// analysis did not see, and it was read as the table of the same name.
-fn assigns_a_record(ctx: &AnalysisContext, effect: &Effect) -> bool {
-    let (Op::Update, Table::Database { name: table, .. } | Table::Unknown(table)) =
-        (effect.op, &effect.table)
-    else {
+fn names_a_value(ctx: &AnalysisContext, table: &Table, at: Span) -> bool {
+    let (Table::Database { name: table, .. } | Table::Unknown(table)) = table else {
         return false;
     };
-    if !effect.fields.written.is_empty() {
-        return false;
-    }
-    let (start, end) = (effect.at.start as usize, effect.at.end as usize);
+    let (start, end) = (at.start as usize, at.end as usize);
     let name = ctx.source.get(start..end).unwrap_or_default();
     let name = name.split('[').next().unwrap_or_default().trim_end();
     let last = name.rsplit('.').next().unwrap_or_default();
@@ -50,6 +51,17 @@ fn assigns_a_record(ctx: &AnalysisContext, effect: &Effect) -> bool {
         && ["=", "+=", "-=", "*=", "/="]
             .iter()
             .any(|op| after.starts_with(op))
+}
+
+/// Whether the effects read a record that `statement` does not name: the two
+/// ways in which a name of a field reads as a record.
+pub(super) fn is_misread_record(
+    ctx: &AnalysisContext,
+    table: &Table,
+    at: Span,
+    statement: Span,
+) -> bool {
+    names_a_value(ctx, table, at) || lost_qualifier(ctx, statement)
 }
 
 /// Whether a `{...}` reference qualifies a `.name` in `statement`, or the `.`
