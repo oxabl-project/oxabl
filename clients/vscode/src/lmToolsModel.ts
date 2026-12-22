@@ -212,6 +212,16 @@ const count = (input: Input, name: string): number | undefined => {
   return typeof value === "number" ? value : undefined;
 };
 
+const flag = (input: Input, name: string): boolean | undefined => {
+  const value = input[name];
+  return typeof value === "boolean" ? value : undefined;
+};
+
+const list = (input: Input, name: string): unknown[] | undefined => {
+  const value = input[name];
+  return Array.isArray(value) ? value : undefined;
+};
+
 /** `fields` without the ones that are `undefined`: the daemon refuses a `null` and takes an absent one. */
 function defined(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
@@ -240,9 +250,9 @@ export function plan(tool: ToolName, input: Input): { request: Request } | { err
     case "oxabl_index_usage":
       return daemon("index_usage", { table: text(input, "table") });
     case "oxabl_schema_diff":
-      return daemon("schema_diff", { a: text(input, "a"), b: text(input, "b"), renames: text(input, "renames") });
+      return daemon("schema_diff", { a: text(input, "a"), b: text(input, "b"), renames: text(input, "renames"), databases: flag(input, "databases") });
     case "oxabl_what_if":
-      return daemon("what_if", { delta: text(input, "delta"), files: Array.isArray(input.files) ? input.files : undefined });
+      return daemon("what_if", { delta: text(input, "delta"), files: list(input, "files"), deltaDatabases: list(input, "deltaDatabases") });
     case "oxabl_expand":
       return daemon("expand", { path: text(input, "path") });
     case "oxabl_references":

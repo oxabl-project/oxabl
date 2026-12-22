@@ -1835,3 +1835,117 @@ fn the_worker_tools_take_the_inputs_of_the_tools_of_the_extension() {
         assert_eq!(ours["additionalProperties"], false);
     }
 }
+
+// Two databases.
+
+/// A table with the integer field `field` and an index on it.
+fn indexed_table(table: &str, field: &str) -> String {
+    format!(
+        "ADD TABLE \"{table}\"\n\nADD FIELD \"{field}\" OF \"{table}\" AS integer\n\n\
+         ADD INDEX \"by{field}\" ON \"{table}\"\n  INDEX-FIELD \"{field}\" ASCENDING\n\n"
+    )
+}
+
+/// Two databases that both hold `acct`, and a program for each of the two.
+fn two_databases() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "oxabl.toml",
+        "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+         [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n",
+    );
+    let dba = indexed_table("acct", "ka") + &indexed_table("onlya", "a");
+    let dbb = indexed_table("acct", "kb") + &indexed_table("onlyb", "b");
+    write("dba.df", &dba);
+    write("dbb.df", &dbb);
+    write("ka.p", "FIND FIRST dba.acct.\nDISPLAY dba.acct.ka.\n");
+    write("kb.p", "FIND FIRST dbb.acct.\nDISPLAY dbb.acct.kb.\n");
+    write("old/dba.df", &dba);
+    write("old/dbb.df", &dbb);
+    write("new/dba.df", &dba);
+    write("new/DBB.df", &(dbb + &indexed_table("added", "c")));
+    (dir, root)
+}
+
+fn two_database_mcp(root: &Path) -> Mcp {
+    let args = ["--root", &root.to_string_lossy()];
+    let envs = [("OXABL_TEST_MULTI_DATABASE", "1")];
+    let mut mcp = Mcp::start_with(root, &args, root, &envs);
+    mcp.initialize();
+    mcp
+}
+
+#[test]
+fn the_table_tools_answer_for_the_database_that_the_name_gives() {
+    let (_dir, root) = two_databases();
+    let mut mcp = two_database_mcp(&root);
+    for (tool, arguments) in [
+        ("effects", json!({"table": "DBB.acct"})),
+        ("table_usage", json!({"table": "dbb.acct"})),
+        ("field_usage", json!({"table": "dbb.acct", "field": "kb"})),
+    ] {
+        let text = mcp.text(tool, arguments);
+        assert!(
+            text.contains("kb.p") && text.contains("dbb.acct"),
+            "{tool}: {text}"
+        );
+        assert!(!text.contains("ka.p"), "{tool}: {text}");
+    }
+    let indexes = mcp.text("index_usage", json!({"table": "dbb.acct"}));
+    assert!(indexes.contains("Indexes of `dbb.acct`"), "got {indexes}");
+    assert!(indexes.contains("bykb"), "got {indexes}");
+
+    for tool in ["effects", "table_usage", "index_usage"] {
+        let none = mcp.text(tool, json!({"table": "dba.onlyb"}));
+        assert!(none.contains("no table `onlyb` in `dba`"), "{tool}: {none}");
+        let either = mcp.text(tool, json!({"table": "acct"}));
+        assert!(
+            either.contains("`dba.acct`, `dbb.acct`"),
+            "{tool}: {either}"
+        );
+        // A first part that names no database is not dropped from the name.
+        let other = mcp.text(tool, json!({"table": "xx.onlyb"}));
+        assert!(other.contains("no table `xx.onlyb`"), "{tool}: {other}");
+    }
+    let only = mcp.text("table_usage", json!({"table": "onlyb"}));
+    assert!(only.contains("`dbb.onlyb`"), "got {only}");
+}
+
+#[test]
+fn schema_diff_and_what_if_take_the_databases() {
+    let (_dir, root) = two_databases();
+    let mut mcp = two_database_mcp(&root);
+    let diff = mcp.text(
+        "schema_diff",
+        json!({"a": "old", "b": "new", "databases": true}),
+    );
+    assert!(diff.contains("database DBB:\n+ table added"), "got {diff}");
+    let same = mcp.text(
+        "schema_diff",
+        json!({"a": "old", "b": "old", "databases": true}),
+    );
+    assert_eq!(same, "The schemas are the same.\n");
+    let file = mcp.call(
+        "schema_diff",
+        json!({"a": "old/dba.df", "b": "new", "databases": true}),
+    );
+    assert_eq!(file["isError"], true, "{file}");
+
+    let delta = indexed_table("fresh", "f");
+    let found = mcp.text(
+        "what_if",
+        json!({"delta": delta, "deltaDatabases": ["dbb"]}),
+    );
+    assert!(found.contains("dbb.fresh"), "got {found}");
+    let refused = mcp.call("what_if", json!({"delta": delta}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    let text = refused["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("name the databases"), "{text}");
+}

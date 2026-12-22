@@ -63,7 +63,7 @@ pub use layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey};
 pub use like::{EffectiveIndex, EffectiveTable, of_join_fields};
 pub use loader::{
     FileSchema, LOAD_FIELD_CAP, LOAD_TABLE_CAP, SchemaCache, SchemaLoader, SchemaSource,
-    df_files_in_dir,
+    df_files_by_database, df_files_in_dir,
 };
 pub use metaschema::{METASCHEMA_DF, metaschema};
 pub use parser::{ParseOutcome, SkippedDirective, parse_df};

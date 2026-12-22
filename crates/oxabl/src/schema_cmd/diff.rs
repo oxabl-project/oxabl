@@ -1,7 +1,6 @@
 //! `oxabl db diff A B`: the structural difference of two schemas
 //! (`docs/design/schema-diff.md`).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,8 +11,8 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_schema::{
     DatabaseDiff, DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, SCHEMA0010,
     SCHEMA0011, SCHEMA0020, Schema, SchemaDiff, SchemaLoader, database_hint_problems,
-    df_files_in_dir, diff, diff_databases_with_hints, read_rename_hints, trailer,
-    trailer_count_of_len, write_delta_with,
+    df_files_by_database, df_files_in_dir, diff, diff_databases_with_hints, read_rename_hints,
+    trailer, trailer_count_of_len, write_delta_with,
 };
 use oxabl_workspace::{FileSystem, SourceDecoding, SourceEncoding};
 
@@ -143,16 +142,8 @@ impl Side {
                 folder.display()
             ));
         }
-        // Keyed by the folded stem: `a.df` and `A.df` are one database.
-        let mut stems: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
-        for file in side_files(folder)? {
-            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-            let stem = stem.into_owned();
-            let held = stems.entry(stem.to_ascii_lowercase());
-            held.or_insert_with(|| (stem, Vec::new())).1.push(file);
-        }
         let mut side = Side::default();
-        for (name, files) in stems.into_values() {
+        for (name, files) in df_files_by_database(side_files(folder)?) {
             let (paths, schema) = load_files(folder, &files)?;
             side.files.push(paths);
             side.databases.push((name, schema));

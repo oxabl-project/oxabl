@@ -20,7 +20,7 @@ use oxabl_pipeline::usage::{
     AccessUsage, EffectUsage, FieldSetUsage, FieldUseRow, IndexRow, IndexUsage, PlaceUsage,
     SearchUsage, TableUsage, UnitUsage, UsageGap, Window, resolve_table_name,
 };
-use oxabl_schema::{FieldResolution, Schema, TableId};
+use oxabl_schema::{DatabaseScope, FieldResolution, Lookup, Schema, TableId, fold_atom};
 
 use super::text::{Lines, Report};
 use super::unit::Unit;
@@ -106,13 +106,80 @@ fn watch(stop: &AtomicBool, done: &AtomicBool, cancel: &AtomicBool, deadline: In
     }
 }
 
-/// A table name as an agent writes it: a `db.` qualifier is not part of it.
-pub(super) fn table_name(table: &str) -> Result<&str, String> {
-    let name = table.rsplit('.').next().unwrap_or(table).trim();
+/// A table name as an agent writes it, for [`find_table`] and the texts of an
+/// answer. With one database a `db.` qualifier is not part of it.
+pub(super) fn table_name<'t>(schema: &Schema, table: &'t str) -> Result<&'t str, String> {
+    let name = if schema.is_multi() {
+        table.trim()
+    } else {
+        table.rsplit('.').next().unwrap_or(table).trim()
+    };
     if name.is_empty() {
         return Err("the table name is empty".to_string());
     }
     Ok(name)
+}
+
+/// The table that `name` means, or the answer that says why it names none. With
+/// two or more databases, `db.table` is split at the first dot when `db` names a
+/// database.
+pub(super) fn find_table(schema: &Schema, name: &str) -> Result<TableId, ToolResult> {
+    let unknown = || no_such(&format!("table `{name}`"), schema);
+    if !schema.is_multi() {
+        return resolve_table_name(schema, None, name).ok_or_else(unknown);
+    }
+    let qualified = name.split_once('.').and_then(|(database, table)| {
+        let id = schema.database_named(&fold_atom(database))?;
+        Some((id, database, table))
+    });
+    let (scope, table) = match qualified {
+        Some((id, _, table)) => (DatabaseScope::In(id), table),
+        None => (DatabaseScope::Any, name),
+    };
+    let answer = schema.lookup_table(&fold_atom(table), scope);
+    match answer.lookup {
+        Lookup::One(id) => Ok(id),
+        Lookup::Ambiguous {
+            candidates,
+            truncated,
+        }
+        | Lookup::NotKnown {
+            candidates,
+            truncated,
+            ..
+        } if !candidates.is_empty() => Err(which_of(schema, name, &candidates, truncated)),
+        Lookup::None if !answer.no_file => Err(match qualified {
+            Some((_, database, table)) => {
+                no_such(&format!("table `{table}` in `{database}`"), schema)
+            }
+            None => unknown(),
+        }),
+        Lookup::None | Lookup::Ambiguous { .. } | Lookup::NotKnown { .. } => Err(ToolResult {
+            text: format!(
+                "oxabl cannot say which table `{name}` means: a database with no schema file \
+                 could hold it, so the usage index knows nothing about it.\n"
+            ),
+            truncated: false,
+            is_error: false,
+        }),
+    }
+}
+
+/// The answer for a name that can mean more than one table.
+fn which_of(schema: &Schema, name: &str, candidates: &[TableId], truncated: bool) -> ToolResult {
+    let names: Vec<String> = candidates
+        .iter()
+        .map(|&id| format!("`{}`", schema.qualified_name(id)))
+        .collect();
+    let more = if truncated { " and more" } else { "" };
+    ToolResult {
+        text: format!(
+            "`{name}` does not name one table. Ask with one of: {}{more}.\n",
+            names.join(", ")
+        ),
+        truncated,
+        is_error: false,
+    }
 }
 
 /// The most items a `limit` asks for.
@@ -183,15 +250,16 @@ pub(super) fn table_usage(
     table: &str,
     limit: Option<u32>,
 ) -> Result<ToolResult, String> {
-    let name = table_name(table)?;
+    let name = table_name(&unit.config.pipeline.schema, table)?;
     let limit = listed(limit);
     let ready = match ready(unit, &format!("`{name}`"))? {
         Wait::Done(result) => return Ok(result),
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(id) = resolve_table_name(schema, None, name) else {
-        return Ok(no_such(&format!("table `{name}`"), schema));
+    let id = match find_table(schema, name) {
+        Ok(id) => id,
+        Err(answer) => return Ok(answer),
     };
     let window = Window { offset: 0, limit };
     let Some(usage) = ready.index.table_usage(schema, id, window) else {
@@ -392,7 +460,7 @@ pub(super) fn field_usage(
     field: &str,
     limit: Option<u32>,
 ) -> Result<ToolResult, String> {
-    let name = table_name(table)?;
+    let name = table_name(&unit.config.pipeline.schema, table)?;
     let field = field.trim();
     if field.is_empty() {
         return Err("the field name is empty".to_string());
@@ -404,8 +472,9 @@ pub(super) fn field_usage(
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(id) = resolve_table_name(schema, None, name) else {
-        return Ok(no_such(&format!("table `{name}`"), schema));
+    let id = match find_table(schema, name) {
+        Ok(id) => id,
+        Err(answer) => return Ok(answer),
     };
     let Some(position) = field_position(schema, id, field) else {
         return Ok(field_refused(schema, id, field));
@@ -503,14 +572,15 @@ fn push_field_gaps(report: &mut Report, gaps: &[String], total: usize, heading: 
 
 /// The `index_usage` tool: what the known searches do to each index of the table.
 pub(super) fn index_usage(unit: &Unit<'_>, table: &str) -> Result<ToolResult, String> {
-    let name = table_name(table)?;
+    let name = table_name(&unit.config.pipeline.schema, table)?;
     let ready = match ready(unit, &format!("the indexes of `{name}`"))? {
         Wait::Done(result) => return Ok(result),
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(id) = resolve_table_name(schema, None, name) else {
-        return Ok(no_such(&format!("table `{name}`"), schema));
+    let id = match find_table(schema, name) {
+        Ok(id) => id,
+        Err(answer) => return Ok(answer),
     };
     let Some(usage) = ready.index.index_usage(schema, id) else {
         return Ok(no_such(&format!("table `{name}`"), schema));

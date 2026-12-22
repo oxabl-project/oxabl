@@ -789,7 +789,7 @@
             "table": {
               "type": "string",
               "minLength": 1,
-              "description": "Table name. Case is ignored."
+              "description": "Table name. Case is ignored. With two or more databases, `db.table` names the database."
             },
             "limit": {
               "type": "integer",
@@ -828,7 +828,7 @@
             "table": {
               "type": "string",
               "minLength": 1,
-              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored. With two or more databases, `db.table` names the database."
             },
             "limit": {
               "type": "integer",
@@ -867,7 +867,7 @@
             "table": {
               "type": "string",
               "minLength": 1,
-              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored. With two or more databases, `db.table` names the database."
             },
             "field": {
               "type": "string",
@@ -912,7 +912,7 @@
             "table": {
               "type": "string",
               "minLength": 1,
-              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored. With two or more databases, `db.table` names the database."
             },
             "folder": {
               "type": "string",
@@ -957,6 +957,10 @@
               "minLength": 1,
               "description": "A rename file in the form of `prodict/dump_inc.p`: `T,old,new`, `F,table,old,new`, `I,table,old,new`, one for each line."
             },
+            "databases": {
+              "type": "boolean",
+              "description": "Compare two folders database by database: the stem of each `.df` file names its database."
+            },
             "folder": {
               "type": "string",
               "minLength": 1,
@@ -989,6 +993,14 @@
             "delta": {
               "type": "string",
               "description": "The text of a `.df` of changes, read after every configured schema file."
+            },
+            "deltaDatabases": {
+              "type": "array",
+              "description": "The databases that `delta` changes. Needed with two or more databases.",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "files": {
               "type": "array",

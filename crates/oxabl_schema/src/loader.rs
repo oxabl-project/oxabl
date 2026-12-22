@@ -1,5 +1,6 @@
 //! Multi-file schema loader with merge and conflict diagnostics.
 
+use std::collections::BTreeMap;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1055,6 +1056,20 @@ pub fn df_files_in_dir(dir: impl AsRef<Path>) -> std::io::Result<Vec<PathBuf>> {
         .collect();
     paths.sort();
     Ok(paths)
+}
+
+/// `files` by the database that the stem of each names, without case, as
+/// `db diff --databases` reads a folder. The name is the stem of the first file
+/// of the database, and the databases are in the order of their folded names.
+pub fn df_files_by_database(files: Vec<PathBuf>) -> Vec<(String, Vec<PathBuf>)> {
+    let mut stems: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
+    for file in files {
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        let stem = stem.into_owned();
+        let held = stems.entry(stem.to_ascii_lowercase());
+        held.or_insert_with(|| (stem, Vec::new())).1.push(file);
+    }
+    stems.into_values().collect()
 }
 
 impl Schema {
