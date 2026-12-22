@@ -1594,6 +1594,62 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    #[test]
+    fn a_multi_database_layout_holds_each_database_and_its_files() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\n[workspace.schema]\n\
+             files = [\"app.df\", \"stock.df\"]\n\
+             database = { \"app.df\" = [\"live\", \"archive\"] }\n\n\
+             [workspace.preprocessor]\n\
+             databases = [\"live\", \"audit\", \"archive\", \"stock\"]\n\
+             aliases = { dictdb = \"stock\" }\n",
+        );
+        write(tmp.path(), "app.df", "ADD TABLE \"a\"\n");
+        write(tmp.path(), "stock.df", "ADD TABLE \"s\"\n");
+        let overrides = ConfigOverrides {
+            allow_multi_database: true,
+            ..ConfigOverrides::default()
+        };
+
+        let (config, warnings) = PipelineConfig::resolve(tmp.path(), &overrides);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let SchemaLayout::Multi(multi) = &config.schema_layout else {
+            panic!("{:?}", config.schema_layout);
+        };
+        let files: Vec<(&str, Vec<u32>)> = multi
+            .databases
+            .iter()
+            .map(|database| {
+                let ids = database.files.iter().map(|file| file.id.raw()).collect();
+                (database.name.as_str(), ids)
+            })
+            .collect();
+        let expected = [
+            ("live", vec![1]),
+            ("audit", vec![]),
+            ("archive", vec![1]),
+            ("stock", vec![2]),
+        ];
+        assert_eq!(files, expected);
+        assert_eq!(
+            multi.aliases,
+            [("dictdb".to_string(), oxabl_schema::DatabaseId::new(3))]
+        );
+        assert_eq!(config.schema.databases().len(), 4);
+
+        let single = ConfigOverrides {
+            single_schema: true,
+            ..overrides
+        };
+        let (config, warnings) = PipelineConfig::resolve(tmp.path(), &single);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.schema_layout, SchemaLayout::Single);
+        assert_eq!(config.schema.databases().len(), 1);
+    }
+
     fn write(dir: &Path, name: &str, contents: &str) {
         fs::write(dir.join(name), contents).unwrap();
     }

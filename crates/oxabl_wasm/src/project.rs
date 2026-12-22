@@ -55,6 +55,14 @@ pub(crate) struct ProjectStatusResponse {
     pub(crate) warnings: Vec<WireConfigWarning>,
 }
 
+/// The browser reads every schema file as one database.
+fn overrides() -> ConfigOverrides {
+    ConfigOverrides {
+        single_schema: true,
+        ..ConfigOverrides::default()
+    }
+}
+
 impl ProjectStatusResponse {
     pub(crate) fn err(message: impl Into<String>) -> Self {
         ProjectStatusResponse {
@@ -774,7 +782,7 @@ impl ProjectState {
         match WorkspaceConfig::from_toml(text) {
             Ok(ws) => {
                 let (mut pipeline, resolve_warnings) =
-                    resolve_from_config_deferred(&ws, root, &ConfigOverrides::default());
+                    resolve_from_config_deferred(&ws, root, &overrides());
                 let schema_warnings = pipeline.load_schema_from_fs(&ws, root, &self.fs);
                 self.schema_paths = ws
                     .workspace
@@ -795,11 +803,8 @@ impl ProjectState {
                     .collect();
             }
             Err(message) => {
-                let (mut pipeline, mut warnings) = resolve_from_config_deferred(
-                    &WorkspaceConfig::defaults(),
-                    root,
-                    &ConfigOverrides::default(),
-                );
+                let (mut pipeline, mut warnings) =
+                    resolve_from_config_deferred(&WorkspaceConfig::defaults(), root, &overrides());
                 pipeline.features = FeaturesConfig::OFF;
                 warnings.insert(0, ConfigWarning::Config(message));
                 self.workspace_config = None;
@@ -1744,6 +1749,24 @@ ADD INDEX "CustNum" ON "Customer"
         "IF TRUE\n",
         "    MESSAGE \"missing then\".\n",
     );
+
+    #[test]
+    fn two_listed_databases_load_as_one_with_no_layout_warning() {
+        let dump = "ADD TABLE \"t\"\n\nADD FIELD \"id\" OF \"t\" AS integer\n  ORDER 10\n";
+        let request = json!({
+            "files": { "a.p": "MESSAGE \"a\".\n" },
+            "config": "[workspace]\nname = \"p\"\n\n\
+                       [workspace.schema]\nfiles = [\"ledger.df\", \"stock.df\"]\n\n\
+                       [workspace.preprocessor]\ndatabases = [\"ledger\", \"stock\"]\n",
+            "schemas": { "ledger.df": dump, "stock.df": dump },
+        });
+        let status = parse(&project_open(&request.to_string()));
+        assert_eq!(status["ok"], true, "got {status}");
+        assert_eq!(status["table_count"], 1, "got {status}");
+        let warnings = status.to_string();
+        assert!(warnings.contains("SCHEMA0010"), "got {status}");
+        assert!(!warnings.contains("SCHEMA004"), "got {status}");
+    }
 
     #[test]
     fn project_example_shape_emits_demo_diagnostics_and_inlay_hints() {

@@ -48,6 +48,7 @@ mod build_plan_condition_forms;
 mod build_plan_cutoff;
 mod build_plan_dead_branch;
 mod build_plan_json;
+mod build_plan_layout;
 mod build_plan_macro_include;
 mod build_plan_named;
 mod build_plan_never_compiled;
