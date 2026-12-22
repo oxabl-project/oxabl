@@ -230,7 +230,7 @@ fn released(
     }
     let statements = shared.statements(program, ctx);
     let tokens = shared.tokens(ctx);
-    let elsewhere = moved_elsewhere(ctx.source, tokens, scopes);
+    let elsewhere = moved_elsewhere(ctx, tokens, scopes);
     let named: Vec<BufferId> = releases
         .iter()
         .filter_map(|&(_, at)| buffer_at(scopes, at.start))
@@ -339,11 +339,12 @@ impl File<'_> {
         if cut_by_preprocessor(ctx, self.tokens, span) {
             return None;
         }
-        let name = &scopes.buffer(buffer).name;
+        let released = scopes.buffer(buffer);
+        let (name, label) = (&released.name, released.label());
         let mut d = warning(
             ctx,
             DB010,
-            format!("`{name}` was released, so AVAILABLE is always false"),
+            format!("`{label}` was released, so AVAILABLE is always false"),
             "The code it guards never runs. Remove it, or test the record before the \
              RELEASE."
                 .to_string(),

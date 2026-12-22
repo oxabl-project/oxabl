@@ -10,8 +10,7 @@ use oxabl_effects::{Effect, Op};
 use oxabl_flow::{BlockId, BlockKind, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Lexer};
 use oxabl_scope::{
-    Buffer, BufferId, BufferKind, FileScopes, ReadKind, Table, TxKind, UnitScopes, Update,
-    UpdateKind,
+    Buffer, BufferId, FileScopes, ReadKind, Table, TxKind, UnitScopes, Update, UpdateKind,
 };
 use oxabl_semantic::AnalysisContext;
 
@@ -152,18 +151,9 @@ pub(super) fn table_label(table: &Table) -> Cow<'_, str> {
         .unwrap_or(Cow::Borrowed(table.name()))
 }
 
-/// The buffer as a message names it. In a schema of two or more databases two
-/// default buffers can share a name, so one is written with its database.
+/// The buffer as a message names it.
 pub(crate) fn buffer_label(buffer: &Buffer) -> Cow<'_, str> {
-    match (buffer.kind, &buffer.table) {
-        (
-            BufferKind::Default,
-            table @ Table::Database {
-                database: Some(_), ..
-            },
-        ) => table_label(table),
-        _ => Cow::Borrowed(&buffer.name),
-    }
+    buffer.label()
 }
 
 /// Whether the name `written`, at the offset `at`, names `buffer`, which is

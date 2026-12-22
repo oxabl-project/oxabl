@@ -458,7 +458,7 @@ fn empty_reads(
 /// The class default buffers of database tables that only the statements of the
 /// methods move.
 fn followed(ctx: &AnalysisContext, scopes: &FileScopes, tokens: &[Token]) -> Followed {
-    let elsewhere = moved_elsewhere(ctx.source, tokens, scopes);
+    let elsewhere = moved_elsewhere(ctx, tokens, scopes);
     Followed::new(scopes, |id| {
         let buffer = scopes.buffer(id);
         buffer.kind == BufferKind::Default

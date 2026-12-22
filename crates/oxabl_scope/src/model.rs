@@ -415,6 +415,20 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    /// The buffer as output names it. In a schema of two or more databases two
+    /// default buffers can share a name, so one is written with its database.
+    pub fn label(&self) -> Cow<'_, str> {
+        match (self.kind, &self.table) {
+            (
+                BufferKind::Default,
+                table @ Table::Database {
+                    database: Some(_), ..
+                },
+            ) => table.qualified_name().unwrap_or(Cow::Borrowed(&self.name)),
+            _ => Cow::Borrowed(&self.name),
+        }
+    }
+
     /// The scopes, or `None` when they are Unknown or belong to another
     /// procedure ([`Buffer::is_external`]).
     pub fn scopes(&self) -> Option<&[Scope]> {

@@ -13,6 +13,7 @@ use oxabl_scope::{BufferId, FileScopes, ReadKind, UpdateKind};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
+use super::lock_support::names_buffer;
 use super::syntactic::{Visitor, walk_block};
 
 /// Buffers one analysis can follow: one bit of a mask each.
@@ -342,12 +343,25 @@ pub(super) fn preceding(tokens: &[Token], start: u32) -> Option<Kind> {
 /// The buffers that something other than a statement naming them can move: a
 /// query, a data source, a buffer handle, a trigger or a property accessor.
 /// Indexed by [`BufferId`].
-pub(super) fn moved_elsewhere(source: &str, tokens: &[Token], scopes: &FileScopes) -> Vec<bool> {
-    let named = named_elsewhere(source, tokens);
+pub(super) fn moved_elsewhere(
+    ctx: &AnalysisContext,
+    tokens: &[Token],
+    scopes: &FileScopes,
+) -> Vec<bool> {
+    let named = named_elsewhere(ctx.source, tokens);
+    let multi = ctx.schema.is_multi();
     let mut out: Vec<bool> = scopes
         .buffers()
         .iter()
-        .map(|b| named.iter().any(|n| n.eq_ignore_ascii_case(&b.name)))
+        .map(|b| {
+            named.iter().any(|&(written, at)| {
+                if multi {
+                    names_buffer(scopes, multi, (written, at), (b.id, &b.name))
+                } else {
+                    written.eq_ignore_ascii_case(&b.name)
+                }
+            })
+        })
         .collect();
     for read in scopes.reads() {
         if let Some(buffer) = read.buffer
@@ -365,9 +379,9 @@ pub(super) fn moved_elsewhere(source: &str, tokens: &[Token], scopes: &FileScope
 
 /// The names that a `DEFINE QUERY`, a `DEFINE DATA-SOURCE` or a `BUFFER b:`
 /// handle gives to code that can move the buffer at any time.
-fn named_elsewhere<'a>(source: &'a str, tokens: &[Token]) -> Vec<&'a str> {
+fn named_elsewhere<'a>(source: &'a str, tokens: &[Token]) -> Vec<(&'a str, u32)> {
     let tokens: Vec<&Token> = tokens.iter().filter(|t| t.kind != Kind::Comment).collect();
-    let text = |t: &Token| &source[t.start as usize..t.end as usize];
+    let text = |t: &Token| (&source[t.start as usize..t.end as usize], t.start);
     let ends = |t: &Token| {
         t.kind == Kind::Eof
             || t.kind == Kind::Period
@@ -384,18 +398,29 @@ fn named_elsewhere<'a>(source: &'a str, tokens: &[Token]) -> Vec<&'a str> {
             _ if ends(t) => (defining, listing) = (false, false),
             Kind::Define => defining = true,
             Kind::Query | Kind::DataSource if defining => listing = true,
-            Kind::Buffer
-                if tokens
-                    .get(i + 2)
-                    .is_some_and(|colon| colon.kind == Kind::Colon) =>
-            {
-                names.push(text(tokens[i + 1]));
-            }
+            Kind::Buffer => names.extend(handle_name(source, &tokens[i + 1..])),
             _ if listing => names.push(text(t)),
             _ => {}
         }
     }
     names
+}
+
+/// The name of `BUFFER name:`, which starts `rest`, with where it starts. The
+/// lexer splits `database.table`, so the adjacent parts are joined.
+fn handle_name<'a>(source: &'a str, rest: &[&Token]) -> Option<(&'a str, u32)> {
+    let first = rest.first()?;
+    let mut end = first.end;
+    for token in &rest[1..] {
+        if token.kind == Kind::Colon {
+            return Some((&source[first.start as usize..end as usize], first.start));
+        }
+        if token.start != end {
+            break;
+        }
+        end = token.end;
+    }
+    None
 }
 
 /// Operators of one condition that are followed.

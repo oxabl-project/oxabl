@@ -105,7 +105,8 @@ pub fn check_shared(
         .moved(shared.flow(program, ctx))
         .into_iter()
         .map(|moved| {
-            let buffer = &scopes.buffer(moved.buffer).name;
+            let found = scopes.buffer(moved.buffer);
+            let (name, buffer) = (&found.name, found.label());
             let method = &moved.method;
             let verb = if moved.written { "writes" } else { "reads" };
             let mut d = warning(
@@ -116,7 +117,7 @@ pub fn check_shared(
                      this {verb} the record `{method}` left, not the one this method found"
                 ),
                 format!(
-                    "Define a local buffer in each method (`DEFINE BUFFER b{buffer} FOR \
+                    "Define a local buffer in each method (`DEFINE BUFFER b{name} FOR \
                      {buffer}.`)."
                 ),
                 moved.at,

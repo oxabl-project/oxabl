@@ -136,6 +136,46 @@ fn contains(text: &str, wanted: &str) {
     assert!(text.contains(wanted), "no {wanted:?} in:\n{text}");
 }
 
+/// The class default buffers of two tables of one name.
+const CLASS_BUFFERS: &str = r#"CLASS app.Stock:
+    METHOD PUBLIC VOID position():
+        FIND LAST dba.acct NO-LOCK NO-ERROR.
+    END METHOD.
+    METHOD PUBLIC VOID moved():
+        FOR EACH dba.acct NO-LOCK:
+            position().
+            MESSAGE dba.acct.ka.
+        END.
+    END METHOD.
+    METHOD PUBLIC VOID unpositioned():
+        MESSAGE dbb.acct.ka.
+    END METHOD.
+    METHOD PUBLIC VOID released():
+        FIND FIRST dbb.acct NO-LOCK NO-ERROR.
+        RELEASE dbb.acct.
+        IF AVAILABLE dbb.acct THEN MESSAGE 1.
+    END METHOD.
+END CLASS.
+"#;
+
+#[test]
+fn the_class_buffer_findings_and_the_call_map_name_the_database() {
+    let cli = Cli::new();
+    cli.project.write("app/Stock.cls", CLASS_BUFFERS);
+    let check = cli.run(1, &["check", "--no-format", "app/Stock.cls"]);
+    let all = format!("{}{}", check.out, check.err);
+    contains(
+        &all,
+        "`dba.acct` is the class default buffer and `position`",
+    );
+    contains(&all, "DEFINE BUFFER bacct FOR dba.acct.");
+    contains(&all, "`dbb.acct` is read before this method positions it");
+    contains(&all, "`dbb.acct` was released");
+    let calls = cli.run(0, &["explain", "--calls", "app/Stock.cls"]).out;
+    contains(&calls, "buffer dba.acct (dba.acct): position, read");
+    contains(&calls, "buffer dbb.acct (dbb.acct): position, read");
+}
+
 #[test]
 fn the_findings_name_the_databases() {
     let cli = Cli::new();
@@ -210,6 +250,32 @@ fn the_build_outputs_name_the_databases() {
         contains(&drift.out, "dbb.acct");
     }
     check_delta(&cli);
+}
+
+/// A handle of `dba.acct` can move that buffer at any time, so no rule follows
+/// it. The buffer of `dbb.acct` has no handle and is still followed.
+const HANDLE_OF_A_BUFFER: &str = r#"CLASS app.Held:
+    METHOD PUBLIC VOID unpositioned():
+        MESSAGE dba.acct.ka.
+        MESSAGE dbb.acct.ka.
+    END METHOD.
+    METHOD PUBLIC VOID position():
+        DEFINE VARIABLE h AS HANDLE NO-UNDO.
+        FIND FIRST dba.acct NO-LOCK NO-ERROR.
+        FIND FIRST dbb.acct NO-LOCK NO-ERROR.
+        h = BUFFER dba.acct:HANDLE.
+    END METHOD.
+END CLASS.
+"#;
+
+#[test]
+fn a_handle_of_a_qualified_buffer_silences_the_rules_for_that_database() {
+    let cli = Cli::new();
+    cli.project.write("app/Held.cls", HANDLE_OF_A_BUFFER);
+    let check = cli.run(1, &["check", "--no-format", "app/Held.cls"]);
+    let all = format!("{}{}", check.out, check.err);
+    contains(&all, "`dbb.acct` is read before this method positions it");
+    assert!(!all.contains("`dba.acct` is read before"), "{all}");
 }
 
 /// The scratch databases are for Unix only.
