@@ -37,9 +37,12 @@ It reports the statement when the loaded schema gives the table a trigger that t
 | `FOR LOAD OF` | `CREATE`, `WRITE`, `DELETE`, `ASSIGN` of a field, `REPLICATION-CREATE`, `REPLICATION-WRITE`, `REPLICATION-DELETE` |
 | `FOR LOAD OF ... ALLOW-REPLICATION` | `CREATE`, `WRITE`, `ASSIGN` of a field |
 
+With two or more databases the name is looked up as a record name is: `db.table` (a logical name, an alias or `DICTDB`) in that database, and a bare name in each of them. The finding names `db.table`. A default buffer does not decide a bare name.
+
 It is silent:
 
 - with no schema, and for a table that the schema does not show;
+- with two or more databases, for a name that is ambiguous or that names no table of its database, and beside a database with no `.df`, for an abbreviation without its database;
 - for a table with no trigger that the statement switches off;
 - in a file that the policy allows.
 

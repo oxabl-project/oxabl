@@ -581,14 +581,23 @@ fn two_databases() -> Schema {
 
 /// The findings of `code` over `src` in `file`, against [`two_databases`].
 fn run_two(code: &str, policy: SecurityPolicy, file: &str, src: &str) -> Vec<Diagnostic> {
-    let schema = two_databases();
+    run_joined(&two_databases(), code, policy, file, src)
+}
+
+fn run_joined(
+    schema: &Schema,
+    code: &str,
+    policy: SecurityPolicy,
+    file: &str,
+    src: &str,
+) -> Vec<Diagnostic> {
     let tokens = tokenize(src);
     let program = Parser::new(&tokens, src).parse_program();
     assert!(program.errors.is_empty(), "{src}: {:?}", program.errors);
     let mut map = LintSeverityMap::new();
     map.base_mut().enable_group(groups::SECURITY);
     map.set_security_policy(policy);
-    let mut ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools)
+    let mut ctx = AnalysisContext::new(FileId::UNKNOWN, src, schema, &program.pools)
         .with_tokens(&tokens)
         .with_dropped_ranges(&program.dropped_ranges)
         .with_lint_severities(map.for_path(Path::new(file)));
@@ -609,6 +618,48 @@ fn named(found: &[Diagnostic], lead: &str) -> Vec<String> {
             rest.split('`').next().unwrap_or_default().to_string()
         })
         .collect()
+}
+
+#[test]
+fn a_disabled_table_is_looked_up_in_its_database() {
+    let cases: &[(&str, &[&str])] = &[
+        ("dba.acct", &["dba.acct"]),
+        ("DBB.ACCT", &["dbb.acct"]),
+        ("app.acct", &["dba.acct"]),
+        ("dictdb.acct", &["dba.acct"]),
+        ("dba.acc", &["dba.acct"]),
+        ("onlya", &["dba.onlya"]),
+        // Ambiguous, or a table that the database does not have.
+        ("acct", &[]),
+        ("acc", &[]),
+        ("dbb.onlya", &[]),
+        ("dbc.acct", &[]),
+        ("dbb.onlyb", &[]),
+    ];
+    for &(table, expected) in cases {
+        let src = format!("DISABLE TRIGGERS FOR LOAD OF {table}.\n");
+        let found = run_two("ABLSEC017", disablers(&[]), "/w/src/a.p", &src);
+        assert_eq!(named(&found, "of `"), expected, "{table}");
+    }
+}
+
+#[test]
+fn beside_a_database_with_no_file_an_abbreviation_names_no_disabled_table() {
+    let dba =
+        "ADD TABLE \"acct\"\n  TABLE-TRIGGER \"CREATE\" NO-OVERRIDE PROCEDURE \"t.p\" CRC \"?\"\n";
+    let schema = schema_with_aliases(&[("dba", Some(dba.to_string())), ("dbb", None)], &[]);
+    let cases: &[(&str, &[&str])] = &[
+        ("acct", &["dba.acct"]),
+        ("dba.acc", &["dba.acct"]),
+        // `dbb` may hold a table `acc`, which the name would then mean.
+        ("acc", &[]),
+        ("dbb.acct", &[]),
+    ];
+    for &(table, expected) in cases {
+        let src = format!("DISABLE TRIGGERS FOR LOAD OF {table}.\n");
+        let found = run_joined(&schema, "ABLSEC017", disablers(&[]), "/w/src/a.p", &src);
+        assert_eq!(named(&found, "of `"), expected, "{table}");
+    }
 }
 
 #[test]
