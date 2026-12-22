@@ -16,6 +16,32 @@ use super::{AccessRow, ConflictKind, NewName, PlaceLines, UsageCounts, UsageInde
 use crate::ReverseGraph;
 use crate::reverse::Subject;
 
+/// The tables that `name` can mean when it does not name one of them, as
+/// `database.table` each, and whether the list was cut. Empty with one database.
+#[must_use]
+pub fn table_candidates(schema: &Schema, name: &str) -> (Vec<String>, bool) {
+    let scoped = schema.is_multi().then(|| scoped(schema, None, name));
+    let Some((scope, name)) = scoped.flatten() else {
+        return (Vec::new(), false);
+    };
+    match schema.lookup_table(&fold_atom(name), scope).lookup {
+        Lookup::Ambiguous {
+            candidates,
+            truncated,
+        }
+        | Lookup::NotKnown {
+            candidates,
+            truncated,
+            ..
+        } => {
+            let names = candidates.iter();
+            let names = names.map(|&id| schema.qualified_name(id).to_string());
+            (names.collect(), truncated)
+        }
+        Lookup::One(_) | Lookup::None => (Vec::new(), false),
+    }
+}
+
 /// The scope that `database` names, and the table part of `name`. With two or
 /// more databases a name with no `database` can carry it as `database.table`.
 /// `None` for a database the schema does not have.
