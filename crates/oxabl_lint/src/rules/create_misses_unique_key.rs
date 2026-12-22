@@ -79,7 +79,7 @@ use std::collections::HashMap;
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_effects::FileEffects;
-use oxabl_schema::{Field, Index, Table as SchemaTable};
+use oxabl_schema::{Field, Index, Table as SchemaTable, TableId};
 use oxabl_scope::FileScopes;
 use oxabl_semantic::AnalysisContext;
 
@@ -155,11 +155,11 @@ pub fn check(
     program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
-    let mut cache: HashMap<&str, Vec<Key<'_>>> = HashMap::new();
+    let mut cache: HashMap<TableId, Vec<Key<'_>>> = HashMap::new();
     let judged: Vec<_> = creates(effects, ctx)
-        .filter(|(_, table)| {
+        .filter(|(_, id, table)| {
             !cache
-                .entry(&table.display_name)
+                .entry(*id)
                 .or_insert_with(|| shared_keys(table))
                 .is_empty()
         })
@@ -169,12 +169,12 @@ pub fn check(
     }
     let facts = Facts::new(effects, scopes, program, ctx);
     let mut diags = Vec::new();
-    for (create, table) in judged {
+    for (create, id, _) in judged {
         let Some(window) = facts.window(create) else {
             continue;
         };
         let assigned = facts.assigned(&window);
-        let untouched: Vec<&Key<'_>> = cache[table.display_name.as_str()]
+        let untouched: Vec<&Key<'_>> = cache[&id]
             .iter()
             .filter(|k| !k.fields.iter().any(|f| assigned.contains(&f.display_name)))
             .collect();
@@ -183,7 +183,7 @@ pub fn check(
         }
         diags.push(finding(
             ctx,
-            table,
+            ctx.schema.qualified_name(id),
             window.verb,
             &untouched,
             create.statement,
@@ -194,12 +194,11 @@ pub fn check(
 
 fn finding(
     ctx: &AnalysisContext,
-    table: &SchemaTable,
+    t: &str,
     verb: &str,
     keys: &[&Key<'_>],
     at: oxabl_ast::Span,
 ) -> Diagnostic {
-    let t = &table.display_name;
     let mut named: Vec<String> = keys
         .iter()
         .take(NAMED_MAX)

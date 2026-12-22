@@ -71,7 +71,7 @@ use oxabl_ast::{Span, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_effects::{FieldAccess, FieldList, FileEffects, RecordUseKind};
 use oxabl_lexer::{Kind, Token};
-use oxabl_schema::{Field, Table as SchemaTable};
+use oxabl_schema::{Field, Table as SchemaTable, TableId};
 use oxabl_scope::{FileScopes, UpdateKind};
 use oxabl_semantic::AnalysisContext;
 
@@ -110,12 +110,12 @@ pub fn run(
 /// The fields of each table that have a validation expression, by table.
 #[derive(Default)]
 struct Validated<'s> {
-    tables: HashMap<&'s str, Vec<&'s Field>>,
+    tables: HashMap<TableId, Vec<&'s Field>>,
 }
 
 impl<'s> Validated<'s> {
-    fn of(&mut self, table: &'s SchemaTable) -> &[&'s Field] {
-        self.tables.entry(&table.display_name).or_insert_with(|| {
+    fn of(&mut self, id: TableId, table: &'s SchemaTable) -> &[&'s Field] {
+        self.tables.entry(id).or_insert_with(|| {
             table
                 .fields
                 .iter()
@@ -142,11 +142,11 @@ pub fn check(
         let FieldAccess::Write(kind) = u.access else {
             continue;
         };
-        let Some(table) = schema_table(ctx, &u.table) else {
+        let Some((id, table)) = schema_table(ctx, &u.table) else {
             continue;
         };
         let Some(field) = validated
-            .of(table)
+            .of(id, table)
             .iter()
             .find(|f| f.display_name.eq_ignore_ascii_case(&u.field))
         else {
@@ -166,7 +166,7 @@ pub fn check(
             format!(
                 "{how} does not run the validation of `{}.{}` (`{}`): only a statement that reads \
                  user input, such as `UPDATE` or `SET`, does",
-                table.display_name,
+                ctx.schema.qualified_name(id),
                 field.display_name,
                 field.valexp.as_deref().unwrap_or_default().trim(),
             ),
@@ -178,11 +178,11 @@ pub fn check(
         let Some(form) = record_form(u.kind) else {
             continue;
         };
-        let Some(table) = schema_table(ctx, &u.table) else {
+        let Some((id, table)) = schema_table(ctx, &u.table) else {
             continue;
         };
         let written: Vec<&str> = validated
-            .of(table)
+            .of(id, table)
             .iter()
             .filter(|f| covers(&u.fields, &f.display_name))
             .map(|f| f.display_name.as_str())
@@ -193,7 +193,7 @@ pub fn check(
         diags.push(warning(
             ctx,
             IG003,
-            record_message(form, &table.display_name, &written),
+            record_message(form, ctx.schema.qualified_name(id), &written),
             help(),
             u.at,
         ));

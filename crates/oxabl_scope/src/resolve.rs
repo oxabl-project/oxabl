@@ -72,6 +72,8 @@ pub(crate) struct Resolved {
     /// By the offset of an abbreviated table name.
     pub spellings: FxHashMap<u32, Spelling>,
     pub likes: FxHashMap<u32, TableId>,
+    #[cfg(feature = "test-names")]
+    pub names: Vec<(u32, Table)>,
 }
 
 /// What a lookup of a field in one buffer's table gives.
@@ -353,8 +355,29 @@ impl<'a> Resolver<'a> {
         self.chain(unit).any(|u| u == owner)
     }
 
+    /// Keep the binder's answer for each name, by the offset of the name.
+    #[cfg(feature = "test-names")]
+    fn record_names(&mut self) {
+        let c = self.c;
+        let answers = &self.answers;
+        let refs = answers.refs.iter();
+        let reads = answers.reads.iter();
+        let likes = answers.likes.iter();
+        let definitions = answers.definitions.iter();
+        self.out.names = refs
+            .map(|(&i, a)| (c.refs[i].at.start, a.table.clone()))
+            .chain(reads.map(|(&i, t)| (c.reads[i].at.start, t.clone())))
+            .chain(likes.map(|(&i, t)| (c.temp_tables[i].like_at, t.clone())))
+            .chain(answers.bound.iter().cloned())
+            .chain(definitions.map(|(&i, t)| (c.buffers[i].table_at.start, t.clone())))
+            .collect();
+        self.out.names.sort_by_key(|(at, _)| *at);
+    }
+
     fn run(&mut self) {
         let c = self.c;
+        #[cfg(feature = "test-names")]
+        self.record_names();
         // Definitions make their buffers whether or not they are used, so a
         // buffer parameter or a shared buffer shows in the model.
         for i in 0..c.buffers.len() {

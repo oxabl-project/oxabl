@@ -19,6 +19,8 @@ use oxabl_workspace::InMemoryFileSystem;
 mod cases;
 #[path = "multi_database/names.rs"]
 mod names;
+#[path = "multi_database/parity.rs"]
+mod parity;
 #[path = "multi_database/programs.rs"]
 mod programs;
 
@@ -109,7 +111,9 @@ fn analyze(source: &str, schema: &Schema) -> Semantic {
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
         .with_dropped_ranges(&program.dropped_ranges);
-    analyze_file(program.statements, &ctx)
+    let semantic = analyze_file(program.statements, &ctx);
+    parity::check(source, &program, schema, false, &semantic);
+    semantic
 }
 
 fn sequence_name(schema: &Schema, id: SequenceId) -> &str {
@@ -712,7 +716,10 @@ fn analyze_as(context: SourceContext, source: &str, schema: &Schema) -> Semantic
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
         .with_dropped_ranges(&program.dropped_ranges)
         .with_source_context(context);
-    analyze_file(program.statements, &ctx)
+    let semantic = analyze_file(program.statements, &ctx);
+    let fragment = context == SourceContext::IncludeFragment;
+    parity::check(source, &program, schema, fragment, &semantic);
+    semantic
 }
 
 fn check_in(context: SourceContext, source: &str, expected: &[&str]) {
@@ -751,6 +758,35 @@ fn an_includer_may_bind_a_name_of_its_include_file() {
             "sole: one dba.sole | any sole",
             "dbb.acc: one dbb.acct | in(dbb) acc",
         ],
+    );
+}
+
+#[test]
+fn two_buffers_of_one_name_follow_the_doubt_of_the_name() {
+    let two = "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.";
+    let last = |context, schema: &Schema, written: &str| {
+        let source = format!("{two}\nFIND FIRST {written}.");
+        let semantic = analyze_as(context, &source, schema);
+        records(&source, &semantic, schema).pop().expect("a record")
+    };
+    let unit = SourceContext::CompilationUnit;
+    assert_eq!(
+        last(SourceContext::IncludeFragment, &tables(false), "acct"),
+        "acct: not-known Fragment [dba.acct,dbb.acct] | any acct"
+    );
+    // Two buffers of an exact name are refused whatever a database with no
+    // file holds (MB44). It may hold the name of an abbreviation.
+    assert_eq!(
+        last(unit, &tables(true), "acct"),
+        "acct: ambiguous dba.acct,dbb.acct | any acct"
+    );
+    assert_eq!(
+        last(unit, &tables(true), "acc"),
+        "acc: not-known NoFile [dba.acct,dbb.acct] | any acc"
+    );
+    assert_eq!(
+        last(unit, &tables(false), "acc"),
+        "acc: ambiguous dba.acct,dbb.acct | any acc"
     );
 }
 

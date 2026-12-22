@@ -9,7 +9,9 @@ use oxabl_ast::{
 };
 use oxabl_flow::{BlockId, BlockKind, Cfg, FileFlow, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Token as LexToken, is_callable_kind};
-use oxabl_schema::{BlockKind as Binder, Operand, StatementForm, TriggerEvent};
+use oxabl_schema::{
+    BlockKind as Binder, Operand, StatementForm, TriggerEvent, record_function_operand,
+};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -265,6 +267,7 @@ pub(crate) fn collect<'a>(
         fragment: options.fragment,
         events: events.is_some().then(Vec::new),
         where_span: None,
+        run_target_span: None,
         out: Collected {
             fragment: options.fragment,
             lost_include: !options.elided_includes.is_empty(),
@@ -292,6 +295,8 @@ struct Collector<'a> {
     events: Option<Vec<Event<'a>>>,
     /// The `WHERE` of the `FIND` being read.
     where_span: Option<Span>,
+    /// The target of the `RUN VALUE(...)` being read, which is no argument.
+    run_target_span: Option<Span>,
     out: Collected,
 }
 
@@ -333,6 +338,28 @@ struct Scan<'c> {
     /// `h::f` write.
     targets: &'c [Span],
     context: u32,
+    /// Log the names for the bound buffers, and make no reference.
+    names_only: bool,
+}
+
+impl Scan<'static> {
+    /// The scan that logs the names of `s` and makes no reference.
+    fn names(s: &Statement, unit: UnitId, block: BlockId, context: u32) -> Self {
+        Self {
+            unit,
+            block,
+            header_of: None,
+            stmt: s.id,
+            origin: s.span.start,
+            form: Form::Known,
+            write: None,
+            writes: &[],
+            consumed: &[],
+            targets: &[],
+            context,
+            names_only: true,
+        }
+    }
 }
 
 impl<'a> Collector<'a> {
@@ -510,8 +537,17 @@ impl<'a> Collector<'a> {
             | SK::DefineParameter { .. }
             | SK::DefineBuffer { .. }
             | SK::DefineTempTable { .. } => self.declare(s, unit),
+            SK::DefineDataSource { source_buffers, .. } => {
+                for buffer in source_buffers {
+                    let at = buffer.name.span;
+                    self.log(Event::Name {
+                        name: &self.src[at.start as usize..at.end as usize],
+                        at,
+                        place: Operand::Record,
+                    });
+                }
+            }
             SK::DefineDataset { .. }
-            | SK::DefineDataSource { .. }
             | SK::DefineStream { .. }
             | SK::DefineFrame { .. }
             | SK::DefineEvent { .. }
@@ -696,11 +732,15 @@ impl<'a> Collector<'a> {
                     RunTarget::Literal { name_span, .. } => smallvec::smallvec![*name_span],
                     RunTarget::Dynamic(_) => SmallVec::new(),
                 };
+                if let RunTarget::Dynamic(target) = target {
+                    self.run_target_span = Some(self.pools.expr(*target).span);
+                }
                 let spans = Spans {
                     consumed: &name,
                     ..Spans::default()
                 };
                 self.scan_stmt(s.span, place, spans, context);
+                self.run_target_span = None;
             }
             SK::StreamIo { operation, .. } => {
                 let context = self.context(enclosing);
@@ -1318,7 +1358,15 @@ impl<'a> Collector<'a> {
                 .unwrap_or(s.span.end),
         };
         self.log(Event::EnterBlock(self.binder(s)));
+        if let SK::ForEach {
+            where_clause: Some(where_clause),
+            ..
+        } = &s.kind
+        {
+            self.where_span = Some(self.pools.expr(*where_clause).span);
+        }
         let phrases = self.header(s, header, unit, parent, b, kind, enclosing);
+        self.where_span = None;
         let pushed = !phrases.is_empty();
         if pushed {
             self.out.block_phrases.insert((unit, b), phrases);
@@ -1527,6 +1575,7 @@ impl<'a> Collector<'a> {
             consumed: &consumed,
             targets: &[],
             context,
+            names_only: false,
         };
         self.scan(range, &scan);
         own
@@ -1551,14 +1600,10 @@ impl<'a> Collector<'a> {
 
     fn name_text(&self, toks: &[Token], i: usize) -> (String, Span) {
         let end = self.skip_name(toks, i);
-        let start = toks[i].start;
-        let stop = toks[end - 1].end;
+        let span = token_span(toks, i, end);
         (
-            self.src[start..stop].to_string(),
-            Span {
-                start: start as u32,
-                end: stop as u32,
-            },
+            self.src[span.start as usize..span.end as usize].to_string(),
+            span,
         )
     }
 
@@ -1580,6 +1625,7 @@ impl<'a> Collector<'a> {
         let first = toks[0].kind;
         let second = toks.get(1).map(|t| t.kind);
         let context = self.context(enclosing);
+        self.bound_names(first, range.clone(), &Scan::names(s, unit, block, context));
         let (form, write) = match first {
             Kind::Define | Kind::Form => {
                 self.skipped_definition(toks, unit);
@@ -1641,8 +1687,34 @@ impl<'a> Collector<'a> {
             consumed: except.as_slice(),
             targets: &[],
             context,
+            names_only: false,
         };
         self.scan(range, &scan);
+    }
+
+    /// The names that bind with two databases and are no references: those of
+    /// a `FORM`, which displays no record until a later statement, and the
+    /// records of the functions of a `REPOSITION`, as in `ROWID(t)`.
+    fn bound_names(&mut self, first: Kind, range: std::ops::Range<usize>, names: &Scan) {
+        if self.events.is_none() {
+            return;
+        }
+        if first == Kind::Form {
+            return self.scan(range, names);
+        }
+        if first != Kind::Reposition {
+            return;
+        }
+        for i in range.clone() {
+            let prev = (i > range.start).then(|| self.tokens[i - 1].kind);
+            if self.record_function(i, prev).is_none() {
+                continue;
+            }
+            let end = (i..range.end)
+                .find(|&at| self.tokens[at].kind == Kind::RightParen)
+                .unwrap_or(range.end);
+            self.scan(i..end, names);
+        }
     }
 
     /// The span of each name of the `EXCEPT` list of an `UPDATE`, `SET`,
@@ -1860,6 +1932,7 @@ impl<'a> Collector<'a> {
             consumed: &consumed,
             targets: &[],
             context,
+            names_only: false,
         };
         self.scan(base..base + toks.len(), &scan);
     }
@@ -1950,6 +2023,7 @@ impl<'a> Collector<'a> {
             consumed: spans.consumed,
             targets: spans.targets,
             context,
+            names_only: false,
         };
         self.scan(range, &scan);
     }
@@ -2006,7 +2080,18 @@ impl<'a> Collector<'a> {
                 .filter(|&p| p >= range.start)
                 .map(|p| self.tokens[p].kind);
             if prev.is_some_and(names_no_record) {
-                i = self.skip_name(&self.tokens, i);
+                let end = self.skip_name(&self.tokens, i);
+                if prev == Some(Kind::New)
+                    && self.tokens.get(end).map(|t| t.kind) != Some(Kind::LeftParen)
+                    && let Some(name) = self.src.get(t.start..self.tokens[end - 1].end)
+                {
+                    self.log(Event::Name {
+                        name,
+                        at: token_span(&self.tokens, i, end),
+                        place: Operand::MarkedFunction,
+                    });
+                }
+                i = end;
                 continue;
             }
             let end = self.skip_name(&self.tokens, i);
@@ -2055,9 +2140,20 @@ impl<'a> Collector<'a> {
                 i = end;
                 continue;
             };
+            if sc.names_only {
+                if let Some(name) = self.src.get(span.start as usize..span.end as usize) {
+                    self.log(Event::Name {
+                        name,
+                        at: span,
+                        place: self.record_function(i, prev).unwrap_or(Operand::Field),
+                    });
+                }
+                i = end;
+                continue;
+            }
             let passed = prev == Some(Kind::Buffer)
                 && self.tokens.get(end).map(|t| t.kind) != Some(Kind::Colon);
-            let place = self.events.is_some().then(|| self.place(i, end, prev, sc));
+            let place = self.events.is_some().then(|| self.place(i, end, prev));
             let index = self.push_ref(RawRef {
                 unit: sc.unit,
                 block: sc.block,
@@ -2080,7 +2176,7 @@ impl<'a> Collector<'a> {
 
     /// The position of the name from the token `i` to `end`, where its words
     /// show it: a record function, `BUFFER t` or a `WHERE` of `FIND`.
-    fn place(&self, i: usize, end: usize, prev: Option<Kind>, sc: &Scan) -> Option<Operand> {
+    fn place(&self, i: usize, end: usize, prev: Option<Kind>) -> Option<Operand> {
         if prev == Some(Kind::Buffer) {
             let attribute = self.tokens.get(end).map(|t| t.kind) == Some(Kind::Colon);
             return Some(if attribute {
@@ -2089,22 +2185,35 @@ impl<'a> Collector<'a> {
                 Operand::BufferArgument
             });
         }
-        let back = if prev == Some(Kind::LeftParen) { 2 } else { 1 };
-        if let Some(function) = i.checked_sub(back).map(|at| self.text(&self.tokens[at]))
-            && is_record_function(function)
-        {
-            let group = function
-                .get(..7)
-                .is_some_and(|p| p.eq_ignore_ascii_case("buffer-"));
-            return Some(if group {
-                Operand::BufferGroupFunction
-            } else {
-                Operand::RecordFunction
-            });
+        if let Some(operand) = self.record_function(i, prev) {
+            return Some(operand);
         }
         let at = self.tokens[i].start;
-        let in_where = self.where_span.is_some_and(|w| inside(w, at));
-        (in_where && sc.header_of.is_none()).then_some(Operand::Where)
+        if self.run_target_span.is_some_and(|t| inside(t, at)) {
+            return Some(Operand::Tail);
+        }
+        self.where_span
+            .is_some_and(|w| inside(w, at))
+            .then_some(Operand::Where)
+    }
+
+    /// The operand kind that the built-in before the name at `i` gives it.
+    fn record_function(&self, i: usize, prev: Option<Kind>) -> Option<Operand> {
+        let parenthesized = prev == Some(Kind::LeftParen);
+        let at = i.checked_sub(if parenthesized { 2 } else { 1 })?;
+        let function = self.tokens[at];
+        // `h:ERROR` is an attribute, and only some functions go without
+        // parentheses: `RETURN ERROR x` calls none.
+        if at > 0 && self.tokens[at - 1].kind == Kind::Colon {
+            return None;
+        }
+        let bare = matches!(
+            function.kind,
+            Kind::Available | Kind::Ambiguous | Kind::Locked | Kind::CurrentChanged | Kind::New
+        );
+        (parenthesized || bare)
+            .then(|| record_function_operand(self.text(&function)))
+            .flatten()
     }
 
     /// Whether the token at `i` starts an aggregate phrase: `TOTAL`, `COUNT`,
@@ -2228,6 +2337,7 @@ impl<'a> Collector<'a> {
             consumed: sc.consumed,
             targets: sc.targets,
             context,
+            names_only: sc.names_only,
         };
         self.scan(after..close.saturating_sub(1).max(after), &scan);
         close
@@ -2245,6 +2355,14 @@ impl Cover for Span {
             start: self.start.min(other.start),
             end: self.end.max(other.end),
         }
+    }
+}
+
+/// The span of the tokens `start..end`.
+fn token_span(toks: &[Token], start: usize, end: usize) -> Span {
+    Span {
+        start: toks[start].start as u32,
+        end: toks[end - 1].end as u32,
     }
 }
 
@@ -2283,35 +2401,6 @@ fn event_of(event: DbTriggerEvent) -> TriggerEvent {
         DbTriggerEvent::ReplicationCreate => TriggerEvent::ReplicationCreate,
         DbTriggerEvent::ReplicationDelete | DbTriggerEvent::ReplicationWrite => TriggerEvent::Other,
     }
-}
-
-/// Whether `name`, abbreviated or not, is a built-in whose operand names a
-/// record.
-fn is_record_function(name: &str) -> bool {
-    // (keyword, shortest abbreviation)
-    const RECORD_FUNCTIONS: &[(&str, usize)] = &[
-        ("ambiguous", 5),
-        ("available", 5),
-        ("buffer-group-id", 15),
-        ("buffer-group-name", 17),
-        ("buffer-partition-id", 19),
-        ("buffer-tenant-id", 16),
-        ("buffer-tenant-name", 18),
-        ("current-changed", 15),
-        ("data-source-modified", 20),
-        ("error", 5),
-        ("locked", 6),
-        ("new", 3),
-        ("recid", 5),
-        ("record-length", 13),
-        ("rejected", 8),
-        ("row-state", 9),
-        ("rowid", 5),
-    ];
-    RECORD_FUNCTIONS.iter().any(|(keyword, shortest)| {
-        (*shortest..=keyword.len()).contains(&name.len())
-            && keyword.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
-    })
 }
 
 /// The last dotted segment: `db.table` gives `table`.

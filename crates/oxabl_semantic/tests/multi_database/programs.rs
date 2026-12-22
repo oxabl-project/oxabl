@@ -68,7 +68,9 @@ pub(super) fn analyzed(source: &str, schema: &Schema) -> Semantic {
     assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
         .with_dropped_ranges(&program.dropped_ranges);
-    analyze_file(program.statements, &ctx)
+    let semantic = analyze_file(program.statements, &ctx);
+    super::parity::check(source, &program, schema, false, &semantic);
+    semantic
 }
 
 /// What the last record name without a database means: a table, `425` for an

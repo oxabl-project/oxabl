@@ -30,7 +30,10 @@
 //! a read, in `DEFINE BUFFER b FOR t`, as the qualifier of a field and in the
 //! statements that name a record (`CREATE`, `DELETE`, `RELEASE`). The fix
 //! `Write CustName` replaces the written name with the schema spelling, and is
-//! preferred, so `oxabl check --fix` applies it.
+//! preferred, so `oxabl check --fix` applies it. In a schema of two or more
+//! databases a table name that the code writes with no qualifier gets one
+//! (`Write ledger.customer`) where the plain full name would give another
+//! table or none.
 //!
 //! The fix is not offered when:
 //!
@@ -83,6 +86,7 @@ use std::collections::HashSet;
 use oxabl_ast::{NodeId, Span, StmtList};
 use oxabl_common::{Diagnostic, Edit, Fix, Severity};
 use oxabl_effects::FileEffects;
+use oxabl_schema::{DatabaseScope, Lookup, Spelling, fold_atom};
 use oxabl_scope::FileScopes;
 use oxabl_semantic::{AnalysisContext, Semantic, SymbolKind};
 
@@ -118,6 +122,9 @@ struct Written<'a> {
     at: Span,
     /// The schema spelling.
     full: &'a str,
+    /// What the fix writes: [`full`](Self::full), after its database where the
+    /// plain name would give another table or none.
+    new_text: &'a str,
     /// The statement that holds the name, for the edit.
     statement: Span,
     /// What the message calls the name.
@@ -142,19 +149,26 @@ pub fn check(
         return Vec::new();
     }
     let fields = effects.field_uses().iter().filter_map(|u| {
-        let table = schema_table(ctx, &u.table)?;
+        let (id, _) = schema_table(ctx, &u.table)?;
         u.abbreviated.then_some(Written {
             at: u.at,
             full: &u.field,
+            new_text: &u.field,
             statement: u.statement,
-            what: What::Field(&table.display_name),
+            what: What::Field(ctx.schema.qualified_name(id)),
         })
     });
     let tables = effects.table_name_uses().iter().filter_map(|u| {
-        ctx.schema.table(&u.table)?;
+        ctx.schema.get_by_id(u.id)?;
+        let qualified = u.spelling == Spelling::Qualified && !follows_qualifier(ctx, u.at);
         u.abbreviated.then_some(Written {
             at: u.at,
             full: &u.table,
+            new_text: if qualified {
+                ctx.schema.qualified_name(u.id)
+            } else {
+                &u.table
+            },
             statement: u.at,
             what: What::Table,
         })
@@ -192,7 +206,7 @@ fn finding(
         ctx,
         ST001,
         message,
-        format!("Write `{}`, the name that the schema gives.", w.full),
+        format!("Write `{}`, the name that the schema gives.", w.new_text),
         w.at,
     );
     if let Some(fix) = fix(ctx, declared, w) {
@@ -201,24 +215,52 @@ fn finding(
     Some(diagnostic)
 }
 
+/// Whether the name at `at` is the part of a name after a `.`: a period with
+/// no blank after it ends no statement.
+fn follows_qualifier(ctx: &AnalysisContext, at: Span) -> bool {
+    ctx.source
+        .get(..at.start as usize)
+        .is_some_and(|before| before.ends_with('.'))
+}
+
 /// `Write <name>`: the written name becomes the schema spelling.
 fn fix(ctx: &AnalysisContext, declared: &mut Declared<'_>, w: &Written<'_>) -> Option<Fix> {
     if ctx.in_include(w.at) {
         return None;
     }
-    let qualified = ctx
-        .source
-        .get(..w.at.start as usize)
-        .is_some_and(|before| before.ends_with('.'));
-    if matches!(w.what, What::Field(_)) && !qualified && declared.has(w.full) {
-        return None;
+    if matches!(w.what, What::Field(_)) {
+        if !follows_qualifier(ctx, w.at) && declared.has(w.full) {
+            return None;
+        }
+        debug_assert!(!reads_as_record(ctx, w), "`x.F` names a table of `x`");
     }
     let edit = Edit {
         span: file_span(ctx, w.at),
-        new_text: w.full.to_string(),
+        new_text: w.new_text.to_string(),
         statement: file_span(ctx, w.statement),
     };
-    Some(Fix::new(format!("Write {}", w.full), edit, true))
+    Some(Fix::new(format!("Write {}", w.new_text), edit, true))
+}
+
+/// Whether `x.F`, the field fix of `x.y`, would read a record: `x` is a
+/// database that has a table of the name. `x.y` would have read that record
+/// too, so the rule never sees a field there.
+fn reads_as_record(ctx: &AnalysisContext, w: &Written<'_>) -> bool {
+    let before = ctx.source.get(..w.at.start as usize).unwrap_or_default();
+    let Some(before) = before.strip_suffix('.') else {
+        return false;
+    };
+    let qualifier = before
+        .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '#' | '$' | '%' | '&')))
+        .next()
+        .unwrap_or_default();
+    ctx.schema
+        .database_named(&fold_atom(qualifier))
+        .is_some_and(|database| {
+            let scope = DatabaseScope::In(database);
+            let found = ctx.schema.lookup_table(&fold_atom(w.full), scope);
+            !matches!(found.lookup, Lookup::None)
+        })
 }
 
 /// The names that the file declares, found on the first question.
@@ -310,6 +352,7 @@ mod tests {
         let w = Written {
             at,
             full: "CustName",
+            new_text: "CustName",
             statement: at,
             what: What::Field("customer"),
         };

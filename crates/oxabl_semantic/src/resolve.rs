@@ -42,7 +42,7 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
     Binding, DatabaseScope, FieldResolution, Lookup, LookupKey, LookupKind, NotKnownReason,
     Operand, SchemaRevision, StatementForm, TableId, TableOperand, TaintAt, UnitKind,
-    range_operands, statement_operands,
+    range_operands, record_function_operand, statement_operands,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -5443,7 +5443,15 @@ impl<'a> ResolveWalker<'a> {
             Some(Place::Operand(Operand::BufferArgument, _))
         );
         if !is_argument && self.ctx.schema.is_multi() && self.is_buffer_phrase(expr_id) {
-            return self.at_operand(Operand::BufferAttribute, |walker| {
+            let end = self.ctx.pools.expr(expr_id).span.end as usize;
+            // No run decided a `BUFFER t` that is neither an attribute's
+            // handle nor an argument of `RUN`.
+            let operand = if self.ctx.source[end..].trim_start().starts_with(':') {
+                Operand::BufferAttribute
+            } else {
+                Operand::BufferArgument
+            };
+            return self.at_operand(operand, |walker| {
                 walker.walk_expression_parts(expr_id, scope, mode);
             });
         }
@@ -5615,7 +5623,7 @@ impl<'a> ResolveWalker<'a> {
                         })
                     };
                 // The operand of `AVAILABLE` and its siblings is a record.
-                let record_operand = record_operand_function(callee).filter(|_| {
+                let record_operand = record_function_operand(callee).filter(|_| {
                     args.len() == 1
                         && !matches!(self.references.get(expr.id), Some(Resolution::Resolved(_)))
                 });
@@ -9449,6 +9457,9 @@ impl<'a> ResolveWalker<'a> {
                 reason: NotKnownReason::Fragment,
                 qualifier_key,
             },
+            // A buffer of an includer or of a base class hides both default
+            // buffers of the name.
+            Some(bound @ TableResolution::Ambiguous { .. }) => self.doubt_unread(written, bound),
             Some(bound) => bound,
             None => {
                 let Some(found) = found else {
@@ -9658,6 +9669,9 @@ impl<'a> ResolveWalker<'a> {
         if let Some(found) = self.multi_resolve(written, operand.span, LookupKind::Record) {
             let lazy = self.lazy.get_or_insert_with(Default::default);
             lazy.records.operand_resolutions.insert(operand.span, found);
+            if names_a_table(form, operand.place, &operand.written) {
+                lazy.records.table_operands.insert(operand.span);
+            }
         }
         if let Some(driver) = self.driver() {
             driver.at = outer;
@@ -12007,39 +12021,6 @@ fn pseudo_function_target(name: &str) -> Option<(usize, AccessMode)> {
     }
 }
 
-/// The operand kind of a built-in whose single argument names a record or
-/// buffer; its name may be abbreviated.
-fn record_operand_function(name: &str) -> Option<Operand> {
-    use Operand::{Available, BufferGroupFunction, MarkedFunction, RecordFunction};
-    // (keyword, shortest abbreviation, operand kind)
-    const RECORD_FUNCTIONS: &[(&str, usize, Operand)] = &[
-        ("ambiguous", 5, RecordFunction),
-        ("available", 5, Available),
-        ("buffer-group-id", 15, BufferGroupFunction),
-        ("buffer-group-name", 17, BufferGroupFunction),
-        ("buffer-partition-id", 19, BufferGroupFunction),
-        ("buffer-tenant-id", 16, RecordFunction),
-        ("buffer-tenant-name", 18, BufferGroupFunction),
-        ("current-changed", 15, RecordFunction),
-        ("data-source-modified", 20, RecordFunction),
-        ("error", 5, RecordFunction),
-        ("locked", 6, MarkedFunction),
-        ("new", 3, MarkedFunction),
-        ("recid", 5, MarkedFunction),
-        ("record-length", 13, RecordFunction),
-        ("rejected", 8, RecordFunction),
-        ("row-state", 9, RecordFunction),
-        ("rowid", 5, RecordFunction),
-    ];
-    RECORD_FUNCTIONS
-        .iter()
-        .find(|(keyword, shortest, _)| {
-            (*shortest..=keyword.len()).contains(&name.len())
-                && keyword.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
-        })
-        .map(|(_, _, operand)| *operand)
-}
-
 /// `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE`: the two functions that read a
 /// sequence by a name that can be computed.
 fn is_dynamic_sequence_function(name: &str) -> bool {
@@ -12370,6 +12351,31 @@ pub(crate) fn lookup_supertype_with(
     SupertypeLookup::Missing {
         root_object: names_root_object(imports, raw),
         shipped: names_shipped_class(imports, raw),
+    }
+}
+
+/// Whether a statement of `form` names a table with the word `written` at
+/// `place`. The reader also takes the words of a form that the parser does not
+/// model, and of the text around the tables of one that it does: a widget, a
+/// frame, an index or a query there can be named as a table.
+fn names_a_table(form: StatementForm, place: Operand, written: &str) -> bool {
+    if !matches!(
+        form,
+        StatementForm::DefineQuery
+            | StatementForm::OpenQuery
+            | StatementForm::Insert
+            | StatementForm::RawTransfer
+            | StatementForm::Underline
+            | StatementForm::Choose
+            | StatementForm::DefineFrame
+    ) {
+        return false;
+    }
+    match place {
+        Operand::Record | Operand::Source | Operand::Target => true,
+        // A bare word here is a field, a variable or an option.
+        Operand::Field | Operand::Where | Operand::By => written.contains('.'),
+        _ => false,
     }
 }
 

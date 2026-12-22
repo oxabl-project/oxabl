@@ -393,6 +393,10 @@ pub struct Semantic {
     /// Each operand of a statement that names a table and that no node of the
     /// AST holds, by its span. Empty with one database.
     pub operand_resolutions: rustc_hash::FxHashMap<Span, (TableResolution, LookupKey)>,
+    /// The operands of [`operand_resolutions`](Self::operand_resolutions) that
+    /// their statement form names as a table. The others are words that may be
+    /// a table, which only a consumer that must not miss one reads.
+    pub table_operands: rustc_hash::FxHashSet<Span>,
     /// What the bound default buffers give for each unqualified table name that
     /// one binds. When an exact table name answered first, it is what they
     /// would give. Empty with one database.
@@ -492,6 +496,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         table_resolutions: records.table_resolutions,
         sequence_resolutions: records.sequence_resolutions,
         operand_resolutions: records.operand_resolutions,
+        table_operands: records.table_operands,
         table_bindings: records.table_bindings,
         unanswered_lookups: records.unanswered_lookups,
         field_qualifiers: records.field_qualifiers,

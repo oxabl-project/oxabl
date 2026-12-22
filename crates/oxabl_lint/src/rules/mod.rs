@@ -8,6 +8,7 @@ pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
+pub mod database_ambiguous_table;
 pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod dynamic_invoke;
@@ -78,6 +79,8 @@ pub const LINT0006: &str = "LINT0006";
 pub const LINT0007: &str = "LINT0007";
 /// Diagnostic code for `lob-field-misuse` (LINT0008).
 pub const LINT0008: &str = "LINT0008";
+/// Diagnostic code for `database-ambiguous-table` (LINT0011).
+pub const LINT0011: &str = "LINT0011";
 
 /// Diagnostic code for `run-value` (CL001).
 pub const CL001: &str = "CL001";

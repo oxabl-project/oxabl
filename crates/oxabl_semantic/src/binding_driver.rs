@@ -343,7 +343,11 @@ pub(crate) fn bound_resolution(
             reason: NotKnownReason::NoFile,
         },
         Binding::Bound(id) => TableResolution::One(id),
-        Binding::Many(candidates) if no_file => {
+        // Two buffers of an exact name are refused whatever a database with no
+        // file holds. It may hold the name of an abbreviation.
+        Binding::Many(candidates)
+            if no_file && schema.tables_named(&fold_atom(written)).len() < 2 =>
+        {
             not_known(candidates, false, NotKnownReason::NoFile)
         }
         Binding::Many(candidates) => TableResolution::Ambiguous {

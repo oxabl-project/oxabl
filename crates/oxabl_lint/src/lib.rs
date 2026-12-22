@@ -14,6 +14,7 @@
 //! | LINT0006 | `assigned-but-never-read`  | Warning  | Dead store: written, never read; at the write site      |
 //! | LINT0007 | `extent-out-of-range`      | Error    | Constant subscript of a database field outside its EXTENT |
 //! | LINT0008 | `lob-field-misuse`         | Error    | BLOB or CLOB field used where the compiler refuses it   |
+//! | LINT0011 | `database-ambiguous-table` | Warning  | A table or sequence name that two databases hold        |
 //!
 //! LINT0002 and LINT0006 divide one population — symbols nothing reads — by
 //! whether anything ever wrote to them, so a symbol yields exactly one
@@ -127,18 +128,18 @@ pub use registry::{
 pub use rules::{
     CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, HD001, HD002,
     HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005,
-    LINT0006, LINT0007, LINT0008, LK001, LK002, LK003, NL001, NL002, NL003, NL004, NL005, ST001,
-    TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
-    block_var_used_outside, create_misses_mandatory, create_misses_unique_key, default_lock,
-    delete_not_in_finally, dynamic_invoke, extent_out_of_range, field_after_failed_find,
-    find_in_loop, find_not_unique, handle_not_deleted, implicit_transaction, lob_field_misuse,
-    lock_outlives_transaction, lock_upgrade_in_loop, member_call_mismatch, memptr_not_freed,
-    missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
-    persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
-    signature_mismatch, transaction_spans_call, transaction_spans_ui, type_mismatch_assignment,
-    undefined_symbol, unknown_in_comparison, unknown_member, unknown_propagation,
-    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
-    whole_index_scan,
+    LINT0006, LINT0007, LINT0008, LINT0011, LK001, LK002, LK003, NL001, NL002, NL003, NL004, NL005,
+    ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
+    assigned_but_never_read, block_var_used_outside, create_misses_mandatory,
+    create_misses_unique_key, database_ambiguous_table, default_lock, delete_not_in_finally,
+    dynamic_invoke, extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
+    handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
+    lock_upgrade_in_loop, member_call_mismatch, memptr_not_freed, missing_no_undo, missing_return,
+    missing_widget_pool, nullable_db_field, persistent_procedure_leak, procedure_wide_transaction,
+    run_value, scope_widened, shared_state, signature_mismatch, transaction_spans_call,
+    transaction_spans_ui, type_mismatch_assignment, undefined_symbol, unknown_in_comparison,
+    unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
+    unresolved_call, unused_variable, valexp_bypassed, whole_index_scan,
 };
 pub use shared::{CalleeSummaries, RunShared};
 
