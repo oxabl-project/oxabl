@@ -1758,6 +1758,12 @@ impl Navigation<'_, '_> {
     /// The parameter-name hints of `file`: before each argument of a call
     /// whose one target is known, the name of the parameter it fills.
     pub fn parameter_hints(&self, file: &Path) -> Vec<InlayHint> {
+        self.parameter_hints_with_reads(file).0
+    }
+
+    /// [`parameter_hints`](Self::parameter_hints), and the other files whose
+    /// declarations they were read from.
+    pub fn parameter_hints_with_reads(&self, file: &Path) -> (Vec<InlayHint>, Vec<PathBuf>) {
         let file = search::normalize_lexically(file);
         let tokens = &self.parsed().tokens;
         let text = self.expanded.text.as_str();
@@ -1846,7 +1852,14 @@ impl Navigation<'_, '_> {
         }
         hints.sort_by_key(|hint| hint.at);
         hints.dedup();
-        hints
+        let mut reads = Vec::new();
+        for (path, loaded) in resolver.files.borrow().iter() {
+            reads.push(path.clone());
+            if let Some(loaded) = loaded {
+                reads.extend_from_slice(loaded.included());
+            }
+        }
+        (hints, reads)
     }
 }
 

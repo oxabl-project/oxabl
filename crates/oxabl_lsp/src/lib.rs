@@ -2191,7 +2191,11 @@ impl<'c> Server<'c> {
         let now = std::time::Instant::now();
         let mut context_due = false;
         let mut include_due = false;
-        for uri in self.debouncer.take_due(now) {
+        let due = self.debouncer.take_due(now);
+        if !due.is_empty() {
+            self.note_declarations_changed(&due);
+        }
+        for uri in due {
             let Some(doc) = self.documents.get(&uri) else {
                 continue;
             };
@@ -2375,6 +2379,7 @@ impl<'c> Server<'c> {
                     };
                     self.hovers.cancel(&id);
                     self.cancel_completion(&id);
+                    self.cancel_inlay(&id);
                     self.references.cancel(&id);
                     self.cancel_reference_lens(&id);
                     self.outlines.requests.cancel(&id);
@@ -2499,6 +2504,8 @@ impl<'c> Server<'c> {
                 if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(not.params)
                 {
                     let uri = params.text_document.uri;
+                    // Resolved before the version note forgets the path.
+                    let closed = self.inlay_path(&uri);
                     self.documents.close(&uri);
                     self.client_uris.close(&uri);
                     self.quick_fixes.forget(&uri);
@@ -2514,6 +2521,9 @@ impl<'c> Server<'c> {
                             .close_buffer(uri.as_str());
                     });
                     self.dependencies.remove(&uri);
+                    if closed.is_some() {
+                        self.note_declarations_changed(std::slice::from_ref(&uri));
+                    }
                     self.note_inlay_version(&uri, None);
                     self.note_semantic_version(&uri, None);
                     self.debouncer.cancel(&uri);

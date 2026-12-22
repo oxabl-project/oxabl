@@ -40,6 +40,7 @@ use oxabl_workspace::is_include_fragment;
 use crate::builtin_source::ClassSource;
 use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol, outline};
 
+mod declarations;
 mod doc_entry;
 pub(crate) use doc_entry::class_page_url;
 mod folding;
@@ -47,6 +48,7 @@ pub(crate) mod hover;
 mod semantic;
 mod signature;
 
+pub use declarations::same_declarations;
 pub use doc_entry::{
     DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind, member_doc_entry,
 };
