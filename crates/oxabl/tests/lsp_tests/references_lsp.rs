@@ -2,6 +2,7 @@
 //! `oxabl lsp` and its daemon: local names, names other files use without
 //! being open, calls oxabl cannot resolve, and answers that can be short.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -1237,26 +1238,9 @@ fn a_search_past_the_limit_keeps_the_declaring_program() {
     );
 }
 
-/// Callers with more text, so a search over them takes a while.
-fn heavy_workspace() -> Workspace {
-    let mut caller = String::from(WIDE_CALLER);
-    caller.push_str("DEFINE VARIABLE iWork AS INTEGER NO-UNDO.\n");
-    for _ in 0..400 {
-        caller.push_str("iWork = iWork + 1.\n");
-    }
-    let names: Vec<String> = (0..2_000).map(|n| format!("a{n:04}.p")).collect();
-    let mut files: Vec<(&str, &str)> = vec![("oxabl.toml", CONFIG), ("lib/util.p", WIDE_UTIL)];
-    files.extend(names.iter().map(|name| (name.as_str(), caller.as_str())));
-    Workspace::new(&files)
-}
-
 /// A workspace whose pass is long: many heavy files that do not name the
 /// program, and a few callers, so a search after the pass is short.
 fn long_pass_workspace() -> Workspace {
-    long_pass_workspace_with(&[])
-}
-
-fn long_pass_workspace_with(extra: &[(&str, &str)]) -> Workspace {
     let mut other = String::from("DEFINE VARIABLE iWork AS INTEGER NO-UNDO.\n");
     for _ in 0..400 {
         other.push_str("iWork = iWork + 1.\n");
@@ -1266,31 +1250,27 @@ fn long_pass_workspace_with(extra: &[(&str, &str)]) -> Workspace {
     let mut files: Vec<(&str, &str)> = vec![("oxabl.toml", CONFIG), ("lib/util.p", WIDE_UTIL)];
     files.extend(callers.iter().map(|name| (name.as_str(), WIDE_CALLER)));
     files.extend(names.iter().map(|name| (name.as_str(), other.as_str())));
-    files.extend_from_slice(extra);
     Workspace::new(&files)
 }
 
-/// Ask for the references of `doWork` in `a0000.p`, cancel after `delay` when
-/// one is given, and return the answer and how long it took.
-fn timed_references(
-    session: &mut Session,
-    caller: &Path,
-    text: &str,
-    cancel_after: Option<std::time::Duration>,
-) -> (Value, std::time::Duration) {
+/// Send a request for the references of `doWork` in `a0000.p`, and return its id.
+fn ask_references(session: &mut Session, caller: &Path, text: &str) -> u64 {
     let id = 9_000 + next_id();
     let mut params = position(caller, text, "doWork", 0);
     params["context"] = json!({"includeDeclaration": true});
-    let started = std::time::Instant::now();
     session.send(json!({
         "jsonrpc": "2.0", "id": id, "method": "textDocument/references", "params": params
     }));
-    if let Some(delay) = cancel_after {
-        std::thread::sleep(delay);
-        session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}));
-    }
-    let (answer, _, _) = wait_answer(session, id);
-    (answer, started.elapsed())
+    id
+}
+
+fn answered_references(session: &mut Session, caller: &Path, text: &str) -> Value {
+    let id = ask_references(session, caller, text);
+    wait_answer(session, id).0
+}
+
+fn cancel(session: &mut Session, id: u64) {
+    session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}));
 }
 
 /// The workspace passes that the daemon of a session started with
@@ -1317,7 +1297,7 @@ fn requests_on_a_stale_index_share_one_pass() {
         .await_initialize()
         .0;
     session.open(&caller, &text);
-    let (answer, _) = timed_references(&mut session, &caller, &text, None);
+    let answer = answered_references(&mut session, &caller, &text);
     assert!(answer.get("error").is_none(), "{answer}");
     let before = passes_run(&session);
     assert!(before > 0, "no pass line: {}", session.stderr());
@@ -1357,47 +1337,80 @@ fn requests_on_a_stale_index_share_one_pass() {
 
 #[test]
 fn a_cancel_stops_the_wait_for_the_workspace_pass() {
-    // The file count alone makes a short pass in a release build, so the pass waits 1.5 s at
-    // one file, in test builds only.
-    let held =
-        "/* OXABL-TEST-HOLD:daemon.pass-file@1500 */\nDEFINE VARIABLE iHeld AS INTEGER NO-UNDO.\n";
-    let ws = long_pass_workspace_with(&[("held.p", held)]);
+    // The pass waits at `held.p` until the test makes `release`.
+    let scratch = tempfile::tempdir().unwrap();
+    let release = scratch.path().join("release");
+    let held = format!(
+        "/* OXABL-TEST-HOLD:daemon.pass-file@120000|{}| */\nDEFINE VARIABLE iHeld AS INTEGER NO-UNDO.\n",
+        release.display()
+    );
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("lib/util.p", WIDE_UTIL),
+        ("a0000.p", WIDE_CALLER),
+        ("held.p", &held),
+    ]);
     let caller = ws.path("a0000.p");
-    let text = std::fs::read_to_string(&caller).unwrap();
     let mut session = Session::start(&ws.root);
-    session.open(&caller, &text);
+    session.open(&caller, WIDE_CALLER);
     // The first search waits for the workspace pass.
-    let delay = std::time::Duration::from_millis(100);
-    let (cancelled, took) = timed_references(&mut session, &caller, &text, Some(delay));
+    let id = ask_references(&mut session, &caller, WIDE_CALLER);
+    wait::until("the workspace pass is held", || {
+        session.stderr().contains("oxabl-test: workspace pass held")
+    });
+    cancel(&mut session, id);
+    let (cancelled, _, _) = wait_answer(&mut session, id);
     assert_eq!(cancelled["error"]["code"], json!(-32800), "{cancelled}");
     // The pass goes on; the next request waits for the rest of it, and searches.
-    let (answer, rest) = timed_references(&mut session, &caller, &text, None);
+    std::fs::write(&release, "").unwrap();
+    let answer = answered_references(&mut session, &caller, WIDE_CALLER);
     assert!(answer.get("error").is_none(), "{answer}");
-    eprintln!("the cancel took {took:?}, the rest of the pass and a search {rest:?}");
-    assert!(
-        took * 3 < took + rest,
-        "the cancel took {took:?}, the rest of the pass and a search {rest:?}"
-    );
 }
 
 #[test]
 fn a_cancel_stops_a_search_between_files() {
-    let ws = heavy_workspace();
-    let caller = ws.path("a0000.p");
-    let text = std::fs::read_to_string(&caller).unwrap();
-    let mut session = Session::start(&ws.root);
-    session.open(&caller, &text);
-    let (answer, full) = timed_references(&mut session, &caller, &text, None);
-    assert!(answer.get("error").is_none(), "{answer}");
-    let (full, _) = (
-        full.min(timed_references(&mut session, &caller, &text, None).1),
-        (),
+    // The analysis of each caller waits until the test makes `release`, so the
+    // search holds one file on each of its threads and has the rest to do.
+    const CALLERS: usize = 400;
+    let scratch = tempfile::tempdir().unwrap();
+    let release = scratch.path().join("release");
+    let held = format!(
+        "/* OXABL-TEST-HOLD:daemon.reference-unit@120000|{}| */\n{WIDE_CALLER}",
+        release.display()
     );
-    let (cancelled, took) = timed_references(&mut session, &caller, &text, Some(full / 10));
+    let names: Vec<String> = (0..CALLERS).map(|n| format!("a{n:04}.p")).collect();
+    let mut files: Vec<(&str, &str)> = vec![("oxabl.toml", CONFIG), ("lib/util.p", WIDE_UTIL)];
+    files.extend(names.iter().map(|name| (name.as_str(), held.as_str())));
+    let ws = Workspace::new(&files);
+    let util = ws.path("lib/util.p");
+    let launch = session::Launch {
+        env: &[("OXABL_TEST_TALLY", "1")],
+        ..session::Launch::default()
+    };
+    let mut session = Session::launch_with(&ws.root, json!({"capabilities": {}}), launch, |_| {})
+        .await_initialize()
+        .0;
+    session.open(&util, WIDE_UTIL);
+    let id = ask_references(&mut session, &util, WIDE_UTIL);
+    wait::until("an analysis is held", || {
+        session.stderr().contains("oxabl-test: reference unit held")
+    });
+    // The answer comes while the files in progress are held.
+    cancel(&mut session, id);
+    let (cancelled, _, _) = wait_answer(&mut session, id);
     assert_eq!(cancelled["error"]["code"], json!(-32800), "{cancelled}");
+    // A second search takes turns with whatever is left of the cancelled one, so
+    // it ends after that one. A cancelled search takes no more files.
+    std::fs::write(&release, "").unwrap();
+    let answer = answered_references(&mut session, &util, WIDE_UTIL);
+    assert!(answer.get("error").is_none(), "{answer}");
+    let analysed = session
+        .stderr()
+        .matches("oxabl-test: tally daemon.reference-unit ")
+        .count();
     assert!(
-        took * 2 < full,
-        "the cancel took {took:?}, a whole search {full:?}"
+        analysed < CALLERS + CALLERS / 2,
+        "{analysed} analyses for one search of {CALLERS} callers and a cancelled one"
     );
 }
 

@@ -1336,7 +1336,13 @@ fn file_effect_summaries(
     let run = LintPipeline::new(&db.config().pipeline, &fs).with_preprocess(db.config().preprocess);
     let handle = run.with_file(&path);
     let summaries = match fs.read(&path) {
-        Ok(text) => handle.build_effect_summaries(&handle.expand(&text), &[]),
+        Ok(text) => {
+            if oxabl_common::count_requested("daemon.file-summaries", &text) {
+                let built = path.display();
+                crate::stderr::log(&format!("oxabl-test: file summaries built {built}"));
+            }
+            handle.build_effect_summaries(&handle.expand(&text), &[])
+        }
         Err(_) => oxabl_pipeline::WorkspaceEffects::default(),
     };
     for path in fs.paths.lock().unwrap_or_else(|e| e.into_inner()).iter() {
