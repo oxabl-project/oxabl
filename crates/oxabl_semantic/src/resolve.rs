@@ -36,7 +36,7 @@ use oxabl_ast::{
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
 use oxabl_lexer::oxabl_atom::OxablAtom;
-use oxabl_schema::{FieldResolution, SchemaRevision, TableId};
+use oxabl_schema::{FieldResolution, NotKnownReason, SchemaRevision, TableId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -47,7 +47,8 @@ use crate::builtin::{
     may_be_object_member,
 };
 use crate::database_names::{
-    ResolveRecords, SequenceResolution, TableResolution, sequence_use, table_use,
+    ResolveRecords, SequenceResolution, TableResolution, abbreviates, certain_table, sequence_use,
+    table_use,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
@@ -670,7 +671,7 @@ impl<'a> Walker<'a> {
                 let flags = shared_flags(*is_shared, *is_new_shared, *is_new_global_shared);
                 let like = like_table
                     .as_ref()
-                    .and_then(|t| self.record_source_of(t, scope));
+                    .and_then(|t| self.like_source_of(t, scope));
                 let routine = self.tree.var_binding_scope(scope);
                 let unresolved = like_table.is_some() && like.is_none();
                 let declared = self.declare_temp_table(stmt, routine, name, fields, like, flags);
@@ -1014,7 +1015,7 @@ impl<'a> Walker<'a> {
                         .get_mut(bs)
                         .bind(NamespaceId::Buffers, folded, existing);
                 } else {
-                    let table_id = self.schema_table_id(buffer);
+                    let table_id = self.schema_table_id(buffer, bs);
                     self.declare(
                         stmt,
                         bs,
@@ -1490,7 +1491,20 @@ impl<'a> Walker<'a> {
                 _ => {}
             }
         }
-        self.schema_table_id(table).map(RecordSource::Schema)
+        self.schema_table_id(table, scope).map(RecordSource::Schema)
+    }
+
+    /// [`Self::record_source_of`] for `DEFINE TEMP-TABLE ... LIKE`. With two or
+    /// more databases it does not see a buffer: the compiler reads a table.
+    fn like_source_of(&self, table: &Identifier, scope: ScopeId) -> Option<RecordSource> {
+        if self.ctx.schema.is_multi()
+            && let Some(folded) = self.lookup_fid(table)
+            && let Some(sym) = self.tree.resolve(scope, NamespaceId::Buffers, folded)
+            && self.symbols.get(sym).kind == SymbolKind::Buffer
+        {
+            return self.schema_table_id(table, scope).map(RecordSource::Schema);
+        }
+        self.record_source_of(table, scope)
     }
 
     /// Case-insensitive lookup of a table name or unique abbreviation in the
@@ -1500,8 +1514,15 @@ impl<'a> Walker<'a> {
     /// `sports.Customer`, `dictdb._file` — and the parser hands that through
     /// as one dotted identifier. The database part is stripped and the bare
     /// table name is what resolves; see [`strip_db_qualifier`].
-    fn schema_table_id(&self, table: &Identifier) -> Option<TableId> {
-        schema_table_named(self.ctx.schema, &fold_atom(self.ctx.pools.ident(*table)))
+    fn schema_table_id(&self, table: &Identifier, scope: ScopeId) -> Option<TableId> {
+        let written = self.ctx.pools.ident(*table);
+        let id = schema_table_named(self.ctx.schema, &fold_atom(written))?;
+        // A buffer of the includer may bind the abbreviation to another table.
+        let includer_decides = self.ctx.schema.is_multi()
+            && self.ctx.source_context.is_include_fragment()
+            && self.tree.var_binding_scope(scope) == ScopeId::ROOT
+            && abbreviates(self.ctx.schema, written, id);
+        (!includer_decides).then_some(id)
     }
 
     /// Core insertion routine. Returns the new `SymbolId` on success;
@@ -1948,6 +1969,9 @@ struct ResolveWalker<'a> {
     /// word, and it is assigned on the ordinary class-walk path rather than from
     /// behind an index gate, so boxing it would buy nothing and cost a branch.
     current_class: Option<SymbolId>,
+    /// Whether the walk is outside every routine and trigger. Kept with two or
+    /// more databases only.
+    in_main_block: bool,
     /// The walk is inside a `STATIC` method, constructor or property
     /// accessor, which may reach only static members.
     in_static: bool,
@@ -2760,6 +2784,7 @@ impl<'a> ResolveWalker<'a> {
             synth_buffers: FxHashMap::default(),
             lazy: None,
             current_class: None,
+            in_main_block: true,
             in_static: false,
             // Deliberately not created here, not even when an index *is*
             // attached: the first cross-file write creates it, so the cost is
@@ -4046,6 +4071,9 @@ impl<'a> ResolveWalker<'a> {
     }
 
     fn walk_statement(&mut self, stmt: &Statement, scope: ScopeId) {
+        if self.ctx.schema.is_multi() {
+            self.in_main_block = self.tree.var_binding_scope(scope) == ScopeId::ROOT;
+        }
         if let Some(tail) = &stmt.skipped_tail {
             self.credit_unmodelled_names(&tail.names, scope);
             if self.ctx.schema_loaded {
@@ -4466,6 +4494,9 @@ impl<'a> ResolveWalker<'a> {
                 // The implicit FOR EACH buffer was declared by the declare
                 // pass in this block scope; resolve it so `read_count` bumps.
                 self.link_inherited_record(stmt.id, buffer, bs);
+                if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+                    self.note_for_record(stmt.id, buffer, bs);
+                }
                 self.resolve_statement_ident(
                     buffer,
                     bs,
@@ -7575,6 +7606,22 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// The table resolution of a `FOR` record, which the walk reads as a
+    /// buffer in scope. A `DEFINE BUFFER` of the name has none.
+    fn note_for_record(&mut self, owner: NodeId, id: &Identifier, block: ScopeId) {
+        let names_table = self
+            .fid(id)
+            .and_then(|folded| self.tree.resolve(block, NamespaceId::Buffers, folded))
+            .is_some_and(|sym| {
+                let symbol = self.symbols.get(sym);
+                symbol.declaration == owner || symbol.flags.contains(SymbolFlags::DEFAULT_RECORD)
+            });
+        let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+        if names_table && self.lookup_inherited_ident(id, &namespaces).is_none() {
+            self.multi_table(self.ctx.pools.ident(*id), id.span);
+        }
+    }
+
     /// Resolve the fields that follow `EXCEPT` in a `DISPLAY`.
     ///
     /// `EXCEPT` belongs to the `VERB FILE` form, which names exactly one record
@@ -7893,11 +7940,18 @@ impl<'a> ResolveWalker<'a> {
                 },
             )
         };
-        let local = self.lookup_name(
-            table_name,
-            scope,
-            &[NamespaceId::Buffers, NamespaceId::Tables],
-        );
+        let local = self
+            .lookup_name(
+                table_name,
+                scope,
+                &[NamespaceId::Buffers, NamespaceId::Tables],
+            )
+            // `DEFINE TEMP-TABLE ... LIKE` reads a table, see `like_source_of`.
+            .filter(|&sym| {
+                !(whole_table
+                    && self.ctx.schema.is_multi()
+                    && self.symbols.get(sym).kind == SymbolKind::Buffer)
+            });
         let record = match local {
             Some(sym) => {
                 self.note_site(table_span, SiteTarget::Symbol(sym));
@@ -8913,6 +8967,7 @@ impl<'a> ResolveWalker<'a> {
         let Some((Some(resolution), key)) = table_use(self.ctx.schema, written) else {
             return MultiTable::Absent;
         };
+        let resolution = self.doubt_unread(written, resolution);
         let found = match resolution {
             TableResolution::One(id) => MultiTable::One(id),
             TableResolution::Uncertain { .. }
@@ -8925,6 +8980,34 @@ impl<'a> ResolveWalker<'a> {
             .table_resolutions
             .insert(span, (resolution, key));
         found
+    }
+
+    /// `resolution`, or `NotKnown` when a buffer that oxabl did not read, one
+    /// of an includer or of a base class, may answer the unqualified `written`.
+    fn doubt_unread(&mut self, written: &str, resolution: TableResolution) -> TableResolution {
+        let fragment = self.ctx.source_context.is_include_fragment();
+        let (candidates, truncated, reason) = match resolution {
+            TableResolution::Ambiguous {
+                candidates,
+                truncated,
+            } if fragment => (candidates, truncated, NotKnownReason::Fragment),
+            TableResolution::Ambiguous {
+                candidates,
+                truncated,
+            } if self.in_opaque_class() => (candidates, truncated, NotKnownReason::UnreadBase),
+            TableResolution::One(id)
+                if fragment && self.in_main_block && abbreviates(self.ctx.schema, written, id) =>
+            {
+                ([id].into_iter().collect(), false, NotKnownReason::Fragment)
+            }
+            other => return other,
+        };
+        TableResolution::NotKnown {
+            candidates,
+            truncated,
+            reason,
+            qualifier_key: None,
+        }
     }
 
     /// The table of the record name `written` at `span`, when one is certain.
@@ -10553,6 +10636,9 @@ impl<'a> ResolveWalker<'a> {
 /// unique leading abbreviation, in the application schema and the built-in
 /// metaschema. A database qualifier is stripped as [`strip_db_qualifier`] says.
 fn schema_table_named(schema: &oxabl_schema::Schema, atom: &OxablAtom) -> Option<TableId> {
+    if schema.is_multi() {
+        return certain_table(schema, atom);
+    }
     schema.resolve_table_with_metaschema(atom).or_else(|| {
         let bare = strip_db_qualifier(atom)?;
         schema.resolve_table_with_metaschema(&fold_atom(bare))

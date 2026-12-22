@@ -194,6 +194,21 @@ pub(crate) fn table_use(schema: &Schema, written: &str) -> Option<TableUse> {
     Some((resolution, key))
 }
 
+/// The table that `written` names for sure, in a schema of two or more databases.
+pub(crate) fn certain_table(schema: &Schema, written: &str) -> Option<TableId> {
+    match table_use(schema, written)?.0? {
+        TableResolution::One(id) => Some(id),
+        TableResolution::Uncertain { .. }
+        | TableResolution::Ambiguous { .. }
+        | TableResolution::NotKnown { .. } => None,
+    }
+}
+
+/// Whether an unqualified `written` is a leading part of the name of `table`.
+pub(crate) fn abbreviates(schema: &Schema, written: &str, table: TableId) -> bool {
+    !written.contains('.') && !schema.tables_named(&fold_atom(written)).contains(&table)
+}
+
 /// A qualifier that names no database may be an alias of any of them.
 fn unknown_qualifier(schema: &Schema, table: &OxablAtom, qualifier: OxablAtom) -> TableUse {
     let key = schema.lookup_table(table, DatabaseScope::Any).key;

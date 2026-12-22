@@ -8,12 +8,14 @@
 
 use oxabl_analyze::dump_json;
 use oxabl_common::FileId;
+use oxabl_index::BatchIndex;
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
-use oxabl_schema::Schema;
-use oxabl_semantic::{AnalysisContext, analyze_file};
+use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader};
+use oxabl_semantic::{AnalysisContext, Resolution, analyze_file};
+use oxabl_workspace::InMemoryFileSystem;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn dump_fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -294,5 +296,63 @@ fn diagnostics_each_have_source_tag() {
     for diag in d["diagnostics"].as_array().unwrap() {
         let src = diag["source"].as_str().unwrap();
         assert!(matches!(src, "semantic" | "lint"), "bad source: {src}");
+    }
+}
+
+/// The inherited buffer lives in the workspace index, which this crate has for
+/// its tests.
+#[test]
+fn an_inherited_buffer_keeps_the_table_of_its_database() {
+    const BASE: &str = "CLASS base:\n DEFINE PROTECTED BUFFER acct FOR dbb.acct.\nEND CLASS.";
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(PathBuf::from("/src/base.cls"), BASE);
+    let databases: Vec<DatabaseFiles> = [("dba", "ka", 1), ("dbb", "kb", 2)]
+        .into_iter()
+        .map(|(name, field, id)| {
+            let path = PathBuf::from(format!("/schema/{name}.df"));
+            let text =
+                format!("ADD TABLE \"acct\"\n\nADD FIELD \"{field}\" OF \"acct\" AS integer\n\n");
+            fs.insert(path.clone(), text);
+            DatabaseFiles {
+                name: name.to_owned(),
+                files: vec![DatabaseFile {
+                    id: FileId::new(id),
+                    path,
+                }],
+            }
+        })
+        .collect();
+    let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &[], &fs);
+    assert_eq!(diagnostics, []);
+    let dirs = vec![PathBuf::from("/src")];
+    let index = BatchIndex::new(&fs, &dirs);
+
+    for read in [
+        "FIND FIRST acct.\n  MESSAGE acct.kb acct.ka.",
+        "FOR EACH acct:\n   MESSAGE kb acct.ka.\n  END.",
+    ] {
+        let source = format!(
+            "CLASS child INHERITS base:\n METHOD PUBLIC VOID m():\n  {read}\n END METHOD.\nEND CLASS."
+        );
+        let tokens = tokenize(&source);
+        let program = Parser::new(&tokens, &source).parse_program();
+        assert!(program.errors.is_empty(), "{:?}", program.errors);
+        let mut ctx = AnalysisContext::new(FileId::new(3), &source, &schema, &program.pools)
+            .with_index(&index);
+        ctx.schema_loaded = true;
+        let semantic = analyze_file(program.statements, &ctx);
+
+        assert!(semantic.table_resolutions.is_empty(), "{read}");
+        let mut misses: Vec<&str> = semantic
+            .references
+            .iter()
+            .filter_map(|(_, resolution)| match resolution {
+                Resolution::Unresolved { name, .. } => Some(name.as_ref()),
+                Resolution::Resolved(_) => None,
+            })
+            .collect();
+        misses.sort_unstable();
+        // `kb` is a field of the table of `dbb`, `ka` of the table of `dba`.
+        assert_eq!(misses, ["ka"], "{read}");
     }
 }

@@ -9,8 +9,8 @@ use oxabl_schema::{
     SchemaLoader, SequenceId, TableId,
 };
 use oxabl_semantic::{
-    AnalysisContext, Resolution, Semantic, SequenceResolution, SymbolKind, TableResolution,
-    UnresolvedReason, analyze_file,
+    AnalysisContext, Resolution, Semantic, SequenceResolution, SourceContext, SymbolKind,
+    TableResolution, UnresolvedReason, analyze_file,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -82,7 +82,7 @@ fn load_texts(databases: &[(&str, Option<String>)], aliases: &[(&str, &str)]) ->
 /// `dba` holds `acct` and `onlya`, `dbb` holds `acct` and `onlyb`. With
 /// `audit`, a third database has no file.
 fn tables(audit: bool) -> Schema {
-    let dba = table("acct", &["ka"]) + &table("onlya", &["x"]);
+    let dba = table("acct", &["ka"]) + &table("onlya", &["x"]) + &table("sole", &["s"]);
     let dbb = table("acct", &["kb"]) + &table("onlyb", &["y"]);
     let mut databases = vec![("dba", Some(dba)), ("dbb", Some(dbb))];
     if audit {
@@ -605,4 +605,170 @@ fn one_database_keeps_no_table_resolution() {
             "ka=resolved",
         ],
     );
+}
+
+#[test]
+fn a_buffer_takes_the_table_of_its_database() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "DEFINE BUFFER b FOR dbb.acct.\nMESSAGE b.kb b.ka.",
+        &["dbb.acct: one dbb.acct | in(dbb) acct"],
+        &["b=resolved", "b=resolved", "ka=unknown", "kb=resolved"],
+    );
+    check_records(
+        &schema,
+        "DEFINE BUFFER b FOR acct.\nMESSAGE b.ka.",
+        &["acct: ambiguous dba.acct,dbb.acct | any acct"],
+        &["b=resolved", "ka=external"],
+    );
+}
+
+#[test]
+fn a_buffer_wins_over_the_schema() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "DEFINE BUFFER acct FOR dbb.acct.\nPROCEDURE p:\n FIND FIRST acct.\n MESSAGE acct.kb.\nEND.",
+        &["dbb.acct: one dbb.acct | in(dbb) acct"],
+        &["acct=resolved", "kb=resolved"],
+    );
+}
+
+#[test]
+fn a_temp_table_is_like_a_table_of_its_database() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "DEFINE TEMP-TABLE tt LIKE dbb.acct.\nMESSAGE tt.kb.",
+        &["dbb.acct: one dbb.acct | in(dbb) acct"],
+        &["kb=external", "tt=resolved"],
+    );
+    check_records(
+        &schema,
+        "DEFINE TEMP-TABLE tt LIKE acct.\nMESSAGE tt.ka.",
+        &["acct: ambiguous dba.acct,dbb.acct | any acct"],
+        &["ka=external", "tt=resolved"],
+    );
+    // The compiler refuses this with 425: `LIKE` sees no `DEFINE BUFFER` name.
+    let source = "DEFINE BUFFER acct FOR dba.acct.\nDEFINE TEMP-TABLE tt LIKE acct.";
+    let semantic = analyze(source, &schema);
+    let (tt, _) = semantic
+        .symbols
+        .iter()
+        .find(|(_, symbol)| symbol.name.as_str() == "tt")
+        .unwrap();
+    assert_eq!(semantic.symbols.temp_table_like(tt), None);
+    check_records(
+        &schema,
+        "DEFINE BUFFER acct FOR dba.acct.\nDEFINE TEMP-TABLE tt LIKE acct.\nMESSAGE tt.ka.",
+        &[
+            "dba.acct: one dba.acct | in(dba) acct",
+            "acct: ambiguous dba.acct,dbb.acct | any acct",
+        ],
+        &["ka=external", "tt=resolved"],
+    );
+}
+
+#[test]
+fn a_for_record_has_a_table_resolution() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "FOR EACH dbb.acct:\n MESSAGE kb.\nEND.",
+        &["dbb.acct: one dbb.acct | in(dbb) acct"],
+        &["kb=resolved"],
+    );
+    check_records(
+        &schema,
+        "FOR EACH onlya:\n MESSAGE x onlya.x.\nEND.",
+        &["onlya: one dba.onlya | any onlya"],
+        &["onlya=resolved", "x=resolved", "x=resolved"],
+    );
+    check_records(
+        &schema,
+        "FOR EACH acct:\n MESSAGE acct.ka.\nEND.",
+        &["acct: ambiguous dba.acct,dbb.acct | any acct"],
+        &["acct=resolved", "ka=external"],
+    );
+}
+
+fn analyze_as(context: SourceContext, source: &str, schema: &Schema) -> Semantic {
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
+    let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
+        .with_source_context(context);
+    analyze_file(program.statements, &ctx)
+}
+
+fn check_in(context: SourceContext, source: &str, expected: &[&str]) {
+    let schema = tables(false);
+    let semantic = analyze_as(context, source, &schema);
+    assert_eq!(records(source, &semantic, &schema), expected, "{source}");
+}
+
+#[test]
+fn an_includer_may_bind_a_name_of_its_include_file() {
+    let fragment = SourceContext::IncludeFragment;
+    check_in(
+        fragment,
+        "FIND FIRST acct.",
+        &["acct: not-known Fragment [dba.acct,dbb.acct] | any acct"],
+    );
+    check_in(
+        fragment,
+        "PROCEDURE p:\n FIND FIRST acct.\nEND.",
+        &["acct: not-known Fragment [dba.acct,dbb.acct] | any acct"],
+    );
+    check_in(
+        fragment,
+        "FIND FIRST sol.",
+        &["sol: not-known Fragment [dba.sole] | any sol"],
+    );
+    check_in(
+        fragment,
+        "PROCEDURE p:\n FIND FIRST sol.\nEND.",
+        &["sol: one dba.sole | any sol"],
+    );
+    check_in(
+        fragment,
+        "FIND FIRST sole.\nFIND FIRST dbb.acc.",
+        &[
+            "sole: one dba.sole | any sole",
+            "dbb.acc: one dbb.acct | in(dbb) acc",
+        ],
+    );
+}
+
+#[test]
+fn an_unread_base_class_may_bind_an_ambiguous_name() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "CLASS c INHERITS unknown.Base:\n METHOD VOID m():\n  FIND FIRST acct.\n  FIND FIRST onlya.\n END METHOD.\nEND CLASS.",
+        &[
+            "acct: not-known UnreadBase [dba.acct,dbb.acct] | any acct",
+            "onlya: one dba.onlya | any onlya",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn an_abbreviation_that_an_includer_may_bind_links_no_table() {
+    let schema = tables(false);
+    for (context, linked) in [
+        (SourceContext::CompilationUnit, true),
+        (SourceContext::IncludeFragment, false),
+    ] {
+        let semantic = analyze_as(context, "DEFINE BUFFER b FOR sol.", &schema);
+        let buffer = semantic
+            .symbols
+            .iter()
+            .find(|(_, symbol)| symbol.name.as_str() == "b")
+            .unwrap()
+            .1;
+        assert_eq!(buffer.table_id.is_some(), linked, "{context:?}");
+    }
 }
