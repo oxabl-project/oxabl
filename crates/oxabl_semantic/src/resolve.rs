@@ -4517,7 +4517,7 @@ impl<'a> ResolveWalker<'a> {
                 let bs = self
                     .find_child_scope(scope, stmt.id, ScopeKind::Block)
                     .unwrap_or(scope);
-                let depth = self.records_in_scope().strong_depth();
+                let depth = self.record_depth();
                 self.scope_header_records(*records, bs);
                 self.note_block_records(stmt.span, bs);
                 self.bind_header_records(stmt, *records, bs);
@@ -4551,7 +4551,7 @@ impl<'a> ResolveWalker<'a> {
                 }
                 self.read_block_header(stmt, *body, bs);
                 self.walk_block(*body, bs);
-                self.records_in_scope().leave_strong(depth);
+                self.leave_record_depth(depth);
             }
             StatementKind::Repeat {
                 while_condition,
@@ -4563,7 +4563,7 @@ impl<'a> ResolveWalker<'a> {
                 let bs = self
                     .find_child_scope(scope, stmt.id, ScopeKind::Block)
                     .unwrap_or(scope);
-                let depth = self.records_in_scope().strong_depth();
+                let depth = self.record_depth();
                 self.scope_header_records(*records, bs);
                 self.note_block_records(stmt.span, bs);
                 self.bind_header_records(stmt, *records, bs);
@@ -4575,7 +4575,7 @@ impl<'a> ResolveWalker<'a> {
                 }
                 self.read_block_header(stmt, *body, bs);
                 self.walk_block(*body, bs);
-                self.records_in_scope().leave_strong(depth);
+                self.leave_record_depth(depth);
             }
             StatementKind::ForEach {
                 buffer,
@@ -7507,6 +7507,20 @@ impl<'a> ResolveWalker<'a> {
 
     fn records_in_scope(&mut self) -> &mut RecordScope {
         &mut self.lazy.get_or_insert_with(Default::default).record_scope
+    }
+
+    /// What [`Self::leave_record_depth`] takes. Without a schema no set is
+    /// kept, so a block allocates nothing.
+    fn record_depth(&mut self) -> Option<usize> {
+        self.reads_table_words()
+            .then(|| self.records_in_scope().strong_depth())
+    }
+
+    /// End the records that the blocks entered since `depth` hold.
+    fn leave_record_depth(&mut self, depth: Option<usize>) {
+        if let Some(depth) = depth {
+            self.records_in_scope().leave_strong(depth);
+        }
     }
 
     /// Walk a routine, which starts with no record in scope.
