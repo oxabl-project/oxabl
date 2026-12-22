@@ -50,7 +50,7 @@ use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
     BaselineConfig, ClassPatterns, ClassesConfig, EncodedFileSystem, Excludes, FeaturesConfig,
-    IncludeEntry, LintConfig, PreprocessorConfig, SourceDecoding, WorkspaceConfig,
+    IncludeEntry, LintConfig, PreprocessorConfig, SourceDecoding, UnusedConfig, WorkspaceConfig,
     default_root_extensions, default_run_extensions, dlc_sources, dlc_sources_from_environment,
     find_workspace_root, include_entry, normalize_root_extensions, normalize_run_extensions,
 };
@@ -287,6 +287,9 @@ pub struct PipelineConfig {
     /// How `oxabl check` treats its baseline file (`[workspace.baseline]`).
     pub baseline: BaselineConfig,
 
+    /// The entry points that `oxabl unused` leaves out (`[workspace.unused]`).
+    pub unused: UnusedConfig,
+
     /// Whether the workspace may name .NET assemblies (`-assemblies` in a
     /// command or a parameter file it names, or an `assemblies.xml` file in the
     /// workspace root). A parameter file that cannot be read counts as one that
@@ -344,6 +347,7 @@ impl Default for PipelineConfig {
             config_root: None,
             features: FeaturesConfig::default(),
             baseline: BaselineConfig::default(),
+            unused: UnusedConfig::default(),
             has_assemblies: false,
             has_unlisted_include_paths: false,
             external_packages: Vec::new(),
@@ -931,6 +935,7 @@ fn derive(
                     config_root,
                     features: config.workspace.features,
                     baseline: config.workspace.baseline,
+                    unused: config.workspace.unused.clone(),
                     has_assemblies,
                     has_unlisted_include_paths,
                     external_packages,
@@ -992,6 +997,7 @@ fn derive(
             config_root,
             features: config.workspace.features,
             baseline: config.workspace.baseline,
+            unused: config.workspace.unused.clone(),
             has_assemblies,
             has_unlisted_include_paths,
             external_packages,

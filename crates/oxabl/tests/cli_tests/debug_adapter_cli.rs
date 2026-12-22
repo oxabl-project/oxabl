@@ -71,6 +71,23 @@ fn launch_stops_at_a_breakpoint_and_runs_to_the_end() {
 
 // A program that the project gives by name (`RUN VALUE("main.p")`) is found on the PROPATH, as the
 // AVM finds it, and its stop is in the file that it found.
+/// The disconnect ends the program, so the adapter must not read the session again after it.
+#[test]
+fn a_disconnect_at_a_stop_writes_no_error_to_the_output() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, "main.p");
+    run_to(&mut dap, &project, "main.p", 16);
+    dap.disconnect();
+    // The adapter has exited, so this reads what is left of its output.
+    while dap
+        .event_within("output", common::wait::HANG_LIMIT)
+        .is_some()
+    {}
+    let console = dap.output("console");
+    assert!(!console.contains("is not possible"), "{console}");
+}
+
 #[test]
 fn a_program_given_by_name_is_found_on_the_propath() {
     let project = Project::new();

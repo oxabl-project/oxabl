@@ -160,7 +160,7 @@ and keeps which of these exist:
 
 | Declaration | Marked when the workspace has | Text |
 | --- | --- | --- |
-| Procedure, function | A call of its name through a handle that is not followed (`RUN p IN hParameter`, `ON ... PERSISTENT RUN p IN h`), a `RUN SUPER` outside a class (every routine), or a `RUN` of its name that no statement reads (a `TRIGGERS:` phrase of a definition, an `EDITING:` block) | `a call through a handle can call it` |
+| Procedure, function | A call of its name through a handle that is not followed (`RUN p IN hParameter`, `ON ... PERSISTENT RUN p IN h`), a `RUN SUPER` outside a class (every routine), or a `RUN` of its name that no statement reads (an `EDITING:` block) | `a call through a handle can call it` |
 | Procedure, function | `ADD-SUPER-PROCEDURE`, and a `RUN` of its name that names no program or, through a handle, another program | `a super procedure can supply it` |
 | Procedure, function | A string that is its name, with or without a suffix such as `:U`: a callback, `PUBLISH`, `SUBSCRIBE`, `RUN-PROCEDURE`, a `DYNAMIC-FUNCTION` with a literal name, or any other string | `a string that is its name can run it` |
 | Procedure, function | A `SUBSCRIBE`, `RUN-PROCEDURE`, `EVENT-PROCEDURE` or callback whose name is computed | `a computed event or callback name can run it` |

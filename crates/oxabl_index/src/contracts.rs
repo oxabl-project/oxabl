@@ -25,7 +25,7 @@ use crate::hierarchy::{
 
 /// The most superclasses, or interfaces, that one class is judged with. A
 /// longer chain, or a cycle, is not judged.
-const MAX_SUPERTYPES: usize = 64;
+pub(crate) const MAX_SUPERTYPES: usize = 64;
 
 /// One broken contract of a class of the analysed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,9 +106,9 @@ pub fn class_contracts(input: &ContractInput<'_>) -> Vec<ContractFinding> {
 }
 
 /// A class of the chain, with its own members.
-struct Level {
-    class: Arc<ClassDescriptor>,
-    members: Arc<ClassMembers>,
+pub(crate) struct Level {
+    pub(crate) class: Arc<ClassDescriptor>,
+    pub(crate) members: Arc<ClassMembers>,
 }
 
 /// Where the chain of workspace classes ends.
@@ -248,20 +248,24 @@ fn header(input: &ContractInput<'_>, method: Span, name: Span) -> Span {
 }
 
 /// Whether the preprocessor removed text inside `span`.
-fn elided_in(input: &ContractInput<'_>, span: Span) -> bool {
+pub(crate) fn elided_in(input: &ContractInput<'_>, span: Span) -> bool {
     let from = input.elided.partition_point(|&at| at < span.start);
     input.elided.get(from).is_some_and(|&at| at <= span.end)
 }
 
 /// The class `name` that `within` writes: a class of the workspace with its
 /// members, or a built-in type.
-enum Looked {
+pub(crate) enum Looked {
     Workspace(Level),
     Builtin(BuiltinTypeId),
     Unknown,
 }
 
-fn look_up(index: &dyn WorkspaceIndex, imports: &ImportContext, name: &IndexName) -> Looked {
+pub(crate) fn look_up(
+    index: &dyn WorkspaceIndex,
+    imports: &ImportContext,
+    name: &IndexName,
+) -> Looked {
     match imports.resolve_class(name.as_written(), index) {
         ClassResolution::Class(found) => {
             match (index.class(&found.name), index.class_members(&found.name)) {

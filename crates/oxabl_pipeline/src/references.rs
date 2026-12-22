@@ -25,7 +25,7 @@ use oxabl_index::EdgeKind;
 use oxabl_index::calls::{CallKind, CallSite, CallTarget, UnknownCall};
 use oxabl_index::search;
 use oxabl_lexer::Kind;
-use oxabl_semantic::{SiteTarget, SymbolFlags};
+use oxabl_semantic::{Site, SiteTarget, SymbolFlags};
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
@@ -284,7 +284,9 @@ const DYNAMIC_INVOKE_SHORT: &str = "a DYNAMIC-INVOKE can call it";
 const DYNAMIC_PROPERTY_SHORT: &str = "a DYNAMIC-PROPERTY can name it";
 const SUBSCRIBE_SHORT: &str = "a class event Subscribe can call it";
 const REFLECTION_SHORT: &str = "a class reflection call can reach it";
-const UNKNOWN_FILE_SHORT: &str = "a file oxabl cannot read can reach it";
+/// The count that each referent gets when a file of the workspace can hide a
+/// call of it. A report of many referents says it once instead.
+pub const UNKNOWN_FILE_SHORT: &str = "a file oxabl cannot read can reach it";
 
 /// Whether a `RUN` of the workspace names r-code that can be the compiled
 /// `program`. Only the stem is compared: the runtime finds r-code on the
@@ -633,6 +635,19 @@ impl Referent {
         workspace_root: Option<&Path>,
         limit: usize,
     ) -> Search {
+        let mut memo = SearchMemo::new(workspace_root);
+        self.search_with(graph, origin, limit, &mut memo)
+    }
+
+    /// [`search_in`](Self::search_in) for one of many referents of one
+    /// workspace: `memo` keeps what is the same of all of them.
+    pub fn search_with(
+        &self,
+        graph: &ReverseGraph,
+        origin: &Path,
+        limit: usize,
+        memo: &mut SearchMemo,
+    ) -> Search {
         let origin = search::normalize_lexically(origin);
         let origin_id = graph.file_id(&origin);
         let mut own: Vec<PathBuf> = Vec::new();
@@ -923,9 +938,28 @@ impl Referent {
         if handles {
             gaps.push(Gap::standing(HANDLE_GAP.to_string()));
         }
-        let (workspace_gaps, blocking_files, skipped) =
-            self.workspace_search_gaps(graph, &done, unresolved, workspace_root);
-        gaps.extend(workspace_gaps);
+        // A derived reach (a routine of a program, a member of a class) is in
+        // `done` too, so this holds only when every edge the search read is an
+        // include edge.
+        let include_only = !done.is_empty()
+            && done
+                .iter()
+                .all(|reach| matches!(reach, Reach::Included { .. }));
+        if !include_only && unresolved > 0 {
+            gaps.push(Gap::of_referent(format!(
+                "{unresolved} reference(s) in other files that may name `{}` did not resolve",
+                self.name
+            )));
+        }
+        let blockers = memo.blockers[usize::from(include_only)].get_or_insert_with(|| {
+            BlockerGaps::of(graph, include_only, memo.workspace_root.as_deref())
+        });
+        gaps.extend(blockers.gaps.iter().cloned());
+        let (blocking_files, skipped) = if memo.without_file_lists {
+            (Vec::new(), Vec::new())
+        } else {
+            (blockers.blocking_files.clone(), blockers.skipped.clone())
+        };
         // What a count notes for a member is what a rename must refuse.
         if self.is_member() {
             for short in &counts {
@@ -942,87 +976,6 @@ impl Referent {
             blocking_files,
             skipped,
         }
-    }
-
-    /// Workspace-level graph gaps for `done`, the full formatted list of the
-    /// blocking workspace files for logging, and the full list of the files
-    /// among them that oxabl knows it cannot read.
-    ///
-    /// When the search asked only which units include include files (no
-    /// program, routine, class, member or table edges), only files that can
-    /// hide an include edge count (`ReverseGraph::include_blockers`). Other
-    /// queries keep the whole-workspace counts. The files that oxabl cannot
-    /// read are one gap of their own ([`Gap::unreadable`]).
-    fn workspace_search_gaps(
-        &self,
-        graph: &ReverseGraph,
-        done: &[Reach],
-        unresolved: usize,
-        workspace_root: Option<&Path>,
-    ) -> (Vec<Gap>, Vec<String>, Vec<String>) {
-        let mut gaps = Vec::new();
-        let mut blocking_files = Vec::new();
-        // A derived reach (a routine of a program, a member of a class) is in
-        // `done` too, so this holds only when every edge the search read is an
-        // include edge.
-        let include_only = !done.is_empty()
-            && done
-                .iter()
-                .all(|reach| matches!(reach, Reach::Included { .. }));
-        let (unreadable, unanalysed, degraded) = if include_only {
-            let (unreadable, unsure) = split_unreadable(graph.include_blockers());
-            if !unsure.is_empty() {
-                let header = format!(
-                    "{} file(s) of the workspace can hide an includer",
-                    unsure.len()
-                );
-                let (summary, full) = format_blocking_files(&header, &unsure, workspace_root);
-                gaps.push(Gap::standing(summary));
-                blocking_files.extend(full);
-            }
-            (unreadable, Vec::new(), Vec::new())
-        } else {
-            if unresolved > 0 {
-                gaps.push(Gap::of_referent(format!(
-                    "{unresolved} reference(s) in other files that may name `{}` did not resolve",
-                    self.name
-                )));
-            }
-            let (mut unreadable, unanalysed) = split_unreadable(graph.unanalysed_blockers());
-            let (more, degraded) = split_unreadable(graph.degraded_blockers());
-            unreadable.extend(more);
-            unreadable.sort();
-            (unreadable, unanalysed, degraded)
-        };
-        if !unanalysed.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace could not be analysed",
-                unanalysed.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &unanalysed, workspace_root);
-            gaps.push(Gap::standing(summary));
-            blocking_files.extend(full);
-        }
-        if !degraded.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace have an incomplete dependency set",
-                degraded.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &degraded, workspace_root);
-            gaps.push(Gap::standing(summary));
-            blocking_files.extend(full);
-        }
-        let mut skipped = Vec::new();
-        if !unreadable.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace cannot be read in full",
-                unreadable.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &unreadable, workspace_root);
-            gaps.push(Gap::unreadable(summary));
-            skipped = full;
-        }
-        (gaps, blocking_files, skipped)
     }
 }
 
@@ -1085,6 +1038,112 @@ fn mark_lost_text(
     0
 }
 
+/// What [`Referent::search_with`] says of every referent of a workspace: the
+/// files that can hide a use. Writing the lists costs a pass over all of them,
+/// so a caller with many referents keeps one memo. One memo belongs to one
+/// graph.
+pub struct SearchMemo {
+    /// Paths in the lists are relative to it.
+    workspace_root: Option<PathBuf>,
+    /// For a search that reads more than include edges, and for one that reads
+    /// include edges only.
+    blockers: [Option<BlockerGaps>; 2],
+    without_file_lists: bool,
+}
+
+impl SearchMemo {
+    fn new(workspace_root: Option<&Path>) -> Self {
+        SearchMemo {
+            workspace_root: workspace_root.map(Path::to_path_buf),
+            blockers: [None, None],
+            without_file_lists: false,
+        }
+    }
+
+    /// Leave [`Search::blocking_files`] and [`Search::skipped`] empty: a caller
+    /// that names no file does not pay to copy the lists for each referent.
+    pub fn without_file_lists(workspace_root: Option<&Path>) -> Self {
+        SearchMemo {
+            without_file_lists: true,
+            ..SearchMemo::new(workspace_root)
+        }
+    }
+}
+
+/// The gaps of the workspace graph, the formatted list of the blocking files
+/// for logging, and the list of the files among them that oxabl knows it cannot
+/// read.
+///
+/// When the search asked only which units include include files (no program,
+/// routine, class, member or table edges), only files that can hide an include
+/// edge count (`ReverseGraph::include_blockers`). Other searches count the
+/// whole workspace. The files that oxabl cannot read are one gap of their own
+/// ([`Gap::unreadable`]).
+struct BlockerGaps {
+    gaps: Vec<Gap>,
+    blocking_files: Vec<String>,
+    skipped: Vec<String>,
+}
+
+impl BlockerGaps {
+    fn of(graph: &ReverseGraph, include_only: bool, workspace_root: Option<&Path>) -> Self {
+        let mut gaps = Vec::new();
+        let mut blocking_files = Vec::new();
+        let (unreadable, unanalysed, degraded) = if include_only {
+            let (unreadable, unsure) = split_unreadable(graph.include_blockers());
+            if !unsure.is_empty() {
+                let header = format!(
+                    "{} file(s) of the workspace can hide an includer",
+                    unsure.len()
+                );
+                let (summary, full) = format_blocking_files(&header, &unsure, workspace_root);
+                gaps.push(Gap::standing(summary));
+                blocking_files.extend(full);
+            }
+            (unreadable, Vec::new(), Vec::new())
+        } else {
+            let (mut unreadable, unanalysed) = split_unreadable(graph.unanalysed_blockers());
+            let (more, degraded) = split_unreadable(graph.degraded_blockers());
+            unreadable.extend(more);
+            unreadable.sort();
+            (unreadable, unanalysed, degraded)
+        };
+        if !unanalysed.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace could not be analysed",
+                unanalysed.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unanalysed, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        if !degraded.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace have an incomplete dependency set",
+                degraded.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &degraded, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        let mut skipped = Vec::new();
+        if !unreadable.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace cannot be read in full",
+                unreadable.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unreadable, workspace_root);
+            gaps.push(Gap::unreadable(summary));
+            skipped = full;
+        }
+        BlockerGaps {
+            gaps,
+            blocking_files,
+            skipped,
+        }
+    }
+}
+
 /// The blocking files that oxabl knows it cannot read, and the others, each
 /// in its order.
 fn split_unreadable(blockers: Vec<BlockingFile>) -> (Vec<BlockingFile>, Vec<BlockingFile>) {
@@ -1118,12 +1177,30 @@ pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
 pub struct ReferenceMemo {
     /// By site, once resolved.
     pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
+    /// By site, the last letter of its text ([`last_letter`]).
+    last_letters: Vec<u8>,
+    /// The sites that a built-in type or member resolves, once asked for.
+    builtin_sites: Option<Vec<Site>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
     /// Set by a rename: [`Navigation::occurrences`] keeps the places that it
     /// finds written like the referent and bound to another declaration.
     pub(crate) track_elsewhere: bool,
     elsewhere: Vec<Target>,
+}
+
+/// The last byte of `text` in lower case, or 0 when it is no visible ASCII
+/// character: two texts that end in different letters are not one name.
+fn last_letter(text: &str) -> u8 {
+    text.as_bytes()
+        .last()
+        .filter(|byte| byte.is_ascii_graphic())
+        .map_or(0, u8::to_ascii_lowercase)
+}
+
+/// Whether two texts with these [`last_letter`]s can end in the same letter.
+fn may_end_alike(a: u8, b: u8) -> bool {
+    a == b || a == 0 || b == 0
 }
 
 /// What makes two call items one: the file, the name's bytes, the folded name
@@ -1488,7 +1565,7 @@ impl Navigation<'_, '_> {
         } else {
             Vec::new()
         };
-        let unresolved_calls = self.unresolved_calls(referent, &occurrences, &elsewhere);
+        let unresolved_calls = self.unresolved_calls(referent, &occurrences, &elsewhere, memo);
         let mut gaps = Vec::new();
         let root = self.root_path().unwrap_or_default();
         if unplaced > 0 {
@@ -1659,9 +1736,15 @@ impl Navigation<'_, '_> {
             .reach
             .iter()
             .any(|reach| matches!(reach, Reach::Table(_)));
-        if memo.site_keys.len() != symbols.sites().len() {
+        if memo.last_letters.len() != symbols.sites().len() {
             memo.site_keys = vec![None; symbols.sites().len()];
+            memo.last_letters = symbols
+                .sites()
+                .iter()
+                .map(|site| self.text(site.span).map_or(0, last_letter))
+                .collect();
         }
+        let name_ends = last_letter(&referent.name);
         let mut found: Vec<Occurrence> = Vec::new();
         let mut unplaced = 0;
         // Names spelled like the referent, by the place they name: whether
@@ -1682,15 +1765,18 @@ impl Navigation<'_, '_> {
                 .get_or_insert_with(|| self.site_keys(&site.target, site.span))
                 .as_ref();
             let resolved = named.as_ref().is_some_and(|keys| !keys.is_empty());
-            // A resolved site of any kind marks its place; only a reference
-            // that did not resolve can leave one unresolved. A built-in name
-            // has no key, and it is resolved: it is another referent.
-            let known = resolved || self.resolves_to_builtin(&site.target);
-            if (known || matches!(site.target, SiteTarget::Reference(_)))
-                && self.spells(site.span, &referent.name)
-            {
-                let span = self.narrow(site.span, &referent.name);
-                *spelled.entry((span.start, span.end)).or_default() |= known;
+            // Most sites spell another name, and the last letter shows it.
+            let spells = may_end_alike(memo.last_letters[at], name_ends)
+                && self.spells(site.span, &referent.name);
+            if spells {
+                // A resolved site of any kind marks its place; only a reference
+                // that did not resolve can leave one unresolved. A built-in
+                // name has no key, and it is resolved: it is another referent.
+                let known = resolved || self.resolves_to_builtin(&site.target);
+                if known || matches!(site.target, SiteTarget::Reference(_)) {
+                    let span = self.narrow(site.span, &referent.name);
+                    *spelled.entry((span.start, span.end)).or_default() |= known;
+                }
             }
             if !resolved {
                 continue;
@@ -1699,7 +1785,7 @@ impl Navigation<'_, '_> {
                 continue;
             };
             if !named.iter().any(|key| keys.contains(key)) {
-                if memo.track_elsewhere && self.spells(site.span, &referent.name) {
+                if memo.track_elsewhere && spells {
                     let span = self.narrow(site.span, &referent.name);
                     memo.elsewhere.extend(self.place_or_site(span));
                 }
@@ -1773,8 +1859,10 @@ impl Navigation<'_, '_> {
     fn resolved_spans(&self, referent: &Referent, memo: &mut ReferenceMemo) -> Vec<(u32, u32)> {
         let symbols = &self.model.semantic.symbols;
         let mut spans = Vec::new();
+        let name_ends = last_letter(&referent.name);
         for (at, site) in symbols.sites().iter().enumerate() {
-            if !self.spells(site.span, &referent.name) {
+            let ends = memo.last_letters.get(at).copied().unwrap_or(0);
+            if !may_end_alike(ends, name_ends) || !self.spells(site.span, &referent.name) {
                 continue;
             }
             let named = memo
@@ -1878,6 +1966,7 @@ impl Navigation<'_, '_> {
         referent: &Referent,
         occurrences: &[Occurrence],
         elsewhere: &[(u32, u32)],
+        memo: &mut ReferenceMemo,
     ) -> usize {
         let reasons: &[UnknownCall] = if !referent.builtin_members().is_empty()
             || referent.reach.iter().any(|reach| {
@@ -1896,7 +1985,7 @@ impl Navigation<'_, '_> {
             .chain(elsewhere.iter().copied())
             .collect();
         if reasons == [UnknownCall::Method] {
-            covered.extend(self.resolved_to_other_symbol(referent));
+            covered.extend(self.resolved_to_other_symbol(referent, memo));
         }
         covered.sort_unstable();
         self.calls()
@@ -2672,7 +2761,7 @@ pub(crate) fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn virtual_span(span: Span) -> VirtualSpan {
+pub(crate) fn virtual_span(span: Span) -> VirtualSpan {
     VirtualSpan {
         start: span.start,
         end: span.end,

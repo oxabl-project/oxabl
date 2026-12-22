@@ -882,6 +882,7 @@
             "exclude": [],
             "fallback_encoding": null,
             "include_paths": [],
+            "rcode_only": [],
             "root_extensions": [
               "p",
               "w",
@@ -1575,6 +1576,14 @@
               },
               "type": "array"
             },
+            "rcode_only": {
+              "default": [],
+              "description": "Directories that hold delivered r-code: r-code with no source by design. Relative to the directory holding `oxabl.toml`, with no globs; `$DLC` and `$DLC/...` name directories under [`dlc`](Self::dlc). Default empty.\n\nThe lint rules of the group `rcode` judge no r-code below them, and `oxabl clean` removes nothing below them. The directory of `dlc` is always one.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "root_extensions": {
               "default": [
                 "p",
@@ -1961,6 +1970,29 @@
             "wrap_long_lines": {
               "default": true,
               "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "unused": {
+          "additionalProperties": false,
+          "description": "What `oxabl unused` leaves out (`[workspace.unused]`).",
+          "properties": {
+            "entry_files": {
+              "default": [],
+              "description": "Files whose routines and members are entry points, as globs relative to the workspace root, as `[workspace.sources].exclude`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "entry_names": {
+              "default": [],
+              "description": "Names of routines and members that are entry points, as globs, in any case, such as `local-*`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "type": "object"

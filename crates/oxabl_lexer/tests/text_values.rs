@@ -6,20 +6,28 @@
 //! of such tokens. All text here is synthetic.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::cell::Cell;
 
 use oxabl_lexer::{Kind, tokenize};
 
 struct Counting;
 
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    // The count of one thread: the test harness allocates on a thread of its own.
+    // A constant with no destructor, so an access never allocates.
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn count_one() {
+    ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+}
 
 // Implementing `GlobalAlloc` for the allocation-counting test harness requires `unsafe`.
 #[allow(unsafe_code)]
 // SAFETY: Every method delegates directly to `std::alloc::System` with identical invariants.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
+        count_one();
         // SAFETY: Forwarded with caller-upheld `GlobalAlloc::alloc` preconditions.
         unsafe { System.alloc(layout) }
     }
@@ -30,13 +38,13 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
+        count_one();
         // SAFETY: Forwarded with caller-upheld `GlobalAlloc::alloc_zeroed` preconditions.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
+        count_one();
         // SAFETY: Forwarded with caller-upheld `GlobalAlloc::realloc` preconditions.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -64,9 +72,9 @@ fn source(count: usize) -> String {
 fn a_lex_does_not_allocate_for_each_literal() {
     let count = 2_000;
     let text = source(count);
-    let before = ALLOCATIONS.load(Relaxed);
+    let before = ALLOCATIONS.get();
     let tokens = tokenize(&text);
-    let allocations = ALLOCATIONS.load(Relaxed) - before;
+    let allocations = ALLOCATIONS.get() - before;
     assert_eq!(
         allocations, 1,
         "the lex of {count} string literals, dates and include references made \

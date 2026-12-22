@@ -102,7 +102,7 @@ fn stop_yielding_holder(
     Some(grace + YIELD_MARGIN)
 }
 
-fn lock(outcome: LockOutcome, what: &str) -> Result<WorkspaceLock, BuildError> {
+pub(crate) fn lock(outcome: LockOutcome, what: &str) -> Result<WorkspaceLock, BuildError> {
     match outcome {
         LockOutcome::Held(lock) => Ok(lock),
         LockOutcome::Busy(Some(pid)) => Err(BuildError::Infrastructure(format!(

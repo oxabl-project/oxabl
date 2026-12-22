@@ -151,6 +151,63 @@ fn the_list_of_tools_names_what_the_call_takes() {
     );
 }
 
+/// A test build asserts that no thread locks the sessions while it holds a
+/// database snapshot, so each call here fails when its tool does that.
+#[test]
+fn every_tool_answers_without_a_lock_under_a_snapshot() {
+    let dir = shop(&[
+        (
+            "Base.cls",
+            "CLASS Base:\n    METHOD PUBLIC VOID Calc():\n        FIND FIRST Customer NO-LOCK NO-ERROR.\n    \
+             END METHOD.\nEND CLASS.\n",
+        ),
+        (
+            "a.p",
+            "DEFINE VARIABLE oBase AS Base NO-UNDO.\noBase = NEW Base().\noBase:Calc().\n",
+        ),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let calls = [
+        json!({"tool": "check"}),
+        json!({"tool": "check", "path": "a.p"}),
+        json!({"tool": "definition", "path": "a.p", "line": 3, "column": 8}),
+        json!({"tool": "references", "path": "Base.cls", "line": 2, "column": 24}),
+        json!({"tool": "references", "path": "a.p", "line": 1, "column": 17}),
+        json!({"tool": "hover", "path": "a.p", "line": 3, "column": 8}),
+        json!({"tool": "outline", "path": "Base.cls"}),
+        json!({"tool": "workspace_symbols", "query": "Calc"}),
+        json!({"tool": "explain", "path": "Base.cls", "line": 3}),
+        json!({"tool": "expand", "path": "a.p"}),
+        json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "name"}),
+        json!({"tool": "index_usage", "table": "customer"}),
+        json!({"tool": "schema_diff", "a": "shop.df", "b": "shop.df"}),
+        json!({"tool": "what_if", "delta": "DROP TABLE \"Order\"\n.\n"}),
+    ];
+    let listed = daemon
+        .dispatch
+        .call(&daemon.host, &mut daemon.client, method::TOOLS, Value::Null)
+        .expect("the list");
+    for tool in listed.as_array().unwrap() {
+        assert!(
+            calls.iter().any(|call| call["tool"] == tool["name"]),
+            "no call of {}",
+            tool["name"]
+        );
+    }
+    for call in calls {
+        let result = daemon.tool(call.clone());
+        assert!(!result.is_error, "{call}: got {}", result.text);
+        // A panic in the unit of one file is contained and named in the answer.
+        assert!(
+            !result.text.contains("database snapshot"),
+            "{call}: got {}",
+            result.text
+        );
+    }
+}
+
 #[test]
 fn a_tool_reads_the_open_buffer_of_an_editor() {
     let dir = workspace(&[(
@@ -365,6 +422,34 @@ fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
         check.text
     );
     assert!(check.truncated, "a stopped walk is a cut answer");
+}
+
+#[test]
+fn a_check_of_the_workspace_does_not_count_a_file_that_edits_skipped() {
+    // The marker makes each read of that file end as one that an edit cancelled.
+    let skipped = "OXABL-TEST-FAULT=daemon.tool-read.p";
+    let dir = workspace(&[("a.p", "MESSAGE 1.\n"), (skipped, "MESSAGE 2.\n")]);
+    let mut daemon = Daemon::start(dir.path());
+    let check = daemon.tool(json!({"tool": "check"}));
+    assert!(!check.is_error, "got {}", check.text);
+    assert!(
+        check.text.contains("Checked 1 of 2 files"),
+        "got {}",
+        check.text
+    );
+    let note = format!(
+        "1 file not analysed, because edits replaced the analysis 3 times in a row:\n{skipped}\n"
+    );
+    assert!(check.text.contains(&note), "got {}", check.text);
+    assert!(!check.text.contains("Stopped after"), "got {}", check.text);
+    assert!(check.truncated, "a skipped file makes a cut answer");
+    let one = daemon.tool(json!({"tool": "check", "path": skipped}));
+    assert!(one.is_error, "got {}", one.text);
+    assert!(
+        one.text.contains("an edit replaced the analysis 3 times"),
+        "got {}",
+        one.text
+    );
 }
 
 #[test]
@@ -645,6 +730,32 @@ fn a_path_outside_the_workspace_is_refused() {
     }
 }
 
+#[test]
+fn a_root_relative_include_path_opens_nothing_beside_the_workspace() {
+    // `..` is resolved against the folder of each file, so for a file in a
+    // subfolder it stays inside the workspace.
+    let outside = workspace(&[("o.p", "MESSAGE 1.\n")]);
+    let dir = workspace(&[
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"x\"\n[workspace.sources]\n\
+             root_relative_include_paths = [\"..\"]\n",
+        ),
+        ("src/a.p", "MESSAGE 1.\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let beside = outside.path().join("o.p").to_string_lossy().to_string();
+    let refused = daemon.tool(json!({"tool": "outline", "path": beside}));
+    assert!(refused.is_error, "got {}", refused.text);
+    assert!(
+        refused.text.contains("outside the workspace"),
+        "got {}",
+        refused.text
+    );
+    let inside = daemon.tool(json!({"tool": "outline", "path": "src/a.p"}));
+    assert!(!inside.is_error, "got {}", inside.text);
+}
+
 /// How long a tool call or an editor's edit may take in the tests below before a
 /// deadlock is the better reading. A call of the workspace takes seconds.
 const DEADLOCK_LIMIT: Duration = Duration::from_secs(45);
@@ -741,11 +852,17 @@ fn an_edit_during_a_check_of_the_workspace_never_deadlocks_the_daemon() {
     let dir = crowded_workspace(400);
     let result = call_while_an_editor_types(dir.path(), json!({"tool": "check"}));
     assert!(!result.is_error, "got {}", result.text);
-    assert!(
-        result.text.contains("Checked 400 of 400 files"),
-        "got {}",
-        result.text
-    );
+    // The edits can replace the analysis of a file each time, and the answer then names the file.
+    // So each file is either checked or named as not analysed.
+    let count_before = |end: &str| -> usize {
+        let line = result.text.lines().find(|line| line.contains(end));
+        let words = line.and_then(|line| line.split(end).next()?.split(' ').next_back());
+        words.map_or(0, |count| count.parse().unwrap())
+    };
+    let checked = count_before(" of 400 files");
+    let skipped = count_before(" file not analysed") + count_before(" files not analysed");
+    assert!(checked > 0, "got {}", result.text);
+    assert_eq!(checked + skipped, 400, "got {}", result.text);
 }
 
 #[test]

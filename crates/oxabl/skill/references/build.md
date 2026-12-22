@@ -112,6 +112,23 @@ The graph and state go to `[build].state` (default `.oxabl/build`), also on `--p
 
 Docs: https://docs.oxabl.org/toolchain/commands/build/
 
+## Remove r-code with no source
+
+`oxabl clean` needs no OpenEdge. It reads no r-code content.
+
+```sh
+oxabl clean                 # list the r-code with no source; change no file of the project
+oxabl clean --stale --json  # also r-code older than its source or an include
+oxabl clean --remove        # remove the files of the last list
+```
+
+- Show the person the list and ask before you run `--remove`. It deletes files, and tracked r-code is like any other.
+- The list has `candidates` (with `reason` `orphan` or `stale`, and `input` for `stale`) and `not_judged` (with the reason: `unknown-source`, `unresolved-include`, `parse-recovered`, `incomplete-preprocessing`, `off-propath`, `empty-entry` (an entry of `include_paths` is not there or holds no file, so no r-code is an orphan), `source-elsewhere`, `outside-root`, `link`, `not-unicode`, `unreadable`). A file that is not judged is never removed.
+- `--remove` removes a listed file only while its reason, size, time and bytes are the listed ones. It prints what it `removed`, what it `kept` and why, and the `new` candidates, which stay. With no list it exits 2: run `oxabl clean` again.
+- Name directories of delivered r-code (r-code with no source by design) in `[workspace.sources].rcode_only`. `$DLC`, the r-code of `oxabl build` and r-code outside the root are never removed.
+- A checkout sets the times of its files, so `--stale` can be wrong after one.
+- Exit codes: `0` a list or a removal, `2` usage or configuration error, `3` a file cannot be removed or a build holds the workspace.
+
 ## Run a program
 
 `oxabl run` starts an OpenEdge session with the settings of the project, for a person: the command of `[build.workers]` (its `.pf` connects the databases, its `env` is added), and a PROPATH of the r-code directory and `include_paths`. A `[run]` table holds what differs. It needs OpenEdge; without it the command exits 3 with one line. Do not start a session for a person unless asked, because it may use a license seat and the databases.

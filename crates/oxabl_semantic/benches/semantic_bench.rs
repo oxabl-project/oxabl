@@ -155,6 +155,7 @@ impl WorkspaceIndex for Chain {
             Some((parent, _)) => IndexAnswer::Found(Arc::new(ClassDescriptor {
                 name: name.clone(),
                 members_complete: true,
+                other_names: Vec::new(),
                 is_abstract: false,
                 file: IndexedFileId::new(1),
                 kind: ClassKind::Class,

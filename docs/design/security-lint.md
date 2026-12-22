@@ -184,7 +184,7 @@ The rule reports only a source that it knows, and reports a field of a statement
 | Source | Forms |
 |---|---|
 | A literal | A string or a number. `""`, `?` and zero (also `0.0`) clear the field and are not reported |
-| A value from the screen | `UPDATE` and `SET` of the field, `UPDATE`, `SET`, `INSERT` and `ASSIGN` of a whole record that holds it, `ASSIGN field.`, `INPUT name`, `SCREEN-VALUE` and `INPUT-VALUE` |
+| A value from the screen | `UPDATE` and `SET` of the field, `UPDATE`, `SET`, `INSERT` and `ASSIGN` of a whole record that holds it, `ASSIGN field.`, `INPUT name`, `INPUT FRAME f name`, `INPUT BROWSE b name`, `SCREEN-VALUE` and `INPUT-VALUE` |
 | A parameter | An `INPUT` or `INPUT-OUTPUT` parameter of the routine, and a field of a temp-table that is an input parameter |
 | Another field | A field of the database that has a class which is not `credential`, and a temp-table field that the file fills with one of the sources above |
 
@@ -201,8 +201,7 @@ It is also silent:
 - for a source field that the same file fills with a value that the rule does not know, and for every temp-table source of a file with an include that was not found, which can fill it;
 - for a variable after text that oxabl did not see (above);
 - for a field with an `ASSIGN` schema trigger, which can change the value before it is stored. A `WRITE` trigger is not read;
-- for `IMPORT`, `BUFFER-COPY` without an `ASSIGN` clause, and a dynamic write;
-- for `INPUT FRAME f name`, which the parser does not read yet.
+- for `IMPORT`, `BUFFER-COPY` without an `ASSIGN` clause, and a dynamic write.
 
 A screen value and a parameter are reported although a trigger of the widget, or the caller, can have changed them: the file does not show that. A project turns the rule off for a directory with a `[[workspace.lint.overrides]]` entry.
 

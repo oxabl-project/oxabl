@@ -17,19 +17,31 @@ pub(crate) fn header_colon(
     source: &str,
     toks: &[Token],
 ) -> Option<usize> {
-    let from = toks.partition_point(|t| t.start < stmt.span.start);
-    let end = match &stmt.kind {
+    let first = || toks.partition_point(|t| t.start < stmt.span.start);
+    let (from, end) = match &stmt.kind {
         // The parser skips an `ENUM` block and leaves an empty statement.
-        StatementKind::Empty => (toks.get(from)?.kind == Kind::KwEnum).then_some(stmt.span.end)?,
-        kind => block_children(pools, kind)?
-            .first()
-            .map_or(stmt.span.end, |s| s.span.start),
+        StatementKind::Empty => {
+            let from = first();
+            (toks.get(from)?.kind == Kind::KwEnum).then_some((from, stmt.span.end))?
+        }
+        kind => {
+            let children = block_children(pools, kind)?;
+            let end = children.first().map_or(stmt.span.end, |s| s.span.start);
+            (first(), end)
+        }
     };
     toks[from..]
         .iter()
         .take_while(|t| t.start < end)
         .find(|t| t.kind == Kind::Colon && ends_before_space(source, t))
         .map(|t| t.start as usize)
+}
+
+/// Whether a colon has a gap before it. Only then does [`joins`] read the
+/// header colons.
+pub(crate) fn has_spaced_colon(toks: &[Token]) -> bool {
+    toks.windows(2)
+        .any(|pair| pair[1].kind == Kind::Colon && pair[0].end != pair[1].start)
 }
 
 /// True when white space or the end of the text follows the token. Such a
@@ -51,39 +63,43 @@ pub(crate) fn joins(source: &str, toks: &[Token], colons: &[usize]) -> Vec<Range
     let mut directive_end = 0;
     // In a statement that hands its text to the operating system as written.
     let mut in_command = false;
-    let mut previous: Option<&Token> = None;
-    for t in toks {
+    for (i, t) in toks.iter().enumerate() {
         let start = t.start as usize;
-        match t.kind {
+        let wanted = match t.kind {
             Kind::Eof => break,
-            Kind::PreprocScopedDefine | Kind::PreprocGlobalDefine => in_define = true,
-            Kind::PreprocEnd => in_define = false,
+            Kind::PreprocScopedDefine | Kind::PreprocGlobalDefine => {
+                in_define = true;
+                continue;
+            }
+            Kind::PreprocEnd => {
+                in_define = false;
+                continue;
+            }
             Kind::PreprocMessage | Kind::PreprocUndefine => {
                 directive_end = logical_line_end(source, start);
+                continue;
             }
             Kind::OsCommand | Kind::Dos | Kind::Unix | Kind::Through | Kind::Thru => {
                 in_command = true;
+                continue;
             }
-            _ => {}
-        }
-        let wanted = match t.kind {
-            Kind::Period => ends_before_space(source, t),
+            Kind::Period => {
+                let ends = ends_before_space(source, t);
+                in_command &= !ends;
+                ends
+            }
             Kind::Comma => !in_command,
             Kind::Colon => colons.binary_search(&start).is_ok(),
-            _ => false,
+            _ => continue,
         };
         if wanted
             && !in_define
             && start >= directive_end
-            && let Some(p) = previous
-            && let Some(gap) = gap(source, p, t)
+            && let Some(previous) = i.checked_sub(1).map(|i| &toks[i])
+            && let Some(gap) = gap(source, previous, t)
         {
             out.push(gap);
         }
-        if t.kind == Kind::Period && ends_before_space(source, t) {
-            in_command = false;
-        }
-        previous = Some(t);
     }
     out
 }

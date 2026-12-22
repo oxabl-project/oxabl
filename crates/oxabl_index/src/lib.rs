@@ -50,6 +50,7 @@
 //! changes. The language server also watches only `*.i` files, so an include
 //! with another extension is not seen to change.
 
+pub mod absent_member;
 mod batch;
 pub mod calls;
 mod closure;
@@ -750,6 +751,7 @@ fn class_facts(text: &ClassText<'_>, stmt: &Statement) -> Option<ClassFacts> {
             Arc::default()
         }
     };
+    let index_name = |id: &oxabl_ast::Identifier| IndexName::new(pools.ident(*id));
     let (name, descriptor, members) = match &stmt.kind {
         StatementKind::Class {
             name,
@@ -764,14 +766,12 @@ fn class_facts(text: &ClassText<'_>, stmt: &Statement) -> Option<ClassFacts> {
                 name: IndexName::new(pools.ident(*name)),
                 file,
                 kind: ClassKind::Class,
-                inherits: inherits.map(|id| IndexName::new(pools.ident(id))),
-                implements: implements
-                    .iter()
-                    .map(|id| IndexName::new(pools.ident(*id)))
-                    .collect(),
+                inherits: inherits.as_ref().map(index_name),
+                implements: implements.iter().map(index_name).collect(),
                 imports: imports_for(inherits.is_some() || !implements.is_empty(), &members),
                 members_complete: members_readable(stmt, pools, tokens, source, values),
                 is_abstract: *is_abstract,
+                other_names: other_names(*body, pools, tokens, source),
             };
             (name, descriptor, members)
         }
@@ -793,13 +793,11 @@ fn class_facts(text: &ClassText<'_>, stmt: &Statement) -> Option<ClassFacts> {
                 // parent and discarding the rest would silently drop
                 // members.
                 inherits: None,
-                implements: inherits
-                    .iter()
-                    .map(|id| IndexName::new(pools.ident(*id)))
-                    .collect(),
+                implements: inherits.iter().map(index_name).collect(),
                 imports: imports_for(!inherits.is_empty(), &members),
                 members_complete: members_readable(stmt, pools, tokens, source, values),
                 is_abstract: false,
+                other_names: other_names(*body, pools, tokens, source),
             };
             (name, descriptor, members)
         }
@@ -942,6 +940,42 @@ fn hides_members(body: StmtList, pools: &AstPools) -> bool {
     })
 }
 
+/// The words of the `DEFINE` statements of a class body that declare no member
+/// of [`ClassMembers`]: queries, streams, frames and widgets. The name is one
+/// of the first words of its statement.
+fn other_names(body: StmtList, pools: &AstPools, tokens: &[Token], source: &str) -> Vec<IndexName> {
+    const HEAD_TOKENS: usize = 8;
+    let mut names = Vec::new();
+    for stmt in pools.stmt_iter(body) {
+        match &stmt.kind {
+            StatementKind::Block(inner) => {
+                names.extend(other_names(*inner, pools, tokens, source));
+            }
+            StatementKind::Method { .. }
+            | StatementKind::Property(_)
+            | StatementKind::VariableDeclaration { .. }
+            | StatementKind::VariableDeclarationList(_)
+            | StatementKind::DefineTempTable(_)
+            | StatementKind::DefineBuffer { .. }
+            | StatementKind::DefineDataset(_)
+            | StatementKind::DefineDataSource { .. }
+            | StatementKind::DefineEvent { .. } => {}
+            _ => {
+                let from = tokens.partition_point(|t| t.start < stmt.span.start);
+                let mut head = tokens[from..]
+                    .iter()
+                    .take_while(|t| t.start < stmt.span.end)
+                    .filter(|t| t.kind != Kind::Comment)
+                    .take(HEAD_TOKENS);
+                if head.next().is_some_and(|t| t.kind == Kind::Define) {
+                    names.extend(head.map(|t| IndexName::new(t.slice(source))));
+                }
+            }
+        }
+    }
+    names
+}
+
 /// Project the `ENUM` declarations at file level.
 ///
 /// The parser skips an enum body without keeping a node, so this reads the token
@@ -1014,12 +1048,11 @@ fn declared_enums(
                 imports: Arc::default(),
                 members_complete: well_formed,
                 is_abstract: false,
+                other_names: Vec::new(),
             }),
-            members: if well_formed {
-                ClassMembers::shared(members)
-            } else {
-                Arc::default()
-            },
+            members: well_formed
+                .then_some(members)
+                .map_or_else(Default::default, ClassMembers::shared),
             name_span: enum_span,
         });
     }

@@ -126,6 +126,8 @@ use salsa::{Setter, Storage};
 /// owns the constant and both point here.
 pub use oxabl_pipeline::ROOT_FILE_ID;
 
+use crate::session::HeldSnapshot;
+
 /// Per-file salsa input: the open buffer's current text, and the path it is a
 /// buffer *of*.
 ///
@@ -2327,6 +2329,7 @@ pub fn with_navigation<T>(
     overlay: HashMap<PathBuf, Arc<str>>,
     answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
 ) -> Option<Result<T, String>> {
+    let _held = HeldSnapshot::mark();
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         let _revision = schema.revision(snapshot);
         let config = snapshot.config();
@@ -2547,6 +2550,7 @@ pub fn with_hierarchy<T>(
     overlay: HashMap<PathBuf, Arc<str>>,
     answer: impl FnOnce(&HierarchyUnit<'_>) -> T,
 ) -> Option<T> {
+    let _held = HeldSnapshot::mark();
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         let config = snapshot.config();
         let unit = HierarchyUnit {

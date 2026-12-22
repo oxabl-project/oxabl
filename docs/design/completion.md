@@ -298,7 +298,7 @@ its use.
 | --- | --- | --- |
 | The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed. A watched change of an include it read makes it stale (see "Fresh, stale and cold") |
 | What the requests of a base learned about other classes (`ClassMemo`: the descriptor and the members of each class the walk of a surface read, also a miss) | The `classes` of each `Base` | Any watched file created, changed or deleted, or a change of the configuration or schema (the base keeps no answer of an older epoch). An edit of a class in an open buffer is not read until it is saved and the client sends `workspace/didChangeWatchedFiles`: this needs the file watchers that the server registers, so a client that does not register them shows the old class until the base is replaced (an edit of the document) |
-| The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file or folder created or deleted under the entry drops it, and so does an `.r` file that a client reports (the listing depends on r-code, see above; the server does not ask for r-code events). A `.cls` file changed under it makes it stale: the old list is served as incomplete until a new walk ends. A change of `oxabl.toml` or of the include paths drops every entry. After 60 seconds for an entry outside the watched folders (or when the client watches no files), for an entry whose walk was not whole, and for an entry whose walk saw r-code (no event covers it); after 10 minutes for the others, as a backstop for an event that never came. At most 64 entries are kept (the one used longest ago goes first) and at most one walk of an entry runs |
+| The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file or folder created or deleted under the entry drops it, so does a folder above the entry, and so does an `.r` file that a client reports (the listing depends on r-code, see above; the server does not ask for r-code events). A `.cls` file changed under it is read alone and patched into the list. More than 16 such reads for one event make the list stale: the old list is served as incomplete until a new walk ends. A change of `oxabl.toml` or of the include paths drops every entry. After 60 seconds for an entry outside the watched folders (or when the client watches no files), for an entry whose walk was not whole, and for an entry whose walk saw r-code (no event covers it); after 10 minutes for the others, as a backstop for an event that never came. At most 64 entries are kept (the one used longest ago goes first) and at most one walk of an entry runs |
 | The bases that resolve may read | The two newest bases of each document, by base id | When a newer base replaces them |
 | The directory listings of `RUN` and `{` | `ListingCache` in `oxabl_pipeline::completion` (one per session, in `oxabl_daemon::completion::Bases`), at most 256 directories, the oldest goes first | A watched file created, changed or deleted in the directory (`workspace/didChangeWatchedFiles`), a change of the configuration or schema, or 3 seconds. A listing found older than that is freed and read again, never used |
 | Keyword tables and snippets | Static data | Never |
@@ -835,7 +835,7 @@ path under the entry (`lib/app/Circle.cls` seen from the entry `.` declares
 the compiler cannot load it by that name. A package is a directory that holds
 a listed class at some depth. A file with an include reference or a directive
 before the header has no known kind: it is offered in each position, with the
-detail `kind not known`. The listing stops after 50,000 class files read (a file that is read and not listed counts) and is then incomplete. A walk reads the first 64 KiB of a file; a file that is cut and holds no header there makes the list incomplete. A directory that holds r-code (`Name.r`) with no source of the same name beside it (`.cls`, `.p`, `.w` or `.v`) makes the list incomplete too, because the compiler loads a class from r-code alone (one pass over the directory listing collects the stems of the sources, so the check costs the size of the directory and no more). While it is
+detail `kind not known`. The listing stops after 50,000 class files read (a file that is read and not listed counts) and is then incomplete. A walk reads the whole file and scans only its first 64 KiB for the header, so a long file costs its read and no more lexing; a file that is cut and holds no header there makes the list incomplete, also on each later walk. A directory that holds r-code (`Name.r`) with no source of the same name beside it (`.cls`, `.p`, `.w` or `.v`) makes the list incomplete too, because the compiler loads a class from r-code alone (one pass over the directory listing collects the stems of the sources, so the check costs the size of the directory and no more). While it is
 being made, and when it is incomplete, type lists get `isIncomplete: true`.
 The same qualified name in two entries counts once (the first entry wins, as
 the compiler searches the PROPATH).
@@ -910,11 +910,19 @@ listed, so every type list gets `isIncomplete: true`.
   and no other, and its answer is incomplete with nothing awaiting (it met its
   bounds): it makes no walk for the rest, so it never removes its own entries
   and never waits for a list that cannot be kept.
-- A `.cls` file that a client reports as changed makes the listings under which
-  it is stale: they are served as incomplete, with the old classes, until a
-  new walk ends. A created or deleted path that has a `.cls` or `.r` extension,
+- A `.cls` file that a client reports as changed (each save, in VS Code) walks
+  nothing: the daemon reads that one file as a walk does (the same names,
+  limits and exclusions) and puts what it says in the place of what each listing
+  above it held of it. A listing is not made stale, so the next answer is whole.
+  A file that cannot be read, or is cut before its header, makes the listing
+  incomplete, and the listing is walked again after 60 seconds. A walk that runs
+  may have read the old file, so it walks again. One event reads at most 16
+  files (one for each listing above each file): a larger one, such as a branch
+  switch, makes the listings stale, and they are served as incomplete, with the
+  old classes, until a new walk ends. A created or deleted path that has a `.cls` or `.r` extension,
   or no extension (it can be a folder, which a client may report alone), drops
-  them (the server registers no glob for r-code, because a build writes
+  them: those of the entries above the path, and those of the entries under it,
+  which a folder takes with it (the server registers no glob for r-code, because a build writes
   thousands of files, but a client that reports every file sends these events;
   a changed `.r` file drops nothing). The server registers the glob
   `**/*.cls` and the other root extensions, which

@@ -77,7 +77,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
 | CL006 | `member-call-mismatch` | `strict.calls` | A call of a method of a built-in class, or a NEW of a built-in class, that no overload takes. Only a built-in class that the catalog has whole is judged. The finding names the numbers of arguments that the overloads take, or the first argument that none of them takes. |
-| CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class does not have. Only a built-in class that the catalog has whole is judged. `CL006` and `CL007` are silent when `proversion` is later than 12.8. The finding names a member that is clearly near the written one and that the use can reach, with the quick fix ``Change to `x` `` when there is one (`--fix` does not apply it); a near `PROTECTED` member is named as one and gets no fix. |
+| CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class or a class of the workspace does not have. Only a class whose whole chain is read is judged; a level that did not parse, is encrypted or has an include that did not expand keeps the rule silent. `CL006` and `CL007` are silent when `proversion` is later than 12.8. The finding names a member that is clearly near the written one and that the use can reach, with the quick fix ``Change to `x` `` when there is one (`--fix` does not apply it); a near `PROTECTED` member is named as one and gets no fix. |
 | CL008 | `missing-interface-member` | `strict.calls` | A method, property or event of an interface that the class does not implement. An `ABSTRACT` class needs them too. Has a fix that adds a stub, which `--fix` does not apply. |
 | CL009 | `missing-abstract-member` | `strict.calls` | An `ABSTRACT` member of a superclass that a concrete class does not implement. Has a fix that adds a stub, which `--fix` does not apply. |
 | CL010 | `missing-override` | `strict.calls` | A method with the signature of an inherited method and no `OVERRIDE`. Has a fix that adds `OVERRIDE`. |
@@ -174,6 +174,29 @@ A rule in group `default` is always on and reports what OpenEdge refuses when it
 | Code | Name | Group | Default | Reports |
 |---|---|---|---|---|
 | DF013 | `delta-drops-used-object` | `schema` | warning | A `DROP` or `RENAME` of a table, field, index or sequence that the code of the workspace uses (a table by a statement, a field or a table name, a field by a reference or a record statement that covers it, an index by a search that chooses it, a sequence by `NEXT-VALUE` or `CURRENT-VALUE`, counted by file). The finding sits on the name of the object, gives the count of the places and the first three. It needs a workspace pass: it is silent in `oxabl check`, which has none, and in the editor until a pass has run. The editor reports only while the dropped object is still in the schema of the last pass (an unsaved delta, or a delta that is not configured): once a configured delta is saved the next pass loads it and the rule is silent, so use `oxabl db check --against HEAD` for that case. `oxabl db check --against <base>` runs it with the uses of the base schema. The count leaves out what a gap hides (a dynamic query, a skipped statement, an include that did not expand or a file that could not be analysed can use the object), so it can be too low; a `USE-INDEX` that names an index with a field's name counts as a use of that field, so it can be too high. An object with a count of 0 gives no finding. An `ADD` and an `UPDATE` never fire. |
+
+## Project rules (group `rcode`, opt-in, default warning)
+
+| Code | Name | Group | Reports |
+|---|---|---|---|
+| BL001 | `shadowed-file` | `rcode` | A source or include file that a file of an earlier entry of `[workspace.sources].include_paths` hides: the same name, or the r-code of that name. A copy with the same bytes is not reported, and neither is a file that only `root_relative_include_paths` puts first. |
+| BL002 | `orphan-rcode` | `rcode` | A `.r` file with no source of its name, beside it or on the PROPATH. |
+| BL003 | `stale-rcode` | `rcode` | A `.r` file that is older than its source or an include file of it, by modification time. A checkout sets the times of its files, so they can be wrong. |
+
+They judge the files of a project, so only `oxabl check <dir>` runs them, after the files. A check of one file, `--watch`, the editor and the MCP server do not. Each finding is on line 1 of the file that it names. They read no r-code content and need no OpenEdge.
+
+r-code that cannot be judged gives no finding: a source of an unknown extension, a `.r` file below no entry of the PROPATH, an include that is not found, a source that is encrypted or does not parse. `[workspace.sources].rcode_only` names the directories of delivered r-code (r-code with no source by design); `$DLC` is always one. The r-code that `oxabl build` owns is not judged.
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.sources]
+rcode_only = ["lib/vendor"]
+
+[workspace.lint]
+enable = ["rcode"]
+```
 
 ## Other codes
 

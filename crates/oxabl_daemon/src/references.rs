@@ -1513,18 +1513,18 @@ enum Part {
     Incoming(UnitIncoming),
 }
 
-struct Searched<T> {
+pub(crate) struct Searched<T> {
     /// What each unit gave, by its index, or why it gave nothing. A unit with
     /// no entry was not analysed.
-    outcomes: Vec<(usize, Result<T, String>)>,
+    pub(crate) outcomes: Vec<(usize, Result<T, String>)>,
     /// Each unit analysed, once for each analysis.
-    analysed: Vec<PathBuf>,
+    pub(crate) analysed: Vec<PathBuf>,
 }
 
 /// Analyse each of `units` with `answer`, which also gets the unit's index,
 /// on the threads of the [`Pool`]. Stops between two units when `stop` says
 /// so; the units not analysed then have no outcome.
-fn search_units<T: Send + 'static>(
+pub(crate) fn search_units<T: Send + 'static>(
     host: &SessionHost,
     session_root: &Path,
     units: &Arc<Vec<PathBuf>>,

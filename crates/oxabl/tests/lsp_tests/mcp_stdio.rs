@@ -1128,6 +1128,23 @@ fn a_path_outside_the_workspace_is_a_tool_error() {
 }
 
 #[test]
+fn a_refused_handshake_is_not_followed_by_a_request_on_its_connection() {
+    let workspace = Workspace::marked("OXABL-TEST-FAULT=daemon.handshake");
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    for _ in 0..2 {
+        let call = json!({"name": "outline", "arguments": {"path": "main.p"}});
+        let answer = mcp.request("tools/call", call);
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("the daemon refused the handshake")
+                && message.contains("injected test refusal"),
+            "got {answer}"
+        );
+    }
+}
+
+#[test]
 fn a_message_that_is_not_utf8_is_a_parse_error_and_the_server_goes_on() {
     let workspace = Workspace::new();
     let mut mcp = Mcp::start(&workspace.root);
@@ -1178,7 +1195,11 @@ fn the_server_ends_at_the_end_of_its_input_while_a_call_waits() {
     mcp.wait_for_calls(1);
     mcp.close_stdin();
     let status = session_wait(&mut mcp.child);
-    assert!(status.success(), "{status}");
+    assert_eq!(status.code(), Some(1), "a dropped call is a failure");
+    wait::until("the server says what it dropped", || {
+        mcp.stderr()
+            .contains("oxabl mcp: the input ended before 1 request got an answer")
+    });
 }
 
 #[test]
@@ -1533,7 +1554,7 @@ fn the_end_of_the_input_stops_a_running_build_and_its_workers() {
     mcp.close_stdin();
     let status = session_wait(&mut mcp.child);
 
-    assert!(status.success(), "{status}");
+    assert_eq!(status.code(), Some(1), "the build got no answer");
     // The server ended only after its build: nothing is left with no owner.
     common::assert_gone(&pids);
     built.remove("src/slow.p");

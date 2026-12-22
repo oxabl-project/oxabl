@@ -334,12 +334,30 @@ impl LintSeverityMap {
         }
     }
 
+    /// Whether `rule` is on under the base layer, or with one scope applied to
+    /// it: whether some file can get a finding of it.
+    pub fn may_enable(&self, rule: &LintRuleRef<'_>) -> bool {
+        self.severity_for(rule).is_some()
+            || self.scopes.iter().any(|scope| {
+                let mut one = LintSeverityMap {
+                    base: self.base.clone(),
+                    applied: self.applied.clone(),
+                    ..LintSeverityMap::new()
+                };
+                one.applied.push(scope.layer.clone());
+                one.severity_for(rule).is_some()
+            })
+    }
+
     /// The severity `rule` reports at, or `None` when it is off.
     ///
     /// Walks the base layer and then each applied scope; see the module docs
     /// for the precedence. Scopes not yet fixed by
     /// [`for_path`](Self::for_path) are ignored.
     pub fn severity_for(&self, rule: &LintRuleRef<'_>) -> Option<Severity> {
+        if self.applied.is_empty() && self.base.is_empty() {
+            return rule.enabled_by_default.then_some(rule.default_severity);
+        }
         let mut enabled = rule.enabled_by_default;
         let mut severity = rule.default_severity;
         // The most specific level that set the rule itself so far: the base is

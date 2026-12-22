@@ -275,6 +275,7 @@ fn bench_class(name: &str, file: u32, inherits: Option<&str>) -> Arc<ClassDescri
         implements: Vec::new(),
         imports: Arc::default(),
         members_complete: true,
+        other_names: Vec::new(),
         is_abstract: false,
     })
 }
@@ -503,6 +504,7 @@ impl TwinIndex {
             implements: view.interfaces().filter_map(twin).collect(),
             imports: Arc::default(),
             members_complete: true,
+            other_names: Vec::new(),
             is_abstract: view.is_abstract(),
         })
     }
