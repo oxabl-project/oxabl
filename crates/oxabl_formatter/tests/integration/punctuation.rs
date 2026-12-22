@@ -323,7 +323,7 @@ fn code(src: &str) -> Vec<(Kind, &str, bool)> {
 fn every_abl_file_of_the_repository_keeps_its_tokens_and_settles() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    for dir in ["crates", "clients", "scripts", "resources"] {
+    for dir in ["crates", "clients", "fuzz", "scripts", "resources"] {
         abl_files(&root.join(dir), &mut files);
     }
     let style = StyleGuide::default_base();
