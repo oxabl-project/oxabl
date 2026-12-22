@@ -54,6 +54,7 @@
 //! extraction: two copies of this reasoning would drift, and the failure mode of
 //! drifting is publishing a stale answer.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -66,7 +67,7 @@ use oxabl_analyze::CollectedDiagnostics;
 use oxabl_common::catch_panic;
 use oxabl_daemon_protocol::{StalenessCause, SymbolRow};
 use oxabl_index::search::normalize_lexically;
-use oxabl_pipeline::{PipelineConfig, ReverseGraph};
+use oxabl_pipeline::{ConfigOverrides, PipelineConfig, ReverseGraph};
 use salsa::Setter;
 
 use crate::db::{
@@ -1244,6 +1245,8 @@ pub struct SessionHost {
     bound_root: Arc<std::sync::OnceLock<PathBuf>>,
     /// The clients and background work that keep a daemon from exiting idle.
     activity: Arc<crate::idle::Activity>,
+    /// What [`with_overrides`](SessionHost::with_overrides) set.
+    overrides: Option<Arc<ConfigOverrides>>,
 }
 
 impl Clone for SessionHost {
@@ -1252,6 +1255,7 @@ impl Clone for SessionHost {
             sessions: Arc::clone(&self.sessions),
             bound_root: Arc::clone(&self.bound_root),
             activity: Arc::clone(&self.activity),
+            overrides: self.overrides.clone(),
         }
     }
 }
@@ -1268,6 +1272,24 @@ impl SessionHost {
             sessions: Arc::new(std::sync::Mutex::new(Sessions::new())),
             bound_root: Arc::new(std::sync::OnceLock::new()),
             activity: Arc::default(),
+            overrides: None,
+        }
+    }
+
+    /// A host that resolves its configuration with `overrides`, not with the
+    /// process environment. The seam of the tests that run a daemon in process.
+    pub fn with_overrides(overrides: ConfigOverrides) -> Self {
+        SessionHost {
+            overrides: Some(Arc::new(overrides)),
+            ..SessionHost::new()
+        }
+    }
+
+    /// The overrides that a configuration resolution of this host takes.
+    pub(crate) fn config_overrides(&self) -> Cow<'_, ConfigOverrides> {
+        match &self.overrides {
+            Some(overrides) => Cow::Borrowed(overrides),
+            None => Cow::Owned(ConfigOverrides::from_environment()),
         }
     }
 

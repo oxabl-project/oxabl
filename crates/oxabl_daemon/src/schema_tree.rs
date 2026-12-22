@@ -18,8 +18,8 @@ use oxabl_daemon_protocol::{
     SchemaTreeTrigger, SchemaTreeView, method,
 };
 use oxabl_pipeline::{
-    ConfigOverrides, ROOT_FILE_ID, SchemaDatabase, SchemaField, SchemaIndex, SchemaProblem,
-    SchemaSequence, SchemaTable, SchemaTrigger, SchemaView, schema_view_table, schema_view_until,
+    ROOT_FILE_ID, SchemaDatabase, SchemaField, SchemaIndex, SchemaProblem, SchemaSequence,
+    SchemaTable, SchemaTrigger, SchemaView, schema_view_table, schema_view_until,
 };
 use oxabl_schema::{AttributeValue, DfTree, parse_df_tree};
 use serde_json::Value;
@@ -51,7 +51,7 @@ pub fn answer(
             root.display()
         )));
     }
-    let overrides = ConfigOverrides::from_environment();
+    let overrides = host.config_overrides();
     let answer = match &request.table {
         Some(query) => {
             let found = schema_view_table(anchor, &overrides, &query.database, &query.table)
@@ -149,6 +149,7 @@ fn database_tree(database: SchemaDatabase, attributes: bool) -> SchemaTreeDataba
     let tree = attributes.then(|| parse_df_tree(&database.text, ROOT_FILE_ID));
     SchemaTreeDatabase {
         name: database.name,
+        logical_name: None,
         path: database.path,
         complete: database.complete,
         problems: database.problems.into_iter().map(problem).collect(),
@@ -291,6 +292,7 @@ fn table_answer(
     SchemaTableAnswer {
         database: SchemaTableDatabase {
             name: database.name.clone(),
+            logical_name: None,
             path: database.path.clone(),
             complete: database.complete,
         },

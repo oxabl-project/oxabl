@@ -743,6 +743,8 @@ pub fn answer_table_usage(
         total_unknowns: 0,
         next: None,
         total_units: 0,
+        no_file_uses: 0,
+        not_certain_uses: 0,
     };
     if let Some(usage) = found {
         let shown = offset + usage.units.rows.len();
@@ -782,6 +784,8 @@ pub fn answer_field_usage(
         gaps: Vec::new(),
         next: None,
         total_rows: 0,
+        no_file_uses: 0,
+        not_certain_uses: 0,
     };
     let found = lookup_table(schema, &request.table).and_then(|table| {
         let position = field_position(schema, table, &request.field)?;
@@ -841,6 +845,8 @@ pub fn answer_index_usage(
         searches: Vec::new(),
         unknown: Vec::new(),
         truncated: false,
+        no_file_uses: 0,
+        not_certain_uses: 0,
     };
     let found = lookup_table(schema, &request.table)
         .and_then(|table| ready.index.index_usage(schema, table));
@@ -902,6 +908,10 @@ fn unit_usage(unit: pipeline::UnitUsage) -> UnitUsage {
                 access: effect.access.map(access),
                 fields: effect.fields.map(field_set),
                 place: place(effect.place),
+                how: None,
+                abbreviated: false,
+                no_file: false,
+                not_certain: false,
             })
             .collect(),
     }

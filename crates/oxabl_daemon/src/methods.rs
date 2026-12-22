@@ -46,7 +46,8 @@ use oxabl_daemon_protocol::{
     SchemaIdentity, Sourced, StalenessCause, Subject, SymbolKind, SymbolRow, SymbolSearchRequest,
     SymbolSearchResponse, method,
 };
-use oxabl_pipeline::{EdgeKind, Expansion, LintResult, ReverseGraph};
+use oxabl_pipeline::{ConfigOverrides, EdgeKind, Expansion, LintResult, ReverseGraph};
+use oxabl_schema::{DatabaseScope, Lookup, Schema, fold_atom};
 use oxabl_semantic::{SymbolFlags, SymbolKind as SemanticSymbolKind};
 use oxabl_workspace::{
     FileSystem, discover_path_in_detailed_excluding, discover_path_in_excluding,
@@ -102,14 +103,20 @@ fn impact(
     // Checked before the pass, not after it: a pass run here would resolve no
     // include and be discarded, so the refusal would cost a full tree scan to
     // reach.
-    if let Some(reason) = cross_file_refusal(&root) {
-        return serde_json::to_value(Sourced::<ImpactResponse>::unavailable(reason))
-            .map_err(MethodError::internal);
+    let unavailable = |reason: String| {
+        serde_json::to_value(Sourced::<ImpactResponse>::unavailable(reason))
+            .map_err(MethodError::internal)
+    };
+    if let Some(reason) = cross_file_refusal(host, &root) {
+        return unavailable(reason);
     }
     let workspace = ensure_workspace(host, &root, Refresh::IfMoved)?;
-    let subject = pipeline_subject(&request.subject);
-    let dependents = match &request.subject {
-        Subject::Sequence { name } => workspace.graph.sequence_dependents(name),
+    let subject = match impact_subject(&workspace.config.schema, &request.subject) {
+        Ok(subject) => subject,
+        Err(reason) => return unavailable(reason),
+    };
+    let dependents = match &subject {
+        oxabl_pipeline::Subject::Sequence(name) => workspace.graph.sequence_dependents(name),
         _ => workspace.graph.dependents(&subject),
     };
 
@@ -200,11 +207,9 @@ fn unresolved_references(
 /// schema step means this check opens no `.df` file. Nothing downstream of this
 /// function reads `schema` or `schema_loaded`, which is the misuse that
 /// resolver's documentation warns about.
-fn cross_file_refusal(root: &Path) -> Option<String> {
-    let (config, _warnings) = oxabl_pipeline::PipelineConfig::resolve_style_only(
-        root,
-        &oxabl_pipeline::ConfigOverrides::from_environment(),
-    );
+fn cross_file_refusal(host: &SessionHost, root: &Path) -> Option<String> {
+    let (config, _warnings) =
+        oxabl_pipeline::PipelineConfig::resolve_style_only(root, &host.config_overrides());
     (!config.searches_any_path()).then(|| NO_INCLUDE_CONFIGURATION.to_string())
 }
 
@@ -340,7 +345,7 @@ pub fn includer_contexts(
     root: &Path,
     include: &Path,
 ) -> Result<Result<IncluderContexts, String>, MethodError> {
-    if let Some(reason) = cross_file_refusal(root) {
+    if let Some(reason) = cross_file_refusal(host, root) {
         return Ok(Err(reason));
     }
     let workspace = ensure_workspace(host, root, Refresh::IfMoved)?;
@@ -381,7 +386,7 @@ pub fn includer_contexts(
 /// waits for a pass and never starts one, so a request that must answer at a
 /// cursor can ask. An edge that is newer than the pass is not seen.
 pub fn included_by_another_unit(host: &SessionHost, root: &Path, file: &Path) -> Option<bool> {
-    if cross_file_refusal(root).is_some() {
+    if cross_file_refusal(host, root).is_some() {
         return None;
     }
     let workspace = host.with(|sessions| sessions.get(root)?.workspace())?;
@@ -419,7 +424,7 @@ pub fn reference_graph(
     host: &SessionHost,
     root: &Path,
 ) -> Result<Result<ReferenceGraph, String>, MethodError> {
-    if let Some(reason) = cross_file_refusal(root) {
+    if let Some(reason) = cross_file_refusal(host, root) {
         return Ok(Err(reason));
     }
     workspace_graph(host, root)
@@ -645,7 +650,7 @@ fn freshness(
     let root = context.workspace_root()?;
     // Refused before the pass is claimed, so an unconfigured workspace does not
     // rescan its tree once per poll to report on a graph it cannot populate.
-    if let Some(reason) = cross_file_refusal(root) {
+    if let Some(reason) = cross_file_refusal(host, root) {
         return serde_json::to_value(Sourced::<FreshnessResponse>::unavailable(reason))
             .map_err(MethodError::internal);
     }
@@ -765,7 +770,7 @@ fn reindex(
     // that resolves no include path would scan the whole tree to build a graph with
     // no edges, then report that graph as `Ready` over a populated file count — the
     // confident-but-fabricated answer R22 exists to remove.
-    if let Some(reason) = cross_file_refusal(&root) {
+    if let Some(reason) = cross_file_refusal(host, &root) {
         return serde_json::to_value(Sourced::<ReindexResponse>::unavailable(reason))
             .map_err(MethodError::internal);
     }
@@ -911,6 +916,7 @@ fn ensure_workspace(
                     PassStart {
                         previous: previous.as_ref(),
                         list,
+                        overrides: &host.config_overrides(),
                     },
                 )? {
                     return Ok(workspace);
@@ -1140,6 +1146,7 @@ fn run_claimed_workspace_pass(
             previous: previous.as_ref(),
             // A poll found the workspace stale: walk for the files.
             list: FileList::walk(epoch),
+            overrides: &host.config_overrides(),
         },
     )
 }
@@ -1171,6 +1178,7 @@ enum WorkspacePreparation {
 struct PassStart<'p> {
     previous: Option<&'p WorkspaceSnapshot>,
     list: FileList,
+    overrides: &'p ConfigOverrides,
 }
 
 /// Where a pass takes its list of files from.
@@ -1256,6 +1264,7 @@ fn build_workspace(
         PassStart {
             previous: None,
             list: FileList::walk(0),
+            overrides: &ConfigOverrides::from_environment(),
         },
     )
 }
@@ -1346,6 +1355,7 @@ fn report_pass_counts(analysed: usize, discovered: usize, kept: &pass::KeptPass,
 /// generations and every stamped configuration/schema file still match disk.
 fn resolve_pass_config(
     root: &Path,
+    overrides: &ConfigOverrides,
     generations: SessionGenerations,
     previous: Option<&WorkspaceSnapshot>,
 ) -> (
@@ -1364,10 +1374,8 @@ fn resolve_pass_config(
             true,
         );
     }
-    let (config, _warnings, inputs) = oxabl_pipeline::PipelineConfig::resolve_with_inputs(
-        root,
-        &oxabl_pipeline::ConfigOverrides::from_environment(),
-    );
+    let (config, _warnings, inputs) =
+        oxabl_pipeline::PipelineConfig::resolve_with_inputs(root, overrides);
     (
         Arc::new(config),
         Arc::new(crate::session::ConfigStamps::capture(inputs)),
@@ -1387,7 +1395,7 @@ fn resolve_pass_files(
     start: PassStart<'_>,
     reused_config: bool,
 ) -> Result<pass::PassList, MethodError> {
-    let PassStart { previous, list } = start;
+    let PassStart { previous, list, .. } = start;
     let kept_list = previous
         .filter(|previous| {
             list.keep
@@ -1424,6 +1432,31 @@ fn resolve_pass_files(
     }
 }
 
+/// Whether a pass with `config` can take over the analyses that `previous` kept.
+fn keeps_analyses(
+    previous: &WorkspaceSnapshot,
+    config: &Arc<oxabl_pipeline::PipelineConfig>,
+    generations: SessionGenerations,
+    reused_config: bool,
+) -> bool {
+    if reused_config && Arc::ptr_eq(&previous.config, config) {
+        // The configuration is the one the pass read, so only the usage
+        // rows can differ: a pass that kept none cannot start a pass that
+        // does. A full comparison would hash the whole schema, which a
+        // pass after each edit must not pay for. The assertion compares
+        // every other field of the key.
+        debug_assert!(
+            previous
+                .kept
+                .same_config_but_schema(config, previous.kept.keeps_usage())
+        );
+        return previous.kept.keeps_usage() == generations.usage;
+    }
+    previous.generations.config == generations.config
+        && previous.generations.schema == generations.schema
+        && previous.kept.same_config(config, generations.usage)
+}
+
 fn build_workspace_from(
     root: &Path,
     overlay: HashMap<PathBuf, Arc<str>>,
@@ -1431,9 +1464,14 @@ fn build_workspace_from(
     progress: &WorkspaceProgress,
     start: PassStart<'_>,
 ) -> Result<WorkspaceSnapshot, MethodError> {
-    let PassStart { previous, list } = start;
+    let PassStart {
+        previous,
+        list,
+        overrides,
+    } = start;
     let started = Instant::now();
-    let (config, config_stamps, reused_config) = resolve_pass_config(root, generations, previous);
+    let (config, config_stamps, reused_config) =
+        resolve_pass_config(root, overrides, generations, previous);
     let pass_list = resolve_pass_files(root, &config, start, reused_config)?;
     let disk = config.file_system();
     let fs = pass::pass_file_system(
@@ -1455,24 +1493,8 @@ fn build_workspace_from(
         usage: generations.usage,
         progress,
     };
-    let previous = previous.filter(|previous| {
-        if reused_config && Arc::ptr_eq(&previous.config, &config) {
-            // The configuration is the one the pass read, so only the usage
-            // rows can differ: a pass that kept none cannot start a pass that
-            // does. A full comparison would hash the whole schema, which a
-            // pass after each edit must not pay for. The assertion compares
-            // every other field of the key.
-            debug_assert!(
-                previous
-                    .kept
-                    .same_config_but_schema(&config, previous.kept.keeps_usage())
-            );
-            return previous.kept.keeps_usage() == generations.usage;
-        }
-        previous.generations.config == generations.config
-            && previous.generations.schema == generations.schema
-            && previous.kept.same_config(&config, generations.usage)
-    });
+    let previous =
+        previous.filter(|previous| keeps_analyses(previous, &config, generations, reused_config));
     let list_kept =
         previous.is_some_and(|previous| Arc::ptr_eq(previous.kept.files(), &pass_list.files));
     let (graph, symbols, kept, analysed) = run_pass(
@@ -1738,11 +1760,67 @@ pub(crate) fn schema_identity(workspace: &WorkspaceSnapshot) -> SchemaIdentity {
     }
 }
 
-fn pipeline_subject(subject: &Subject) -> oxabl_pipeline::Subject {
+/// The graph's subject of an impact request, or why the schema cannot tell
+/// which object the request means.
+fn impact_subject(schema: &Schema, subject: &Subject) -> Result<oxabl_pipeline::Subject, String> {
     match subject {
-        Subject::File { path } => oxabl_pipeline::Subject::file(path),
-        Subject::Table { name } => oxabl_pipeline::Subject::table(name),
-        Subject::Sequence { name } => oxabl_pipeline::Subject::sequence(name),
+        Subject::File { path } => Ok(oxabl_pipeline::Subject::file(path)),
+        Subject::Table { name, database } => {
+            let holders = || {
+                let ids = schema.tables_named(&fold_atom(name)).iter();
+                ids.map(|&id| schema.qualified_name(id)).collect()
+            };
+            let key = edge_name(schema, "table", name, database.as_deref(), holders)?;
+            Ok(oxabl_pipeline::Subject::table(&key))
+        }
+        Subject::Sequence { name, database } => {
+            let holders = || {
+                let found = schema.lookup_sequence(&fold_atom(name), DatabaseScope::Any);
+                let ids = match found.lookup {
+                    Lookup::One(id) => vec![id],
+                    Lookup::Ambiguous { candidates, .. } | Lookup::NotKnown { candidates, .. } => {
+                        candidates.to_vec()
+                    }
+                    Lookup::None => Vec::new(),
+                };
+                ids.into_iter()
+                    .map(|id| schema.qualified_sequence_name(id))
+                    .collect()
+            };
+            let key = edge_name(schema, "sequence", name, database.as_deref(), holders)?;
+            Ok(oxabl_pipeline::Subject::sequence(&key))
+        }
+    }
+}
+
+/// The name that the edges of a table or sequence have: `name` with one
+/// database, `database.name` with more. `name` is never split. `holders` gives
+/// the qualified name of each object that `name` names exactly.
+fn edge_name<'s>(
+    schema: &Schema,
+    kind: &str,
+    name: &str,
+    database: Option<&str>,
+    holders: impl FnOnce() -> Vec<&'s str>,
+) -> Result<String, String> {
+    if let Some(database) = database {
+        if schema.database_named(&fold_atom(database)).is_none() {
+            return Err(format!("this workspace has no database named `{database}`"));
+        }
+        return Ok(format!("{database}.{name}"));
+    }
+    if !schema.is_multi() {
+        return Ok(name.to_string());
+    }
+    match holders().as_slice() {
+        [one] => Ok((*one).to_string()),
+        [] => Err(format!(
+            "no database holds a {kind} named `{name}`; name the database"
+        )),
+        all => Err(format!(
+            "`{name}` is in more than one database: {}; name the database",
+            all.join(", ")
+        )),
     }
 }
 
@@ -1848,6 +1926,7 @@ mod tests {
             span: None,
             subject: Subject::Table {
                 name: name.to_owned(),
+                database: None,
             },
         }
     }
@@ -2341,7 +2420,11 @@ mod tests {
                 HashMap::new(),
                 generations,
                 &WorkspaceProgress::default(),
-                PassStart { previous, list },
+                PassStart {
+                    previous,
+                    list,
+                    overrides: &ConfigOverrides::from_environment(),
+                },
             )
             .expect("the pass succeeds")
         };
@@ -2593,6 +2676,7 @@ mod tests {
             PassStart {
                 previous: None,
                 list: FileList::walk(0),
+                overrides: &ConfigOverrides::from_environment(),
             },
         )
         .expect("first pass succeeds");
@@ -2609,6 +2693,7 @@ mod tests {
             PassStart {
                 previous: Some(&first),
                 list: FileList::walk(0),
+                overrides: &ConfigOverrides::from_environment(),
             },
         )
         .expect("second pass succeeds");
@@ -2633,6 +2718,7 @@ mod tests {
             PassStart {
                 previous: Some(&second),
                 list: FileList::walk(0),
+                overrides: &ConfigOverrides::from_environment(),
             },
         )
         .expect("third pass succeeds");

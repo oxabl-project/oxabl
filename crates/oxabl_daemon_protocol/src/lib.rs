@@ -55,7 +55,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 11;
+pub const CONTRACT_VERSION: u32 = 13;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -206,11 +206,20 @@ pub enum Subject {
     File { path: String },
     /// A schema table, by folded name. It carries no CRC: a CRC needs a compiler,
     /// and a table id means nothing outside the schema that minted it.
-    Table { name: String },
+    Table {
+        name: String,
+        /// The logical name of its database, with two or more databases.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        database: Option<String>,
+    },
     /// A schema sequence, by folded name. The answer also lists the files that
     /// call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`, which can read any
     /// sequence.
-    Sequence { name: String },
+    Sequence {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        database: Option<String>,
+    },
 }
 
 /// Why one file depends on another — the cause an impact answer groups by.
@@ -427,6 +436,9 @@ pub struct SchemaTreeView {
 #[serde(rename_all = "camelCase")]
 pub struct SchemaTreeDatabase {
     pub name: String,
+    /// The logical name of the database, with two or more databases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_name: Option<String>,
     #[serde(serialize_with = "path_text")]
     pub path: PathBuf,
     pub complete: bool,
@@ -614,9 +626,16 @@ pub struct SchemaTableAnswer {
 #[serde(rename_all = "camelCase")]
 pub struct SchemaTableDatabase {
     pub name: String,
+    /// The logical name of the database, with two or more databases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_name: Option<String>,
     #[serde(serialize_with = "path_text")]
     pub path: PathBuf,
     pub complete: bool,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// A path as text, with replacement characters where it is not UTF-8, as the
@@ -1095,6 +1114,9 @@ pub struct UsagePlace {
 pub struct TableUsageRequest {
     /// A table name as the schema resolves it: exact, else a unique prefix.
     pub table: String,
+    /// The database of the table, with two or more databases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
     /// The `next` of the answer before, to read the next page of the same pass.
     #[serde(default)]
     pub cursor: Option<String>,
@@ -1145,6 +1167,19 @@ pub struct EffectUsage {
     pub access: Option<AccessUsage>,
     pub fields: Option<FieldSetUsage>,
     pub place: UsagePlace,
+    /// With two or more databases, how the statement names the table:
+    /// `qualified`, `bound` or `unqualified`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
+    /// The written name abbreviates the table's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abbreviated: bool,
+    /// A database with no file could hold the name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_file: bool,
+    /// The name is not known to mean this table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_certain: bool,
 }
 
 /// The statements of one unit of one root file that touch the table.
@@ -1166,7 +1201,7 @@ pub struct UsageUnknown {
     pub root: PathBuf,
     pub unit: Option<String>,
     /// `dynamic`, `dynamic-field`, `skipped-statement`, `unexpanded-include`,
-    /// `recovered-parse`, `unknown-table`, `too-complex`, `unplaced`,
+    /// `recovered-parse`, `unknown-table`, `ambiguous-table`, `too-complex`, `unplaced`,
     /// `unplaced-name`, `truncated`, or the words of a file that was not
     /// analysed.
     pub reason: String,
@@ -1186,6 +1221,12 @@ pub struct TableUsageResponse {
     /// Gaps of the workspace, at most 1000. A gap is never a use.
     pub unknowns: Vec<UsageUnknown>,
     pub total_unknowns: u32,
+    /// Uses of a name that a database with no file could hold.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub no_file_uses: u32,
+    /// Uses of a name that is not known to mean this table.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_certain_uses: u32,
     /// The cursor of the next page, when there is one.
     pub next: Option<String>,
     pub total_units: u32,
@@ -1196,6 +1237,9 @@ pub struct TableUsageResponse {
 #[serde(rename_all = "camelCase")]
 pub struct FieldUsageRequest {
     pub table: String,
+    /// The database of the table, with two or more databases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
     /// A field name as the table resolves it: exact, else a unique prefix.
     pub field: String,
     #[serde(default)]
@@ -1233,6 +1277,12 @@ pub struct FieldUsageResponse {
     pub rows: Vec<FieldUseRow>,
     /// What the rows cannot show, one line for each kind of gap.
     pub gaps: Vec<String>,
+    /// Uses of a name that a database with no file could hold.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub no_file_uses: u32,
+    /// Uses of a name that is not known to mean this table.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_certain_uses: u32,
     pub next: Option<String>,
     pub total_rows: u32,
 }
@@ -1242,6 +1292,9 @@ pub struct FieldUsageResponse {
 #[serde(rename_all = "camelCase")]
 pub struct IndexUsageRequest {
     pub table: String,
+    /// The database of the table, with two or more databases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
 }
 
 /// What the searches of the workspace do to one index.
@@ -1294,6 +1347,12 @@ pub struct IndexUsageResponse {
     /// Searches of the table whose index the model cannot name, and the gaps
     /// that can hold a search of any index, at most 2000.
     pub unknown: Vec<SearchUsage>,
+    /// Uses of a name that a database with no file could hold.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub no_file_uses: u32,
+    /// Uses of a name that is not known to mean this table.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_certain_uses: u32,
     /// A list was cut at its bound.
     pub truncated: bool,
 }
@@ -1404,6 +1463,9 @@ pub struct WhatIfRequest {
     pub files: Vec<ProposedFile>,
     #[serde(default)]
     pub delta: Option<String>,
+    /// The databases of the `delta` text, with two or more databases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delta_databases: Vec<String>,
     /// Roots analysed: 500 when absent, at most 5000. A root over the limit is
     /// listed in `notAnalysed`.
     #[serde(default)]
@@ -2251,6 +2313,39 @@ mod tests {
     }
 
     // Every request and response type round-trips unchanged.
+    // A single-database message is the message of before: a field of two or
+    // more databases is on the wire only when it is set.
+    #[test]
+    fn a_field_of_two_databases_is_on_the_wire_only_when_set() {
+        let single = Subject::Table {
+            name: "acct".to_string(),
+            database: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&single).expect("serialises"),
+            r#"{"kind":"table","name":"acct"}"#
+        );
+        let multi = Subject::Sequence {
+            name: "seqab".to_string(),
+            database: Some("dba".to_string()),
+        };
+        assert_eq!(
+            serde_json::to_string(&multi).expect("serialises"),
+            r#"{"kind":"sequence","name":"seqab","database":"dba"}"#
+        );
+        assert_eq!(roundtrip(&multi), multi);
+
+        let what_if = serde_json::to_value(WhatIfRequest::default()).expect("serialises");
+        assert!(what_if.get("deltaDatabases").is_none(), "{what_if}");
+        let request: IndexUsageRequest =
+            serde_json::from_str(r#"{"table":"acct"}"#).expect("deserialises");
+        assert_eq!(request.database, None);
+        assert_eq!(
+            serde_json::to_string(&request).expect("serialises"),
+            r#"{"table":"acct"}"#
+        );
+    }
+
     #[test]
     fn every_wire_type_round_trips() {
         let handshake = HandshakeRequest::new(ClientKind::Desktop, "/proj");
@@ -2273,6 +2368,7 @@ mod tests {
         let impact_request = ImpactRequest {
             subject: Subject::Table {
                 name: "customer".to_string(),
+                database: None,
             },
         };
         assert_eq!(roundtrip(&impact_request), impact_request);
@@ -2516,6 +2612,7 @@ mod tests {
                 config: Some(abs("/proj/oxabl.toml")),
                 databases: vec![SchemaTreeDatabase {
                     name: "sports".to_string(),
+                    logical_name: None,
                     path: abs("/proj/db/sports.df"),
                     complete: true,
                     problems: vec![SchemaTreeProblem {
@@ -2563,6 +2660,7 @@ mod tests {
             answer: SchemaTreeAnswer::Table(Some(SchemaTableAnswer {
                 database: SchemaTableDatabase {
                     name: "sports".to_string(),
+                    logical_name: None,
                     path: abs("/proj/db/sports.df"),
                     complete: true,
                 },

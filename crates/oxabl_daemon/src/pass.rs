@@ -1854,18 +1854,31 @@ pub(crate) fn file_symbols(files: &[PathBuf]) -> Vec<SymbolRow> {
 
 pub(crate) fn table_symbols(config: &PipelineConfig) -> Vec<SymbolRow> {
     use oxabl_daemon_protocol::{Subject, SymbolKind};
-    config
-        .schema
+    let schema = &config.schema;
+    schema
         .tables()
-        .map(|(_, table)| {
-            let name = table.name.to_string();
+        .map(|(id, table)| {
+            let bare = table.name.to_string();
+            let (key, name, database) = if schema.is_multi() {
+                let database = &schema.databases()[schema.database_of(id).index()];
+                (
+                    schema.qualified_key(id).to_string(),
+                    schema.qualified_name(id).to_string(),
+                    Some(database.display_name.clone()),
+                )
+            } else {
+                (bare.clone(), bare.clone(), None)
+            };
             SymbolRow {
-                id: format!("table:{name}"),
-                name: name.clone(),
+                id: format!("table:{key}"),
+                name,
                 kind: SymbolKind::Table,
                 file: None,
                 span: None,
-                subject: Subject::Table { name },
+                subject: Subject::Table {
+                    name: bare,
+                    database,
+                },
             }
         })
         .collect()

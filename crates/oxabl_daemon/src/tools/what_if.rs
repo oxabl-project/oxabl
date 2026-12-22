@@ -54,6 +54,7 @@ pub(super) fn what_if(
     let request = WhatIfRequest {
         files: files.iter().map(|file| rooted(unit, file)).collect(),
         delta: delta.map(str::to_string),
+        delta_databases: Vec::new(),
         limit: None,
     };
     let answer =

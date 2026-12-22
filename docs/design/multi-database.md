@@ -754,7 +754,7 @@ Each row names what changes in multi mode and the contract or format that change
 | Preprocessor `LDBNAME`, `DBTYPE`, `CONNECTED` | `databases` | `aliases` answers too | none |
 | Compile key and schema images | one image for each connected database | none: already one for each database | none |
 
-The daemon contract goes from 11 to 12 once, in task T6a, for every row that names it, the new gap kind included. Every new optional field on the wire (`Subject.database`, `WhatIfRequest.deltaDatabases`, `logicalName`, the `database` of a usage request, a row's `how`, `abbreviated`, `noFile` and `notCertain`, the `noFileUses` and `notCertainUses` of a usage answer; `TableNameUse` is not serialized, so its `database` is not on the wire) is `#[serde(default, skip_serializing_if = ...)]` and is set only in multi mode, so a single-mode message is byte-identical.
+The daemon contract goes from 11 to 13 once, in task T6a, for every row that names it, the new gap kind included. Every new optional field on the wire (`Subject.database`, `WhatIfRequest.deltaDatabases`, `logicalName`, the `database` of a usage request, a row's `how`, `abbreviated`, `noFile` and `notCertain`, the `noFileUses` and `notCertainUses` of a usage answer; `TableNameUse` is not serialized, so its `database` is not on the wire) is `#[serde(default, skip_serializing_if = ...)]` and is set only in multi mode, so a single-mode message is byte-identical.
 
 ## How a schema change reaches a name
 
