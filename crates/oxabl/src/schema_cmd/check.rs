@@ -32,8 +32,8 @@ use oxabl_pipeline::{
     layout_changes,
 };
 use oxabl_schema::{
-    DfTree, Directive, ObjectChange, ObjectKind, RenameHints, Schema, SchemaDiff, Verb, diff,
-    diff_databases_with_hints, read_rename_hints,
+    DfTree, Directive, ObjectChange, ObjectKind, RenameHints, Schema, SchemaDiff, Verb,
+    database_hint_problems, diff, diff_databases_with_hints, read_rename_hints,
 };
 use oxabl_workspace::{FileSystem, discover_path_in_excluding};
 
@@ -205,18 +205,9 @@ fn change(workspace: &Workspace, base: &Base, hints: &RenameHints) -> Change {
         .into_iter()
         .filter(|name| before.contains(name))
         .collect();
-    // A rename file names no database: a hint is a problem when no database of
-    // both sides holds what it names.
-    let mut both = diffs.iter().filter(|d| d.in_old && d.in_new);
-    let mut hint_problems = both
-        .next()
-        .map_or_else(Vec::new, |first| first.diff.hint_problems.clone());
-    for other in both {
-        hint_problems.retain(|problem| other.diff.hint_problems.contains(problem));
-    }
     Change {
         names: changed_names_of_databases(&diffs),
-        hint_problems,
+        hint_problems: database_hint_problems(&diffs),
         parts: diffs
             .into_iter()
             .map(|database| Part {

@@ -1,6 +1,8 @@
 //! The diff of two layouts, database by database
 //! (`docs/design/multi-database.md`, "The model").
 
+use rustc_hash::FxHashSet;
+
 use super::{RenameHints, SchemaDiff, diff};
 use crate::atom::fold_atom;
 use crate::schema::Schema;
@@ -16,6 +18,24 @@ pub struct DatabaseDiff {
     /// The objects of a database that one side lacks are all added or all
     /// removed.
     pub diff: SchemaDiff,
+}
+
+/// The rename hints that no database of both sides holds. A rename file names
+/// no database, so a hint that one of them applies is no problem.
+pub fn database_hint_problems(diffs: &[DatabaseDiff]) -> Vec<String> {
+    fn line(problem: &str) -> &str {
+        problem.split_once(':').map_or(problem, |(line, _)| line)
+    }
+    let mut both = diffs.iter().filter(|d| d.in_old && d.in_new);
+    let Some(first) = both.next() else {
+        return Vec::new();
+    };
+    let mut problems = first.diff.hint_problems.clone();
+    for other in both {
+        let held: FxHashSet<&str> = other.diff.hint_problems.iter().map(|p| line(p)).collect();
+        problems.retain(|problem| held.contains(line(problem)));
+    }
+    problems
 }
 
 /// Compare the databases of two layouts, each a logical name and the schema of

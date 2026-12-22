@@ -83,8 +83,9 @@ pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schem
 mod diff;
 pub use diff::{
     AttrChange, AttrClass, DatabaseDiff, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff,
-    MAX_HINT_LINES, NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
-    diff_databases, diff_databases_with_hints, read_rename_hints, write_delta, write_delta_with,
+    MAX_HINT_LINES, NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff,
+    database_hint_problems, diff, diff_databases, diff_databases_with_hints, read_rename_hints,
+    write_delta, write_delta_with,
 };
 
 mod display_format;
