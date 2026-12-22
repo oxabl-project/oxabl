@@ -985,6 +985,26 @@ fn a_file_that_cannot_be_analysed_makes_a_program_count_incomplete() {
     );
 }
 
+/// Such a file can hold any call, so the lens of each routine stays marked.
+#[test]
+fn a_file_that_cannot_be_read_whole_makes_every_routine_count_incomplete() {
+    for (what, bytes) in [
+        ("no text", &[0xff, 0xfe, 0x00, 0xff][..]),
+        ("an unresolved include", b"{nowhere.i}\n"),
+    ] {
+        let ws = Workspace::new(&[("oxabl.toml", CONFIG), ("lib.p", ROUTINES)]);
+        std::fs::write(ws.path("other.p"), bytes).unwrap();
+        let mut session = start(&ws);
+        let titles = titles_of(&mut session, &ws, "lib.p", ROUTINES);
+        for (name, title) in ROUTINE_NAMES.iter().zip(&titles[1..]) {
+            assert!(
+                title.ends_with(UNKNOWN_FILE),
+                "{what}: `{name}` shows `{title}`"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_dynamic_call_makes_a_class_or_member_count_incomplete() {
     const OBJECT: &str = "DEFINE VARIABLE o AS CLASS app.Calc NO-UNDO.\n";
