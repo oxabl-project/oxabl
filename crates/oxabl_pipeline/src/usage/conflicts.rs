@@ -22,9 +22,10 @@
 //! [`Rebinds`]: ConflictKind::Rebinds
 //! [`Unsure`]: ConflictKind::Unsure
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use oxabl_schema::{Schema, TableId, fold_atom};
+use oxabl_schema::{KeyScope, LookupKind, Schema, TableId, fold_atom};
 use rustc_hash::FxHashMap;
 
 use super::UsageIndex;
@@ -101,6 +102,39 @@ impl UsageIndex {
             self.judged(old, new, removed, &mut out);
         }
         out
+    }
+}
+
+/// What a change of the layout of the databases can move.
+impl UsageIndex {
+    /// For each root, how many names a change of layout can move: every lookup
+    /// row but one written with a logical name that `kept` holds, which moves
+    /// only when the tables of that database change. A root whose rows were cut
+    /// is listed, because a name of it can be among the cut ones.
+    pub fn names_a_layout_moves(&self, kept: impl Fn(&str) -> bool) -> Vec<(PathBuf, usize)> {
+        let mut found: BTreeMap<&Path, BTreeSet<(u32, u16, u32)>> = BTreeMap::new();
+        for part in &self.parts {
+            let Some(root) = part.root() else { continue };
+            if part.truncated {
+                found.entry(root).or_default();
+            }
+            for row in &part.lookups {
+                count_row();
+                let key = &row.key;
+                let stays = key.via.is_none()
+                    && key.kind != LookupKind::Runtime
+                    && !key.written.as_str().starts_with('_')
+                    && matches!(&key.scope, KeyScope::In(database) if kept(database.as_str()));
+                if !stays {
+                    let at = (row.unit, row.place.file, row.place.start);
+                    found.entry(root).or_default().insert(at);
+                }
+            }
+        }
+        found
+            .into_iter()
+            .map(|(root, names)| (root.to_path_buf(), names.len()))
+            .collect()
     }
 }
 

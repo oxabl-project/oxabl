@@ -24,8 +24,18 @@ pub struct DatabaseDiff {
 /// The answer has one entry for each database of either side: those of `new` in
 /// its order, then those only `old` has, in its order.
 pub fn diff_databases(old: &[(String, Schema)], new: &[(String, Schema)]) -> Vec<DatabaseDiff> {
+    diff_databases_with_hints(old, new, &RenameHints::default())
+}
+
+/// [`diff_databases`] with the rename hints of one file, applied to each
+/// database that both sides have.
+pub fn diff_databases_with_hints(
+    old: &[(String, Schema)],
+    new: &[(String, Schema)],
+    hints: &RenameHints,
+) -> Vec<DatabaseDiff> {
     let empty = Schema::empty();
-    let hints = RenameHints::default();
+    let none = RenameHints::default();
     let named = |side: &[(String, Schema)], name: &str| {
         let name = fold_atom(name);
         side.iter().position(|(known, _)| fold_atom(known) == name)
@@ -36,7 +46,11 @@ pub fn diff_databases(old: &[(String, Schema)], new: &[(String, Schema)]) -> Vec
             name: name.clone(),
             in_old: before.is_some(),
             in_new: true,
-            diff: diff(before.unwrap_or(&empty), schema, &hints),
+            diff: diff(
+                before.unwrap_or(&empty),
+                schema,
+                if before.is_some() { hints } else { &none },
+            ),
         }
     });
     let removed = old
@@ -46,7 +60,7 @@ pub fn diff_databases(old: &[(String, Schema)], new: &[(String, Schema)]) -> Vec
             name: name.clone(),
             in_old: true,
             in_new: false,
-            diff: diff(schema, &empty, &hints),
+            diff: diff(schema, &empty, &none),
         });
     kept.chain(removed).collect()
 }

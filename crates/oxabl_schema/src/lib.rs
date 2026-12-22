@@ -84,7 +84,7 @@ mod diff;
 pub use diff::{
     AttrChange, AttrClass, DatabaseDiff, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff,
     MAX_HINT_LINES, NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
-    diff_databases, read_rename_hints, write_delta, write_delta_with,
+    diff_databases, diff_databases_with_hints, read_rename_hints, write_delta, write_delta_with,
 };
 
 mod display_format;

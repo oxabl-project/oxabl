@@ -17,7 +17,7 @@
 //! name to object for each side.
 
 mod databases;
-pub use databases::{DatabaseDiff, diff_databases};
+pub use databases::{DatabaseDiff, diff_databases, diff_databases_with_hints};
 mod attributes;
 mod delta;
 mod hints;

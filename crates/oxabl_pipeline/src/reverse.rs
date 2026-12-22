@@ -42,7 +42,7 @@
 //! with one.
 
 use oxabl_common::cmp_paths;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1588,6 +1588,32 @@ impl ReverseGraph {
             Subject::Table(name) => Some(name.as_str()),
             _ => None,
         })
+    }
+
+    /// The files with a qualifier edge `q:x` (a field-position `x.y` whose `x`
+    /// was a record and no database), each with how many it has.
+    pub fn qualifier_files(&self) -> BTreeMap<PathBuf, usize> {
+        let mut out = BTreeMap::new();
+        for (subject, edges) in &self.dependents {
+            let Subject::Lookup(key) = subject else {
+                continue;
+            };
+            if !key.starts_with("q:") {
+                continue;
+            }
+            let files: BTreeSet<GraphFileId> = edges.iter().map(|edge| edge.file).collect();
+            for file in files {
+                *out.entry(self.file_path(file).to_path_buf()).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// Every table, sequence and lookup key that a file depends on, in no order.
+    pub fn schema_subjects(&self) -> impl Iterator<Item = &Subject> {
+        self.dependents
+            .keys()
+            .filter(|subject| !matches!(subject, Subject::File(_)))
     }
 
     /// Files the pass could not analyse. Never folded into "depends on nothing".

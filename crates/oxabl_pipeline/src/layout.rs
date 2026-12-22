@@ -1,6 +1,7 @@
 //! The databases that a project declares, and how its schema files divide into
 //! them (`docs/design/multi-database.md`, "The configuration").
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -212,6 +213,170 @@ impl DatabaseTable {
         }
         table
     }
+}
+
+/// The files of one side of a comparison, divided into the databases that
+/// `head` declares, by its rules: `head` is the configuration of the other side,
+/// of two or more databases.
+///
+/// # Errors
+///
+/// The files that map to no database.
+///
+/// # Panics
+///
+/// When `head` declares fewer than two databases, or more than OpenEdge
+/// connects.
+pub fn layout_of_base_files(
+    head: &WorkspaceConfig,
+    root: &Path,
+    files: &[PathBuf],
+    overrides: &ConfigOverrides,
+) -> Result<SchemaLayout, Vec<PathBuf>> {
+    let (declared, _) = declared_databases(&head.workspace.preprocessor);
+    assert!((2..=DATABASES_MAX).contains(&declared.names.len()));
+    let entries: Vec<PathBuf> = head
+        .workspace
+        .schema
+        .files
+        .iter()
+        .map(|entry| normalize_lexically(&root.join(entry)))
+        .collect();
+    let input = LayoutInput {
+        config: head,
+        root,
+        files,
+        entries: &entries,
+        overrides,
+    };
+    // The entries of the table are those of the other side, so one that names no
+    // file of this side is no problem.
+    let table = DatabaseTable::read(&input, &declared.names, PathRules::HOST, &mut Vec::new());
+    let of_files = databases_of_files(files, &table, &declared.names);
+    let unmapped: Vec<PathBuf> = files
+        .iter()
+        .zip(&of_files)
+        .filter(|(_, of)| of.is_empty())
+        .map(|(file, _)| file.clone())
+        .collect();
+    if !unmapped.is_empty() {
+        return Err(unmapped);
+    }
+    Ok(SchemaLayout::Multi(Arc::new(multi_layout(
+        files, &of_files, &declared,
+    ))))
+}
+
+/// What one side of a comparison is, with its names folded.
+struct Shape {
+    /// In connection order.
+    databases: Vec<String>,
+    aliases: BTreeMap<String, String>,
+    with_files: BTreeSet<String>,
+    /// Each file, by its path below the root, and its databases.
+    files: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Shape {
+    fn of(multi: &MultiLayout, root: &Path) -> Shape {
+        let root = normalize_lexically(root);
+        let mut shape = Shape {
+            databases: Vec::new(),
+            aliases: BTreeMap::new(),
+            with_files: BTreeSet::new(),
+            files: BTreeMap::new(),
+        };
+        for database in &multi.databases {
+            let name = database.name.to_ascii_lowercase();
+            if !database.files.is_empty() {
+                shape.with_files.insert(name.clone());
+            }
+            for file in &database.files {
+                let path = normalize_lexically(&file.path);
+                let path = path.strip_prefix(&root).unwrap_or(&path);
+                let mut key = path.to_string_lossy().replace('\\', "/");
+                if cfg!(windows) {
+                    key = key.to_ascii_lowercase();
+                }
+                shape.files.entry(key).or_default().insert(name.clone());
+            }
+            shape.databases.push(name);
+        }
+        for (alias, database) in &multi.aliases {
+            if let Some(name) = shape.databases.get(database.index()) {
+                shape
+                    .aliases
+                    .insert(alias.to_ascii_lowercase(), name.clone());
+            }
+        }
+        shape
+    }
+}
+
+/// What differs between two layouts of two or more databases, one sentence for
+/// each difference: the databases and their order, the aliases, which databases
+/// have files, and the databases of each file that both sides have. A file that
+/// one side lacks is a change of the content of its database, and no difference
+/// of the layout. Empty when a side has one database.
+pub fn layout_changes(
+    (base, base_root): (&SchemaLayout, &Path),
+    (head, head_root): (&SchemaLayout, &Path),
+) -> Vec<String> {
+    let (SchemaLayout::Multi(base), SchemaLayout::Multi(head)) = (base, head) else {
+        return Vec::new();
+    };
+    let base = Shape::of(base, base_root);
+    let head = Shape::of(head, head_root);
+    let mut out = Vec::new();
+    if base.databases != head.databases {
+        out.push(format!(
+            "the databases were {} and are {}",
+            base.databases.join(", "),
+            head.databases.join(", ")
+        ));
+    }
+    let aliases: BTreeSet<&String> = base.aliases.keys().chain(head.aliases.keys()).collect();
+    for alias in aliases {
+        let (was, is) = (base.aliases.get(alias), head.aliases.get(alias));
+        if was != is {
+            let shown =
+                |database: Option<&String>| database.cloned().unwrap_or_else(|| "none".to_string());
+            out.push(format!(
+                "the database of the alias `{alias}` was {} and is {}",
+                shown(was),
+                shown(is)
+            ));
+        }
+    }
+    for name in head.databases.iter().filter(|n| base.databases.contains(n)) {
+        match (
+            base.with_files.contains(name),
+            head.with_files.contains(name),
+        ) {
+            (false, true) => out.push(format!("`{name}` had no schema file and has one")),
+            (true, false) => out.push(format!("`{name}` had a schema file and has none")),
+            _ => {}
+        }
+    }
+    for (file, was) in &base.files {
+        if let Some(is) = head.files.get(file)
+            && is != was
+        {
+            let joined = |names: &BTreeSet<String>| {
+                names
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            out.push(format!(
+                "`{file}` was a file of {} and is a file of {}",
+                joined(was),
+                joined(is)
+            ));
+        }
+    }
+    out
 }
 
 /// The database that the stem of `file` names.

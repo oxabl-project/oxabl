@@ -281,6 +281,15 @@ fn table_orders(arena: &[Table], databases: usize) -> TableOrders {
     }
 }
 
+/// A database that gets a new name has a file, which [`Multi::build`] checks
+/// against its list.
+fn gains_a_file(database: &mut Database, file: FileId) {
+    if database.files.is_empty() {
+        database.files.push(file);
+    }
+    database.has_files = true;
+}
+
 /// The tables of each name. `None` when one database has a name two times.
 fn table_names(
     arena: &[Table],
@@ -448,7 +457,7 @@ impl Schema {
             {
                 let mut table = Table::new(name, source);
                 table.database = database;
-                databases[database.index()].has_files = true;
+                gains_a_file(&mut databases[database.index()], source.file);
                 out.arena.push(table);
             }
         }
@@ -461,7 +470,7 @@ impl Schema {
         for (database, name) in sequences.iter().filter_map(|written| split(written)) {
             let folded = fold_atom(&name);
             if !held(database, &folded) && added.insert((database, folded.clone())) {
-                databases[database.index()].has_files = true;
+                gains_a_file(&mut databases[database.index()], source.file);
                 out.sequences.push(Sequence {
                     name: folded,
                     display_name: name,
