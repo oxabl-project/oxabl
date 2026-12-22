@@ -128,6 +128,17 @@ TigerStyle allocates all memory at startup. oxabl cannot: it reads source trees 
 - Test valid input, invalid input, and the border between them.
 - Fuzzing is the last defence. It shows that a bug is there. It does not show that no bug is there. Understand the code first, then write that knowledge as assertions.
 
+### Behaviour, never time
+
+A test checks behaviour: correctness, the API, the protocol, the outcome of a fault. A test never checks speed. No test compares a measured time with a limit or with another time. Load on a machine changes the time and not the work, so such a check can fail on correct code.
+
+- Speed belongs to the benchmarks. CodSpeed runs them on each push to master, and `cargo bench` runs them locally (`docs/performance.md`).
+- A test that must guard a cost counts the work, not the time: `oxabl_common::test_tally` (`OXABL_TEST_TALLY`), the lex and parse counts, `OXABL_TEST_PASS_COUNTS`, the analysed lines, the allocation budgets of `oxabl_bench`.
+- A test that proves that one request does not wait for other work holds that work (`OXABL-TEST-HOLD`), gets the answer of the request, and only then releases the work.
+- A wait for an event uses the wait helper of its test tree, `until(what, condition)`, which has one deadline, `HANG_LIMIT`. The deadline only turns a hang into a failure and is never the property under test.
+
+*Held by:* `test-timing-ratchet.txt` (`cargo xtask ci clippy`), which counts the clock reads in test code outside the wait helpers, and review.
+
 ## The lints
 
 This is the target. See [Adoption](#adoption) for how each lint comes in.
