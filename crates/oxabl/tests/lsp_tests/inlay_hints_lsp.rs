@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use session::Session;
+use session::{Launch, Session};
 
 const OXABL_BIN: &str = env!("CARGO_BIN_EXE_oxabl");
 const FILES: [&str; 4] = ["schema.df", "billing.p", "reset.p", "partial.p"];
@@ -1362,4 +1362,53 @@ END.
         );
         assert!(!at(n), "{found:?}");
     }
+}
+
+/// With two databases that both have `acct`, a hint says which one it is
+/// about.
+#[test]
+fn a_scope_hint_names_the_database_of_its_buffer() {
+    const TABLE: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+        ADD FIELD \"kb\" OF \"acct\" AS integer\n\n";
+    const CODE: &str = "FOR EACH dba.acct NO-LOCK:\nEND.\nDISPLAY dba.acct.kb.\n\
+        FOR EACH dbb.acct NO-LOCK:\nEND.\nDISPLAY dbb.acct.kb.\n";
+    let root = tempfile::tempdir().unwrap();
+    let config = format!(
+        "[workspace]\nname = \"hints\"\n\
+         [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n\
+         [workspace.lint]\n{STRICT}\n"
+    );
+    for (name, text) in [
+        ("oxabl.toml", config.as_str()),
+        ("dba.df", TABLE),
+        ("dbb.df", TABLE),
+        ("two.p", CODE),
+    ] {
+        std::fs::write(root.path().join(name), text).unwrap();
+    }
+    let launch = Launch {
+        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
+        ..Launch::default()
+    };
+    let params = json!({"capabilities": capabilities()});
+    let (mut session, _) =
+        Session::launch_with(root.path(), params, launch, |_| {}).await_initialize();
+    open(&mut session, root.path(), "two.p");
+
+    let mut labels: Vec<String> = hints(&mut session, root.path(), "two.p")
+        .into_iter()
+        .map(|hint| hint.label)
+        .filter(|label| label.contains("scope"))
+        .collect();
+    labels.sort();
+    assert_eq!(
+        labels,
+        [
+            "dba.acct scope ends",
+            "dba.acct scope starts",
+            "dbb.acct scope ends",
+            "dbb.acct scope starts",
+        ]
+    );
 }

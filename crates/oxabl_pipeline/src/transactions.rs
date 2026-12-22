@@ -145,6 +145,7 @@ pub(crate) fn analyse(
         &program.pools,
     )
     .with_include_regions(&include_spans)
+    .with_dropped_ranges(&program.dropped_ranges)
     .with_source_context(input.source_context)
     .with_tokens(tokens)
     .with_elided(expanded.elided_offsets())

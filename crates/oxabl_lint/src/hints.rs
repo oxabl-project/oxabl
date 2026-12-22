@@ -24,7 +24,7 @@ use oxabl_scope::LockMode;
 use oxabl_semantic::AnalysisContext;
 
 use crate::RunShared;
-use crate::rules::lock_support::{describe_block, not_judged, scopes_not_judged};
+use crate::rules::lock_support::{buffer_label, describe_block, not_judged, scopes_not_judged};
 use crate::rules::{
     default_lock, implicit_transaction, procedure_wide_transaction, scope_widened, whole_index_scan,
 };
@@ -143,7 +143,7 @@ pub fn database_hints(
             let unit = scopes.unit(w.scope.unit);
             let first = w.widened[0];
             hints.push(DatabaseHint::Scope {
-                buffer: w.buffer.name.clone(),
+                buffer: buffer_label(w.buffer).into_owned(),
                 block: trim(tokens, unit.block(w.scope.block).span),
                 described: describe_block(ctx.source, unit, w.scope.block),
                 raised_by: w.scope.at,

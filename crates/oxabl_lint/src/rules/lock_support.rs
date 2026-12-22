@@ -154,7 +154,7 @@ pub(super) fn table_label(table: &Table) -> Cow<'_, str> {
 
 /// The buffer as a message names it. In a schema of two or more databases two
 /// default buffers can share a name, so one is written with its database.
-pub(super) fn buffer_label(buffer: &Buffer) -> Cow<'_, str> {
+pub(crate) fn buffer_label(buffer: &Buffer) -> Cow<'_, str> {
     match (buffer.kind, &buffer.table) {
         (
             BufferKind::Default,
