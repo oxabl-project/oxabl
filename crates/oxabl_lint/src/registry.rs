@@ -1558,7 +1558,16 @@ impl Registry {
     /// The severity `rule` reports at under `map`, or `None` when it is off.
     pub fn severity_for(&self, rule: &dyn Rule, map: &LintSeverityMap) -> Option<Severity> {
         let meta = rule.meta();
-        let group = self.group(meta.group);
+        self.severity_in(meta, self.group(meta.group), map)
+    }
+
+    /// [`Self::severity_for`] with the group of the rule already found.
+    fn severity_in(
+        &self,
+        meta: &RuleMeta,
+        group: Option<&RuleGroup>,
+        map: &LintSeverityMap,
+    ) -> Option<Severity> {
         map.severity_for(&LintRuleRef {
             code: meta.code,
             name: meta.name,
@@ -1600,6 +1609,9 @@ impl Registry {
         let fragment = ctx.source_context.is_include_fragment();
         // Resolve each rule's severity once: the two look-aheads below and the
         // run loop all read it, and a lookup walks the severity layers.
+        // The rules of a group stand together, so a group is looked up once for
+        // a run of them.
+        let mut last: Option<(&str, Option<&RuleGroup>)> = None;
         let severities: Vec<Option<Severity>> = self
             .rules()
             .map(|rule| {
@@ -1610,7 +1622,12 @@ impl Registry {
                 {
                     return None;
                 }
-                self.severity_for(rule, &ctx.lint_severities)
+                let group = match last {
+                    Some((name, group)) if std::ptr::eq(name, meta.group) => group,
+                    _ => self.group(meta.group),
+                };
+                last = Some((meta.group, group));
+                self.severity_in(meta, group, &ctx.lint_severities)
             })
             .collect();
         shared.fields_read(
