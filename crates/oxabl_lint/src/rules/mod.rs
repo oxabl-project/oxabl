@@ -11,6 +11,7 @@ pub mod class_buffer_moved;
 pub mod class_buffer_unpositioned;
 pub mod class_contracts;
 pub mod class_name;
+pub mod computed_event_name;
 pub mod condition_false;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
@@ -42,12 +43,14 @@ pub mod scope_widened;
 mod security_support;
 pub mod shared_state;
 pub mod signature_mismatch;
+pub mod super_procedure;
 pub mod table_write_policy;
 pub mod transaction_spans_call;
 pub mod transaction_spans_ui;
 pub mod triggers_disabled;
 pub mod type_mismatch_assignment;
 pub mod undefined_symbol;
+pub mod unfollowed_handle_call;
 pub mod unknown_in_comparison;
 pub mod unknown_member;
 pub mod unknown_propagation;
@@ -127,6 +130,12 @@ pub const CL010: &str = "CL010";
 pub const CL011: &str = "CL011";
 /// Diagnostic code for `output-overwritten` (`strict.calls`).
 pub const CL015: &str = "CL015";
+/// Diagnostic code for `computed-event-name` (CL012).
+pub const CL012: &str = "CL012";
+/// Diagnostic code for `unfollowed-handle-call` (CL013).
+pub const CL013: &str = "CL013";
+/// Diagnostic code for `super-procedure` (CL014).
+pub const CL014: &str = "CL014";
 /// Diagnostic code for `implicit-transaction` (TX001).
 pub const TX001: &str = "TX001";
 /// Diagnostic code for `procedure-wide-transaction` (TX002).

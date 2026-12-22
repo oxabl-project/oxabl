@@ -18,8 +18,8 @@
 //! `docs/design/strict-analysis-open-questions.md`, section 8.
 
 use oxabl_ast::{
-    AstPools, CreateTarget, DataType, ExprId, Expression, ExpressionKind, OnAction, OnKind,
-    ParameterDirection, ParameterType, PersistentRunTarget, RunTarget, Span, Statement,
+    AstPools, CreateTarget, DataType, ExprId, Expression, ExpressionKind, Literal, OnAction,
+    OnKind, ParameterDirection, ParameterType, PersistentRunTarget, RunTarget, Span, Statement,
     StatementKind, StmtList, TypeSource, WidgetTrigger,
 };
 use oxabl_lexer::{Kind, Token};
@@ -152,6 +152,41 @@ pub struct FileCalls {
     /// The calls whose target is computed, from all the calls of the file,
     /// also past [`MAX_SITES`].
     pub dynamic: DynamicCalls,
+    /// Where the file sets a fact of `dynamic` on which the rename of a
+    /// routine refuses, in source order, at most [`MAX_SITES`]. The rules of
+    /// `strict.calls` report these.
+    pub blockers: Vec<Blocker>,
+}
+
+/// A place that can call a routine by a name that the search for the routine
+/// does not follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocker {
+    pub at: Span,
+    pub cause: Cause,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    /// `RUN VALUE` or `PERSISTENT RUN VALUE`; `literal` when the expression is
+    /// one string.
+    RunValue { literal: bool },
+    /// `CREATE CALL`.
+    CreateCall,
+    /// `DYNAMIC-FUNCTION`.
+    DynamicFunction,
+    /// An event statement or a callback that names its routine by an
+    /// expression, with the word of the statement or the method.
+    ComputedName(&'static str),
+    /// A call of this routine through a handle that is not followed, or of a
+    /// routine that a super procedure supplies.
+    Unfollowed(String),
+    /// `RUN SUPER` or `SUPER(...)` outside a class: any routine.
+    Super,
+    /// The file makes more than [`MAX_SITES`] calls: any routine.
+    TooManyCalls,
+    /// `ADD-SUPER-PROCEDURE`.
+    AddSuperProcedure,
 }
 
 /// The kinds of call that a file makes and that no static search can follow to
@@ -309,11 +344,15 @@ impl FileCalls {
             ..FileCalls::default()
         };
         let mut dynamic = DynamicCalls::default();
+        let mut blockers = Vec::new();
         walk(program, pools, &mut |s| {
             for (target, in_handle) in persistent_runs(s) {
                 match target {
                     // A program by a computed name.
-                    PersistentRunTarget::Value(_) => dynamic.run_value = true,
+                    PersistentRunTarget::Value(value) => {
+                        dynamic.run_value = true;
+                        blockers.push(run_value(pools, *value, s.span));
+                    }
                     PersistentRunTarget::Name(name) => out.sites.push(CallSite {
                         at: s.span,
                         kind: CallKind::Persistent,
@@ -328,37 +367,68 @@ impl FileCalls {
                 }
             }
             if let Some(tail) = &s.skipped_tail {
-                skipped_runs(source, tokens, tail.span, &mut dynamic);
+                skipped_runs(source, tokens, tail.span, &mut dynamic, &mut blockers);
             }
-            if let Some(site) = run_site(s, pools, tokens, &decls) {
-                if matches!(
-                    (&site.target, &s.kind),
-                    (
-                        CallTarget::Unknown {
-                            reason: UnknownCall::Dynamic,
-                            ..
-                        },
-                        StatementKind::Run { .. }
-                    )
-                ) {
-                    dynamic.run_value = true;
-                }
-                out.sites.push(site);
+            if let StatementKind::Run {
+                target: RunTarget::Dynamic(value),
+                ..
+            } = &s.kind
+            {
+                dynamic.run_value = true;
+                blockers.push(run_value(pools, *value, s.span));
             }
+            out.sites.extend(run_site(s, pools, tokens, &decls));
         });
-        expression_calls(source, tokens, &decls, &mut out.sites, &mut dynamic);
-        note_event_names(source, tokens, &mut dynamic);
-        note_name_facts(source, tokens, &mut dynamic);
-        note_site_names(&out.sites, decls.class, &mut dynamic);
+        expression_calls(
+            source,
+            tokens,
+            &decls,
+            &mut out.sites,
+            &mut dynamic,
+            &mut blockers,
+        );
+        note_event_names(source, tokens, &mut dynamic, &mut blockers);
+        note_name_facts(source, tokens, &mut dynamic, &mut blockers);
+        note_site_names(&out.sites, decls.class, &mut dynamic, &mut blockers);
         out.sites.sort_by_key(|s| (s.at.start, s.at.end));
-        if out.sites.len() > MAX_SITES {
+        if let Some(dropped) = out.sites.get(MAX_SITES) {
+            blockers.push(Blocker {
+                at: dropped.at,
+                cause: Cause::TooManyCalls,
+            });
             out.sites.truncate(MAX_SITES);
             out.truncated = true;
             dynamic.unfollowed_any = true;
         }
+        out.blockers = once_each(blockers);
         out.dynamic = dynamic;
         out
     }
+}
+
+/// The blocker of `VALUE(value)` in the statement at `statement`.
+fn run_value(pools: &AstPools, value: ExprId, statement: Span) -> Blocker {
+    let value = pools.expr(value);
+    let at = if value.span.start < value.span.end {
+        value.span
+    } else {
+        statement
+    };
+    Blocker {
+        at,
+        cause: Cause::RunValue {
+            literal: matches!(value.kind, ExpressionKind::Literal(Literal::String(_))),
+        },
+    }
+}
+
+/// The blockers in source order. A statement and a word of it can both name
+/// one call (`RUN SUPER`): the outer one stays.
+fn once_each(mut blockers: Vec<Blocker>) -> Vec<Blocker> {
+    blockers.sort_by_key(|b| (b.at.start, std::cmp::Reverse(b.at.end)));
+    blockers.dedup_by(|next, kept| next.cause == kept.cause && next.at.end <= kept.at.end);
+    blockers.truncate(MAX_SITES);
+    blockers
 }
 
 /// The names the file declares that a call may name.
@@ -706,7 +776,13 @@ fn persistent_runs(s: &Statement) -> impl Iterator<Item = (&PersistentRunTarget,
 
 /// The `RUN`s in a tail that the parser reads and drops, such as the body of an
 /// `EDITING:` block. No handle is followed there.
-fn skipped_runs(source: &str, tokens: &[Token], tail: Span, dynamic: &mut DynamicCalls) {
+fn skipped_runs(
+    source: &str,
+    tokens: &[Token],
+    tail: Span,
+    dynamic: &mut DynamicCalls,
+    blockers: &mut Vec<Blocker>,
+) {
     let mut it = tokens_in(tokens, tail).peekable();
     while let Some(t) = it.next() {
         if t.kind != Kind::Run {
@@ -717,6 +793,7 @@ fn skipped_runs(source: &str, tokens: &[Token], tail: Span, dynamic: &mut Dynami
             && it.peek().is_some_and(|n| n.kind == Kind::LeftParen)
         {
             dynamic.run_value = true;
+            blockers.push(skipped_value(&mut it, first));
             continue;
         }
         // The name runs to the next white space, `(` or end of statement.
@@ -726,22 +803,66 @@ fn skipped_runs(source: &str, tokens: &[Token], tail: Span, dynamic: &mut Dynami
         {
             end = next.end;
         }
-        let name = source
+        let written = source
             .get(first.start as usize..end as usize)
             .unwrap_or("")
-            .trim_matches(['"', '\''])
-            .to_ascii_lowercase();
-        let mut in_handle = false;
+            .trim_matches(['"', '\'']);
+        let name = written.to_ascii_lowercase();
+        let (mut in_handle, mut last) = (false, end);
         while let Some(next) = it.next_if(|n| !ends_statement(source, n) && n.kind != Kind::Run) {
             in_handle |= next.kind == Kind::KwIn;
+            last = next.end;
         }
+        let at = Span {
+            start: t.start,
+            end: last,
+        };
         if name == "super" {
             dynamic.unfollowed_any = true;
+            blockers.push(Blocker {
+                at,
+                cause: Cause::Super,
+            });
         } else if in_handle {
+            blockers.push(Blocker {
+                at,
+                cause: Cause::Unfollowed(written.to_owned()),
+            });
             dynamic.unfollowed.insert(name);
         } else {
             dynamic.plain_runs.insert(name);
         }
+    }
+}
+
+/// The blocker of the `(expression)` that `it` is at, after the word `VALUE`.
+fn skipped_value<'a>(it: &mut impl Iterator<Item = &'a Token>, value: &Token) -> Blocker {
+    let (mut depth, mut count, mut only_string, mut end) = (0u32, 0u32, false, value.end);
+    for t in it {
+        end = t.end;
+        match t.kind {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+        if count == 0 && t.kind == Kind::LeftParen {
+            count = 1;
+        } else {
+            only_string = count == 1 && t.kind == Kind::StringLiteral;
+            count += 1;
+        }
+    }
+    Blocker {
+        at: Span {
+            start: value.start,
+            end,
+        },
+        cause: Cause::RunValue {
+            literal: only_string && count == 2,
+        },
     }
 }
 
@@ -937,7 +1058,22 @@ fn is_name_list(content: &str) -> bool {
 
 /// The strings that can name a routine, and the callbacks that name one with
 /// no string.
-fn note_name_facts(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) {
+fn note_name_facts(
+    source: &str,
+    tokens: &[Token],
+    dynamic: &mut DynamicCalls,
+    blockers: &mut Vec<Blocker>,
+) {
+    let mut computed = |dynamic: &mut DynamicCalls, token: &Token, word| {
+        dynamic.event_computed = true;
+        blockers.push(Blocker {
+            at: Span {
+                start: token.start,
+                end: token.end,
+            },
+            cause: Cause::ComputedName(word),
+        });
+    };
     for (at, token) in tokens.iter().enumerate() {
         match token.kind {
             Kind::StringLiteral => {
@@ -959,19 +1095,18 @@ fn note_name_facts(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) {
                     .get(next)
                     .is_none_or(|t| t.kind != Kind::StringLiteral)
                 {
-                    dynamic.event_computed = true;
+                    computed(dynamic, token, "EVENT-PROCEDURE");
                 }
             }
             _ if after_attribute_colon(tokens, at) => {
                 let word = text(source, token);
-                let name_arg = CALLBACK_METHODS
+                let callback = CALLBACK_METHODS
                     .iter()
-                    .find(|(method, _)| word.eq_ignore_ascii_case(method))
-                    .map(|(_, arg)| *arg);
-                if let Some(arg) = name_arg
+                    .find(|(method, _)| word.eq_ignore_ascii_case(method));
+                if let Some(&(method, arg)) = callback
                     && !argument_is_string(tokens, at + 1, arg)
                 {
-                    dynamic.event_computed = true;
+                    computed(dynamic, token, method);
                 }
             }
             _ => {}
@@ -1019,7 +1154,12 @@ fn argument_is_string(tokens: &[Token], open: usize, index: usize) -> bool {
 /// follows: a call through a handle or a super procedure, and a `RUN` of a
 /// name that no file of the unit declares. A method call runs no procedure and
 /// no function, and `SUPER` in a class (`class`) calls a superclass.
-fn note_site_names(sites: &[CallSite], class: bool, dynamic: &mut DynamicCalls) {
+fn note_site_names(
+    sites: &[CallSite],
+    class: bool,
+    dynamic: &mut DynamicCalls,
+    blockers: &mut Vec<Blocker>,
+) {
     for site in sites {
         match &site.target {
             CallTarget::Unknown {
@@ -1029,14 +1169,19 @@ fn note_site_names(sites: &[CallSite], class: bool, dynamic: &mut DynamicCalls) 
             CallTarget::Unknown {
                 name,
                 reason: UnknownCall::Handle | UnknownCall::Super,
-            } => match name {
-                Some(name) => {
-                    dynamic
-                        .unfollowed
-                        .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+            } => {
+                let name = name.as_deref().map(|name| name.trim_matches(['"', '\'']));
+                match name {
+                    Some(name) => {
+                        dynamic.unfollowed.insert(name.to_ascii_lowercase());
+                    }
+                    None => dynamic.unfollowed_any = true,
                 }
-                None => dynamic.unfollowed_any = true,
-            },
+                blockers.push(Blocker {
+                    at: site.at,
+                    cause: name.map_or(Cause::Super, |name| Cause::Unfollowed(name.to_owned())),
+                });
+            }
             CallTarget::Program(name) => {
                 dynamic
                     .plain_runs
@@ -1064,15 +1209,30 @@ fn rcode_stem(target: &str) -> Option<String> {
 
 /// The strings of the event statements, and `ADD-SUPER-PROCEDURE`: names that a
 /// routine runs by at run time, in any file of the workspace.
-fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) {
+fn note_event_names(
+    source: &str,
+    tokens: &[Token],
+    dynamic: &mut DynamicCalls,
+    blockers: &mut Vec<Blocker>,
+) {
     const ADD_SUPER: &str = "add-super-procedure";
     for (at, token) in tokens.iter().enumerate() {
         let word = text(source, token);
+        let mut block = |cause| {
+            blockers.push(Blocker {
+                at: Span {
+                    start: token.start,
+                    end: token.end,
+                },
+                cause,
+            });
+        };
         // The method can be abbreviated to `add-super`.
         if (9..=ADD_SUPER.len()).contains(&word.len())
             && ADD_SUPER[..word.len()].eq_ignore_ascii_case(word)
         {
             dynamic.adds_super_procedure = true;
+            block(Cause::AddSuperProcedure);
         }
         if !matches!(
             token.kind,
@@ -1091,7 +1251,10 @@ fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) 
                     let name = text(source, next).trim_matches(['"', '\'']);
                     dynamic.event_names.insert(name.to_ascii_lowercase());
                 }
-                _ => dynamic.event_computed = true,
+                _ => {
+                    dynamic.event_computed = true;
+                    block(Cause::ComputedName("RUN-PROCEDURE"));
+                }
             }
             continue;
         }
@@ -1110,6 +1273,7 @@ fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) 
         // or an `UNSUBSCRIBE` runs nothing by its own name.
         if !named && token.kind == Kind::Subscribe {
             dynamic.event_computed = true;
+            block(Cause::ComputedName("SUBSCRIBE"));
         }
     }
 }
@@ -1189,6 +1353,7 @@ fn expression_calls(
     decls: &Decls,
     out: &mut Vec<CallSite>,
     dynamic: &mut DynamicCalls,
+    blockers: &mut Vec<Blocker>,
 ) {
     let toks: Vec<&Token> = tokens
         .iter()
@@ -1214,7 +1379,13 @@ fn expression_calls(
         match t.kind {
             Kind::DynamicFunction | Kind::DynamicInvoke if next == Some(Kind::LeftParen) => {
                 dynamic.dynamic_invoke |= t.kind == Kind::DynamicInvoke;
-                dynamic.dynamic_function |= t.kind == Kind::DynamicFunction;
+                if t.kind == Kind::DynamicFunction {
+                    dynamic.dynamic_function = true;
+                    blockers.push(Blocker {
+                        at: span,
+                        cause: Cause::DynamicFunction,
+                    });
+                }
                 out.push(unknown(UnknownCall::Dynamic));
                 continue;
             }
@@ -1227,6 +1398,13 @@ fn expression_calls(
                 // A CALL object runs a program or a method by a computed name.
                 dynamic.run_value = true;
                 dynamic.dynamic_invoke = true;
+                blockers.push(Blocker {
+                    at: Span {
+                        start: t.start,
+                        end: toks[i + 1].end,
+                    },
+                    cause: Cause::CreateCall,
+                });
             }
             _ => {}
         }

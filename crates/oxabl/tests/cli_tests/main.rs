@@ -105,6 +105,7 @@ mod related_cli;
 // The scripts need a POSIX shell.
 #[cfg(unix)]
 mod release_vsix_script;
+mod rename_blockers_cli;
 mod rename_cli;
 mod schema_cache;
 mod schema_check_cli;

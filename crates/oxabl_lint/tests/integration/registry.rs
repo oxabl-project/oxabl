@@ -111,6 +111,9 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("CL010", "missing-override", "strict.calls", warning),
             ("CL011", "override-without-base", "strict.calls", warning),
             ("CL015", "output-overwritten", "strict.calls", warning),
+            ("CL012", "computed-event-name", "strict.calls", warning),
+            ("CL013", "unfollowed-handle-call", "strict.calls", warning),
+            ("CL014", "super-procedure", "strict.calls", warning),
             ("TX006", "missing-no-undo", "strict.transactions", warning),
             ("HD001", "handle-not-deleted", "strict.handles", warning),
             ("HD002", "delete-not-in-finally", "strict.handles", warning),
@@ -215,7 +218,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 || (m.group == "strict.transactions" && m.code != "TX006")
                 || matches!(
                     m.code,
-                    "CL003" | "CL004" | "CL008" | "CL009" | "CL010" | "CL011" | "CL015"
+                    "CL003" | "CL004" | "CL008" | "CL009" | "CL010" | "CL011" | "CL013" | "CL015"
                 ),
             "{}",
             m.code

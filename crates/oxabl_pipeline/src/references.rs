@@ -709,7 +709,7 @@ impl Referent {
                     handles = true;
                     note(HANDLE_SHORT);
                     if dynamic.run_value {
-                        hide(RUN_VALUE_SHORT);
+                        hide(&format!("{RUN_VALUE_SHORT} (rule `run-value`)"));
                     }
                     if runs_rcode(dynamic, &program) {
                         hide(
@@ -718,23 +718,25 @@ impl Referent {
                         );
                     }
                     if dynamic.dynamic_function {
-                        hide("a DYNAMIC-FUNCTION can call it");
+                        hide("a DYNAMIC-FUNCTION can call it (rule `dynamic-invoke`)");
                     }
                     if dynamic.unfollowed_names(&self.name) {
                         hide(
-                            "a call through a handle that oxabl cannot follow, or a super procedure, can call it",
+                            "a call through a handle that oxabl cannot follow, or a super \
+                             procedure, can call it (rule `unfollowed-handle-call`)",
                         );
                     }
                     if dynamic.supplied_by_super(&self.name) {
                         hide(
                             "a program runs `RUN` of this name with no declaration and the workspace \
-                             adds a super procedure, which can supply the routine",
+                             adds a super procedure, which can supply the routine (rule \
+                             `super-procedure`)",
                         );
                     }
                     if dynamic.event_computed {
                         hide(
                             "a SUBSCRIBE, RUN-PROCEDURE, EVENT-PROCEDURE or callback with a \
-                             computed name can run any routine",
+                             computed name can run any routine (rule `computed-event-name`)",
                         );
                     }
                     // A string that is the name: a callback, an event statement

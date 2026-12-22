@@ -71,7 +71,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | NL003 | `field-after-failed-find` | `strict.nulls` | A buffer field used after a FIND ... NO-ERROR that may have failed, with no AVAILABLE test. |
 | NL004 | `nullable-db-field` | `strict.nulls` | A database field that starts at `?` and is not mandatory, used without a test for `?`. |
 | NL005 | `missing-return` | `strict.nulls` | A method, function or property getter with a return type that has a path to its end with no RETURN, or a `RETURN.` with no value, so it returns `?`. |
-| CL001 | `run-value` | `strict.calls` | RUN VALUE(...) with a target chosen at run time. |
+| CL001 | `run-value` | `strict.calls` | RUN VALUE(...), also with a literal name and after PERSISTENT in a trigger, and CREATE CALL. Each makes the rename of a procedure or a function refuse. |
 | CL002 | `dynamic-invoke` | `strict.calls` | DYNAMIC-FUNCTION, DYNAMIC-INVOKE, DYNAMIC-NEW, DYNAMIC-PROPERTY and CALL objects. |
 | CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. For a wrong count, the finding names the first argument or parameter that does not fit. |
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
@@ -83,6 +83,9 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL010 | `missing-override` | `strict.calls` | A method with the signature of an inherited method and no `OVERRIDE`. Has a fix that adds `OVERRIDE`. |
 | CL011 | `override-without-base` | `strict.calls` | `OVERRIDE` on a method that no superclass has, with those parameters. |
 | CL015 | `output-overwritten` | `strict.calls` | An OUTPUT argument is overwritten on every path before anything reads it. |
+| CL012 | `computed-event-name` | `strict.calls` | An event statement or a callback that names its procedure with an expression. A rename of any procedure or function refuses while one is there. |
+| CL013 | `unfollowed-handle-call` | `strict.calls` | A call that oxabl cannot follow to a program: RUN name IN a handle that is not set by RUN program PERSISTENT SET of one program, RUN SUPER or SUPER(...) outside a class, and the calls past the limit of one file. A rename of that name, or of any routine for SUPER and the limit, refuses. |
+| CL014 | `super-procedure` | `strict.calls` | ADD-SUPER-PROCEDURE. A rename of a routine refuses when a RUN of its name has no declaration in its program. |
 
 Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, DB002, DB005, DB006, NL003, NL004, IG001, IG002, IG003, ST001). The `strict.transactions`, `strict.locks`, `strict.access` and `strict.integrity` rules also report nothing in a file with a recovered parse or an include that did not expand, because the missing text can hold a block, a buffer, a transaction or a temp-table. In a class whose base class the index cannot read, they report nothing for a table that the base class may shadow with a temp-table.
 
