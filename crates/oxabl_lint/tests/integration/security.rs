@@ -121,6 +121,7 @@ fn every_security_rule_has_a_help_text_and_a_security_severity() {
             ("ABLSEC018", "metaschema-write", medium),
             ("ABLSEC019", "table-write-policy", medium),
             ("ABLSEC020", "sensitive-field-logged", medium),
+            ("ABLSEC021", "sensitive-field-serialized", medium),
         ]
     );
 }

@@ -14,25 +14,26 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 
 use crate::df::DfInput;
 use crate::rules::{
-    ABLSEC017, ABLSEC018, ABLSEC019, ABLSEC020, CL001, CL002, CL003, CL004, CL005, CL006, CL007,
-    CL008, CL009, CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002, DB005, DB006, DB007,
-    DB008, DB009, DB010, HD001, HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001,
-    LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008, LINT0009, LINT0010,
-    LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005, ST001, TX001, TX002, TX003,
-    TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read, block_var_used_outside,
-    break_group_skipped, class_buffer_moved, class_buffer_unpositioned, class_contracts,
-    class_name, computed_event_name, condition_false, create_misses_mandatory,
+    ABLSEC017, ABLSEC018, ABLSEC019, ABLSEC020, ABLSEC021, CL001, CL002, CL003, CL004, CL005,
+    CL006, CL007, CL008, CL009, CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002, DB005,
+    DB006, DB007, DB008, DB009, DB010, HD001, HD002, HD003, HD004, HD005, IG001, IG002, IG003,
+    LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008, LINT0009,
+    LINT0010, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005, ST001, TX001, TX002,
+    TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
+    block_var_used_outside, break_group_skipped, class_buffer_moved, class_buffer_unpositioned,
+    class_contracts, class_name, computed_event_name, condition_false, create_misses_mandatory,
     create_misses_unique_key, default_lock, delete_not_in_finally, dynamic_invoke,
     extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
     handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
     lock_upgrade_in_loop, locked_never_true, member_call_mismatch, memptr_not_freed,
     metaschema_write, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
     output_overwritten, persistent_procedure_leak, procedure_wide_transaction, run_value,
-    scope_widened, sensitive_field_logged, shared_state, signature_mismatch, super_procedure,
-    table_write_policy, transaction_spans_call, transaction_spans_ui, triggers_disabled,
-    type_mismatch_assignment, undefined_symbol, unfollowed_handle_call, unknown_in_comparison,
-    unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
-    unresolved_call, unused_variable, valexp_bypassed, whole_index_scan,
+    scope_widened, sensitive_field_logged, sensitive_field_serialized, shared_state,
+    signature_mismatch, super_procedure, table_write_policy, transaction_spans_call,
+    transaction_spans_ui, triggers_disabled, type_mismatch_assignment, undefined_symbol,
+    unfollowed_handle_call, unknown_in_comparison, unknown_member, unknown_propagation,
+    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
+    whole_index_scan,
 };
 use crate::shared::RunShared;
 
@@ -1252,6 +1253,21 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .context_free()
         .reported_at_use_site(),
         body: Body::FieldShared(sensitive_field_logged::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            ABLSEC021,
+            sensitive_field_serialized::NAME,
+            sensitive_field_serialized::GROUP,
+            sensitive_field_serialized::DESCRIPTION,
+        )
+        .with_default_severity(sensitive_field_serialized::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .with_help(sensitive_field_serialized::HELP)
+        .with_security_severity(SecuritySeverity::Medium)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(sensitive_field_serialized::check_shared),
     },
 ];
 

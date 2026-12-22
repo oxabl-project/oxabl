@@ -16,7 +16,7 @@ use super::local_values::{NOTHING, SourceId};
 use super::syntactic::{Visitor, walk_block};
 
 /// The temp-tables that a temp-table may be `LIKE`, one after the other.
-const LIKE_CHAIN_MAX: u32 = 8;
+pub(super) const LIKE_CHAIN_MAX: u32 = 8;
 
 /// One classified field.
 pub(super) struct Field {
@@ -87,19 +87,24 @@ pub(super) struct Classified<'a> {
 }
 
 impl<'a> Classified<'a> {
-    pub(super) fn new(program: StmtList, ctx: &'a AnalysisContext, effects: &FileEffects) -> Self {
+    /// What the schema and the file's temp-tables say, with no reads.
+    pub(super) fn declared(program: StmtList, ctx: &'a AnalysisContext) -> Self {
         let mut declarations = Declarations {
             pools: ctx.pools,
             tables: TempTables::default(),
         };
         walk_block(&mut declarations, ctx.pools, program);
-        let mut out = Classified {
+        Classified {
             classes: ctx.lint_severities.field_classes(),
             temp_tables: declarations.tables,
             fields: Vec::new(),
             ids: FxHashMap::default(),
             reads: BTreeMap::new(),
-        };
+        }
+    }
+
+    pub(super) fn new(program: StmtList, ctx: &'a AnalysisContext, effects: &FileEffects) -> Self {
+        let mut out = Self::declared(program, ctx);
         for used in effects.field_uses() {
             if used.access != FieldAccess::Read {
                 continue;

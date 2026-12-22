@@ -295,3 +295,111 @@ fn without_classes_nothing_is_reported() {
     let dir = workspace("", &[("a.p", &text)]);
     assert_eq!(check(&dir, LOGGED), [] as [&str; 0]);
 }
+
+const SERIALIZED: &str = "ABLSEC021";
+
+const ALL: &str = "`person.email` (pii), `person.password` (credential), `person.ssn` (pii)";
+
+#[test]
+fn each_holder_of_a_classified_field_is_named_when_it_is_serialized() {
+    let found = program(
+        SERIALIZED,
+        "DEFINE TEMP-TABLE tt LIKE person.\n\
+         DEFINE TEMP-TABLE tu FIELD contact LIKE person.email FIELD gone LIKE person.ssn SERIALIZE-HIDDEN.\n\
+         DEFINE BUFFER other FOR person.\n\
+         DEFINE DATASET ds FOR tu.\n\
+         DEFINE VARIABLE lok AS LOGICAL NO-UNDO.\n\
+         BUFFER person:SERIALIZE-ROW(\"JSON\", \"file\", \"a\").\n\
+         BUFFER other:WRITE-JSON(\"file\", \"a\").\n\
+         TEMP-TABLE tt:WRITE-JSON(\"file\", \"a\").\n\
+         lok = TEMP-TABLE tu:WRITE-XML(\"file\", \"a\").\n\
+         DATASET ds:WRITE-JSON(\"file\", \"a\").\n\
+         IF NOT TEMP-TABLE tu:DEFAULT-BUFFER-HANDLE:SERIALIZE-ROW(\"JSON\", \"file\", \"a\") THEN\n\
+           MESSAGE \"no\".\n",
+    );
+    let whole = |line, method: &str, holder: &str, name: &str| {
+        let fields = ALL.replace("person.", &format!("{name}."));
+        format!(
+            "a.p:{line} `{method}` writes {holder} `{name}` with the classified fields {fields}"
+        )
+    };
+    let contact = |line, method: &str, holder: &str| {
+        format!(
+            "a.p:{line} `{method}` writes {holder} with the classified field `tu.contact` (pii)"
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            whole(7, "SERIALIZE-ROW", "buffer", "person"),
+            format!("a.p:8 `WRITE-JSON` writes buffer `other` with the classified fields {ALL}"),
+            whole(9, "WRITE-JSON", "temp-table", "tt"),
+            contact(10, "WRITE-XML", "temp-table `tu`"),
+            contact(11, "WRITE-JSON", "dataset `ds`"),
+            contact(12, "SERIALIZE-ROW", "temp-table `tu`"),
+        ]
+    );
+}
+
+#[test]
+fn a_handle_variable_brings_the_data_that_every_path_gives_it() {
+    let found = program(
+        SERIALIZED,
+        "DEFINE TEMP-TABLE tu FIELD contact LIKE person.email.\n\
+         DEFINE TEMP-TABLE plain FIELD a AS CHARACTER.\n\
+         DEFINE VARIABLE h AS HANDLE NO-UNDO.\n\
+         DEFINE VARIABLE copy AS HANDLE NO-UNDO.\n\
+         h = TEMP-TABLE tu:HANDLE.\n\
+         h:WRITE-JSON(\"file\", \"a\").\n\
+         copy = h.\n\
+         copy:DEFAULT-BUFFER-HANDLE:SERIALIZE-ROW(\"JSON\", \"file\", \"a\").\n\
+         IF person.city = \"\" THEN h = TEMP-TABLE plain:HANDLE.\n\
+         h:WRITE-JSON(\"file\", \"a\").\n\
+         RUN other.p (OUTPUT copy).\n\
+         copy:WRITE-JSON(\"file\", \"a\").\n",
+    );
+    let held = |line, method: &str, variable: &str| {
+        format!(
+            "a.p:{line} `{method}` writes temp-table `tu`, held by `{variable}`, with the \
+             classified field `tu.contact` (pii)"
+        )
+    };
+    assert_eq!(
+        found,
+        [held(7, "WRITE-JSON", "h"), held(9, "SERIALIZE-ROW", "copy"),]
+    );
+}
+
+#[test]
+fn hidden_fields_and_records_without_classified_fields_are_not_reported() {
+    let found = program(
+        SERIALIZED,
+        "DEFINE TEMP-TABLE tt FIELD contact LIKE person.email SERIALIZE-HIDDEN\n\
+           FIELD secret LIKE person.ssn XML-NODE-TYPE \"HIDDEN\"\n\
+           FIELD city LIKE person.city.\n\
+         DEFINE TEMP-TABLE tv LIKE tt.\n\
+         DEFINE TEMP-TABLE whole SERIALIZE-HIDDEN LIKE person.\n\
+         DEFINE TEMP-TABLE plain FIELD email AS CHARACTER.\n\
+         DEFINE DATASET ds FOR plain.\n\
+         DEFINE VARIABLE o AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n\
+         TEMP-TABLE tt:WRITE-JSON(\"file\", \"a\").\n\
+         TEMP-TABLE tv:WRITE-JSON(\"file\", \"a\").\n\
+         TEMP-TABLE whole:WRITE-JSON(\"file\", \"a\").\n\
+         TEMP-TABLE plain:WRITE-JSON(\"file\", \"a\").\n\
+         DATASET ds:WRITE-XML(\"file\", \"a\").\n\
+         TEMP-TABLE unknown:WRITE-JSON(\"file\", \"a\").\n\
+         o:WRITE-JSON(\"file\", \"a\").\n",
+    );
+    assert_eq!(found, [] as [&str; 0]);
+}
+
+#[test]
+fn a_file_that_hides_a_field_through_a_handle_is_not_judged() {
+    let found = program(
+        SERIALIZED,
+        "DEFINE TEMP-TABLE tt LIKE person.\n\
+         BUFFER tt:BUFFER-FIELD(\"ssn\"):SERIALIZE-HIDDEN = TRUE.\n\
+         TEMP-TABLE tt:WRITE-JSON(\"file\", \"a\").\n",
+    );
+    assert_eq!(found, [] as [&str; 0]);
+}

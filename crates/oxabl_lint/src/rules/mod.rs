@@ -42,6 +42,7 @@ pub mod run_value;
 pub mod scope_widened;
 mod security_support;
 pub mod sensitive_field_logged;
+pub mod sensitive_field_serialized;
 pub mod shared_state;
 pub mod signature_mismatch;
 pub mod super_procedure;
@@ -223,6 +224,9 @@ pub const ABLSEC019: &str = "ABLSEC019";
 
 /// Diagnostic code for `sensitive-field-logged` (ABLSEC020).
 pub const ABLSEC020: &str = "ABLSEC020";
+
+/// Diagnostic code for `sensitive-field-serialized` (ABLSEC021).
+pub const ABLSEC021: &str = "ABLSEC021";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";

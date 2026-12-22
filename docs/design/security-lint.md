@@ -19,6 +19,7 @@ The `security` group holds rules about what a program may do to the database and
 | ABLSEC018 | `metaschema-write` | medium |
 | ABLSEC019 | `table-write-policy` | medium |
 | ABLSEC020 | `sensitive-field-logged` | medium |
+| ABLSEC021 | `sensitive-field-serialized` | medium |
 
 ## Field classes
 
@@ -146,6 +147,21 @@ A variable is followed only when the flow facts show what it holds: it is `NO-UN
 A `RUN` or a call may close an output, so after one a `DISPLAY` with no stream is not reported. A value that leaves the routine first (a parameter, a shared variable, a field of a record) is not followed: that is taint analysis, which #942 plans.
 
 `PUT` options and the items after them are not in the syntax tree, so every classified field that the statement names after its first values is taken as written.
+
+## ABLSEC021 `sensitive-field-serialized` (#809)
+
+It reports `WRITE-JSON`, `WRITE-XML` and `SERIALIZE-ROW` on a buffer, temp-table or dataset that holds a classified field. With no classes it does nothing.
+
+The object is `BUFFER b:`, `TEMP-TABLE t:` or `DATASET d:`, or a handle variable that holds the `HANDLE`, `DEFAULT-BUFFER-HANDLE` or `TABLE-HANDLE` of one of these on every path, followed as ABLSEC020 follows a variable. The fields are those of the database table of a buffer, the fields that a temp-table takes with `LIKE` (the table or a field), and all of them for the buffers of a dataset.
+
+It is silent:
+
+- for a field that the temp-table hides (`SERIALIZE-HIDDEN`, or `XML-NODE-TYPE "HIDDEN"`), and for a temp-table, buffer or dataset that is hidden as a whole;
+- for a whole file that sets `SERIALIZE-HIDDEN` or `XML-NODE-TYPE` through a handle, because the field is not known;
+- for a handle from elsewhere (a parameter, `CREATE`, a property), and a temp-table that the file does not define;
+- for a JSON or XML object of the program, whose `WRITE-JSON` writes what the program put there.
+
+The issue also asks which entry point returns the data. That needs reachability across files, which the group does not have yet (#942), so a record that an entry point returns as an `OUTPUT` parameter is not reported.
 
 ## Lessons that bind later rules
 
