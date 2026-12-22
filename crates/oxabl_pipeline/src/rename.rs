@@ -9,6 +9,7 @@
 //! workspace is in `oxabl_daemon::rename`. See `docs/design/rename.md`.
 
 use oxabl_lexer::Kind;
+use oxabl_schema::fold_atom;
 use oxabl_semantic::NamespaceId;
 use oxabl_semantic::{IndexAnswer, IndexName};
 
@@ -399,7 +400,7 @@ impl Navigation<'_, '_> {
     /// would be ambiguous.
     fn schema_clash(&self, new_name: &str) -> Option<String> {
         let schema = &self.run.config().schema;
-        if schema.table(new_name).is_some() {
+        if !schema.tables_named(&fold_atom(new_name)).is_empty() {
             return Some(format!("`{new_name}` is the name of a database table"));
         }
         schema

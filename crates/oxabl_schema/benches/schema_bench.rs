@@ -5,8 +5,9 @@ use std::sync::Mutex;
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use oxabl_common::FileId;
 use oxabl_schema::{
-    DatabaseFile, DatabaseFiles, DatabaseScope, Schema, SchemaCache, SchemaLayoutKey, SchemaLoader,
-    SchemaSource, fold_atom, parse_df, parse_df_tree,
+    Bindings, Buffer, DatabaseFile, DatabaseFiles, DatabaseScope, Operand, Qualifier, Schema,
+    SchemaCache, SchemaLayoutKey, SchemaLoader, SchemaSource, StatementForm, UnitKind, fold_atom,
+    parse_df, parse_df_tree,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -148,6 +149,28 @@ fn lookup_table(c: &mut Criterion) {
     }
 }
 
+/// An abbreviation of a bound name, in a main block that binds ten buffers.
+fn bindings_lookup(c: &mut Criterion) {
+    for count in [2, 240] {
+        let schema = databases(count, 100);
+        let mut bindings = Bindings::new();
+        bindings.enter_unit(UnitKind::Main, false);
+        for at in (2..100).step_by(10) {
+            let written = format!("table-{at:05}");
+            let buffer = Buffer {
+                table: schema.tables_named(&fold_atom(&written))[0],
+                written: &written,
+                qualifier: Qualifier::Logical,
+            };
+            bindings.begin_statement();
+            bindings.reference(&schema, StatementForm::Find, Operand::Record, buffer);
+        }
+        c.bench_function(&format!("bindings_lookup:abbreviation:{count}"), |b| {
+            b.iter(|| black_box(bindings.lookup(black_box("table-0004"), &schema)));
+        });
+    }
+}
+
 criterion_group!(
     benches,
     parse_sp2k,
@@ -155,6 +178,7 @@ criterion_group!(
     load_sp2k,
     load_sp2k_cached,
     load_large_merged,
-    lookup_table
+    lookup_table,
+    bindings_lookup
 );
 criterion_main!(benches);

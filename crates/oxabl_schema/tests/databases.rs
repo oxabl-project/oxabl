@@ -550,6 +550,25 @@ fn a_cached_load_gives_the_schema_back_and_a_new_layout_misses() {
     assert_eq!(answer(&swapped, "u", ANY), "dbb.u");
 }
 
+// A hit and a miss give the same schema, so the count of stores tells them
+// apart.
+#[test]
+fn an_entry_of_version_2_is_a_miss() {
+    let layout = layout(&[
+        ("dba", &[("a.df", tables(&["t"]))]),
+        ("dbb", &[("b.df", tables(&["u"]))]),
+    ]);
+    let cache = Memory::default();
+    let load =
+        || SchemaLoader::load_databases_cached(&layout.databases, &[], &layout.fs, Some(&cache)).0;
+    load();
+    for entry in cache.entries.lock().unwrap().values_mut() {
+        entry[8..12].copy_from_slice(&2u32.to_le_bytes());
+    }
+    load();
+    assert_eq!(*cache.stored.lock().unwrap(), 2);
+}
+
 /// An entry of another layout under the same key is not taken.
 #[test]
 fn an_entry_of_another_layout_is_not_used() {

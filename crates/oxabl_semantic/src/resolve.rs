@@ -6980,7 +6980,7 @@ impl<'a> ResolveWalker<'a> {
         ]
         .iter()
         .any(|ns| self.tree.resolve_name(scope, *ns, &first).is_some())
-            || (self.ctx.schema_loaded && self.ctx.schema.table_id(&first).is_some())
+            || (self.ctx.schema_loaded && !self.ctx.schema.tables_named(&first).is_empty())
         {
             return;
         }
@@ -7031,10 +7031,10 @@ impl<'a> ResolveWalker<'a> {
         }
         if self.ctx.schema_loaded {
             let schema = self.ctx.schema;
-            if schema.table_id(&first).is_some()
+            if !schema.tables_named(&first).is_empty()
                 || segments
                     .next()
-                    .is_some_and(|second| schema.table_id(&fold_atom(second)).is_some())
+                    .is_some_and(|second| !schema.tables_named(&fold_atom(second)).is_empty())
             {
                 return true;
             }
@@ -15983,6 +15983,101 @@ mod class_site_guard_tests {
     impl WorkspaceIndex for EmptyIndex {
         fn class(&self, _name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
             IndexAnswer::NotFound
+        }
+
+        fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
+            IndexAnswer::NotFound
+        }
+
+        fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
+            IndexAnswer::NotFound
+        }
+
+        fn shared_producer(&self, _name: &IndexName) -> IndexAnswer<IndexedFileId> {
+            IndexAnswer::NotFound
+        }
+
+        fn revision(&self) -> IndexRevision {
+            IndexRevision::new(1)
+        }
+    }
+
+    /// Two databases, `dba` and `dbb`, that each have a table `acct`.
+    fn two_databases() -> Schema {
+        use oxabl_schema::{DatabaseFile, DatabaseFiles, SchemaLoader};
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        let databases: Vec<DatabaseFiles> = ["dba", "dbb"]
+            .into_iter()
+            .zip([FileId::new(1), FileId::new(2)])
+            .map(|(name, id)| {
+                let path = std::path::PathBuf::from(format!("/{name}.df"));
+                fs.insert(path.clone(), "ADD TABLE \"acct\"\n".to_string());
+                DatabaseFiles {
+                    name: name.to_string(),
+                    files: vec![DatabaseFile { id, path }],
+                }
+            })
+            .collect();
+        let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &[], &fs);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        schema
+    }
+
+    // A name that two databases give is still a table, never a class to look up.
+    #[test]
+    fn a_table_of_two_databases_is_no_class_receiver() {
+        let schema = two_databases();
+        let program_source = "";
+        let tokens = oxabl_lexer::tokenize(program_source);
+        let program = oxabl_parser::Parser::new(&tokens, program_source).parse_program();
+        let ctx = AnalysisContext::new(FileId::UNKNOWN, program_source, &schema, &program.pools)
+            .with_index(&EmptyIndex);
+        let (tree, mut symbols, _, _) = declare_pass(program.statements, &ctx);
+        let mut walker = ResolveWalker::new(&ctx, &tree, &mut symbols, program.statements);
+        for receiver in ["acct.k", "dba.acct.k"] {
+            assert!(
+                walker.receiver_is_no_class(receiver, ScopeId::ROOT),
+                "{receiver}"
+            );
+        }
+        assert!(!walker.receiver_is_no_class("other.k", ScopeId::ROOT));
+    }
+
+    // The same when the index does have a class of the dotted name.
+    #[test]
+    fn a_field_of_a_table_of_two_databases_is_not_looked_up_as_a_class() {
+        let schema = two_databases();
+        let source = "MESSAGE acct.k:DATA-TYPE other.k:DATA-TYPE.\n";
+        let tokens = oxabl_lexer::tokenize(source);
+        let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+        assert!(program.errors.is_empty(), "{:?}", program.errors);
+        let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
+            .with_index(&AnyClass);
+        let (tree, mut symbols, _, rev) = declare_pass(program.statements, &ctx);
+        resolve_pass(program.statements, &ctx, &tree, &mut symbols, rev);
+        let looked_up: Vec<&str> = symbols
+            .class_lookups()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert!(looked_up.contains(&"other.k"), "{looked_up:?}");
+        assert!(!looked_up.contains(&"acct.k"), "{looked_up:?}");
+    }
+
+    /// An index that has a class of every name.
+    struct AnyClass;
+
+    impl WorkspaceIndex for AnyClass {
+        fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
+            IndexAnswer::Found(Arc::new(ClassDescriptor {
+                name: name.clone(),
+                members_complete: true,
+                is_abstract: false,
+                file: IndexedFileId::new(1),
+                kind: crate::ClassKind::Class,
+                inherits: None,
+                implements: Vec::new(),
+                imports: Default::default(),
+            }))
         }
 
         fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {

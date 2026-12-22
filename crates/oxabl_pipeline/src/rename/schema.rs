@@ -11,6 +11,7 @@
 //! listed ([`DynamicUse`]) and left as it is. See `docs/design/rename.md`.
 
 use oxabl_lexer::Kind;
+use oxabl_schema::fold_atom;
 
 use super::holds_word;
 use super::scan::after_attribute_colon;
@@ -81,7 +82,7 @@ impl Navigation<'_, '_> {
     /// another one.
     fn is_schema_name(&self, word: &str) -> bool {
         let schema = &self.run.config().schema;
-        schema.table(word).is_some()
+        !schema.tables_named(&fold_atom(word)).is_empty()
             || schema
                 .tables()
                 .any(|(_, table)| table.field(word).is_some())

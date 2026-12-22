@@ -3303,6 +3303,7 @@ dependencies = [
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_schema",
+ "oxabl_workspace",
  "rust_decimal",
  "rustc-hash",
  "smallvec",

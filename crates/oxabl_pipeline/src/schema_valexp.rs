@@ -265,7 +265,7 @@ impl Names<'_> {
         if self.resolves_field(name)
             || self.is_builtin(name)
             || is_system_handle(name)
-            || self.schema.table(name).is_some()
+            || !self.schema.tables_named(&fold_atom(name)).is_empty()
         {
             return;
         }
