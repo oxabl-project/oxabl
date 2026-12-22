@@ -755,3 +755,35 @@ fn the_word_under_the_cursor_binds_no_table_for_its_own_spelling() {
         ])
     );
 }
+
+/// `Cust` abbreviates a table of each database. The default buffer that the
+/// first statement binds decides it, for every definition that names it.
+#[test]
+fn an_abbreviation_after_a_default_buffer_names_one_table_in_each_definition() {
+    let cases = [
+        "DEFINE BUFFER b FOR Cust.\nDISPLAY b.|\n",
+        "DEFINE TEMP-TABLE tt LIKE Cust.\nDISPLAY tt.|\n",
+        "PROCEDURE p:\nFIND FIRST crm.Customer.\n\
+         DEFINE PARAMETER BUFFER pb FOR Cust.\nDISPLAY pb.|\nEND PROCEDURE.\n",
+    ];
+    for case in cases {
+        let marked = match case.starts_with("PROCEDURE") {
+            true => case.to_string(),
+            false => format!("FIND FIRST crm.Customer.\n{case}"),
+        };
+        let answer = two_copies()
+            .file(
+                "db/shop.df",
+                "ADD TABLE \"Customer\"\nADD FIELD \"ShopOnly\" OF \"Customer\" AS integer\n",
+            )
+            .file(
+                "db/crm.df",
+                "ADD TABLE \"Customer\"\nADD FIELD \"CrmOnly\" OF \"Customer\" AS integer\n",
+            )
+            .start_multi()
+            .complete("main.p", &marked);
+        let list = answer.list();
+        list.contains(FIELD, &["CrmOnly"]);
+        list.lacks(&["ShopOnly"]);
+    }
+}
