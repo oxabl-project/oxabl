@@ -41,6 +41,16 @@ An object with no use found is `not used` only when the pass has no gap that can
 
 A count of uses leaves out the uses that a gap hides, so it can be too low. It can also be too high: a `USE-INDEX` that names an index with the name of a field is counted as a use of that field (see the known limits). So a count above 0 says that a place names the object, not that the place is a use.
 
+## Two or more databases
+
+A project whose schema files divide into databases (`docs/design/multi-database.md`, "The mode") is compared database by database:
+
+- The base is divided by the `oxabl.toml` at the base revision, with the overrides of the command. A base with no configuration of its own (a file or a folder) is divided as the new schema is. A base file that then maps to no database is exit 2.
+- The two schemas are paired by logical database name and diffed one database at a time. A database with files on one side only adds or removes all its objects. Every object in the report is named `database.name`.
+- A change of the layout (the databases and their order, the aliases, which databases have files, the database of a file) can change what a name means with no change of an object. Each change is a `note: layout: ...` line. Every name that the layout can move is then `notKnown`, one row for each file with the reason `the database layout changed`, and each of those programs is compared. A name `db.t` is not one of them when `db` has schema files on both sides. A layout row does not fail the run.
+
+See `docs/design/multi-database.md`, "How a schema change reaches a name".
+
 ## Exit codes and output
 
 - `0`: nothing is reported.
@@ -85,6 +95,9 @@ Each row is a change to a base schema of `customer` and `ordhead`, with a sequen
 - A rename is only what `--renames` says. A rename with no hint is a drop and an add, and the uses of the old name are reported as uses of a dropped object.
 - A change of a data type is reported as a new diagnostic only where the type check sees a mismatch (an assignment). A program that uses the field in an expression that the compiler refuses (error 223) gets no finding, so each program that reads a field whose data type changes is listed under `notKnown` and the summary does not say that nothing breaks. The list does not fail the run, as an `unsure` conflict does not.
 - Many dropped fields of one big table walk the rows of that table once for each field.
+- With two or more databases, one name that oxabl cannot place can make every dropped or renamed object `not known`. A table name that oxabl does not know the answer of is a gap that can hide a use of any table, field or index: a name that two databases hold and that a statement before it may have bound, an abbreviation that a database with no schema file could answer, an unknown qualifier, or a name past a limit of the analysis. Only `db.t` with a `db` that has no schema file, and a name that no database with a schema file holds or abbreviates, make no gap. So such a workspace gets `not known` rows more often than one database would. The rule is coarse on purpose: a row for each candidate table missed uses, and a gap cannot (`docs/design/multi-database.md`, "What stays unknown").
+- A database that `[workspace.preprocessor] databases` lists and no file describes could hold any name. Give it a schema file to get exact answers.
+- An alias that `CREATE ALIAS` makes at run time and that `[workspace.preprocessor] aliases` does not declare is an unknown qualifier: `alias.t` gives no finding and is a gap. `DICTDB` that a program moves with `CREATE ALIAS dictdb` is read as the first database unless `aliases` says otherwise.
 
 ## Tests
 

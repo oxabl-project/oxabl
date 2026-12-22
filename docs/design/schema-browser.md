@@ -21,11 +21,12 @@ gives the same tables and fields as a load at each place, which the analysis
 did before: the last load of a file replaces what its earlier loads declared.
 
 - Each `.df` file is one database. Its name is the file name without the
-  extension. A file is read after the files before it
-  (`oxabl_pipeline::schema_database`), with the merge rules of the loader
+  extension. A file is read after the files before it (with two or more
+  databases, after the earlier files of its database,
+  `oxabl_pipeline::schema_database`), with the merge rules of the loader
   (`oxabl_schema::SchemaLoader::load_file_after`, the code that
   `SchemaLoader::load_files` runs for each file). The analysis merges all
-  files into one schema in which the last declaration of a table wins. The
+  files of a database into one schema in which the last declaration of a table wins. The
   tree shows what each file declares, so a table that two files declare shows
   in both databases. The duplicate warnings of one file are about that file
   only: a table that an earlier file also declares gives no `SCHEMA0010` in
@@ -342,5 +343,6 @@ layer.
 - The loader's caps count the tables of all files; the tree counts per file,
   so past 100,000 tables in all the tree can show tables that the analysis
   refused.
-- The database name is a guess from the file name. A `.df` holds no logical
-  database name.
+- With one database, the database name is a guess from the file name. A `.df`
+  holds no logical database name. With two or more databases the names come
+  from the configuration.

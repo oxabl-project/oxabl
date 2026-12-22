@@ -508,8 +508,8 @@ Buffers, temp-tables and tables, as the row of the statement allows:
   starts with `_`.
 - No schema configured or loaded: only buffers and temp-tables, with
   `isIncomplete: true`.
-- With more than one database, the database names come too (kind `Module`,
-  detail `database`), for `db.` (see "Database-qualified names").
+- With two or more database names (see "Database-qualified names"), the
+  names come too (kind `Module`, detail `database`), for `db.`.
 
 ### Joins
 
@@ -1058,16 +1058,31 @@ formatter does not abbreviate in that mode either.
 
 ## Database-qualified names
 
-The schema model has no database names. As the preprocessor does when
-`[workspace.preprocessor].databases` is absent, the logical name of a database
-is the file name of its `.df` without the extension
-(`schema/shop.df` gives `shop`). The database of a table is the `.df` that
-defines it (`Schema::table_source`).
+With two or more databases (`docs/design/multi-database.md`, "The mode"), the
+schema knows their names. `db.` takes a logical name of
+`[workspace.preprocessor] databases`, a declared alias or `DICTDB`, without
+case.
 
-- With more than one `.df`, a table item names its database in the detail
-  (`Database table, shop`), and `db.` gives the tables of that database
-  (with the name `db` matched without case).
-- `db.Customer.` gives the fields of `Customer`.
+- A table item names its database in the detail (`Database table, shop`), and
+  `db.` gives the tables of that database. `db.Customer.` gives the fields of
+  `Customer`.
+- A table item inserts the table name alone when that name means this table at
+  the cursor, and `db.table` when it does not: two databases hold the name, a
+  database with no schema file could hold it, a buffer or temp-table of that
+  name is visible, or the statements before the cursor bind the name
+  elsewhere. After `db.`, an item inserts the table name.
+- When default buffers of one name from two or more databases are in use
+  (`dba.acct` and `dbb.acct`), each has its own item.
+
+With one database, the schema model has no database names. As the preprocessor
+does when `[workspace.preprocessor].databases` is absent, the logical name of a
+database is the file name of its `.df` without the extension (`schema/shop.df`
+gives `shop`), and the database of a table is the `.df` that defines it
+(`Schema::table_source`).
+
+- With more than one `.df`, a table item names its database in the detail, and
+  `db.` gives the tables of that database (with the name `db` matched without
+  case).
 - Items are inserted without the database name. A table that two `.df` files
   define is one table in the model; its item names the first database.
 
@@ -1176,7 +1191,7 @@ with `isIncomplete` and `items`, also when `items` is empty.
 | User function | `Function` | `FUNCTION <return type> (<params>)` |
 | Internal procedure | `Function` | `PROCEDURE` |
 | Built-in function | `Function` | The title in the documentation index (`ENTRY function`) |
-| Database table | `Struct` | `Database table`, or `Database table, <db>` with more than one database |
+| Database table | `Struct` | `Database table`, or `Database table, <db>` with two or more database names |
 | Temp-table | `Struct` | `Temp-table` |
 | Buffer | `Struct` | `Buffer for <table>` |
 | Schema field | `Field` | The type, `EXTENT n` when it has one, and `FORMAT "<format>"` when it has one: `CHARACTER FORMAT "x(30)"` |
