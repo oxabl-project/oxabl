@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::config::normalize_root_extensions;
+use crate::config::{is_logical_name, normalize_root_extensions};
 use crate::encoding::SourceEncoding;
 
 use super::host::{Host, Kind, ReadError};
@@ -15,6 +15,7 @@ use super::paths::{
     push_entry_unique,
 };
 use super::propath_xml::apply_excludes;
+use super::render::toml_string;
 use super::runtime::is_proversion;
 use super::{
     ALIASES_MAX, BUILD_PATH_ENTRIES_MAX, DB_CONNECTIONS_MAX, Entry, InitError, Line, LineKind,
@@ -1082,16 +1083,31 @@ fn apply_xref_suggestion(plan: &mut Plan, xrefs: &[PathClass]) {
 fn apply_db_connections(ctx: &JsonContext<'_>, conns: &[DbConnection], plan: &mut Plan) {
     let mut db_names: Vec<String> = Vec::new();
     let mut names_valid = !conns.is_empty();
+    let mut schemas = ConnectionSchemas::default();
 
     for (idx, conn) in conns.iter().enumerate() {
+        let mut schema_file = None;
         if let Some(schema) = conn.schema_file.as_deref().filter(|s| !s.trim().is_empty()) {
-            apply_db_schema(ctx, idx, schema, plan);
+            schema_file = apply_db_schema(ctx, idx, schema, plan);
+            schemas.stated += 1;
         }
         match conn.name.as_deref().map(str::trim) {
             Some(name)
                 if !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control) =>
             {
-                db_names.push(name.to_string());
+                if is_logical_name(name) {
+                    db_names.push(name.to_string());
+                    schemas.add(idx, name, schema_file, conn.aliases.as_deref());
+                } else {
+                    plan.report.push(Line {
+                        kind: LineKind::Warning,
+                        text: format!(
+                            "dbConnections[{idx}].name {} is not a logical database name; \
+                             databases does not list it",
+                            toml_string(name)
+                        ),
+                    });
+                }
             }
             _ => {
                 names_valid = false;
@@ -1124,12 +1140,90 @@ fn apply_db_connections(ctx: &JsonContext<'_>, conns: &[DbConnection], plan: &mu
             });
         }
     }
-    if names_valid {
+    if names_valid && !db_names.is_empty() {
+        // One schema file is one database, so it needs no more keys.
+        if schemas.stated >= 2 {
+            schemas.apply(&db_names, plan);
+        }
         plan.preprocessor.databases = Some(db_names);
     }
 }
 
-fn apply_db_schema(ctx: &JsonContext<'_>, idx: usize, raw: &str, plan: &mut Plan) {
+/// What the connections say about two or more databases.
+#[derive(Default)]
+struct ConnectionSchemas {
+    /// The connections that name a schema file.
+    stated: u32,
+    /// Each schema file of `files` and its names, in the order of connection.
+    files: Vec<(String, Vec<String>)>,
+    /// Each alias, the database it names and the place of its connection.
+    aliases: Vec<(String, String, usize)>,
+}
+
+impl ConnectionSchemas {
+    fn add(&mut self, idx: usize, name: &str, file: Option<String>, aliases: Option<&[String]>) {
+        for alias in aliases.unwrap_or_default() {
+            self.aliases.push((alias.clone(), name.to_string(), idx));
+        }
+        let Some(file) = file else {
+            return;
+        };
+        match self.files.iter_mut().find(|(earlier, _)| *earlier == file) {
+            Some((_, names)) => {
+                if !names
+                    .iter()
+                    .any(|earlier| earlier.eq_ignore_ascii_case(name))
+                {
+                    names.push(name.to_string());
+                }
+            }
+            None => self.files.push((file, vec![name.to_string()])),
+        }
+    }
+
+    /// Set the database of each file whose stem does not give it, and the
+    /// aliases that the configuration accepts.
+    fn apply(self, db_names: &[String], plan: &mut Plan) {
+        for (file, names) in self.files {
+            let stem = Path::new(&file).file_stem().and_then(|stem| stem.to_str());
+            let by_stem = matches!(
+                names.as_slice(),
+                [name] if stem.is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+            );
+            if !by_stem {
+                plan.schema_databases.push((file, names));
+            }
+        }
+        for (alias, database, idx) in self.aliases {
+            let taken = db_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&alias))
+                || (plan.preprocessor.aliases.iter())
+                    .any(|(earlier, _)| earlier.eq_ignore_ascii_case(&alias));
+            if is_logical_name(&alias) && !taken {
+                plan.preprocessor.aliases.push((alias, database));
+            } else {
+                plan.report.push(Line {
+                    kind: LineKind::Warning,
+                    text: format!(
+                        "dbConnections[{idx}].aliases {} is not written: it is not a logical \
+                         name, or a database or an earlier alias has it",
+                        toml_string(&alias)
+                    ),
+                });
+            }
+        }
+    }
+}
+
+/// Add the schema file of a connection. The result is its entry of `files`, when
+/// that entry is not a comment.
+fn apply_db_schema(
+    ctx: &JsonContext<'_>,
+    idx: usize,
+    raw: &str,
+    plan: &mut Plan,
+) -> Option<String> {
     match classify(raw, Dialect::Json, ctx.placement) {
         PathClass::Portable(portable) => {
             if !is_dlc_path(&portable) && ctx.host.kind(&ctx.dir.join(&portable)) != Kind::File {
@@ -1138,7 +1232,8 @@ fn apply_db_schema(ctx: &JsonContext<'_>, idx: usize, raw: &str, plan: &mut Plan
                     text: format!("dbConnections[{idx}].schemaFile \"{portable}\" does not exist"),
                 });
             }
-            push_entry_unique(&mut plan.schema_files, Entry::active(portable));
+            push_entry_unique(&mut plan.schema_files, Entry::active(portable.clone()));
+            return Some(portable);
         }
         PathClass::Outside(outside) => {
             push_entry_unique(
@@ -1160,6 +1255,7 @@ fn apply_db_schema(ctx: &JsonContext<'_>, idx: usize, raw: &str, plan: &mut Plan
             });
         }
     }
+    None
 }
 
 fn apply_misc_settings(settings: &Settings, plan: &mut Plan) {
@@ -1277,6 +1373,7 @@ mod tests {
             root_extensions: None,
             encoding: None,
             schema_files: Vec::new(),
+            schema_databases: Vec::new(),
             preprocessor: Environment::default(),
             build: BuildSuggestion::default(),
             report: Vec::new(),

@@ -4,13 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use crate::config::is_logical_name;
 use crate::discovery::{is_include_fragment, is_root_file};
 
 use super::host::{Host, ListedKind};
 use super::paths::is_usable_scan_path;
 use super::{
-    Entry, Line, LineKind, Plan, SCAN_DEPTH_MAX, SCAN_DIRECTORIES_MAX, SCAN_ENTRIES_MAX,
-    SCAN_SCHEMA_FILES_KEPT_MAX, SCAN_SCHEMA_FILES_MAX, SCAN_SOURCE_DIRECTORIES_MAX,
+    Entry, Line, LineKind, Plan, SCAN_DEPTH_MAX, SCAN_DIRECTORIES_MAX, SCAN_DUMP_BYTES_MAX,
+    SCAN_ENTRIES_MAX, SCAN_SCHEMA_FILES_KEPT_MAX, SCAN_SCHEMA_FILES_MAX,
+    SCAN_SOURCE_DIRECTORIES_MAX,
 };
 
 const SCAN_IGNORED: [&str; 5] = ["node_modules", "target", "build", "dist", "out"];
@@ -180,7 +182,7 @@ fn record_file(scan: &mut Scan, rel_prefix: &str, name: &str, schema_cap: usize)
 }
 
 /// Apply the full scan results (sources, include paths, and schema files) to `plan`.
-pub(crate) fn apply_full_scan(plan: &mut Plan, dir: &Path, result: &Scan) {
+pub(crate) fn apply_full_scan(host: &dyn Host, plan: &mut Plan, dir: &Path, result: &Scan) {
     emit_scan_walk_notes(plan, result);
 
     let root_dirs: Vec<String> = result
@@ -198,7 +200,7 @@ pub(crate) fn apply_full_scan(plan: &mut Plan, dir: &Path, result: &Scan) {
 
     apply_scanned_directories(plan, result, &root_dirs);
     apply_scanned_include_paths(plan, &inc_dirs);
-    apply_schema_scan(plan, result, false);
+    apply_schema_scan(host, plan, dir, result, false);
 
     if !result.root_has_sources && inc_dirs.is_empty() && result.schema_files.is_empty() {
         plan.report.push(Line {
@@ -284,7 +286,13 @@ fn incomplete_reason(result: &Scan) -> String {
 }
 
 /// Apply only the `.df` schema discovery portion of `result` to `plan`.
-pub(crate) fn apply_schema_scan(plan: &mut Plan, result: &Scan, emit_walk_notes: bool) {
+pub(crate) fn apply_schema_scan(
+    host: &dyn Host,
+    plan: &mut Plan,
+    dir: &Path,
+    result: &Scan,
+    emit_walk_notes: bool,
+) {
     if emit_walk_notes {
         emit_scan_walk_notes(plan, result);
     }
@@ -302,6 +310,7 @@ pub(crate) fn apply_schema_scan(plan: &mut Plan, result: &Scan, emit_walk_notes:
         });
     }
     if active {
+        plan.preprocessor.databases_hint = databases_hint(host, dir, &result.schema_files);
         plan.report.push(Line {
             kind: LineKind::Warning,
             text: "schema files were found by name; each must be a full dump of one database"
@@ -393,6 +402,49 @@ fn top_level_component(rel_prefix: &str) -> Option<&str> {
     rel_prefix.split('/').next()
 }
 
+/// The logical names that two or more dumps give, sorted. `None` when a dump
+/// is a delta, which is no database of its own, or cannot be read.
+fn databases_hint(host: &dyn Host, dir: &Path, files: &[String]) -> Option<Vec<String>> {
+    if files.len() < 2 {
+        return None;
+    }
+    let mut names = Vec::with_capacity(files.len());
+    for file in files {
+        let stem = Path::new(file).file_stem()?.to_str()?;
+        if !is_logical_name(stem) {
+            return None;
+        }
+        names.push(stem.to_string());
+    }
+    for file in files {
+        let bytes = host.read(&dir.join(file), SCAN_DUMP_BYTES_MAX).ok()?;
+        if may_be_delta(&bytes) {
+            return None;
+        }
+    }
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    Some(names)
+}
+
+/// Whether a line of the dump starts an `UPDATE` or `RENAME` statement, or the
+/// bytes are of an encoding in which that cannot be seen.
+fn may_be_delta(bytes: &[u8]) -> bool {
+    if bytes.contains(&0) {
+        return true;
+    }
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    text.split(|&byte| byte == b'\n' || byte == b'\r')
+        .any(|line| {
+            let word = line
+                .trim_ascii_start()
+                .split(u8::is_ascii_whitespace)
+                .next();
+            word.is_some_and(|word| {
+                word.eq_ignore_ascii_case(b"UPDATE") || word.eq_ignore_ascii_case(b"RENAME")
+            })
+        })
+}
+
 fn has_unique_stems(files: &[String]) -> bool {
     let mut stems = BTreeSet::new();
     for file in files {
@@ -422,6 +474,7 @@ mod tests {
             root_extensions: None,
             encoding: None,
             schema_files: Vec::new(),
+            schema_databases: Vec::new(),
             preprocessor: Environment::default(),
             build: BuildSuggestion::default(),
             report: Vec::new(),
@@ -442,7 +495,7 @@ mod tests {
         host.add_file("/p/Build/z.p", b"");
         let res = scan(&host, Path::new("/p"));
         let mut plan = empty_plan();
-        apply_full_scan(&mut plan, Path::new("/p"), &res);
+        apply_full_scan(&host, &mut plan, Path::new("/p"), &res);
         assert_eq!(plan.directories.len(), 1);
         assert_eq!(plan.directories[0].value, "src");
         let incs: Vec<&str> = plan
@@ -461,7 +514,7 @@ mod tests {
         dup_host.add_file("/p/b/SHOP.df", b"");
         let res = scan(&dup_host, Path::new("/p"));
         let mut plan = empty_plan();
-        apply_full_scan(&mut plan, Path::new("/p"), &res);
+        apply_full_scan(&dup_host, &mut plan, Path::new("/p"), &res);
         assert!(plan.schema_files.iter().all(|e| !e.active));
         verify(&render(&plan), &plan).unwrap();
     }
@@ -475,7 +528,7 @@ mod tests {
         let res = scan(&depth_host, Path::new("/p"));
         assert!(res.depth_cut);
         let mut plan = empty_plan();
-        apply_full_scan(&mut plan, Path::new("/p"), &res);
+        apply_full_scan(&depth_host, &mut plan, Path::new("/p"), &res);
         assert!(plan.directories.is_empty());
         verify(&render(&plan), &plan).unwrap();
 
@@ -485,7 +538,7 @@ mod tests {
         link_host.add_file("/p/tests/t.p", b"");
         let res = scan(&link_host, Path::new("/p"));
         let mut plan = empty_plan();
-        apply_full_scan(&mut plan, Path::new("/p"), &res);
+        apply_full_scan(&link_host, &mut plan, Path::new("/p"), &res);
         assert_eq!(res.skipped_links, 1);
         assert!(plan.directories.is_empty());
 
@@ -505,7 +558,7 @@ mod tests {
         assert_eq!(res.unusable_names, expected_unusable);
         assert_eq!(res.unreadable_dirs, 1);
         let mut plan = empty_plan();
-        apply_full_scan(&mut plan, Path::new("/p"), &res);
+        apply_full_scan(&hostile, &mut plan, Path::new("/p"), &res);
         assert!(plan.directories.is_empty());
         verify(&render(&plan), &plan).unwrap();
     }
