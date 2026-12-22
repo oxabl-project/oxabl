@@ -253,6 +253,9 @@ pub mod panic_sites {
     /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
     /// workspace root path.
     pub const LSP_INITIALIZE_LIMIT: &str = "lsp.initialize";
+    /// In a client that stopped a daemon of an older build, before it starts its own.
+    /// The marker is read from the root's path.
+    pub const LSP_TAKEOVER: &str = "lsp.takeover";
     /// A tool call in the daemon, before it runs, for
     /// [`hold_if_injected`](super::hold_if_injected),
     /// [`abort_if_injected`](super::abort_if_injected) and

@@ -85,7 +85,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_server::{
+    Connection, ErrorCode, Message, Notification, Request, RequestId, Response, ResponseError,
+};
 use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
     DidSaveTextDocument, Notification as _, PublishDiagnostics,
@@ -170,6 +172,10 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
         {
             Ok(registration) => registration,
             Err(error) => {
+                if error.downcast_ref::<NewerBuild>().is_some() {
+                    answer_newer_build(connection, initialize.id.clone(), &init, &error);
+                    return Err(error);
+                }
                 // The editor shows a server that fails to start only as a crash, so a
                 // daemon of another version this client cannot replace is named in the
                 // editor itself. The binary prints the error on stderr.
@@ -225,10 +231,60 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
     // Named now, while the root is there to name it.
     let daemon_log = oxabl_daemon::registry::log_path_for(Path::new(&served.workspace_root)).ok();
     let over_limit = daemon_threads.over_limit();
-    let outcome = editor_send(connection, answer)
-        .and_then(|()| proxy_messages(connection, daemon, served.pid, daemon_log, over_limit));
+    let served_root = PathBuf::from(&served.workspace_root);
+    let outcome = editor_send(connection, answer).and_then(|()| {
+        proxy_messages(
+            connection,
+            daemon,
+            served_root,
+            served.pid,
+            daemon_log,
+            over_limit,
+        )
+    });
     daemon_threads.shutdown();
     outcome
+}
+
+/// Answer `initialize` with the error of a newer build, marked so that an editor can
+/// tell it from a crash. An editor that does not say it shows the error gets a message
+/// too.
+fn answer_newer_build(
+    connection: &Connection,
+    id: RequestId,
+    init: &InitializeParams,
+    error: &anyhow::Error,
+) {
+    let shows = init
+        .initialization_options
+        .as_ref()
+        .is_some_and(|options| options["showsNewerBuild"] == true);
+    if !shows {
+        notify_editor(
+            connection,
+            lsp_types::MessageType::WARNING,
+            &error.to_string(),
+        );
+    }
+    let _ = connection.sender.send(Message::Response(Response {
+        id,
+        result: None,
+        error: Some(ResponseError {
+            code: ErrorCode::RequestFailed as i32,
+            message: format!("oxabl: {error}"),
+            data: Some(serde_json::json!({"oxablReason": "newerBuild"})),
+        }),
+    }));
+    // The writer takes this only once the answer is out, and the process may exit next.
+    let _ = connection
+        .sender
+        .send(Message::Notification(Notification::new(
+            "window/logMessage".to_string(),
+            lsp_types::LogMessageParams {
+                typ: lsp_types::MessageType::WARNING,
+                message: format!("oxabl lsp: {error}"),
+            },
+        )));
 }
 
 /// Why a daemon did not take this client at `initialize`.
@@ -344,6 +400,71 @@ fn notify_editor(connection: &Connection, typ: lsp_types::MessageType, message: 
 #[derive(Debug)]
 struct VersionMismatch(String);
 
+/// A newer build keeps the root: this client is the one to go.
+#[derive(Debug)]
+struct NewerBuild(String);
+
+impl std::fmt::Display for NewerBuild {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NewerBuild {}
+
+/// The daemon of `root` that this client will not replace because it is newer.
+fn newer_daemon(registration: &oxabl_daemon_protocol::Registration, root: &Path) -> anyhow::Error {
+    anyhow::Error::new(NewerBuild(format!(
+        "{}. That daemon is not older than this client: reload the window (or update this \
+         oxabl). To use this version on purpose, stop it with `{}`; the next oxabl command \
+         then starts a daemon of this version",
+        mismatch_message(registration, root),
+        stop_command(registration.pid, false)
+    )))
+}
+
+/// Whether the daemon a registration names is of a build strictly newer than this one.
+fn newer_than_this_build(registration: &oxabl_daemon_protocol::Registration) -> bool {
+    !older_than_this_build(registration)
+        && oxabl_daemon::marker::order(
+            &registration.daemon_version,
+            registration.contract_version,
+            registration.build_modified_ms,
+        ) == std::cmp::Ordering::Greater
+}
+
+/// The error that says to reload, when a newer build claims `root` or serves it.
+fn newer_build(root: &Path) -> Option<anyhow::Error> {
+    if let Err(claimed) = refuse_if_claimed(root) {
+        return Some(claimed);
+    }
+    match oxabl_daemon::discover(root) {
+        oxabl_daemon::Discovery::VersionMismatch(registration)
+            if newer_than_this_build(&registration) =>
+        {
+            Some(newer_daemon(&registration, root))
+        }
+        _ => None,
+    }
+}
+
+/// Fail when a newer build has claimed `root`.
+fn refuse_if_claimed(root: &Path) -> Result<()> {
+    let Some(marker) = oxabl_daemon::marker::newer_claim(root) else {
+        return Ok(());
+    };
+    let ours = oxabl_daemon::build_identity();
+    Err(anyhow::Error::new(NewerBuild(format!(
+        "a newer oxabl, {}{}, takes over the daemon for {}, and this client is {}{}: reload \
+         the window (or update this oxabl)",
+        marker.daemon_version,
+        build_suffix(&marker.build),
+        root.display(),
+        oxabl_daemon::build_version(),
+        build_suffix(&ours.id),
+    ))))
+}
+
 impl std::fmt::Display for VersionMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -374,8 +495,11 @@ fn mismatch(message: String) -> anyhow::Error {
 ///   typically one that outlived an upgrade, is stopped (`SIGTERM`, then `SIGKILL`
 ///   after [`STOP_GRACE`]) and the loop starts a daemon of this build once it is
 ///   gone. A newer one is an error: replacing it would let two builds that both stay
-///   in use stop each other's daemon on every restart of their editors. So is a
-///   second daemon of another build, which means another build keeps starting them.
+///   in use stop each other's daemon on every restart of their editors. A second older
+///   daemon is stopped too, up to [`MAX_TAKEOVERS`] of them: a client of a released
+///   build can start one before this client starts its own. Before it stops a daemon,
+///   the loop claims the root ([`oxabl_daemon::marker`]), and it starts and stops
+///   nothing when a newer build holds that claim.
 /// * `Live` — decided; return it.
 ///
 /// How long it waits: a start on a loaded machine can take many seconds, so no fixed
@@ -409,6 +533,7 @@ fn find_or_start_daemon(
     let mut last_start: Option<Instant> = None;
     let mut child_exit: Option<std::process::ExitStatus> = None;
     let mut stopping: Option<StaleDaemon> = None;
+    let mut takeovers = 0;
     // A daemon of another build too busy to be named on its socket: that can clear,
     // so the loop keeps polling and reports it only at the deadline.
     let mut busy: Option<String> = None;
@@ -433,20 +558,34 @@ fn find_or_start_daemon(
                         stale.killed = true;
                     }
                 }
-                // Another daemon of another build after this client stopped one or
-                // started its own.
-                Some(_) => return Err(mismatch(keeps_starting(&registration, root))),
-                None if started => return Err(mismatch(keeps_starting(&registration, root))),
-                None if !older_than_this_build(&registration) => {
-                    return Err(mismatch(format!(
-                        "{}. That daemon is not older than this client: update this oxabl, \
-                         or stop it with `{}`. The next oxabl command then starts a \
-                         daemon of this version",
-                        mismatch_message(&registration, root),
-                        stop_command(registration.pid, false)
-                    )));
+                // A daemon that this client does not stop: a newer one, one that the
+                // order cannot tell from this build, or one too many.
+                stale if !older_than_this_build(&registration) => {
+                    return Err(if newer_than_this_build(&registration) {
+                        newer_daemon(&registration, root)
+                    } else if stale.is_some() || started {
+                        mismatch(keeps_starting(&registration, root))
+                    } else {
+                        mismatch(format!(
+                            "{}. That daemon is not older than this client: update this \
+                             oxabl, or stop it with `{}`. The next oxabl command then starts \
+                             a daemon of this version",
+                            mismatch_message(&registration, root),
+                            stop_command(registration.pid, false)
+                        ))
+                    });
                 }
-                None => {
+                _ if takeovers == MAX_TAKEOVERS => {
+                    return Err(mismatch(keeps_starting(&registration, root)));
+                }
+                _ => {
+                    refuse_if_claimed(root)?;
+                    // Before the signal, so that no client of the old daemon sees it
+                    // end without the marker. A marker that cannot be written leaves
+                    // the take-over to the order in which the locks are taken.
+                    if let Err(error) = oxabl_daemon::marker::claim(root) {
+                        notices.push(format!("cannot claim the root for this build: {error}"));
+                    }
                     // Described before the signal: a daemon that has exited no longer
                     // shows that its executable was replaced.
                     let described = mismatch_message(&registration, root);
@@ -456,12 +595,16 @@ fn find_or_start_daemon(
                                 "{described}. Stopped it; a daemon of this version serves the \
                              root, and its other clients reconnect"
                             ));
+                            takeovers += 1;
                             busy = None;
                             stopping = Some(StaleDaemon {
                                 registration,
                                 since: Instant::now(),
                                 killed: false,
                             });
+                            // Start this build's daemon as soon as the old one is gone.
+                            last_start = None;
+                            restart_interval = RESTART_FIRST;
                             // The old daemon's exit is not this client's start: both get
                             // time.
                             quiet_until = Instant::now() + STOP_GRACE + START_QUIET;
@@ -497,6 +640,13 @@ fn find_or_start_daemon(
             // A restart does not repeat the first start's refusal of the start lock.
             if started {
                 restart_interval = (restart_interval * 2).min(RESTART_MAX);
+            }
+            refuse_if_claimed(root)?;
+            if !started && stopping.is_some() {
+                oxabl_common::hold_if_injected(
+                    oxabl_common::panic_sites::LSP_TAKEOVER,
+                    &root.to_string_lossy(),
+                );
             }
             child = Some(spawn_daemon(root, started, progress.client)?);
             started = true;
@@ -831,6 +981,10 @@ impl Drop for StartProgress<'_> {
     }
 }
 
+/// The most daemons of older builds one start stops. An editor starts a server that
+/// failed at most four more times, so this outlasts an old window.
+const MAX_TAKEOVERS: u32 = 8;
+
 /// How long a daemon of another build has to exit on `SIGTERM` before `SIGKILL`.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -887,28 +1041,21 @@ fn stop_command(pid: u32, force: bool) -> String {
 /// Two editors on two builds of one version then leave each other's daemon alone, or
 /// the newer build's daemon alone, and do not replace each other's daemon in turn.
 fn older_than_this_build(registration: &oxabl_daemon_protocol::Registration) -> bool {
-    fn numbers(version: &str) -> Option<(u64, u64, u64)> {
-        let core = version.split(['-', '+']).next()?;
-        let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
-        Some((parts.next()??, parts.next()??, parts.next()??))
-    }
+    use std::cmp::Ordering;
     if registration.daemon_version.is_empty() {
         return true;
     }
-    match (
-        numbers(&registration.daemon_version),
-        numbers(oxabl_daemon::build_version()),
-    ) {
-        (Some(theirs), Some(ours)) if theirs != ours => theirs < ours,
-        _ if registration.contract_version != oxabl_daemon_protocol::CONTRACT_VERSION => {
-            registration.contract_version < oxabl_daemon_protocol::CONTRACT_VERSION
-        }
-        _ => {
-            let (theirs, ours) = (
-                registration.build_modified_ms,
-                oxabl_daemon::build_identity().modified_ms,
-            );
-            oxabl_daemon::executable_replaced(registration.pid) || (ours != 0 && theirs < ours)
+    let version = &registration.daemon_version;
+    match oxabl_daemon::marker::release_order(version, registration.contract_version) {
+        Ordering::Less => true,
+        Ordering::Greater => false,
+        Ordering::Equal => {
+            oxabl_daemon::executable_replaced(registration.pid)
+                || oxabl_daemon::marker::order(
+                    version,
+                    registration.contract_version,
+                    registration.build_modified_ms,
+                ) == Ordering::Less
         }
     }
 }
@@ -972,6 +1119,7 @@ fn build_suffix(build: &str) -> String {
 fn proxy_messages(
     editor: &Connection,
     daemon: Connection,
+    root: PathBuf,
     daemon_pid: u32,
     daemon_log: Option<PathBuf>,
     over_limit: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -984,12 +1132,13 @@ fn proxy_messages(
     let to_editor = editor.sender.clone();
     let gone = over_limit.clone();
     let log = daemon_log.clone();
+    let served = root.clone();
     std::thread::Builder::new()
         .name("oxabl-lsp-to-editor".to_string())
         .spawn(move || {
             let outcome = (|| loop {
                 let Ok(message) = from_daemon.recv() else {
-                    return Err(daemon_gone(daemon_pid, log.as_deref(), &gone));
+                    return Err(daemon_gone(&served, daemon_pid, log.as_deref(), &gone));
                 };
                 to_editor
                     .send(with_null_result(message))
@@ -1004,7 +1153,8 @@ fn proxy_messages(
                 let message = message.context("the editor connection closed")?;
                 let exiting = matches!(&message, Message::Notification(notification) if notification.method == "exit");
                 if to_daemon.send(message).is_err() {
-                    return Err(daemon_gone(daemon_pid, daemon_log.as_deref(), &over_limit));
+                    let log = daemon_log.as_deref();
+                    return Err(daemon_gone(&root, daemon_pid, log, &over_limit));
                 }
                 if exiting {
                     return Ok(());
@@ -1023,6 +1173,7 @@ fn proxy_messages(
 /// A daemon that exits closes its sockets before the process is gone, so the process
 /// gets a short time to go. A zombie (an exited child not yet reaped) has exited.
 fn daemon_gone(
+    root: &Path,
     pid: u32,
     log: Option<&Path>,
     over_limit: &std::sync::atomic::AtomicBool,
@@ -1039,6 +1190,9 @@ fn daemon_gone(
     while alive && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
         alive = running();
+    }
+    if !alive && let Some(newer) = newer_build(root) {
+        return anyhow::anyhow!("the daemon exited during the editor session (pid {pid}): {newer}");
     }
     let why = log.map_or_else(String::new, |log| exit_reason(log, pid));
     if alive {

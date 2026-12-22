@@ -1630,6 +1630,11 @@ pub fn log_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
     sibling_of_registration(&registration_path_for(workspace_root)?, ".log")
 }
 
+/// The marker of a newer build for `workspace_root` ([`crate::marker`]).
+pub(crate) fn marker_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
+    sibling_of_registration(&registration_path_for(workspace_root)?, ".marker")
+}
+
 /// Check the registration directory that holds `path`, and create nothing.
 pub(crate) fn verify_registration_dir_of(path: &Path) -> io::Result<()> {
     let dir = path

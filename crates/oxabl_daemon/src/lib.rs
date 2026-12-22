@@ -58,6 +58,7 @@ pub mod idle;
 pub mod invariants;
 pub mod ipc;
 pub mod listener;
+pub mod marker;
 pub mod methods;
 mod pass;
 pub mod references;

@@ -1295,9 +1295,12 @@ a daemon whose executable was replaced on disk is found by `/proc/<pid>/exe` on
 Linux. `oxabl lsp` replaces such a daemon when its executable is older than its
 own binary, and a daemon of a replaced executable always. The other clients of
 the stopped daemon (a second window, the desktop app) lose their connection and
-start again. A daemon that is newer, or that has the same time, is not
-stopped: `oxabl lsp` shows a warning that names both versions and the `kill`
-command that stops it, then exits. A replaced daemon is written to the output
+start again. The client of an older build does not start a daemon again: it
+ends with a message that says to reload the window
+(`docs/design/daemon-takeover.md`). A daemon that is newer, or that has the
+same time, is not stopped: `oxabl lsp` shows a warning that names both versions
+and the `kill` command that stops it, then exits. For a newer daemon that
+warning is also the error of `initialize`. A replaced daemon is written to the output
 channel (`window/logMessage`). A daemon also exits 10 minutes
 after its last client (`OXABL_DAEMON_IDLE_TIMEOUT`, see `docs/overview.md`), so
 a closed window does not keep it. The extension also checks once per binary

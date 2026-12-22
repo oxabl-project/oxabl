@@ -252,6 +252,8 @@ impl Listener {
             listener.socket_path(),
             std::process::id(),
         )?;
+        // After the registration, so that an older client finds one of the two.
+        crate::marker::release(listener.workspace_root());
 
         Ok(listener)
     }
