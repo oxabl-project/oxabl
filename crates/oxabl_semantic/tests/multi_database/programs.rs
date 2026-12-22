@@ -5,13 +5,17 @@ use super::*;
 
 /// The tables of the compiler runs: `acct` in both databases, `onlya` in
 /// `dba`, `onlyb` in `dbb`, and the pairs that the abbreviation runs need.
-fn compiled() -> Schema {
+pub(super) fn compiled() -> Schema {
     connected(&["dba", "dbb"], &[], &[])
 }
 
 /// The databases of the runs in the connection order `order`, with the tables
 /// that a run adds to one of them.
-fn connected(order: &[&str], added: &[(&str, &str)], aliases: &[(&str, &str)]) -> Schema {
+pub(super) fn connected(
+    order: &[&str],
+    added: &[(&str, &str)],
+    aliases: &[(&str, &str)],
+) -> Schema {
     let databases: Vec<_> = order
         .iter()
         .map(|&database| {
@@ -54,11 +58,11 @@ fn connected(order: &[&str], added: &[(&str, &str)], aliases: &[(&str, &str)]) -
 }
 
 /// Both connection orders of the runs.
-fn both_orders() -> [Schema; 2] {
+pub(super) fn both_orders() -> [Schema; 2] {
     [compiled(), connected(&["dbb", "dba"], &[], &[])]
 }
 
-fn analyzed(source: &str, schema: &Schema) -> Semantic {
+pub(super) fn analyzed(source: &str, schema: &Schema) -> Semantic {
     let tokens = oxabl_lexer::tokenize(source);
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
@@ -92,7 +96,7 @@ fn last_name(schema: &Schema, source: &str) -> String {
 }
 
 /// What `references` says of the field `field`, at its last use.
-fn field(schema: &Schema, source: &str, field: &str) -> &'static str {
+pub(super) fn field(schema: &Schema, source: &str, field: &str) -> &'static str {
     let semantic = analyzed(source, schema);
     let mut found = "-";
     for (_, resolution) in semantic.references.iter() {
