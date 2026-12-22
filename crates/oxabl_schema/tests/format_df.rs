@@ -266,6 +266,26 @@ fn a_directive_with_a_stray_word_in_its_header_is_kept() {
 }
 
 #[test]
+fn a_header_of_no_known_form_is_not_reprinted() {
+    // Each header is in lower case, so a reprint would show. After the name,
+    // `OF`, `ON` and `TO` take a quoted name, `AS` and `TYPE` a word, and no
+    // other pair of words is part of a header.
+    for header in [
+        "add field \"f\" of \"t\" as integer also \"x\"",
+        "add field \"f\" of \"t\" as integer also x",
+        "add field \"f\" of t as integer",
+    ] {
+        let text = format!("{header}\n  order 1\n");
+        // A kept directive may still gain the blank line at the end.
+        assert_eq!(
+            format_or_same(&text).trim_end(),
+            text.trim_end(),
+            "{header}"
+        );
+    }
+}
+
+#[test]
 fn a_directive_with_a_value_on_the_next_line_is_kept() {
     // The loader reads a value only to the end of its line: the trigger below
     // has no event. On one line it would be a trigger.

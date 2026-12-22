@@ -307,6 +307,12 @@ fn an_unknown_attribute_of_a_field_is_printed_after_the_known_ones() {
 }
 
 #[test]
+fn a_length_that_is_not_digits_is_printed_as_a_string() {
+    let text = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS character \n  SQL-WIDTH \"1 0\"\n  LENGTH 8\n\n";
+    assert_eq!(print(&load_clean(&[text])), text);
+}
+
+#[test]
 fn a_quoted_question_mark_initial_stays_a_string_and_a_bare_one_stays_unknown() {
     let text = "ADD TABLE \"t\"\n\nADD FIELD \"a\" OF \"t\" AS character \n  INITIAL \"?\"\n\nADD FIELD \"b\" OF \"t\" AS date \n  INITIAL ?\n\n";
     assert_eq!(print(&load_clean(&[text])), text);
