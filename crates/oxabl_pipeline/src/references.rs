@@ -25,7 +25,7 @@ use oxabl_index::EdgeKind;
 use oxabl_index::calls::{CallKind, CallSite, CallTarget, UnknownCall};
 use oxabl_index::search;
 use oxabl_lexer::Kind;
-use oxabl_schema::SequenceId;
+use oxabl_schema::{NotKnownReason, SequenceId, TableId};
 use oxabl_semantic::{SequenceResolution, SiteTarget, SymbolFlags, TableResolution};
 use oxabl_workspace::is_include_fragment;
 
@@ -1705,6 +1705,7 @@ impl Navigation<'_, '_> {
         let mut spelled: HashMap<(u32, u32), bool> = HashMap::new();
         // The places of the sites whose answer is not certain.
         let mut doubted: Vec<(u32, u32)> = Vec::new();
+        let unsettled = self.unsettled_fields(memo.track_elsewhere);
         for (at, site) in symbols.sites().iter().enumerate() {
             // A site whose text does not hold the name cannot name a referent
             // that is always written whole: no resolution needed.
@@ -1716,9 +1717,14 @@ impl Navigation<'_, '_> {
                 continue;
             }
             let named = memo.site_keys[at]
-                .get_or_insert_with(|| match self.sequence_of_databases(site.span) {
-                    Some((keys, _)) => Some(keys),
-                    None => self.site_keys(&site.target, site.span),
+                .get_or_insert_with(|| {
+                    let of_databases = self
+                        .sequence_of_databases(site.span)
+                        .or_else(|| unsettled.get(&site.span.start).cloned());
+                    match of_databases {
+                        Some((keys, _)) => Some(keys),
+                        None => self.site_keys(&site.target, site.span),
+                    }
                 })
                 .as_ref();
             let resolved = named.as_ref().is_some_and(|keys| !keys.is_empty());
@@ -1757,6 +1763,7 @@ impl Navigation<'_, '_> {
             };
             if self
                 .sequence_of_databases(site.span)
+                .or_else(|| unsettled.get(&site.span.start).cloned())
                 .is_some_and(|(_, certain)| !certain)
             {
                 doubted.push((span.start, span.end));
@@ -1807,7 +1814,7 @@ impl Navigation<'_, '_> {
             }
         }
         if table_reach {
-            for span in self.ambiguous_tables(referent) {
+            for span in self.unsettled_tables(referent) {
                 match self.place_or_site(span) {
                     Some(place) => found.push(Occurrence {
                         abbreviated: self
@@ -1863,10 +1870,54 @@ impl Navigation<'_, '_> {
         Some((keys.collect(), certain))
     }
 
-    /// With two or more databases, the names of a table that the compiler
-    /// refuses as ambiguous and that can mean the table of `referent`. The
-    /// model binds no table to such a name, so no site holds it.
-    fn ambiguous_tables(&self, referent: &Referent) -> Vec<VirtualSpan> {
+    /// With two or more databases, the fields read through a record name that
+    /// is not certain: by where the field name starts, the declaration that
+    /// the known databases give and whether a rename may edit it. It may when
+    /// only a database with no file leaves the record name open and the name
+    /// is the whole name of its table: a table of that name there would make
+    /// the compiler refuse the use, so the field part cannot move.
+    fn unsettled_fields(&self, for_rename: bool) -> HashMap<u32, (Vec<Key>, bool)> {
+        let schema = &self.run.config().schema;
+        if !schema.is_multi() {
+            return HashMap::new();
+        }
+        let semantic = &self.model.semantic;
+        let records: HashMap<u32, (TableId, bool)> = semantic
+            .table_resolutions
+            .iter()
+            .filter_map(|(span, (resolution, _))| {
+                let TableResolution::Uncertain { best, reason } = resolution else {
+                    return None;
+                };
+                let written = self.text(VirtualSpan::new(span.start, span.end))?;
+                let name = written.rsplit('.').next().unwrap_or(written);
+                let table = schema.get_by_id(*best)?;
+                let certain = for_rename
+                    && *reason == NotKnownReason::NoFile
+                    && table.display_name.eq_ignore_ascii_case(name);
+                // The field name starts after the dot that follows the record.
+                Some((span.end + 1, (*best, certain)))
+            })
+            .collect();
+        if records.is_empty() {
+            return HashMap::new();
+        }
+        let sites = semantic.symbols.sites().iter();
+        sites
+            .filter_map(|site| {
+                let &(table, certain) = records.get(&site.span.start)?;
+                let targets = self.field_target(table, self.text(site.span)?);
+                let keys: Vec<Key> = targets.into_iter().map(Key::At).collect();
+                (!keys.is_empty()).then_some((site.span.start, (keys, certain)))
+            })
+            .collect()
+    }
+
+    /// With two or more databases, the names of a table that the model binds
+    /// to no table and that can mean the table of `referent`: a name that the
+    /// compiler refuses as ambiguous, and one whose answer is not certain. No
+    /// site holds them.
+    fn unsettled_tables(&self, referent: &Referent) -> Vec<VirtualSpan> {
         let schema = &self.run.config().schema;
         if !schema.is_multi() {
             return Vec::new();
@@ -1877,8 +1928,10 @@ impl Navigation<'_, '_> {
             .iter()
             .chain(&semantic.operand_resolutions);
         let listed = answers.filter_map(|(span, (resolution, _))| {
-            let TableResolution::Ambiguous { candidates, .. } = resolution else {
-                return None;
+            let candidates: &[TableId] = match resolution {
+                TableResolution::Ambiguous { candidates, .. } => candidates,
+                TableResolution::Uncertain { best, .. } => std::slice::from_ref(best),
+                TableResolution::One(_) | TableResolution::NotKnown { .. } => return None,
             };
             let names_it = candidates.iter().any(|&id| {
                 schema.table_source(id).is_some_and(|(path, table)| {

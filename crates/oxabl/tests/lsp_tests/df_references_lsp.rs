@@ -1072,3 +1072,35 @@ fn the_reference_lens_of_a_file_that_uses_two_databases_counts_without_a_gap() {
         ]
     );
 }
+
+/// `audit` has no schema file, so it may hold any name.
+#[test]
+fn a_name_that_a_database_with_no_file_leaves_open_is_still_a_reference() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\", \"audit\"]\n";
+    let other = "ADD TABLE \"other\"\n\nADD FIELD \"kz\" OF \"other\" AS integer\n  ORDER 10\n\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[
+            ("dba.df", ACCT),
+            ("dbb.df", other),
+            ("a.p", "FIND FIRST acct NO-LOCK.\nDISPLAY acct.ka.\n"),
+        ],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+
+    for needle in ["\"acct\"", "\"ka\""] {
+        let at = position(ACCT, needle, 0, 1);
+        let (found, logged) = references(&mut session, &root, &df, at, false);
+        let line = u64::from(needle == "\"ka\"");
+        assert!(
+            found.contains(&pair("a.p", line)),
+            "{needle}: the use of the known table is a place: {found:?}"
+        );
+        assert!(
+            logged.iter().any(|line| line.contains("not certain")),
+            "{needle}: {logged:?}"
+        );
+    }
+}
