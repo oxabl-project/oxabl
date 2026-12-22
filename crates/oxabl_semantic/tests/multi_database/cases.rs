@@ -167,6 +167,23 @@ fn a_binding_of_a_name_that_is_not_known_is_not_known() {
 }
 
 #[test]
+fn an_abbreviation_of_a_record_under_a_name_that_is_not_known_is_not_known() {
+    let schema = tables(true);
+    let source = "FIND FIRST xx.onlya.\nFIND FIRST onl.";
+    let semantic = analyzed(source, &schema);
+    let found = records(source, &semantic, &schema);
+    let last = found.last().unwrap();
+    assert!(last.starts_with("onl: not-known Binding "), "{found:?}");
+}
+
+#[test]
+fn a_join_header_names_the_record_of_its_second_table() {
+    let schema = compiled();
+    let source = "FOR EACH dba.onlya, EACH dbb.acct:\nDISPLAY acct.kb.\nEND.";
+    assert_eq!(field(&schema, source, "kb"), "resolved");
+}
+
+#[test]
 fn a_field_of_an_abbreviation_that_a_database_with_no_file_could_hold_is_not_known() {
     let dba = table("wza", &["x"]);
     let dbb = table("onlyb", &["y"]);
