@@ -97,6 +97,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("LINT0006", "assigned-but-never-read", "default", warning),
             ("LINT0007", "extent-out-of-range", "default", error),
             ("LINT0008", "lob-field-misuse", "default", error),
+            ("LINT0011", "database-ambiguous-table", "default", warning),
             ("CL001", "run-value", "strict.calls", warning),
             ("CL002", "dynamic-invoke", "strict.calls", warning),
             ("CL003", "signature-mismatch", "strict.calls", warning),
@@ -195,7 +196,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             "{}",
             m.code
         );
-        let stability = if strict {
+        let stability = if strict || m.code == "LINT0011" {
             Stability::Preview
         } else {
             Stability::Stable
