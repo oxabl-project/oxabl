@@ -17,7 +17,6 @@ use oxabl::build::worker::random::build_id;
 use oxabl::build::worker::{Cancel, Pool, PoolSpec, SchemaDir};
 
 use crate::common::openedge::compile::{Options, compile_workspace_with};
-use crate::common::parity::MULTI_DATABASE;
 use crate::setup;
 
 /// Long enough for a dump of a real database.
@@ -88,7 +87,7 @@ fn the_databases_match_their_own_dump_and_a_changed_file_is_drift() {
     let (tables, end) = text.split_at(trailer);
     workspace.write(&first, &format!("{tables}{PROBE_TABLE}{end}"));
     // A project of two databases names the table with the database of its file.
-    let multi = target.databases.len() > 1 && std::env::var_os(MULTI_DATABASE).is_some();
+    let multi = target.databases.len() > 1;
     let probe = match multi {
         true => format!("{}.oxabl_drift_probe", target.databases[0]),
         false => "oxabl_drift_probe".to_string(),
