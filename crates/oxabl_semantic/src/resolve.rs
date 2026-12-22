@@ -41,8 +41,8 @@ use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Binding, DatabaseScope, FieldResolution, Lookup, LookupKey, LookupKind, NotKnownReason,
-    Operand, SchemaRevision, StatementForm, TableId, TableOperand, TaintAt, UnitKind,
+    Binding, Cell, DatabaseScope, FieldResolution, Lookup, LookupKey, LookupKind, NotKnownReason,
+    Operand, SchemaRevision, StatementForm, TableId, TableOperand, TaintAt, UnitKind, cell,
     range_operands, record_function_operand, statement_operands,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -4162,9 +4162,7 @@ impl<'a> ResolveWalker<'a> {
         // Before the walk: the records that the statement itself uses do not
         // yet count for a bare name of its frame.
         self.note_named_fields(stmt, scope);
-        if self.ctx.schema.is_multi() {
-            self.walk_bound_statement(stmt, scope);
-        } else if matches!(
+        if matches!(
             stmt.kind,
             StatementKind::Procedure { .. }
                 | StatementKind::Function { .. }
@@ -4172,7 +4170,15 @@ impl<'a> ResolveWalker<'a> {
                 | StatementKind::Constructor { .. }
                 | StatementKind::Destructor { .. }
         ) {
-            self.in_record_routine(|walker| walker.walk_statement_parts(stmt, scope));
+            self.in_record_routine(|walker| walker.walk_scoped_statement(stmt, scope));
+        } else {
+            self.walk_scoped_statement(stmt, scope);
+        }
+    }
+
+    fn walk_scoped_statement(&mut self, stmt: &Statement, scope: ScopeId) {
+        if self.ctx.schema.is_multi() {
+            self.walk_bound_statement(stmt, scope);
         } else {
             self.walk_statement_parts(stmt, scope);
         }
@@ -4870,7 +4876,7 @@ impl<'a> ResolveWalker<'a> {
                     walker.note_trigger_table(def.event, &def.target, scope);
                 });
                 if let Some(table) = self.trigger_record(def.event, &def.target, scope) {
-                    self.open_record(table);
+                    self.records_in_scope().open(table);
                 }
             }
             StatementKind::PreprocIf(pif) => {
@@ -7546,14 +7552,22 @@ impl<'a> ResolveWalker<'a> {
         let Some(lazy) = &self.lazy else {
             return BareField::Absent;
         };
-        let found = lookup_bare_in_scope(
-            lazy.record_scope.visible(),
-            (name, atom),
-            self.ctx.schema,
-            self.tree,
-            self.symbols,
-        );
+        let look = |records| {
+            lookup_bare_in_scope(
+                records,
+                (name, atom),
+                self.ctx.schema,
+                self.tree,
+                self.symbols,
+            )
+        };
+        let found = look(lazy.record_scope.visible());
         match found {
+            ScopeBareMatch::None
+                if !matches!(look(lazy.record_scope.maybe()), ScopeBareMatch::None) =>
+            {
+                BareField::Unknown
+            }
             ScopeBareMatch::None => BareField::Absent,
             ScopeBareMatch::Unique(_, hit) => {
                 BareField::Field(self.field_hit_symbol(hit, atom, id))
@@ -7562,11 +7576,14 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    /// The schema table that `written` names, with one database. No use of it
-    /// is kept, and no table is found with two or more.
-    fn one_database_table(&self, written: &str) -> Option<TableId> {
-        if !self.reads_table_words() {
+    /// The schema table that a block header, a trigger or `CAN-FIND` names, for
+    /// the records in scope. No use of it is kept.
+    fn scoped_table(&mut self, written: &str) -> Option<TableId> {
+        if !self.ctx.schema_loaded {
             return None;
+        }
+        if self.ctx.schema.is_multi() {
+            return self.certain_table(written);
         }
         [Some(written), strip_db_qualifier(written)]
             .into_iter()
@@ -7581,7 +7598,8 @@ impl<'a> ResolveWalker<'a> {
     /// What [`Self::leave_record_depth`] takes. Without a schema no set is
     /// kept, so a block allocates nothing.
     fn record_depth(&mut self) -> Option<usize> {
-        self.reads_table_words()
+        self.ctx
+            .schema_loaded
             .then(|| self.records_in_scope().strong_depth())
     }
 
@@ -7594,7 +7612,7 @@ impl<'a> ResolveWalker<'a> {
 
     /// Walk a routine, which starts with no record in scope.
     fn in_record_routine(&mut self, walk: impl FnOnce(&mut Self)) {
-        if !self.reads_table_words() {
+        if !self.ctx.schema_loaded {
             return walk(self);
         }
         let outer = self.records_in_scope().enter_routine();
@@ -7602,7 +7620,8 @@ impl<'a> ResolveWalker<'a> {
         self.records_in_scope().leave_routine(outer);
     }
 
-    /// A statement here put the default buffer of `table` in scope.
+    /// A statement here put the default buffer of `table` in scope, with one
+    /// database. [`Self::scope_bound_record`] does it for two or more.
     fn open_record(&mut self, table: TableId) {
         if self.reads_table_words() {
             self.records_in_scope().open(table);
@@ -7619,7 +7638,7 @@ impl<'a> ResolveWalker<'a> {
 
     /// The table of a database trigger, `table` or, for `ASSIGN`, `table.field`.
     fn trigger_record(
-        &self,
+        &mut self,
         event: DbTriggerEvent,
         target: &Identifier,
         scope: ScopeId,
@@ -7632,7 +7651,7 @@ impl<'a> ResolveWalker<'a> {
         if self.is_local_name(name, scope) {
             return None;
         }
-        self.one_database_table(name)
+        self.scoped_table(name)
     }
 
     /// The `WHERE` of `CAN-FIND` reads the fields of its record, which is in
@@ -7645,7 +7664,7 @@ impl<'a> ResolveWalker<'a> {
     ) {
         let text = self.ctx.pools.ident(*buffer);
         let table = self
-            .one_database_table(text)
+            .scoped_table(text)
             .filter(|_| !self.is_local_name(text, scope));
         let Some(table) = table else {
             return walk(self);
@@ -7658,7 +7677,7 @@ impl<'a> ResolveWalker<'a> {
 
     /// The records of a `FOR` header stay in scope after its block.
     fn scope_for_records(&mut self, buffer: &Identifier, joins: JoinRecordList, block: ScopeId) {
-        if !self.reads_table_words() {
+        if !self.ctx.schema_loaded {
             return;
         }
         let records = self.ctx.pools.stmts.join_records(joins);
@@ -7672,10 +7691,10 @@ impl<'a> ResolveWalker<'a> {
                     let own = symbol.flags.contains(SymbolFlags::DEFAULT_RECORD);
                     symbol.table_id.filter(|_| own)
                 }
-                None => self.one_database_table(text),
+                None => self.scoped_table(text),
             };
             if let Some(table) = table {
-                self.open_record(table);
+                self.records_in_scope().open(table);
             }
         }
     }
@@ -7683,7 +7702,7 @@ impl<'a> ResolveWalker<'a> {
     /// The records of a `DO` or `REPEAT` header: `FOR` holds its buffer for the
     /// block, `PRESELECT` does not.
     fn scope_header_records(&mut self, records: HeaderRecordList, block: ScopeId) {
-        if !self.reads_table_words() {
+        if !self.ctx.schema_loaded {
             return;
         }
         for record in self.ctx.pools.stmts.header_records(records) {
@@ -7691,12 +7710,12 @@ impl<'a> ResolveWalker<'a> {
             if self.is_local_name(text, block) {
                 continue;
             }
-            let Some(table) = self.one_database_table(text) else {
+            let Some(table) = self.scoped_table(text) else {
                 continue;
             };
             match record.strength {
                 HeaderStrength::Strong => self.records_in_scope().enter_strong(table),
-                HeaderStrength::Preselect => self.open_record(table),
+                HeaderStrength::Preselect => self.records_in_scope().open(table),
             }
         }
     }
@@ -9740,6 +9759,7 @@ impl<'a> ResolveWalker<'a> {
         key: LookupKey,
     ) {
         let schema = self.ctx.schema;
+        self.scope_bound_record(&resolution);
         if let Some(driver) = self.driver() {
             driver.refer(schema, written, &resolution, &key);
         }
@@ -9803,10 +9823,44 @@ impl<'a> ResolveWalker<'a> {
                 self.doubt_unread(written, found)
             }
         };
+        self.scope_bound_record(&resolution);
         if let Some(driver) = self.driver() {
             driver.refer(schema, written, &resolution, &key);
         }
         Some((resolution, key))
+    }
+
+    /// Put the record of a use in scope for the bare fields after it, with two
+    /// or more databases. A block header and a trigger open a certain table
+    /// where one database does.
+    fn scope_bound_record(&mut self, resolution: &TableResolution) {
+        let Some(driver) = self.driver() else {
+            return;
+        };
+        let place = driver.at.place;
+        let (opens, may_open) = match place {
+            Place::Operand(operand, _) => match cell(driver.at.form, operand, driver.unit()) {
+                Cell::Open => (true, true),
+                Cell::Taint => (false, true),
+                Cell::None | Cell::Record | Cell::Query | Cell::Error => (false, false),
+            },
+            Place::Header(_) | Place::Event(_) => (false, true),
+            Place::Unread => (false, false),
+        };
+        if !may_open {
+            return;
+        }
+        let tables: &[TableId] = match resolution {
+            TableResolution::One(id) => match place {
+                Place::Header(_) | Place::Event(_) => return,
+                _ if opens => return self.records_in_scope().open(*id),
+                _ => std::slice::from_ref(id),
+            },
+            TableResolution::Uncertain { best, .. } => std::slice::from_ref(best),
+            TableResolution::Ambiguous { candidates, .. }
+            | TableResolution::NotKnown { candidates, .. } => candidates,
+        };
+        self.records_in_scope().doubt(tables);
     }
 
     /// The table that `written` names with two or more databases, when only one

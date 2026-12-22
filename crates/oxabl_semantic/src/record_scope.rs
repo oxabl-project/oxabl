@@ -1,6 +1,9 @@
-//! The tables whose default buffer the statements before a use put in scope,
-//! for a schema of one database. An unqualified field may name a field of any
-//! of them. (`oxabl_schema::Bindings` follows the buffers of two or more.)
+//! The tables whose default buffer the statements before a use put in scope.
+//! An unqualified field may name a field of any of them.
+//!
+//! With two or more databases, `oxabl_schema::cell` says which statements open
+//! a buffer. A statement that may open one, or one whose table is not known,
+//! only takes an answer away: the name is then not reported.
 //!
 //! The walk goes in the order of the text. A routine (a procedure, function,
 //! method, property accessor or trigger) starts with no table, and what it
@@ -19,6 +22,8 @@ pub(crate) struct Unit {
     /// The tables of the blocks around the walk that end with their block, and
     /// whether the block is what made each one visible.
     strong: SmallVec<[(TableId, bool); 2]>,
+    /// The tables that may be in scope.
+    maybe: ScopeBareFields,
 }
 
 impl Unit {
@@ -64,6 +69,23 @@ impl RecordScope {
         }
     }
 
+    /// A statement here may have put the default buffer of one of `tables` in
+    /// scope.
+    pub(crate) fn doubt(&mut self, tables: &[TableId]) {
+        let in_routine = self.in_routine();
+        let add = |unit: &mut Unit| {
+            for &table in tables {
+                if !unit.maybe.schema_tables.contains(&table) {
+                    unit.maybe.schema_tables.push(table);
+                }
+            }
+        };
+        add(self.unit());
+        if in_routine {
+            add(&mut self.main);
+        }
+    }
+
     /// Returns what [`Self::leave_routine`] takes: the routine around this one.
     pub(crate) fn enter_routine(&mut self) -> Option<Unit> {
         self.routine.replace(Unit::default())
@@ -97,8 +119,17 @@ impl RecordScope {
         }
     }
 
+    fn current(&self) -> &Unit {
+        self.routine.as_ref().unwrap_or(&self.main)
+    }
+
     /// The records in scope where the walk stands.
     pub(crate) fn visible(&self) -> &ScopeBareFields {
-        &self.routine.as_ref().unwrap_or(&self.main).visible
+        &self.current().visible
+    }
+
+    /// The records that may be in scope where the walk stands.
+    pub(crate) fn maybe(&self) -> &ScopeBareFields {
+        &self.current().maybe
     }
 }

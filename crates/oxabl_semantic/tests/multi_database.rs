@@ -1631,3 +1631,128 @@ fn a_browse_column_is_a_field_of_the_table_of_its_query() {
         .collect();
     assert_eq!(databases, ["dbb.item"]);
 }
+
+/// What each reference to `name` reads, in the order of the parse: the table of
+/// the field, or why it has none.
+fn bare_field(schema: &Schema, source: &str, name: &str) -> Vec<String> {
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_sites(true);
+    let semantic = analyze_file(program.statements, &ctx);
+    semantic
+        .references
+        .iter()
+        .filter_map(|(_, resolution)| match resolution {
+            Resolution::Resolved(id) => {
+                let symbol = semantic.symbols.get(*id);
+                let table = semantic.symbols.field_table(*id);
+                let table = table.map(|id| schema.qualified_name(id));
+                (symbol.name.as_str() == name).then(|| table.unwrap_or("no table").to_owned())
+            }
+            Resolution::Unresolved {
+                name: written,
+                reason,
+            } => (written.as_str() == name).then(|| format!("{reason:?}")),
+        })
+        .collect()
+}
+
+fn item_tables(audit: bool) -> Schema {
+    let dba = table("item", &["k", "both", "qty"]);
+    let dbb = table("item", &["kb", "both"]) + &table("onlyb", &["y"]);
+    let mut databases = vec![("dba", Some(dba)), ("dbb", Some(dbb))];
+    if audit {
+        databases.push(("audit", None));
+    }
+    load_texts(&databases, &[])
+}
+
+#[test]
+fn a_bare_field_is_a_field_of_the_record_that_a_statement_put_in_scope() {
+    let schema = item_tables(false);
+    for source in [
+        "FIND FIRST dba.item NO-LOCK.\nDISPLAY k.",
+        "CREATE dba.item.\nASSIGN k = 1.",
+        "RELEASE dba.item.\nDISPLAY k.",
+        "MESSAGE AVAILABLE dba.item.\nDISPLAY k.",
+        "FIND FIRST dba.item.\nUPDATE k WITH FRAME f.",
+        "FOR EACH dbb.onlyb, EACH dba.item:\nEND.\nDISPLAY k.",
+        "PROCEDURE p:\n  FOR EACH dba.item:\n  END.\n  DISPLAY k.\nEND.",
+        "PROCEDURE p:\n  DISPLAY dba.item.qty.\n  DISPLAY k.\nEND.",
+        "PROCEDURE p:\n  FIND FIRST dba.item.\nEND.\nDISPLAY k.",
+        "TRIGGER PROCEDURE FOR WRITE OF dba.item.\nDISPLAY k.",
+        "PROCEDURE p:\n  IMPORT dba.item.\n  DISPLAY k.\nEND.",
+        "REPEAT PRESELECT EACH dba.item:\n  LEAVE.\nEND.\nDISPLAY k.",
+    ] {
+        assert_eq!(bare_field(&schema, source, "k"), ["dba.item"], "{source}");
+    }
+}
+
+#[test]
+fn a_bare_field_needs_a_record_that_is_in_scope_there() {
+    let schema = item_tables(false);
+    for (source, expected) in [
+        ("DISPLAY k.", &["NotInScope"][..]),
+        (
+            "DO FOR dba.item:\n  DISPLAY k.\nEND.\nDISPLAY k.",
+            &["dba.item", "NotInScope"],
+        ),
+        (
+            "MESSAGE CAN-FIND(FIRST dba.item WHERE k = 1).\nDISPLAY k.",
+            &["dba.item", "NotInScope"],
+        ),
+        (
+            "PROCEDURE p:\n  FIND FIRST dba.item.\nEND.\nPROCEDURE q:\n  DISPLAY k.\nEND.",
+            &["NotInScope"],
+        ),
+    ] {
+        assert_eq!(bare_field(&schema, source, "k"), expected, "{source}");
+    }
+}
+
+#[test]
+fn a_bare_field_of_records_of_two_databases_names_none_of_them() {
+    let schema = item_tables(false);
+    for (source, name, expected) in [
+        (
+            "FIND FIRST dba.item.\nFIND FIRST dbb.item.\nDISPLAY both.",
+            "both",
+            "PresentButUnusable",
+        ),
+        // The compiler refuses the FIND, so the field is not reported.
+        ("FIND FIRST item.\nDISPLAY k.", "k", "External"),
+        (
+            "FIND FIRST dba.item.\nDISPLAY nosuch.",
+            "nosuch",
+            "NotInScope",
+        ),
+    ] {
+        assert_eq!(bare_field(&schema, source, name), [expected], "{source}");
+    }
+}
+
+#[test]
+fn a_bare_field_after_a_record_of_a_database_with_no_file_is_silent() {
+    let schema = item_tables(true);
+    for (source, name) in [
+        ("FIND FIRST dba.item.\nDISPLAY nosuch.", "nosuch"),
+        ("FIND FIRST audit.log.\nDISPLAY nosuch.", "nosuch"),
+    ] {
+        assert_eq!(bare_field(&schema, source, name), ["External"], "{source}");
+    }
+}
+
+/// `CASE` is a statement that no run of the binding covers in any unit.
+#[test]
+fn a_statement_that_may_open_a_record_takes_the_report_of_its_fields_away() {
+    let schema = item_tables(false);
+    for (name, expected) in [("qty", "External"), ("nosuch", "NotInScope")] {
+        let source = format!(
+            "PROCEDURE p:\n  CASE dba.item.k:\n    WHEN 1 THEN LEAVE.\n  END CASE.\n  \
+             DISPLAY {name}.\nEND."
+        );
+        assert_eq!(bare_field(&schema, &source, name), [expected], "{source}");
+    }
+}

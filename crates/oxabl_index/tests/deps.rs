@@ -1466,7 +1466,7 @@ const NAME_PROGRAMS: &[(&str, &str, &str)] = &[
     (
         "MN20",
         "FOR EACH dba.acct NO-LOCK, EACH dbb.onlyb NO-LOCK:\nDISPLAY y k.\nEND.",
-        "t*:y t:dba/acct t:dbb/onlyb",
+        "t:dba/acct t:dbb/onlyb",
     ),
     (
         "MN21",

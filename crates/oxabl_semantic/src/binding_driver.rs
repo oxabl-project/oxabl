@@ -74,7 +74,7 @@ impl Driver {
         driver
     }
 
-    fn unit(&self) -> UnitKind {
+    pub(crate) fn unit(&self) -> UnitKind {
         self.units.last().copied().unwrap_or(UnitKind::Main)
     }
 
