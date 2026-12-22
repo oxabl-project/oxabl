@@ -9,13 +9,14 @@
 
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Binding, DatabaseScope, KeyScope, Lookup, LookupSpace, Schema, SequenceId, TableId, fold_atom,
+    Binding, DatabaseScope, KeyScope, Lookup, LookupKey, LookupSpace, Schema, SequenceId, TableId,
+    fold_atom,
 };
 use oxabl_semantic::{TableResolution, relookup_table};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::conflicts::{Conflict, ConflictKind, NewName};
-use super::index::{RowRef, at_u32, count_row, rows};
+use super::index::{PlaceUsage, RowRef, at_u32, count_row, rows};
 use super::{Answered, LookupRow, SchemaName, UsageIndex};
 
 /// The lookup rows by what their name asked: the space, the databases and the
@@ -104,16 +105,62 @@ fn after(old: &Schema, new: &Schema, row: &LookupRow) -> After {
     match row.key.space {
         LookupSpace::Table => {
             let binding = moved_binding(old, new, &row.binding);
-            match relookup_table(new, &row.key, &binding) {
-                None => After::Nothing,
-                Some(TableResolution::One(id)) => After::One(SchemaName::Table(id)),
-                Some(TableResolution::Ambiguous { .. }) => After::Ambiguous,
-                Some(TableResolution::Uncertain { .. } | TableResolution::NotKnown { .. }) => {
-                    After::Unsure
-                }
-            }
+            after_table(new, &row.key, &binding)
         }
         LookupSpace::Sequence => after_sequence(new, row),
+    }
+}
+
+fn after_table(new: &Schema, key: &LookupKey, binding: &Binding) -> After {
+    match relookup_table(new, key, binding) {
+        None => After::Nothing,
+        Some(TableResolution::One(id)) => After::One(SchemaName::Table(id)),
+        Some(TableResolution::Ambiguous { .. }) => After::Ambiguous,
+        Some(TableResolution::Uncertain { .. } | TableResolution::NotKnown { .. }) => After::Unsure,
+    }
+}
+
+/// What the rename of `tables` to `name` does to the use of `row`, which the
+/// rename writes `name` when it is `edited`. `renamed` is `schema` after the
+/// rename, with the same ids. `None` when the use means what it meant.
+fn rename_verdict(
+    renamed: &Schema,
+    row: &LookupRow,
+    (tables, name, edited): (&[TableId], &str, bool),
+) -> Option<ConflictKind> {
+    let Answered::One(before) = row.answered else {
+        // A name that is not sure to mean one table: the rename cannot edit
+        // it, and a change of names can move it.
+        return match (&row.answered, edited) {
+            (Answered::Unsure(_), _) | (_, true) => Some(ConflictKind::Unsure),
+            (answered, false) => match (answered, after_table(renamed, &row.key, &row.binding)) {
+                (Answered::Ambiguous(_), After::Ambiguous) | (Answered::None, After::Nothing) => {
+                    None
+                }
+                (_, After::Unsure) => Some(ConflictKind::Unsure),
+                (_, After::One(_)) => Some(ConflictKind::Rebinds),
+                (_, After::Ambiguous) => Some(ConflictKind::Ambiguous),
+                (_, After::Nothing) => Some(ConflictKind::Breaks),
+            },
+        };
+    };
+    let now = if edited {
+        if !matches!(before, SchemaName::Table(id) if tables.contains(&id)) {
+            return Some(ConflictKind::Rebinds);
+        }
+        let mut key = row.key.clone();
+        key.written = fold_atom(name);
+        after_table(renamed, &key, &row.binding)
+    } else if row.binding == Binding::Unknown {
+        After::Unsure
+    } else {
+        after_table(renamed, &row.key, &row.binding)
+    };
+    match now {
+        After::One(now) => (now != before).then_some(ConflictKind::Rebinds),
+        After::Ambiguous => Some(ConflictKind::Ambiguous),
+        After::Nothing => Some(ConflictKind::Breaks),
+        After::Unsure => Some(ConflictKind::Unsure),
     }
 }
 
@@ -291,6 +338,70 @@ impl UsageIndex {
                 ))
             });
         }
+    }
+
+    /// The uses that naming each table of `tables` `name` breaks, with two or
+    /// more databases. `renamed` is `schema` after that change
+    /// ([`Schema::with_table_names`]). A use at a place that `edited` takes is
+    /// written `name` then, and must mean the table it meant; every other use
+    /// that the old names or the new one reach must keep its meaning. In the
+    /// order of the files.
+    pub fn rename_conflicts(
+        &self,
+        (schema, renamed): (&Schema, &Schema),
+        (tables, name): (&[TableId], &str),
+        edited: &dyn Fn(&PlaceUsage) -> bool,
+    ) -> Vec<Conflict> {
+        let mut names = Vec::new();
+        for &id in tables {
+            let Some(table) = schema.get_by_id(id) else {
+                continue;
+            };
+            let database = schema.database_of(id);
+            let Some(database) = schema.databases().get(database.index()) else {
+                continue;
+            };
+            for written in [table.display_name.as_str(), name] {
+                names.push(NewName {
+                    table: format!("{}.{written}", database.display_name),
+                    field: None,
+                    sequence: false,
+                });
+            }
+        }
+        let mut out = Vec::new();
+        let mut read = FxHashSet::default();
+        let mut seen: FxHashSet<(u32, u16, u32)> = FxHashSet::default();
+        for changed_name in &names {
+            let Some(apart) = changed(changed_name) else {
+                continue;
+            };
+            for at in self.probe(schema, renamed, &apart, &mut read) {
+                count_row();
+                let row = &self.part(at).lookups[at.row as usize];
+                let place = self.place(at.part, row.place);
+                let change = (tables, name, edited(&place));
+                let Some(kind) = rename_verdict(renamed, row, change) else {
+                    continue;
+                };
+                if !seen.insert((at.part, row.place.file, row.place.start)) {
+                    continue;
+                }
+                out.push(Conflict {
+                    name: changed_name.clone(),
+                    kind,
+                    root: self.root_of(at.part).to_path_buf(),
+                    unit: self.unit_label(at.part, row.unit),
+                    place,
+                    written: row.written.to_string(),
+                    resolved: resolved(schema, row),
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            (&a.root, &a.place.path, a.place.start).cmp(&(&b.root, &b.place.path, b.place.start))
+        });
+        out
     }
 
     /// The schema of `schema` with the new tables and sequences of `names`, or

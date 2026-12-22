@@ -12,8 +12,8 @@ use std::path::Path;
 
 use oxabl_ast::Span;
 use oxabl_schema::{
-    AttributeValue, DatabaseScope, Directive, Index, Lookup, ObjectKind, Schema, Sequence,
-    SequenceId, Table, TableId, TreeTokenKind, Verb, attribute_keywords, fold_atom,
+    AttributeValue, DatabaseId, DatabaseScope, Directive, Index, Lookup, ObjectKind, Schema,
+    Sequence, SequenceId, Table, TableId, TreeTokenKind, Verb, attribute_keywords, fold_atom,
 };
 
 use crate::layout::earlier_files_of;
@@ -381,7 +381,8 @@ impl SchemaObject {
     }
 
     /// This object with its table or sequence written `database.name`.
-    fn in_database(&self, database: &str) -> SchemaObject {
+    #[must_use]
+    pub fn in_database(&self, database: &str) -> SchemaObject {
         let mut object = self.clone();
         match &mut object {
             SchemaObject::Table { table: name }
@@ -478,6 +479,24 @@ pub fn document_objects(
         .flatten()
         .filter_map(|history| history.database)
         .map(|database| object.in_database(database))
+        .collect()
+}
+
+/// The databases that load each schema file of the workspace, by the position
+/// of the file. With one database, that one for each.
+#[must_use]
+pub fn databases_of_schema_files(config: &PipelineConfig) -> Vec<Vec<DatabaseId>> {
+    (0..config.schema_files.len())
+        .map(|at| {
+            if !config.schema.is_multi() {
+                return vec![DatabaseId::FIRST];
+            }
+            earlier_files_of(at, &config.schema_files, &config.schema_layout)
+                .into_iter()
+                .filter_map(|history| history.database)
+                .filter_map(|database| config.schema.database_named(&fold_atom(database)))
+                .collect()
+        })
         .collect()
 }
 
