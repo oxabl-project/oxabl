@@ -74,8 +74,7 @@ fn last_name(schema: &Schema, source: &str) -> String {
     let semantic = analyzed(source, schema);
     let last = records(source, &semantic, schema)
         .into_iter()
-        .filter(|record| !record.split(':').next().unwrap().contains('.'))
-        .last();
+        .rfind(|record| !record.split(':').next().unwrap().contains('.'));
     let Some(record) = last else {
         return "-".to_owned();
     };
@@ -1074,5 +1073,545 @@ fn mb44_and_mb45_a_third_database() {
             ["FIND FIRST onl NO-ERROR.".to_owned()],
             "425",
         );
+    }
+}
+
+/// A block of `header` around the statements `body`.
+fn block(header: &str, body: &str) -> String {
+    format!("{header}:\n{body}\nEND.")
+}
+
+#[test]
+fn mb46_to_mb48_event_blocks_and_a_raise() {
+    for schema in both_orders() {
+        let openers = [
+            "FIND FIRST dba.acct NO-ERROR.",
+            "FOR EACH dba.acct NO-LOCK:\nEND.",
+            "DO PRESELECT EACH dba.acct NO-LOCK:\nEND.",
+        ];
+        let two = "FIND FIRST dba.acct NO-ERROR.\nCREATE dbb.acct.";
+        let event = |body: String| format!("ON WRITE OF dba.onlya DO:\n{body}\nEND.");
+        let setter = |body: String| {
+            format!(
+                "CLASS c:\nDEFINE PUBLIC PROPERTY pp AS INTEGER NO-UNDO\nGET.\nSET(INPUT v AS INTEGER):\n{body}\nEND SET.\nEND CLASS."
+            )
+        };
+        for (step, unit) in [
+            ("MB46 event", &event as &dyn Fn(String) -> String),
+            ("MB46 setter", &setter),
+        ] {
+            all(&schema, step, then_find(&openers).into_iter().map(unit), A);
+            all(
+                &schema,
+                step,
+                then_find(&[two, ""]).into_iter().map(unit),
+                "425",
+            );
+        }
+        all(
+            &schema,
+            "MB46 create",
+            then_find(&["CREATE dba.acct."]).into_iter().map(setter),
+            A,
+        );
+
+        let raise = |statement: &str| {
+            format!(
+                "DEFINE VARIABLE dv AS INTEGER NO-UNDO.\nFOR EACH dba.acct NO-LOCK:\nEND.\n{statement}\nFIND FIRST acct NO-ERROR."
+            )
+        };
+        let operands = [
+            "MESSAGE dba.acct.ka.",
+            "IF dba.acct.ka > 0 THEN MESSAGE 1.",
+            "PUT dba.acct.ka.",
+            "UPDATE dba.acct.ka.",
+            "SET dba.acct.ka.",
+            "dv = dba.acct.ka.",
+            "EXPORT dba.acct.",
+            "DISPLAY dba.acct.",
+            "FIND FIRST dbb.onlyb WHERE dbb.onlyb.y = dba.acct.ka NO-ERROR.",
+            "FOR EACH dbb.onlyb NO-LOCK WHERE dbb.onlyb.y = dba.acct.ka:\nEND.",
+            "DISPLAY dba.acct.ka.",
+            "ASSIGN dba.acct.ka = 1.",
+        ];
+        all(&schema, "MB47", operands.map(raise), A);
+        all(&schema, "MB47 control", [raise("MESSAGE 1.")], "425");
+    }
+}
+
+#[test]
+fn mb49_and_mb50_the_level_of_a_buffer() {
+    for schema in both_orders() {
+        let bound = "FIND FIRST dba.acct NO-ERROR.";
+        let pick = "FIND FIRST dbb.acct NO-ERROR.\nFIND FIRST acct NO-ERROR.\nDISPLAY acct.kb.";
+        let found = "FIND FIRST acct NO-ERROR.\nDISPLAY acct.kb.";
+        let other = "FIND FIRST dbb.acct NO-ERROR.";
+        for header in ["DO FOR dba.onlya", "DO PRESELECT EACH dba.onlya"] {
+            let inside = format!("{bound}\n{}", block(header, pick));
+            all(&schema, "MB49 inside DO", [inside], "425");
+            let after = format!("{}\n{found}", block(header, other));
+            all(&schema, "MB49 after DO", [after], "dbb.acct");
+        }
+        for header in ["REPEAT FOR dba.onlya", "REPEAT PRESELECT EACH dba.onlya"] {
+            let inside = format!("{bound}\n{}", block(header, pick));
+            all(&schema, "MB49 inside REPEAT", [inside], "dbb.acct");
+            let after = format!("{}\n{found}", block(header, other));
+            all(&schema, "MB49 after REPEAT", [after], "425");
+        }
+        let header = "DO FOR dba.acct";
+        let shown =
+            "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.\nFIND FIRST acct.\nDISPLAY acct.ka.";
+        all(&schema, "MB49 header", [block(header, shown)], A);
+        let shown = "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.\nDISPLAY acct.ka.";
+        assert_eq!(
+            field(&schema, &block(header, shown), "ka"),
+            "resolved",
+            "MB49"
+        );
+        let header = "DO PRESELECT EACH dba.acct";
+        let ka = block(header, "FIND FIRST dbb.acct.\nDISPLAY acct.ka.");
+        assert_eq!(field(&schema, &ka, "ka"), "resolved", "MB49 s11");
+        let kb = block(header, "FIND FIRST dbb.acct.\nDISPLAY acct.kb.");
+        assert_eq!(field(&schema, &kb, "kb"), "unknown", "MB49 s12");
+        all(
+            &schema,
+            "MB49 none",
+            [
+                "DO FOR dba.onlya:\nEND.\nFIND FIRST acct.".to_owned(),
+                format!("{}\nFIND FIRST acct.", block("FOR EACH dba.onlya", other)),
+            ],
+            "425",
+        );
+        let nested = block("DO FOR dba.onlya", &block("DO", other));
+        all(
+            &schema,
+            "MB49 nested",
+            [format!("{nested}\n{found}")],
+            "dbb.acct",
+        );
+        for header in ["DO FOR dba.onlya", "DO PRESELECT EACH dba.onlya"] {
+            let inner = block(header, other);
+            let inside = block("FOR EACH dba.invoice", &format!("{inner}\n{found}"));
+            all(
+                &schema,
+                "MB49 in FOR",
+                [inside.clone(), format!("{bound}\n{inside}")],
+                "dbb.acct",
+            );
+            let outer = block("FOR EACH dba.invoice", &inner);
+            all(
+                &schema,
+                "MB49 after FOR",
+                [format!("{outer}\n{found}")],
+                "425",
+            );
+            all(
+                &schema,
+                "MB49 after FOR",
+                [format!("{bound}\n{outer}\n{found}")],
+                A,
+            );
+        }
+
+        let nested = "FOR EACH dba.acct NO-LOCK:\nEND.\nDISPLAY dba.acct.ka.";
+        let after = "FIND FIRST acct NO-ERROR.\nDISPLAY acct.ka.";
+        for header in ["FOR EACH dba.onlya", "REPEAT"] {
+            let outer = block(header, nested);
+            all(&schema, "MB50 strong", [format!("{outer}\n{after}")], "425");
+        }
+        for header in ["DO FOR dba.onlya", "DO", "DO PRESELECT EACH dba.onlya"] {
+            let outer = block(header, nested);
+            all(&schema, "MB50 plain", [format!("{outer}\n{after}")], A);
+        }
+        let inside = block("FOR EACH dba.onlya", &format!("{nested}\n{after}"));
+        all(&schema, "MB50 inside", [inside], A);
+        let outer = block("FOR EACH dba.onlya", nested);
+        let second = format!("{outer}\n{pick}");
+        all(&schema, "MB50 second", [second], "dbb.acct");
+        let headers = ["REPEAT", "FOR EACH dba.invoice", "DO FOR dba.onlya", "DO"];
+        all(
+            &schema,
+            "MB50 in a block",
+            headers.map(|header| {
+                let raise = block(header, "DISPLAY dba.acct.ka.");
+                format!("FOR EACH dba.acct NO-LOCK:\nEND.\n{raise}\n{after}")
+            }),
+            A,
+        );
+    }
+}
+
+#[test]
+fn mb51_to_mb56_events_of_a_unit_and_header_buffers() {
+    for schema in both_orders() {
+        for event in ["WRITE", "CREATE", "DELETE", "FIND"] {
+            let on = format!("ON {event} OF dba.acct DO:\nEND.");
+            for (unit, source) in in_units(&on) {
+                all(&schema, &format!("MB51 {event} {unit}"), [source], "425");
+            }
+            let body = "FIND FIRST acct NO-ERROR.\nDISPLAY acct.ka.";
+            let on = format!("ON {event} OF dba.acct DO:\n{body}\nEND.");
+            all(&schema, "MB51 inside", [procedure(&on), trigger(&on)], A);
+        }
+        let of = "FIND FIRST dba.p NO-ERROR.\nFIND FIRST dba.q OF dba.p NO-ERROR.\nFIND FIRST q NO-ERROR.";
+        let method = format!("CLASS c:\nMETHOD PUBLIC VOID m():\n{of}\nEND METHOD.\nEND CLASS.");
+        all(
+            &schema,
+            "MB52",
+            [procedure(of), trigger(of), method],
+            "dba.q",
+        );
+        all(
+            &schema,
+            "MB52 control",
+            [procedure("FIND FIRST q NO-ERROR.")],
+            "425",
+        );
+
+        let found = "FIND FIRST acct NO-ERROR.";
+        let shown = "DISPLAY dba.acct.ka.";
+        let find = "FIND FIRST dba.acct.";
+        let strong = |body: &str| block("DO FOR dba.acct", body);
+        let weak = "FOR EACH dba.acct:\nEND.";
+        let ended = [
+            strong(find),
+            block("DO PRESELECT EACH dba.acct", find),
+            block("REPEAT FOR dba.acct", &format!("{find}\nLEAVE.")),
+            format!("{weak}\n{}", strong(shown)),
+            format!("{weak}\n{}", block("DO PRESELECT EACH dba.acct", shown)),
+            strong(&block("DO", find)),
+            strong(&block("FOR EACH dba.onlya", find)),
+            strong(shown),
+            strong("FIND FIRST acct."),
+            strong("FIND FIRST dba.acc."),
+            block("DO PRESELECT EACH dba.acct", shown),
+        ];
+        all(
+            &schema,
+            "MB53",
+            ended.map(|body| format!("{body}\n{found}")),
+            "425",
+        );
+        for header in ["DO FOR dba.acct", "DO PRESELECT EACH dba.acct"] {
+            let body = block(header, find);
+            let after = format!("{body}\nFIND FIRST dbb.acct.\nFIND FIRST acct.");
+            let kb = format!("{after}\nDISPLAY acct.kb.");
+            assert_eq!(field(&schema, &kb, "kb"), "resolved", "MB53 {header}");
+            let ka = format!("{after}\nDISPLAY acct.ka.");
+            assert_eq!(field(&schema, &ka, "ka"), "unknown", "MB53 {header}");
+        }
+
+        for header in [
+            "FOR EACH dba.acct",
+            "REPEAT PRESELECT EACH dba.acct",
+            "REPEAT FOR dba.acct",
+        ] {
+            let inside = block(
+                header,
+                "FIND FIRST dbb.acct.\nFIND FIRST acct.\nDISPLAY acct.ka.",
+            );
+            all(&schema, "MB56", [inside], "425");
+        }
+        let after = block("FOR EACH dba.acct", "FIND FIRST dbb.acct.");
+        all(
+            &schema,
+            "MB56 after",
+            [format!("{after}\nFIND FIRST acct.")],
+            "425",
+        );
+    }
+}
+
+#[test]
+fn mb54_and_mb55_one_table_two_qualifiers_and_outer_scopes() {
+    for order in [["dba", "dbb"], ["dbb", "dba"]] {
+        let schema = connected(&order, &[], &[]);
+        let first = format!("{}.acct", order[0]);
+        let found = "FIND FIRST acct NO-ERROR.";
+        for header in ["DO FOR dba.acct", "DO PRESELECT EACH dba.acct"] {
+            let body = block(header, "FIND FIRST dictdb.acct.");
+            all(&schema, "MB54", [format!("{body}\n{found}")], &first);
+        }
+        let body = block("DO FOR dictdb.acct", "FIND FIRST dba.acct.");
+        all(&schema, "MB54 reversed", [format!("{body}\n{found}")], A);
+
+        let find = "FIND FIRST dba.acct.";
+        for second in [find, "DISPLAY dba.acct.ka."] {
+            let body = format!("FIND FIRST dbb.acct.\n{second}\nFIND FIRST acct.");
+            for (name, read) in [("kb", "resolved"), ("ka", "unknown")] {
+                let inner = block(
+                    "FOR EACH dba.onlya",
+                    &format!("{body}\nDISPLAY acct.{name}."),
+                );
+                let source = format!("{find}\n{inner}");
+                assert_eq!(field(&schema, &source, name), read, "MB55 {second}");
+            }
+        }
+        let body = "FIND FIRST dbb.acct.\nFIND FIRST dba.acct.\nFIND FIRST acct.\nDISPLAY acct.kb.";
+        let strong = block("DO FOR dba.acct", &block("FOR EACH dba.onlya", body));
+        all(&schema, "MB55 strong", [strong], "dbb.acct");
+        let repeat = block("REPEAT", &format!("{body}\nLEAVE."));
+        let weak = block("FOR EACH dba.acct", &repeat);
+        all(&schema, "MB55 repeat", [weak], "dbb.acct");
+    }
+}
+
+#[test]
+fn mb57_to_mb59_weak_and_strong_scopes() {
+    for schema in both_orders() {
+        let found = "FIND FIRST acct NO-ERROR.";
+        let weak = "FOR EACH dba.acct:\nEND.";
+        let find = "FIND FIRST dba.acct.";
+        let repeat = |body: &str| block("REPEAT", &format!("{body}\nLEAVE."));
+        let opened = [
+            format!("{weak}\n{}", repeat(find)),
+            format!("{weak}\n{}", block("FOR EACH dba.invoice", find)),
+            format!("{weak}\n{}", block("DO FOR dba.onlya", find)),
+            format!("{weak}\n{}", block("DO", find)),
+            format!("{weak}\n{}", repeat("CREATE dba.acct.")),
+            format!("{weak}\n{}", repeat("DELETE dba.acct.")),
+            format!(
+                "{weak}\n{}",
+                repeat("IF AVAILABLE dba.acct THEN MESSAGE 1.")
+            ),
+            format!("{weak}\n{}\n{}", repeat(find), repeat(find)),
+            format!(
+                "{weak}\n{}\n{}",
+                repeat(find),
+                repeat("DISPLAY dba.acct.ka.")
+            ),
+        ];
+        all(
+            &schema,
+            "MB57",
+            opened.map(|body| format!("{body}\n{found}")),
+            A,
+        );
+        let nested = format!("{weak}\n{}", repeat(find));
+        let after = format!("{}\n{found}", block("FOR EACH dba.onlya", &nested));
+        all(&schema, "MB57 after the outer block", [after], "425");
+        let inside = block("FOR EACH dba.onlya", &format!("{nested}\n{found}"));
+        all(&schema, "MB57 inside the outer block", [inside], A);
+        let two = repeat(&format!("{find}\nFIND FIRST dbb.acct.\nFIND FIRST acct."));
+        all(&schema, "MB57 two", [format!("{weak}\n{two}")], "dbb.acct");
+        for header in ["FOR EACH dba.acct", "DO PRESELECT EACH dba.acct"] {
+            let body = repeat(&block(header, ""));
+            all(
+                &schema,
+                "MB57 header",
+                [format!("{weak}\n{body}\n{found}")],
+                "425",
+            );
+        }
+
+        let shown = "DISPLAY dba.acct.ka.";
+        let ended = [
+            "DO PRESELECT EACH dba.acct",
+            "REPEAT PRESELECT EACH dba.acct",
+            "FOR FIRST dba.acct",
+            "FOR LAST dba.acct",
+        ];
+        all(
+            &schema,
+            "MB58 shown",
+            ended.map(|header| format!("{}\n{shown}\n{found}", block(header, ""))),
+            A,
+        );
+        let preselect = block("DO PRESELECT EACH dba.acct", "");
+        all(
+            &schema,
+            "MB58 found",
+            [format!("{preselect}\n{}\n{found}", repeat(find))],
+            A,
+        );
+        let strong = ["DO FOR dba.acct", "REPEAT FOR dba.acct"];
+        all(
+            &schema,
+            "MB58 strong",
+            strong.map(|header| format!("{}\n{}\n{found}", block(header, ""), repeat(find))),
+            "425",
+        );
+        let strong = block("DO FOR dba.acct", "");
+        all(
+            &schema,
+            "MB58 refused",
+            [
+                format!(
+                    "{}\n{shown}\n{found}",
+                    block("REPEAT FOR dba.acct", "LEAVE.")
+                ),
+                format!("{strong}\n{preselect}\n{found}"),
+            ],
+            "425",
+        );
+
+        let on = "ON CHOOSE OF bt IN FRAME fr DO:\nFIND FIRST dba.acct.\nEND.";
+        let head = "DEFINE BUTTON bt.\nDEFINE FRAME fr bt.";
+        let headers = [
+            "DO FOR dba.onlya",
+            "FOR EACH dba.acct",
+            "REPEAT",
+            "DO PRESELECT EACH dba.onlya",
+        ];
+        all(
+            &schema,
+            "MB59",
+            headers.map(|header| {
+                format!(
+                    "{head}\n{}\nFIND FIRST acct.\nDISPLAY acct.ka.",
+                    block(header, on)
+                )
+            }),
+            A,
+        );
+    }
+}
+
+#[test]
+fn mb60_the_blocks_that_scope() {
+    let head = "DEFINE VARIABLE v AS INTEGER NO-UNDO.\nDEFINE TEMP-TABLE tt FIELD f AS INTEGER.\nDEFINE BUFFER b FOR dba.onlya.";
+    let find = "FIND FIRST dba.acct NO-ERROR.";
+    let program = |body: String| format!("{head}\n{body}\nFIND FIRST acct NO-ERROR.");
+    let scoping = [
+        "REPEAT WHILE v < 1",
+        "REPEAT v = 1 TO 1",
+        "REPEAT TRANSACTION",
+        "REPEAT ON ENDKEY UNDO, LEAVE",
+        "REPEAT STOP-AFTER 5",
+        "REPEAT FOR dba.onlya, dba.invoice",
+        "FOR EACH tt",
+        "FOR EACH b",
+        "FOR EACH dba.onlya BREAK BY dba.onlya.x",
+        "FOR LAST dba.onlya",
+        "FOR EACH dba.onlya, EACH dba.invoice",
+        "FOR EACH dba.onlya TRANSACTION",
+        "DO FOR dba.onlya, dba.acct",
+    ];
+    let plain = [
+        "DO ON ENDKEY UNDO, LEAVE",
+        "DO WITH FRAME fx",
+        "DO ON ERROR UNDO, LEAVE",
+        "DO ON ERROR UNDO, RETRY",
+        "DO ON STOP UNDO, LEAVE",
+        "DO ON QUIT UNDO, LEAVE",
+        "DO STOP-AFTER 5",
+        "DO TRANSACTION ON ERROR UNDO, THROW",
+        "IF TRUE THEN DO",
+        "blk:\nDO",
+        "DO FOR dba.onlya, dba.invoice",
+        "DO PRESELECT EACH dba.onlya, EACH dba.invoice",
+    ];
+    for schema in both_orders() {
+        all(
+            &schema,
+            "MB60 scoping",
+            scoping.map(|header| program(block(header, find))),
+            "425",
+        );
+        all(
+            &schema,
+            "MB60 plain",
+            plain.map(|header| program(block(header, find))),
+            A,
+        );
+        let case = format!("CASE v:\nWHEN 0 THEN {}\nEND CASE.", block("DO", find));
+        all(&schema, "MB60 case", [program(case)], A);
+        // The body of `EDITING` is text that the parser drops.
+        let editing = program(format!("UPDATE v EDITING:\n{find}\nEND."));
+        all(&schema, "MB60 editing", [editing], "binding");
+    }
+}
+
+/// The rows of MB61, which open the buffer at their innermost scoping block.
+const OPEN_ROWS: [&str; 20] = [
+    "FIND FIRST dba.acct NO-ERROR.",
+    "CREATE dba.acct.",
+    "DELETE dba.acct.",
+    "RELEASE dba.acct.",
+    "VALIDATE dba.acct.",
+    "BUFFER-COPY tt TO dba.acct.",
+    "BUFFER-COPY dba.acct TO tt.",
+    "BUFFER-COMPARE dba.acct TO tt.",
+    "BUFFER-COMPARE tt TO dba.acct.",
+    "RUN pr (BUFFER dba.acct).",
+    "DEFINE DATA-SOURCE ds FOR dba.acct.",
+    "DEFINE QUERY q FOR dba.acct.",
+    "INSERT dba.acct.",
+    "RAW-TRANSFER BUFFER dba.acct TO BUFFER tt.",
+    "RAW-TRANSFER tt TO dba.acct.",
+    "h = BUFFER dba.acct:HANDLE.",
+    "v = AVAILABLE(dba.acct).",
+    "v = RECID(dba.acct).",
+    "v = LOCKED(dba.acct).",
+    "v = NEW(dba.acct).",
+];
+
+#[test]
+fn mb61_to_mb63_the_position_in_the_main_block() {
+    let found = "FIND FIRST acct.";
+    let positions = |statement: &str| {
+        [
+            format!("{statement}\n{found}"),
+            format!("{}\n{found}", block("DO", statement)),
+            format!("{}\n{found}", block("FOR EACH dba.onlya", statement)),
+            format!(
+                "{}\n{found}",
+                block("REPEAT", &format!("{statement}\nLEAVE."))
+            ),
+        ]
+    };
+    for schema in both_orders() {
+        for statement in OPEN_ROWS {
+            let [main, plain, for_each, repeat] = positions(statement);
+            all(&schema, "MB61 open", [main, plain], A);
+            all(&schema, "MB61 ended", [for_each, repeat], "425");
+        }
+        let find = block("REPEAT", "FIND FIRST dba.acct.\nLEAVE.");
+        for statement in [
+            "DEFINE PARAMETER BUFFER pb2 FOR dba.acct.",
+            "IMPORT dba.acct.",
+        ] {
+            all(&schema, "MB62 and MB63", positions(statement), "425");
+            let first = block("REPEAT", &format!("{statement}\nLEAVE."));
+            all(
+                &schema,
+                "MB62 and MB63",
+                [format!("{first}\n{find}\n{found}")],
+                "425",
+            );
+        }
+    }
+}
+
+#[test]
+fn mb64_and_mb65_an_alias_and_dictdb() {
+    for order in [["dba", "dbb"], ["dbb", "dba"]] {
+        let schema = connected(&order, &[], &[("app", "dba")]);
+        let body = "FIND FIRST dbb.acct.\nFIND FIRST dba.acct.\nDISPLAY acct.k.\nLEAVE.";
+        let repeat = block("REPEAT", body);
+        for first in ["FIND FIRST dictdb.acct.", "FIND FIRST app.acct."] {
+            all(
+                &schema,
+                "MB64",
+                [
+                    format!("{first}\n{repeat}"),
+                    format!("{first}\nFIND FIRST acct.\n{repeat}"),
+                ],
+                "425",
+            );
+        }
+        all(
+            &schema,
+            "MB64 control",
+            [format!("FIND FIRST dba.acct.\n{repeat}")],
+            "dbb.acct",
+        );
+
+        let dictdb = format!("{}.acct", order[0]);
+        for (header, expected) in [("dictdb.acct", dictdb.as_str()), ("app.acct", A), (A, A)] {
+            let header = format!("FOR EACH {header}");
+            let found = block(&header, "FIND FIRST acct.");
+            all(&schema, "MB65", [found], expected);
+        }
     }
 }
