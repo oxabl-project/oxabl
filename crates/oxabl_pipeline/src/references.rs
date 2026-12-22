@@ -364,18 +364,20 @@ pub(crate) fn is_abbreviation(text: &str, name: &str) -> bool {
             .is_some_and(|head| head.eq_ignore_ascii_case(written.as_bytes()))
 }
 
-/// Where the last segment of the qualified name `text` (`table.field`) starts,
-/// and its length, when that segment is a proper prefix of `name`, ASCII case
-/// ignored: the field or table that a written abbreviation stands for. `None`
-/// for any other text, a call or a member access among them.
-fn abbreviated_segment(text: &str, name: &str) -> Option<(u32, u32)> {
-    if text.contains([':', '(', '[', ' ']) {
+/// Where the last part of the dotted name `text` (`table.field`, `db.table`)
+/// starts, and its length, when that part is `name` in full or a proper prefix
+/// of it, ASCII case ignored. The parts before it are qualifiers, whatever they
+/// spell. `None` for any other text, a call or a member access among them, and
+/// for a `name` that is qualified itself (a class of a package).
+fn last_segment(text: &str, name: &str) -> Option<(u32, u32)> {
+    if name.contains('.') || text.contains([':', '(', '[', ' ']) {
         return None;
     }
     let at = text.rfind('.')? + 1;
     let written = &text[at..];
-    (is_abbreviation(text, name) && !written.is_empty())
-        .then(|| Some((u32::try_from(at).ok()?, u32::try_from(written.len()).ok()?)))?
+    let names_it =
+        written.eq_ignore_ascii_case(name) || (!written.is_empty() && is_abbreviation(text, name));
+    names_it.then(|| Some((u32::try_from(at).ok()?, u32::try_from(written.len()).ok()?)))?
 }
 
 /// The references one unit holds.
@@ -1733,6 +1735,11 @@ impl Navigation<'_, '_> {
                 let span = self.narrow(site.span, &referent.name);
                 *spelled.entry((span.start, span.end)).or_default() |= known;
             }
+            if known {
+                for place in self.qualifiers_named(site.span, &referent.name) {
+                    spelled.insert(place, true);
+                }
+            }
             if !resolved {
                 continue;
             }
@@ -2012,6 +2019,28 @@ impl Navigation<'_, '_> {
         tail.eq_ignore_ascii_case(name) && (head.is_empty() || head.ends_with(['.', ':']))
     }
 
+    /// The qualifiers of the dotted name at `span` that are written like
+    /// `name`, as expanded offsets. In a name that resolved they are
+    /// understood, although no lookup of their own answers for a database name.
+    fn qualifiers_named(&self, span: VirtualSpan, name: &str) -> Vec<(u32, u32)> {
+        let Some(text) = self.text(span) else {
+            return Vec::new();
+        };
+        if text.contains([':', '(', '[', ' ']) {
+            return Vec::new();
+        }
+        let mut at = span.start;
+        let mut places = Vec::new();
+        for part in text.split('.') {
+            let end = at + part.len() as u32;
+            if end < span.end && part.eq_ignore_ascii_case(name) {
+                places.push((at, end));
+            }
+            at = end + 1;
+        }
+        places
+    }
+
     /// A span of the expanded text in the file that wrote it, or for text a
     /// `{&name}` substitution spliced in, the reference in the root that brought
     /// it in.
@@ -2040,6 +2069,13 @@ impl Navigation<'_, '_> {
         if name.is_empty() || !text.contains([':', '(', '.']) {
             return span;
         }
+        let part = |at: u32, len: u32| VirtualSpan {
+            start: span.start.saturating_add(at),
+            end: span.start.saturating_add(at).saturating_add(len),
+        };
+        if let Some((at, len)) = last_segment(text, name) {
+            return part(at, len);
+        }
         let bytes = text.as_bytes();
         let word = |at: usize| {
             bytes.get(at).is_some_and(|b| {
@@ -2063,16 +2099,9 @@ impl Navigation<'_, '_> {
             }
             at += 1;
         }
-        match after_colon.or(first) {
-            Some(at) => VirtualSpan {
-                start: span.start + at as u32,
-                end: span.start + (at + name.len()) as u32,
-            },
-            None => abbreviated_segment(text, name).map_or(span, |(at, len)| VirtualSpan {
-                start: span.start.saturating_add(at),
-                end: span.start.saturating_add(at).saturating_add(len),
-            }),
-        }
+        after_colon
+            .or(first)
+            .map_or(span, |at| part(at as u32, name.len() as u32))
     }
 
     /// The calls in this unit of a routine named like `referent` whose target

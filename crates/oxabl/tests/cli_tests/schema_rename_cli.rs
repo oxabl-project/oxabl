@@ -731,3 +731,99 @@ fn an_edited_use_that_a_database_with_no_file_leaves_open_refuses() {
     fs::write(root.join("a.p"), "FIND FIRST ledger.customer NO-LOCK.\n").unwrap();
     goes_through(&root, ("db/ledger.df", "\"customer\""), "patron");
 }
+
+/// A table named as its database: `acct.acct` writes both, and the first part
+/// of `acct.code` is the table.
+#[test]
+fn a_table_named_as_its_database_is_renamed_after_the_qualifier() {
+    let config = TWO.replace("\"db/dba.df\"", "\"db/acct.df\"").replace(
+        "databases = [\"dba\", \"dbb\"]",
+        "databases = [\"acct\", \"dbb\"]",
+    );
+    let acct = dump(&[("acct", "code")]);
+    let other = dump(&[("other", "num")]);
+    let program = "FIND FIRST acct.acct NO-LOCK.\nDISPLAY acct.acct.code acct.code.\n\
+        FIND FIRST acct.acc NO-LOCK.\n";
+    let (_dir, root) = project(
+        &config,
+        &[
+            ("db/acct.df", &acct),
+            ("db/dbb.df", &other),
+            ("a.p", program),
+            ("t.p", "TRIGGER PROCEDURE FOR WRITE OF acct.acct.\n"),
+        ],
+    );
+    goes_through(&root, ("db/acct.df", "\"acct\""), "ledger");
+    assert_eq!(
+        read(&root, "a.p"),
+        "FIND FIRST acct.ledger NO-LOCK.\nDISPLAY acct.ledger.code ledger.code.\n\
+         FIND FIRST acct.ledger NO-LOCK.\n"
+    );
+    assert_eq!(
+        read(&root, "t.p"),
+        "TRIGGER PROCEDURE FOR WRITE OF acct.ledger.\n"
+    );
+}
+
+#[test]
+fn a_table_named_as_an_alias_of_its_database_is_renamed_after_the_qualifier() {
+    let config = format!("{TWO}aliases = {{ acct = \"dba\" }}\n");
+    let dba = dump(&[("acct", "code")]);
+    let dbb = dump(&[("other", "num")]);
+    let program = "FIND FIRST acct.acct NO-LOCK.\nDISPLAY acct.acct.code.\n\
+        FIND FIRST acct.acc NO-LOCK.\n";
+    let (_dir, root) = project(
+        &config,
+        &[
+            ("db/dba.df", &dba),
+            ("db/dbb.df", &dbb),
+            ("a.p", program),
+            ("t.p", "TRIGGER PROCEDURE FOR WRITE OF acct.acct.\n"),
+        ],
+    );
+    goes_through(&root, ("db/dba.df", "\"acct\""), "ledger");
+    assert_eq!(
+        read(&root, "a.p"),
+        "FIND FIRST acct.ledger NO-LOCK.\nDISPLAY acct.ledger.code.\n\
+         FIND FIRST acct.ledger NO-LOCK.\n"
+    );
+    assert_eq!(
+        read(&root, "t.p"),
+        "TRIGGER PROCEDURE FOR WRITE OF acct.ledger.\n"
+    );
+}
+
+/// `stamp.stamp` is the table and then its field, in every form.
+#[test]
+fn a_field_with_the_name_of_its_table_is_told_apart_from_it() {
+    let shop = dump(&[("stamp", "stamp")]);
+    let program = "FOR EACH stamp:\n  DISPLAY stamp.stamp shop.stamp.stamp.\nEND.\n\
+        DEFINE VARIABLE v LIKE stamp.stamp.\nDEFINE VARIABLE w LIKE shop.stamp.stamp.\n";
+    let (_dir, root) = project(CONFIG, &[("db/shop.df", &shop), ("a.p", program)]);
+    let out = rename(
+        &root,
+        &place("db/shop.df", &shop, "\"stamp\"", 0),
+        "seal",
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&root, "a.p"),
+        "FOR EACH seal:\n  DISPLAY seal.stamp shop.seal.stamp.\nEND.\n\
+         DEFINE VARIABLE v LIKE seal.stamp.\nDEFINE VARIABLE w LIKE shop.seal.stamp.\n"
+    );
+
+    let (_dir, root) = project(CONFIG, &[("db/shop.df", &shop), ("a.p", program)]);
+    let out = rename(
+        &root,
+        &place("db/shop.df", &shop, "\"stamp\"", 1),
+        "mark",
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&root, "a.p"),
+        "FOR EACH stamp:\n  DISPLAY stamp.mark shop.stamp.mark.\nEND.\n\
+         DEFINE VARIABLE v LIKE stamp.mark.\nDEFINE VARIABLE w LIKE shop.stamp.mark.\n"
+    );
+}
