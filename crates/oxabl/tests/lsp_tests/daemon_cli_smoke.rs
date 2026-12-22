@@ -767,7 +767,10 @@ fn only_a_marker_with_a_live_writer_holds_a_start_back() {
     let root = tempfile::tempdir().expect("a workspace root");
     let cache = tempfile::tempdir().expect("a cache root");
     // Leaves the registration directory as a daemon makes it.
-    let (registration_path, _socket) = registration_left_behind(root.path(), cache.path());
+    let registration_path = registration_path_in(root.path(), cache.path());
+    let first = ChildGuard(launch_daemon(root.path(), cache.path()));
+    wait_for_registration(&registration_path);
+    drop(first);
     let marker = registration_path.with_extension("marker");
     let write_marker = |pid: u32| {
         let written_ms = std::time::SystemTime::now()

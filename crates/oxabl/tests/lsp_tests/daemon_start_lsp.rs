@@ -512,6 +512,7 @@ fn a_restarted_daemon_outlives_the_client_that_started_it() {
     holder.borrow_mut().take().unwrap().join().unwrap();
     let pid = first.daemon_pid().expect("a daemon serves client A");
     let _daemon = KillOnDrop(pid);
+    #[cfg(target_os = "linux")]
     let log = first.registration_path().with_extension("log");
     first.end_client();
     drop(first);
