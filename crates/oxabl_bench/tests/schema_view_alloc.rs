@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oxabl_bench::alloc::{Counting, measure};
+use oxabl_bench::alloc::{Counting, measure_here};
 use oxabl_pipeline::schema_view;
 
 #[global_allocator]
@@ -61,7 +61,7 @@ fn view_bytes(root: &Path, files: usize) -> u64 {
     let anchor = root.join("a.p");
     // One view first, so the lazy statics are not counted.
     let _ = schema_view(&anchor);
-    let (view, usage) = measure(|| schema_view(&anchor));
+    let (view, usage) = measure_here(|| schema_view(&anchor));
     assert_eq!(view.databases.len(), files, "the view lost files");
     assert!(
         view.databases

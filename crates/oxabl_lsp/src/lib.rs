@@ -2194,10 +2194,10 @@ impl<'c> Server<'c> {
                 if let Ok(params) = serde_json::from_value::<DidOpenTextDocumentParams>(not.params)
                 {
                     let doc = params.text_document;
-                    oxabl_common::hold_if_injected(
-                        oxabl_common::panic_sites::LSP_DID_OPEN,
-                        &doc.text,
-                    );
+                    let site = oxabl_common::panic_sites::LSP_DID_OPEN;
+                    oxabl_common::hold_if_injected_with(site, &doc.text, || {
+                        oxabl_daemon::stderr::log(&format!("OXABL-TEST-HOLD started: {site}"));
+                    });
                     self.ensure_config(&doc.uri);
                     self.outlines.invalidate(&doc.uri);
                     self.note_inlay_version(&doc.uri, Some(doc.version));

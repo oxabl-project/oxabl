@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
+use crate::common::wait_until_startable;
+
 const PROGRAM: &str = "FIND FIRST Customer.\nDISPLAY Customer.Name.\n";
 const CUSTOMER: &str = "ADD TABLE \"Customer\"\nADD FIELD \"CustNum\" OF \"Customer\" AS integer\n";
 const CUSTOMER_NAME: &str = "ADD TABLE \"Customer\"\nADD FIELD \"CustNum\" OF \"Customer\" AS integer\n\
@@ -192,6 +194,7 @@ fn a_new_build_does_not_read_the_entry_of_an_old_one() {
         .unwrap()
         .set_modified(modified)
         .unwrap();
+    wait_until_startable(&other);
     assert_eq!(fs::metadata(&other).unwrap().len(), bytes.len() as u64);
     assert_eq!(
         ws.check_with(&other, &[]).parsed,
@@ -481,4 +484,27 @@ fn old_entries_are_removed_and_other_files_are_not() {
         "{names:?}"
     );
     assert!(names.iter().any(|n| n == "notes.bin"));
+}
+
+/// `wait_until_startable` waits while the file is open for writing, and ends when it is closed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_is_open_for_writing_is_waited_for() {
+    let dir = TempDir::new().unwrap();
+    let copy = dir.path().join("oxabl-copy");
+    fs::copy(env!("CARGO_BIN_EXE_oxabl"), &copy).unwrap();
+    let held = fs::File::options().append(true).open(&copy).unwrap();
+    let refused = Command::new(&copy).arg("--version").output().unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::ExecutableFileBusy);
+
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| wait_until_startable(&copy));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            !waiter.is_finished(),
+            "the wait ended before the file closed"
+        );
+        drop(held);
+        waiter.join().unwrap();
+    });
 }

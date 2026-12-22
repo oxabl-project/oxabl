@@ -7,7 +7,7 @@
 //! source then pays for the whole file once for each statement, and this test
 //! fails on that. All input is synthetic.
 
-use oxabl_bench::alloc::{Counting, measure};
+use oxabl_bench::alloc::{Counting, measure_here};
 use oxabl_lexer::{Kind, Token, tokenize};
 use oxabl_parser::Parser;
 
@@ -50,8 +50,8 @@ fn a_parse_of_a_token_slice_does_not_pay_for_the_rest_of_the_text() {
     // One run first, so the lazy statics are not counted.
     assert!(parses(&alone_tokens, &alone));
     assert!(parses(slice, &whole));
-    let (alone_parses, of_alone) = measure(|| parses(&alone_tokens, &alone));
-    let (slice_parses, of_slice) = measure(|| parses(slice, &whole));
+    let (alone_parses, of_alone) = measure_here(|| parses(&alone_tokens, &alone));
+    let (slice_parses, of_slice) = measure_here(|| parses(slice, &whole));
     assert!(alone_parses && slice_parses);
     eprintln!("alone: {of_alone:?}\nslice: {of_slice:?}");
     assert_eq!(

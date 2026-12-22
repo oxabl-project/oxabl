@@ -347,6 +347,16 @@ fn the_index_does_not_grow_without_bound_when_one_entry_is_used_again_and_again(
     assert!(hit(cache_dir.path(), 1));
 }
 
+/// Counts a thread as ended when it drops, also when the thread panics: the other
+/// threads wait for the count, and a panic that is not counted hangs the test.
+struct Ended<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn stores_hits_and_evictions_at_the_same_time_leave_no_entry_that_eviction_cannot_find() {
     const WRITERS: u8 = 4;
@@ -361,12 +371,12 @@ fn stores_hits_and_evictions_at_the_same_time_leave_no_entry_that_eviction_canno
         for writer in 0..WRITERS {
             let (cache, done, source) = (&cache, &done, source.path());
             scope.spawn(move || {
+                let _ended = Ended(done);
                 for at in 0..SETS {
                     let n = writer * SETS + at;
                     let outcome = store(cache, set(source, n));
                     assert!(matches!(outcome, StoreOutcome::Stored), "{n}: {outcome:?}");
                 }
-                done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             });
         }
         for reader in 0..2u8 {

@@ -11,7 +11,7 @@
 //! re-measure with `cargo test -p oxabl_bench --test alloc_budget -- --nocapture`
 //! and set the budgets to the printed numbers.
 
-use oxabl_bench::alloc::{Counting, Usage, measure};
+use oxabl_bench::alloc::{Counting, Usage, measure_here};
 use oxabl_bench::fixtures;
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
@@ -69,8 +69,8 @@ fn lex_and_parse_of_lsp_bench_stay_in_budget() {
         let tokens = tokenize(&source);
         let _ = Parser::new(&tokens, &source).parse_program();
     }
-    let (tokens, lex) = measure(|| tokenize(&source));
-    let (program, parse) = measure(|| Parser::new(&tokens, &source).parse_program());
+    let (tokens, lex) = measure_here(|| tokenize(&source));
+    let (program, parse) = measure_here(|| Parser::new(&tokens, &source).parse_program());
     assert_eq!(tokens.len(), 20_311, "the input changed");
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     eprintln!("lex: {lex:?}\nparse: {parse:?}");
@@ -107,7 +107,7 @@ fn parse_of_sp2k_df_stays_in_budget() {
     let file = oxabl_common::FileId::new(1);
     // One run first, so the atom table and the lazy statics are not counted.
     let _ = oxabl_schema::parse_df(&text, file);
-    let (outcome, usage) = measure(|| oxabl_schema::parse_df(&text, file));
+    let (outcome, usage) = measure_here(|| oxabl_schema::parse_df(&text, file));
     assert_eq!(outcome.tables.len(), 25, "the input changed");
     eprintln!("parse_df: {usage:?}");
     let problems = check(

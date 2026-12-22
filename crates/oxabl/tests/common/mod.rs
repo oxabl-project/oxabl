@@ -344,3 +344,25 @@ pub fn is_fake_worker(pid: u32) -> bool {
     let by_command = false;
     by_image || by_command
 }
+
+/// Waits until `program`, a file that this test has just written, can be started.
+///
+/// A test thread that forks while the file is open for writing gives its child a copy of the
+/// descriptor. Until the child calls `exec`, each start of the file fails with `ETXTBSY`. The
+/// file is closed when this function is called, so after one good start no later start fails.
+pub fn wait_until_startable(program: &std::path::Path) {
+    const TRIES: u32 = 500;
+    for _ in 0..TRIES {
+        match std::process::Command::new(program)
+            .arg("--version")
+            .output()
+        {
+            Ok(_) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => panic!("{} does not start: {error}", program.display()),
+        }
+    }
+    panic!("{} is still open for writing", program.display());
+}
