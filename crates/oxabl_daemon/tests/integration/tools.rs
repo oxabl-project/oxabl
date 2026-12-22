@@ -425,6 +425,34 @@ fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
 }
 
 #[test]
+fn a_check_of_the_workspace_does_not_count_a_file_that_edits_skipped() {
+    // The marker makes each read of that file end as one that an edit cancelled.
+    let skipped = "OXABL-TEST-FAULT=daemon.tool-read.p";
+    let dir = workspace(&[("a.p", "MESSAGE 1.\n"), (skipped, "MESSAGE 2.\n")]);
+    let mut daemon = Daemon::start(dir.path());
+    let check = daemon.tool(json!({"tool": "check"}));
+    assert!(!check.is_error, "got {}", check.text);
+    assert!(
+        check.text.contains("Checked 1 of 2 files"),
+        "got {}",
+        check.text
+    );
+    let note = format!(
+        "1 file not analysed, because edits replaced the analysis 3 times in a row:\n{skipped}\n"
+    );
+    assert!(check.text.contains(&note), "got {}", check.text);
+    assert!(!check.text.contains("Stopped after"), "got {}", check.text);
+    assert!(check.truncated, "a skipped file makes a cut answer");
+    let one = daemon.tool(json!({"tool": "check", "path": skipped}));
+    assert!(one.is_error, "got {}", one.text);
+    assert!(
+        one.text.contains("an edit replaced the analysis 3 times"),
+        "got {}",
+        one.text
+    );
+}
+
+#[test]
 fn a_file_that_cannot_be_analysed_is_a_gap_and_the_list_says_it_can_miss_routines() {
     let dir = shop(&[(
         "a.p",

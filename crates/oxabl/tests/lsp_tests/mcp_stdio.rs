@@ -1178,7 +1178,11 @@ fn the_server_ends_at_the_end_of_its_input_while_a_call_waits() {
     mcp.wait_for_calls(1);
     mcp.close_stdin();
     let status = session_wait(&mut mcp.child);
-    assert!(status.success(), "{status}");
+    assert_eq!(status.code(), Some(1), "a dropped call is a failure");
+    wait::until("the server says what it dropped", || {
+        mcp.stderr()
+            .contains("oxabl mcp: the input ended before 1 request got an answer")
+    });
 }
 
 #[test]
@@ -1533,7 +1537,7 @@ fn the_end_of_the_input_stops_a_running_build_and_its_workers() {
     mcp.close_stdin();
     let status = session_wait(&mut mcp.child);
 
-    assert!(status.success(), "{status}");
+    assert_eq!(status.code(), Some(1), "the build got no answer");
     // The server ended only after its build: nothing is left with no owner.
     common::assert_gone(&pids);
     built.remove("src/slow.p");

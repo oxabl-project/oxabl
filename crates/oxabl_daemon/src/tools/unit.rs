@@ -14,7 +14,7 @@ use crate::db::{
 use crate::session::{ConfigStamps, HeldSnapshot, SessionHost, ToolConfigState, canonical_path};
 
 /// How often a call reads again after an edit cancelled its analysis.
-const ATTEMPTS: usize = 3;
+pub(super) const ATTEMPTS: usize = 3;
 
 /// What one tool call knows about the session, with no database handle in it.
 ///
@@ -119,19 +119,26 @@ impl<'h> Unit<'h> {
     /// does, runs here.
     pub(super) fn attempts<T>(
         &self,
-        mut run: impl FnMut() -> Option<Result<T, String>>,
+        run: impl FnMut() -> Option<Result<T, String>>,
     ) -> Result<T, String> {
+        self.attempts_unless_edited(run)
+            .unwrap_or_else(|| Err(edited()))
+    }
+
+    /// [`attempts`](Self::attempts), with `None` when edits cancelled each one.
+    fn attempts_unless_edited<T>(
+        &self,
+        mut run: impl FnMut() -> Option<Result<T, String>>,
+    ) -> Option<Result<T, String>> {
         for attempt in 0..ATTEMPTS {
             if attempt > 0 {
                 prepare(self.host, &self.root);
             }
             if let Some(answer) = run() {
-                return answer;
+                return Some(answer);
             }
         }
-        Err(format!(
-            "an edit replaced the analysis {ATTEMPTS} times in a row; ask again"
-        ))
+        None
     }
 
     /// Run `read` on a snapshot, and on a new one each time an edit cancels the
@@ -139,9 +146,18 @@ impl<'h> Unit<'h> {
     /// `read` returns.
     pub(super) fn settle<T>(
         &self,
-        mut read: impl FnMut(&Snapshot) -> Option<Result<T, String>>,
+        read: impl FnMut(&Snapshot) -> Option<Result<T, String>>,
     ) -> Result<T, String> {
-        self.attempts(|| {
+        self.settle_unless_edited(read)
+            .unwrap_or_else(|| Err(edited()))
+    }
+
+    /// [`settle`](Self::settle), with `None` when edits cancelled each read.
+    pub(super) fn settle_unless_edited<T>(
+        &self,
+        mut read: impl FnMut(&Snapshot) -> Option<Result<T, String>>,
+    ) -> Option<Result<T, String>> {
+        self.attempts_unless_edited(|| {
             let snapshot = self.snapshot();
             read(&snapshot)
         })
@@ -229,6 +245,11 @@ impl<'h> Unit<'h> {
         self.host
             .with(|sessions| sessions.get(&self.root)?.buffer_for_path(file))
     }
+}
+
+/// The answer of a call that edits cancelled each time.
+pub(super) fn edited() -> String {
+    format!("an edit replaced the analysis {ATTEMPTS} times in a row; ask again")
 }
 
 /// Make the session ready for a tool: install the configuration the tools own
