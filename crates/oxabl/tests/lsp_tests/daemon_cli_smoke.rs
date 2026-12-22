@@ -473,6 +473,8 @@ fn binary_copy_at(
         .expect("open the copy");
     file.write_all(padding).expect("pad the copy");
     file.set_modified(written).expect("date the copy");
+    drop(file);
+    crate::common::wait_until_startable(&path);
     path
 }
 

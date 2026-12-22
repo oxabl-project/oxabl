@@ -582,6 +582,23 @@ fn threads_named(pid: u32, prefixes: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Waits until `pid` has no thread whose name starts with one of `prefixes`.
+#[cfg(target_os = "linux")]
+fn wait_until_ended(pid: u32, prefixes: &[&str]) {
+    let started = Instant::now();
+    loop {
+        let left = threads_named(pid, prefixes);
+        if left.is_empty() {
+            return;
+        }
+        assert!(
+            started.elapsed() < LIMIT,
+            "the threads of the gone client did not end in {LIMIT:?}: {left:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// When the daemon cannot write to a client, the requests of that client that wait
 /// for the server are dropped: the daemon does no work for a client that is gone.
 #[cfg(target_os = "linux")]
@@ -590,42 +607,49 @@ fn the_requests_of_a_gone_client_are_not_handled() {
     const HELD: &str = "OXABL-TEST-HOLD started: lsp.highlights";
     let mut daemon = Daemon::start(None);
     let mut client = daemon.silent_client();
+    let daemon_root = daemon.root().to_path_buf();
+    let release = |name: &str| daemon_root.join(name);
+    // The bound of each hold is longer than the test may take: only a release file ends it.
+    let hold = |site: &str, file: &str| {
+        format!(
+            "/* OXABL-TEST-HOLD:{site}@120000|{}| */\n",
+            release(file).display()
+        )
+    };
     // Every file is on disk, so the highlights do not take the path that skips the
     // hold.
-    let text = "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = 1.\n\
-                /* OXABL-TEST-HOLD:lsp.highlights@1000 */\n";
+    let text = format!(
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = 1.\n{}",
+        hold("lsp.highlights", "worker-goes-on")
+    );
     let held: Vec<String> = (0..5).map(|i| format!("h{i}.p")).collect();
     for name in &held {
-        std::fs::write(daemon.root().join(name), text).unwrap();
-        client.write(&open(&daemon.uri(name), text)).unwrap();
+        std::fs::write(daemon.root().join(name), &text).unwrap();
+        client.write(&open(&daemon.uri(name), &text)).unwrap();
     }
-    let later = format!("/* OXABL-TEST-HOLD:lsp.did-open@{HOLD_MS} */\n");
+    let later = hold("lsp.did-open", "server-goes-on");
     std::fs::write(daemon.root().join("later.p"), &later).unwrap();
 
     client.write(&highlights(1, &daemon.uri(&held[0]))).unwrap();
     daemon.wait_for_stderr(HELD, 1);
-    // The answer of the held worker now fails to be written.
-    client.stream.shutdown(std::net::Shutdown::Read).unwrap();
-    // The server is held longer than the worker, so the requests that follow still
-    // wait for it when that write fails.
+    // The server is held until a write has failed, so the requests that follow
+    // still wait for it then.
     client.write(&open(&daemon.uri("later.p"), &later)).unwrap();
+    daemon.wait_for_stderr("OXABL-TEST-HOLD started: lsp.did-open", 1);
     for (id, name) in (2..).zip(&held[1..]) {
         client.write(&highlights(id, &daemon.uri(name))).unwrap();
     }
+    // Linux keeps 15 bytes of the name `oxabl-conn-write`.
+    let writer = ["oxabl-conn-writ"];
+    assert_eq!(threads_named(daemon.child.id(), &writer).len(), 1);
+    // The answer of the held worker now fails to be written.
+    client.stream.shutdown(std::net::Shutdown::Read).unwrap();
+    std::fs::write(release("worker-goes-on"), "").unwrap();
+    // The writer ends when it has dropped the requests that wait.
+    wait_until_ended(daemon.child.id(), &writer);
+    std::fs::write(release("server-goes-on"), "").unwrap();
 
-    let pid = daemon.child.id();
-    let started = Instant::now();
-    loop {
-        let left = threads_named(pid, &["oxabl-conn", "oxabl-navig"]);
-        if left.is_empty() {
-            break;
-        }
-        assert!(
-            started.elapsed() < LIMIT,
-            "the threads of the gone client did not end in {LIMIT:?}: {left:?}"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_until_ended(daemon.child.id(), &["oxabl-conn", "oxabl-navig"]);
     assert_eq!(
         daemon.stderr().matches(HELD).count(),
         1,
