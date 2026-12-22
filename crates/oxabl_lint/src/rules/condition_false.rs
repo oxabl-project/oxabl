@@ -73,8 +73,8 @@ use super::DB010;
 use super::handle_support::warning;
 use super::lock_support::not_judged;
 use super::record_state::{
-    Event, Followed, MAX_CONDITION_DEPTH, Shape, Statements, available_argument, buffer_at, events,
-    moved_elsewhere,
+    Event, Followed, MAX_CONDITION_DEPTH, Records, Shape, Statements, available_argument,
+    buffer_at, events, moved_elsewhere,
 };
 use super::syntactic::file_span;
 
@@ -241,73 +241,101 @@ fn released(
     }
     let calls = shared.calls(program, ctx);
     let file = File {
+        ctx,
         scopes,
         tokens,
         statements,
         runs_code: code_points(ctx.source, tokens, calls.sites.iter().map(|s| s.at.start)),
         followed,
     };
-    let followed = &file.followed;
     let flow = shared.flow(program, ctx);
-    // Whether each condition is false at every node that evaluates it.
-    let mut conditions: FxHashMap<NodeId, (ExprId, UnitId, Option<BufferId>)> =
-        FxHashMap::default();
-    let mut open: Vec<NodeId> = Vec::new();
+    let mut verdicts = Verdicts::default();
     for unit in scopes.units() {
         let cfg = flow.unit(unit.unit);
-        if !cfg
+        if cfg
             .nodes()
             .any(|(_, n)| n.stmt.is_some_and(|s| releases.iter().any(|r| r.0 == s)))
         {
-            continue;
+            file.judge(cfg, unit.unit, unit.kind, &mut verdicts);
         }
-        let events = events(ctx, scopes, tokens, cfg, followed, statements);
+    }
+    for stmt in verdicts.open {
+        verdicts.conditions.remove(&stmt);
+    }
+    for (condition, unit, buffer) in verdicts.conditions.into_values() {
+        out.extend(file.finding(condition, unit, buffer, releases));
+    }
+}
+
+/// Whether each condition is false at every node that evaluates it.
+#[derive(Default)]
+struct Verdicts {
+    conditions: FxHashMap<NodeId, (ExprId, UnitId, BufferId)>,
+    /// Some node can find the condition true.
+    open: Vec<NodeId>,
+}
+
+impl File<'_> {
+    /// Add what the nodes of one routine say about its conditions.
+    fn judge(&self, cfg: &Cfg, unit: UnitId, kind: UnitKind, verdicts: &mut Verdicts) {
+        let (ctx, scopes) = (self.ctx, self.scopes);
+        let events = events(
+            &Records {
+                ctx,
+                scopes,
+                tokens: self.tokens,
+                followed: &self.followed,
+                statements: self.statements,
+            },
+            cfg,
+        );
         let analysis = Released {
             events: &events,
-            steps: steps(&file, cfg, unit.unit, unit.kind, &events),
+            steps: steps(self, cfg, unit, kind, &events),
         };
         let Ok(solution) = solve_within(cfg, &analysis, default_budget(cfg)) else {
-            continue;
+            return;
         };
         let reachable = cfg.reachable();
         for (n, node) in cfg.nodes() {
-            if !reachable.contains(n.index()) || node.kind == NodeKind::Entry {
+            if !reachable.contains(n.index())
+                || !matches!(node.kind, NodeKind::Stmt | NodeKind::Head)
+            {
                 continue;
             }
             let Some(stmt) = node.stmt else { continue };
-            let Some(condition) = statements.shape(stmt).and_then(condition_of) else {
+            let Some(condition) = self.statements.shape(stmt).and_then(condition_of) else {
                 continue;
             };
-            if !matches!(node.kind, NodeKind::Stmt | NodeKind::Head) {
-                continue;
-            }
             let state = *solution.before(n) & !analysis.steps[n.index()].before;
-            let mut used = None;
-            let absent = |at: Span| {
-                buffer_at(scopes, at.start).is_some_and(|b| state & followed.bit(b) != 0)
+            let gone = |at: Span| {
+                buffer_at(scopes, at.start).filter(|&b| state & self.followed.bit(b) != 0)
             };
-            let always = value(ctx, condition, &absent) == Some(false)
+            let always = value(ctx, condition, &|at| gone(at).is_some()) == Some(false)
                 && value(ctx, condition, &|_| false) != Some(false);
-            if always {
-                used = released_buffer(ctx, condition, &|at| {
-                    buffer_at(scopes, at.start).filter(|&b| state & followed.bit(b) != 0)
-                });
-            }
-            if used.is_none() {
-                open.push(stmt);
-            } else {
-                conditions.insert(stmt, (condition, unit.unit, used));
+            let used = always
+                .then(|| released_buffer(ctx, condition, &gone))
+                .flatten();
+            match used {
+                Some(buffer) => {
+                    verdicts.conditions.insert(stmt, (condition, unit, buffer));
+                }
+                None => verdicts.open.push(stmt),
             }
         }
     }
-    for stmt in open {
-        conditions.remove(&stmt);
-    }
-    for (condition, unit, buffer) in conditions.into_values() {
-        let Some(buffer) = buffer else { continue };
+
+    fn finding(
+        &self,
+        condition: ExprId,
+        unit: UnitId,
+        buffer: BufferId,
+        releases: &[(NodeId, Span)],
+    ) -> Option<Diagnostic> {
+        let (ctx, scopes) = (self.ctx, self.scopes);
         let span = ctx.pools.expr(condition).span;
-        if holds_nothing(ctx, tokens, span) {
-            continue;
+        if holds_nothing(ctx, self.tokens, span) {
+            return None;
         }
         let name = &scopes.buffer(buffer).name;
         let mut d = warning(
@@ -336,7 +364,7 @@ fn released(
                 message: "released here".to_string(),
             });
         }
-        out.push(d);
+        Some(d)
     }
 }
 
@@ -406,6 +434,7 @@ struct Step {
 
 /// What [`steps`] reads for every routine of a file.
 struct File<'a> {
+    ctx: &'a AnalysisContext<'a>,
     scopes: &'a FileScopes,
     tokens: &'a [Token],
     followed: Followed,
@@ -415,6 +444,7 @@ struct File<'a> {
 
 fn steps(file: &File, cfg: &Cfg, unit: UnitId, kind: UnitKind, events: &[Event]) -> Vec<Step> {
     let File {
+        ctx: _,
         scopes,
         tokens,
         ref followed,

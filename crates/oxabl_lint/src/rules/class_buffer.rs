@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 
 use super::lock_support::not_judged;
 use super::record_state::{
-    Event, Followed, Shape, Statements, Use, emptied_on, events, moved_elsewhere,
+    Event, Followed, Records, Shape, Statements, Use, emptied_on, events, moved_elsewhere,
 };
 
 /// Levels of calls that a positioning is followed through.
@@ -59,7 +59,7 @@ struct Method {
     /// Buffers a call may position at all, a load of an empty buffer included.
     touches: u64,
     /// Where each buffer of `moves` is positioned, by bit.
-    moved_at: FxHashMap<u8, Span>,
+    moved_at: FxHashMap<u32, Span>,
 }
 
 /// A read or write of a record that a call of a method of the class moved.
@@ -102,49 +102,17 @@ impl ClassBuffers {
             return None;
         }
         let flow = shared.flow(program, ctx);
-        let statements = shared.statements(program, ctx);
-        let mut methods: Vec<Method> = Vec::new();
-        let mut by_name: FxHashMap<String, usize> = FxHashMap::default();
-        let mut routines = Vec::new();
-        for unit in scopes.units() {
-            if !matches!(
-                unit.kind,
-                UnitKind::Method | UnitKind::Constructor | UnitKind::Destructor
-            ) {
-                continue;
-            }
-            let method = unit
-                .name
-                .as_ref()
-                .filter(|_| unit.kind == UnitKind::Method)
-                .map(|name| {
-                    *by_name.entry(name.to_ascii_lowercase()).or_insert_with(|| {
-                        methods.push(Method {
-                            name: name.clone(),
-                            ..Method::default()
-                        });
-                        methods.len() - 1
-                    })
-                });
-            let cfg = flow.unit(unit.unit);
-            routines.push(Routine {
-                unit: unit.unit,
-                kind: unit.kind,
-                method,
-                overrides: header_has(ctx.source, unit.span, Kind::Override),
-                events: events(ctx, scopes, tokens, cfg, &followed, statements),
-                calls: Vec::new(),
-            });
-        }
-        place_calls(
+        let records = Records {
             ctx,
             scopes,
-            shared.calls(program, ctx),
             tokens,
-            flow,
-            &by_name,
-            &mut routines,
-        );
+            followed: &followed,
+            statements: shared.statements(program, ctx),
+        };
+        let (methods, by_name, mut routines) = routines(&records, flow);
+        let finder = Finder::new(scopes, flow, &routines);
+        place_calls(shared.calls(program, ctx), &by_name, &finder, &mut routines);
+        mark_callbacks(ctx.source, tokens, &finder, &mut routines);
         let mut out = ClassBuffers {
             followed,
             routines,
@@ -153,14 +121,20 @@ impl ClassBuffers {
         };
         out.summarize(flow)?;
         if class {
-            out.called_back = out
-                .routines
-                .iter()
-                .filter(|r| r.overrides)
-                .filter_map(|r| r.method)
-                .fold(0, |mask, m| mask | out.methods[m].touches);
+            out.set_called_back();
         }
         Some(out)
+    }
+
+    /// Whether the class inherits: its `OVERRIDE` methods can then be called
+    /// from code that no name here shows.
+    fn set_called_back(&mut self) {
+        self.called_back = self
+            .routines
+            .iter()
+            .filter(|r| r.overrides)
+            .filter_map(|r| r.method)
+            .fold(0, |mask, m| mask | self.methods[m].touches);
     }
 
     /// Follow each method's positions through the calls between methods.
@@ -236,7 +210,7 @@ impl ClassBuffers {
         found
     }
 
-    fn moved_in(&self, routine: &Routine, cfg: &Cfg, bit: u8, found: &mut Vec<Moved>) {
+    fn moved_in(&self, routine: &Routine, cfg: &Cfg, bit: u32, found: &mut Vec<Moved>) {
         let mask = 1 << bit;
         let calls: Vec<Call> = routine
             .calls
@@ -302,7 +276,7 @@ impl ClassBuffers {
         flow: &oxabl_flow::FileFlow,
         statements: &Statements,
     ) -> Vec<Unpositioned> {
-        let mut outside_constructors: FxHashMap<u8, Span> = FxHashMap::default();
+        let mut outside_constructors: FxHashMap<u32, Span> = FxHashMap::default();
         let mut positioned = Vec::with_capacity(self.routines.len());
         for routine in &self.routines {
             let cfg = flow.unit(routine.unit);
@@ -342,28 +316,14 @@ impl ClassBuffers {
             if candidates == 0 {
                 continue;
             }
-            let reachable = cfg.reachable();
-            let mut reads: Vec<(Use, bool)> = Vec::new();
-            for (n, _) in cfg.nodes() {
-                if !reachable.contains(n.index()) {
-                    continue;
-                }
-                let event = &routine.events[n.index()];
-                let empty = candidates & !positioned[n.index()];
-                for u in &event.uses {
-                    if u.buffer & empty != 0 && !u.written_last {
-                        reads.push((*u, event.tested & u.buffer != 0));
-                    }
-                }
-            }
-            reads.sort_by_key(|(u, _)| u.at.start);
+            let reads = empty_reads(routine, cfg, positioned, candidates);
             let mut reported = 0u64;
             for (u, tested) in reads {
                 if reported & u.buffer != 0 {
                     continue;
                 }
                 reported |= u.buffer;
-                let bit = u.buffer.trailing_zeros() as u8;
+                let bit = u.buffer.trailing_zeros();
                 found.push(Unpositioned {
                     buffer: self.followed.ids[bit as usize],
                     at: u.at,
@@ -429,6 +389,72 @@ impl ClassBuffers {
     }
 }
 
+/// The methods of the class, their names, and the routines that run code.
+fn routines(
+    records: &Records,
+    flow: &oxabl_flow::FileFlow,
+) -> (Vec<Method>, FxHashMap<String, usize>, Vec<Routine>) {
+    let mut methods: Vec<Method> = Vec::new();
+    let mut by_name: FxHashMap<String, usize> = FxHashMap::default();
+    let mut routines = Vec::new();
+    for unit in records.scopes.units() {
+        if !matches!(
+            unit.kind,
+            UnitKind::Method | UnitKind::Constructor | UnitKind::Destructor
+        ) {
+            continue;
+        }
+        let method = unit
+            .name
+            .as_ref()
+            .filter(|_| unit.kind == UnitKind::Method)
+            .map(|name| {
+                *by_name.entry(name.to_ascii_lowercase()).or_insert_with(|| {
+                    methods.push(Method {
+                        name: name.clone(),
+                        ..Method::default()
+                    });
+                    methods.len() - 1
+                })
+            });
+        routines.push(Routine {
+            unit: unit.unit,
+            kind: unit.kind,
+            method,
+            overrides: header_has(records.ctx.source, unit.span, Kind::Override),
+            events: events(records, flow.unit(unit.unit)),
+            calls: Vec::new(),
+        });
+    }
+    (methods, by_name, routines)
+}
+
+/// The reads of a `candidates` buffer that no path to them has positioned, in
+/// source order, each with whether it is a test of `AVAILABLE`.
+fn empty_reads(
+    routine: &Routine,
+    cfg: &Cfg,
+    positioned: &[u64],
+    candidates: u64,
+) -> Vec<(Use, bool)> {
+    let reachable = cfg.reachable();
+    let mut reads: Vec<(Use, bool)> = Vec::new();
+    for (n, _) in cfg.nodes() {
+        if !reachable.contains(n.index()) {
+            continue;
+        }
+        let event = &routine.events[n.index()];
+        let empty = candidates & !positioned[n.index()];
+        for u in &event.uses {
+            if u.buffer & empty != 0 && !u.written_last {
+                reads.push((*u, event.tested & u.buffer != 0));
+            }
+        }
+    }
+    reads.sort_by_key(|(u, _)| u.at.start);
+    reads
+}
+
 /// The class default buffers of database tables that only the statements of the
 /// methods move.
 fn followed(ctx: &AnalysisContext, scopes: &FileScopes, tokens: &[Token]) -> Followed {
@@ -442,48 +468,50 @@ fn followed(ctx: &AnalysisContext, scopes: &FileScopes, tokens: &[Token]) -> Fol
     })
 }
 
-/// Give each call of a method of the class to the node that makes it, and mark
-/// the nodes that can call back into the object in a way no name shows.
-fn place_calls(
-    ctx: &AnalysisContext,
-    scopes: &FileScopes,
-    calls: &FileCalls,
-    tokens: &[Token],
-    flow: &oxabl_flow::FileFlow,
-    by_name: &FxHashMap<String, usize>,
-    routines: &mut [Routine],
-) {
-    // Routines in source order, with the nodes of each by where they start.
-    let mut order: Vec<(Span, usize)> = routines
-        .iter()
-        .enumerate()
-        .map(|(i, r)| (scopes.unit(r.unit).span, i))
-        .collect();
-    order.sort_by_key(|(span, _)| span.start);
-    let nodes: Vec<Vec<(Span, NodeIx)>> = routines
-        .iter()
-        .map(|r| {
-            let mut nodes: Vec<(Span, NodeIx)> = flow
-                .unit(r.unit)
-                .nodes()
-                .filter(|(_, n)| matches!(n.kind, NodeKind::Stmt | NodeKind::Head))
-                .map(|(ix, n)| (n.span, ix))
-                .collect();
-            nodes.sort_by_key(|(span, _)| span.start);
-            nodes
-        })
-        .collect();
-    // Every node that holds `at`: a `FINALLY` block has a node for each way
-    // out.
-    let find = |at: u32| {
-        let i = order
+/// The nodes of the routines, found by a place in the source.
+struct Finder {
+    /// Routines in source order.
+    order: Vec<(Span, usize)>,
+    /// The nodes of each routine by where they start.
+    nodes: Vec<Vec<(Span, NodeIx)>>,
+}
+
+impl Finder {
+    fn new(scopes: &FileScopes, flow: &oxabl_flow::FileFlow, routines: &[Routine]) -> Self {
+        let mut order: Vec<(Span, usize)> = routines
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (scopes.unit(r.unit).span, i))
+            .collect();
+        order.sort_by_key(|(span, _)| span.start);
+        let nodes = routines
+            .iter()
+            .map(|r| {
+                let mut nodes: Vec<(Span, NodeIx)> = flow
+                    .unit(r.unit)
+                    .nodes()
+                    .filter(|(_, n)| matches!(n.kind, NodeKind::Stmt | NodeKind::Head))
+                    .map(|(ix, n)| (n.span, ix))
+                    .collect();
+                nodes.sort_by_key(|(span, _)| span.start);
+                nodes
+            })
+            .collect();
+        Finder { order, nodes }
+    }
+
+    /// The routine that holds `at`, and every node of it that does: a
+    /// `FINALLY` block has a node for each way out.
+    fn at(&self, at: u32) -> Option<(usize, Vec<NodeIx>)> {
+        let i = self
+            .order
             .partition_point(|(span, _)| span.start <= at)
             .checked_sub(1)?;
-        let (span, routine) = order[i];
+        let (span, routine) = self.order[i];
         if at >= span.end {
             return None;
         }
-        let list = &nodes[routine];
+        let list = &self.nodes[routine];
         let end = list.partition_point(|(span, _)| span.start <= at);
         let start = list[..end].iter().rev().find(|(s, _)| at < s.end)?.0.start;
         let held: Vec<NodeIx> = list[..end]
@@ -494,7 +522,16 @@ fn place_calls(
             .map(|&(_, n)| n)
             .collect();
         Some((routine, held))
-    };
+    }
+}
+
+/// Give each call of a method of the class to the node that makes it.
+fn place_calls(
+    calls: &FileCalls,
+    by_name: &FxHashMap<String, usize>,
+    finder: &Finder,
+    routines: &mut [Routine],
+) {
     for site in &calls.sites {
         let CallTarget::Method(name) = &site.target else {
             continue;
@@ -502,7 +539,7 @@ fn place_calls(
         let Some(&method) = by_name.get(&name.to_ascii_lowercase()) else {
             continue;
         };
-        if let Some((routine, held)) = find(site.at.start) {
+        if let Some((routine, held)) = finder.at(site.at.start) {
             for node in held {
                 routines[routine].calls.push(Call {
                     node,
@@ -515,6 +552,10 @@ fn place_calls(
     for routine in routines.iter_mut() {
         routine.calls.sort_by_key(|c| (c.at.start, c.node));
     }
+}
+
+/// Mark the nodes that can call back into the object in a way no name shows.
+fn mark_callbacks(source: &str, tokens: &[Token], finder: &Finder, routines: &mut [Routine]) {
     let mut previous = None;
     let mut words = tokens.iter().filter(|t| t.kind != Kind::Comment).peekable();
     while let Some(t) = words.next() {
@@ -525,11 +566,11 @@ fn place_calls(
             Kind::Apply => previous != Some(Kind::Colon),
             Kind::Process => words
                 .peek()
-                .is_some_and(|n| n.slice(ctx.source).eq_ignore_ascii_case("events")),
+                .is_some_and(|n| n.slice(source).eq_ignore_ascii_case("events")),
             _ => false,
         };
         previous = Some(t.kind);
-        if calls_back && let Some((routine, held)) = find(t.start) {
+        if calls_back && let Some((routine, held)) = finder.at(t.start) {
             for node in held {
                 routines[routine].events[node.index()].escapes = u64::MAX;
             }
@@ -547,10 +588,10 @@ fn header_has(source: &str, span: Span, kind: Kind) -> bool {
         .any(|t| t.kind == kind)
 }
 
-fn bits(mut mask: u64) -> impl Iterator<Item = u8> {
+fn bits(mut mask: u64) -> impl Iterator<Item = u32> {
     std::iter::from_fn(move || {
         (mask != 0).then(|| {
-            let bit = mask.trailing_zeros() as u8;
+            let bit = mask.trailing_zeros();
             mask &= mask - 1;
             bit
         })

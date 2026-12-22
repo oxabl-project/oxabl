@@ -41,6 +41,18 @@ fn available_after_release_is_reported_with_the_release() {
 }
 
 #[test]
+fn the_label_is_not_on_a_release_that_can_keep_the_record() {
+    let src = program(
+        "        RELEASE bLine.\n        IF n > 0 THEN DO:\n            \
+         RELEASE bLine NO-ERROR.\n            RETURN.\n        END.\n        \
+         IF AVAILABLE bLine THEN MESSAGE n.",
+    );
+    let diags = check_with(run, ACCESS_SCHEMA, &src);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(labels(&src, &diags[0]), [(5, "released here".to_string())]);
+}
+
+#[test]
 fn a_literal_false_is_reported() {
     for condition in [
         "FALSE",

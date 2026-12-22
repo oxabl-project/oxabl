@@ -20,7 +20,7 @@ pub(super) const MAX_BUFFERS: usize = 64;
 
 /// The buffers an analysis follows, by their bit.
 pub(super) struct Followed {
-    bits: Vec<Option<u8>>,
+    bits: Vec<Option<u32>>,
     pub ids: Vec<BufferId>,
 }
 
@@ -29,9 +29,11 @@ impl Followed {
     pub fn new(scopes: &FileScopes, keep: impl Fn(BufferId) -> bool) -> Self {
         let mut bits = vec![None; scopes.buffers().len()];
         let mut ids = Vec::new();
+        let mut bit = 0u32;
         for buffer in scopes.buffers() {
             if ids.len() < MAX_BUFFERS && keep(buffer.id) {
-                bits[buffer.id.index()] = Some(ids.len() as u8);
+                bits[buffer.id.index()] = Some(bit);
+                bit += 1;
                 ids.push(buffer.id);
             }
         }
@@ -77,29 +79,46 @@ pub(super) struct Event {
     pub uses: Vec<Use>,
 }
 
-/// The events of every node of `cfg`, by node index. `unit` is the unit of the
-/// CFG in `scopes`.
-pub(super) fn events(
-    ctx: &AnalysisContext,
-    scopes: &FileScopes,
-    tokens: &[Token],
-    cfg: &Cfg,
-    followed: &Followed,
-    statements: &Statements,
-) -> Vec<Event> {
+/// What [`events`] reads for every routine of a file.
+#[derive(Clone, Copy)]
+pub(super) struct Records<'a> {
+    pub ctx: &'a AnalysisContext<'a>,
+    pub scopes: &'a FileScopes,
+    pub tokens: &'a [Token],
+    pub followed: &'a Followed,
+    pub statements: &'a Statements,
+}
+
+/// The events of every node of `cfg`, by node index.
+pub(super) fn events(records: &Records, cfg: &Cfg) -> Vec<Event> {
     let mut events = vec![Event::default(); cfg.node_count()];
     for (n, node) in cfg.nodes() {
         if !matches!(node.kind, NodeKind::Stmt | NodeKind::Head) {
             continue;
         }
-        let Some(facts) = node.stmt.and_then(|stmt| statements.0.get(&stmt)) else {
+        let Some(facts) = node.stmt.and_then(|stmt| records.statements.0.get(&stmt)) else {
             continue;
         };
         let event = &mut events[n.index()];
-        let named = |span: Span| buffer_at(scopes, span.start).map_or(0, |b| followed.bit(b));
+        records.reads(facts, event);
+        records.shape(facts, event);
+        records.references(facts, event);
+        event.uses.sort_by_key(|u| u.at.start);
+    }
+    events
+}
 
-        for read in facts.reads.iter().map(|&i| &scopes.reads()[i as usize]) {
-            let bit = read.buffer.map_or(0, |b| followed.bit(b));
+impl Records<'_> {
+    /// The bit of the buffer named at `span`.
+    fn named(&self, span: Span) -> u64 {
+        buffer_at(self.scopes, span.start).map_or(0, |b| self.followed.bit(b))
+    }
+
+    /// The `FIND` and `FOR` phrases of a statement.
+    fn reads(&self, facts: &Facts, event: &mut Event) {
+        for &i in &facts.reads {
+            let read = &self.scopes.reads()[i as usize];
+            let bit = read.buffer.map_or(0, |b| self.followed.bit(b));
             if !matches!(
                 read.kind,
                 ReadKind::Find | ReadKind::For | ReadKind::Preselect
@@ -127,11 +146,14 @@ pub(super) fn events(
                 event.positions |= bit;
             }
         }
+    }
 
+    /// What the form of the statement does.
+    fn shape(&self, facts: &Facts, event: &mut Event) {
         match facts.shape {
-            Some(Shape::Release { buffer, .. }) => event.drops |= named(buffer),
+            Some(Shape::Release { buffer, .. }) => event.drops |= self.named(buffer),
             Some(Shape::Delete(buffer)) => {
-                let bit = named(buffer);
+                let bit = self.named(buffer);
                 event.drops |= bit;
                 if bit != 0 {
                     event.uses.push(Use {
@@ -141,10 +163,10 @@ pub(super) fn events(
                     });
                 }
             }
-            Some(Shape::Create(name)) => event.positions |= named(name),
+            Some(Shape::Create(name)) => event.positions |= self.named(name),
             Some(Shape::BufferCopy { source, target }) => {
                 for (name, written_last) in [(source, false), (target, true)] {
-                    let bit = named(name);
+                    let bit = self.named(name);
                     if bit != 0 {
                         event.uses.push(Use {
                             buffer: bit,
@@ -155,14 +177,22 @@ pub(super) fn events(
                 }
             }
             Some(Shape::If { condition, .. } | Shape::While(condition)) => {
-                (event.none_if_true, event.none_if_false) =
-                    absent(ctx.pools, condition, &named, MAX_CONDITION_DEPTH);
+                (event.none_if_true, event.none_if_false) = absent(
+                    self.ctx.pools,
+                    condition,
+                    &|span| self.named(span),
+                    MAX_CONDITION_DEPTH,
+                );
             }
             _ => {}
         }
+    }
 
-        for r in facts.refs.iter().map(|&i| &scopes.references()[i as usize]) {
-            let bit = followed.bit(r.buffer);
+    /// The names of a buffer in the statement. [`Records::reads`] runs first.
+    fn references(&self, facts: &Facts, event: &mut Event) {
+        for &i in &facts.refs {
+            let r = &self.scopes.references()[i as usize];
+            let bit = self.followed.bit(r.buffer);
             if bit == 0 {
                 continue;
             }
@@ -181,7 +211,7 @@ pub(super) fn events(
             if event.positions & bit != 0 {
                 continue;
             }
-            match preceding(tokens, r.at.start) {
+            match preceding(self.tokens, r.at.start) {
                 Some(Kind::Available) => event.tested |= bit,
                 Some(Kind::Rowid | Kind::Recid) => event.remembered |= bit,
                 _ => {}
@@ -192,9 +222,7 @@ pub(super) fn events(
                 written_last: r.write.is_some(),
             });
         }
-        event.uses.sort_by_key(|u| u.at.start);
     }
-    events
 }
 
 /// What the analyses read of one statement.
@@ -235,13 +263,13 @@ impl Statements {
     pub fn new(program: StmtList, pools: &AstPools, scopes: &FileScopes) -> Self {
         let mut out = Statements::default();
         walk_block(&mut out, pools, program);
-        for (i, r) in scopes.references().iter().enumerate() {
+        for (i, r) in (0u32..).zip(scopes.references()) {
             if let Some(stmt) = r.stmt {
-                out.0.entry(stmt).or_default().refs.push(i as u32);
+                out.0.entry(stmt).or_default().refs.push(i);
             }
         }
-        for (i, r) in scopes.reads().iter().enumerate() {
-            out.0.entry(r.stmt).or_default().reads.push(i as u32);
+        for (i, r) in (0u32..).zip(scopes.reads()) {
+            out.0.entry(r.stmt).or_default().reads.push(i);
         }
         out
     }

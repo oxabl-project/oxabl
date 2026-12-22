@@ -235,7 +235,7 @@ fn locals(sem: &Semantic) -> FxHashMap<(oxabl_ast::NodeId, String), Local> {
 }
 
 /// The innermost unit that holds each token.
-fn owners(units: &[Cfg], tokens: &[Token]) -> Vec<u32> {
+fn owners(units: &[Cfg], tokens: &[Token]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..units.len()).collect();
     order.sort_by_key(|&u| {
         let span = units[u].unit().span;
@@ -246,7 +246,7 @@ fn owners(units: &[Cfg], tokens: &[Token]) -> Vec<u32> {
         let span = units[u].unit().span;
         let from = tokens.partition_point(|t| t.start < span.start);
         let to = tokens.partition_point(|t| t.start < span.end);
-        owners[from..to].fill(units[u].id().index() as u32);
+        owners[from..to].fill(units[u].id().index());
     }
     owners
 }
@@ -254,7 +254,7 @@ fn owners(units: &[Cfg], tokens: &[Token]) -> Vec<u32> {
 struct File<'a> {
     ctx: &'a AnalysisContext<'a>,
     tokens: &'a [Token],
-    owners: Vec<u32>,
+    owners: Vec<usize>,
     targets: FxHashMap<u32, Target>,
     units: &'a [Cfg],
 }
@@ -279,55 +279,11 @@ impl File<'_> {
         locals: &FxHashMap<(oxabl_ast::NodeId, String), Local>,
         out: &mut Vec<Diagnostic>,
     ) {
-        let (unit, id) = (cfg.unit(), cfg.id());
-        let from = self.tokens.partition_point(|t| t.start < unit.span.start);
-        let to = self.tokens.partition_point(|t| t.start < unit.span.end);
-        let text = |i: usize| self.tokens[i].slice(self.ctx.source);
-        // The variables that a call of this routine receives as `OUTPUT`.
-        let mut names: FxHashMap<String, usize> = FxHashMap::default();
-        let mut variables: Vec<Local> = Vec::new();
-        for i in from..to {
-            if self.owners[i] != id.index() as u32 || !is_output_argument(self.tokens, i) {
-                continue;
-            }
-            let name = text(i).to_ascii_lowercase();
-            if names.contains_key(&name) || variables.len() == MAX_VARIABLES {
-                continue;
-            }
-            if let Some(&local) = locals.get(&(unit.stmt, name.clone())) {
-                names.insert(name, variables.len());
-                variables.push(local);
-            }
-        }
+        let (names, variables) = self.variables(cfg, locals);
         if variables.is_empty() {
             return;
         }
-        // Where the routine names them. A name that another routine holds too
-        // may be read there.
-        let mut mentions: Vec<(usize, usize)> = Vec::new();
-        let mut elsewhere = 0_u64;
-        let whole_file = unit.kind == UnitKind::Main;
-        let scanned = if whole_file {
-            0..self.tokens.len()
-        } else {
-            from..to
-        };
-        for i in scanned {
-            let Some(&v) = names.get(&text(i).to_ascii_lowercase()) else {
-                continue;
-            };
-            if self.owners[i] != id.index() as u32 {
-                elsewhere |= 1 << v;
-            } else if self.tokens[i].start != variables[v].declared {
-                mentions.push((i, v));
-            }
-        }
-        let can_undo = self.can_undo(from, to);
-        let restored = variables
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| can_undo && !l.no_undo && !self.says_no_undo(l.declared))
-            .fold(0_u64, |mask, (v, _)| mask | 1 << v);
+        let (mentions, elsewhere) = self.mentions(cfg, &names, &variables);
         let events = self.events(cfg, &mentions, &variables);
         let returned = variables
             .iter()
@@ -335,44 +291,13 @@ impl File<'_> {
             .filter(|(_, l)| l.returned)
             .fold(0_u64, |mask, (v, _)| mask | 1 << v);
         let read = events.iter().fold(returned, |mask, e| mask | e.reads);
-        let followed = read & !elsewhere & !restored;
+        let followed = read & !elsewhere & !self.restored(cfg, &variables);
         if followed == 0 {
             return;
         }
-        let analysis = Liveness {
-            events: &events,
-            every: followed,
-        };
-        let Ok(solution) = solve_within(cfg, &analysis, default_budget(cfg)) else {
-            return;
-        };
-        let reachable = cfg.reachable();
-        // One finding for each argument: every copy of its statement agrees.
-        let mut verdicts: FxHashMap<usize, (bool, usize, NodeIx)> = FxHashMap::default();
-        for (n, _) in cfg.nodes() {
-            if !reachable.contains(n.index()) {
-                continue;
-            }
-            for &(v, token) in &events[n.index()].offers {
-                let bit = 1_u64 << v;
-                if followed & bit == 0 {
-                    continue;
-                }
-                let mut after = Live::default();
-                for edge in cfg.successors(n).filter(|e| !raises(e)) {
-                    analysis.join(
-                        &mut after,
-                        &analysis.entering(cfg, edge, solution.before(edge.to)),
-                    );
-                }
-                let dead = (after.read | after.exit) & bit == 0;
-                let verdict = verdicts.entry(token).or_insert((true, v, n));
-                verdict.0 &= dead;
-            }
-        }
-        for (token, (dead, v, node)) in verdicts {
+        for (token, (v, node)) in dead_offers(cfg, &events, followed) {
             let bit = 1_u64 << v;
-            if !dead || discarded(cfg, &events, node, bit) || self.never_set(cfg, node, token) {
+            if discarded(cfg, &events, node, bit) || self.never_set(cfg, node, token) {
                 continue;
             }
             let Some(overwrite) = first_write(cfg, &events, node, bit) else {
@@ -386,6 +311,80 @@ impl File<'_> {
             };
             out.push(self.finding(cfg.node(node).span, token, written));
         }
+    }
+
+    /// The tokens of the unit of `cfg`, nested units included.
+    fn range(&self, cfg: &Cfg) -> std::ops::Range<usize> {
+        let span = cfg.unit().span;
+        let from = self.tokens.partition_point(|t| t.start < span.start);
+        from..self.tokens.partition_point(|t| t.start < span.end)
+    }
+
+    /// The variables that a call of this routine receives as `OUTPUT`, and
+    /// their bits by case-folded name.
+    fn variables(
+        &self,
+        cfg: &Cfg,
+        locals: &FxHashMap<(oxabl_ast::NodeId, String), Local>,
+    ) -> (FxHashMap<String, usize>, Vec<Local>) {
+        let mut names: FxHashMap<String, usize> = FxHashMap::default();
+        let mut variables: Vec<Local> = Vec::new();
+        for i in self.range(cfg) {
+            if self.owners[i] != cfg.id().index() || !is_output_argument(self.tokens, i) {
+                continue;
+            }
+            let name = self.tokens[i].slice(self.ctx.source).to_ascii_lowercase();
+            if names.contains_key(&name) || variables.len() == MAX_VARIABLES {
+                continue;
+            }
+            if let Some(&local) = locals.get(&(cfg.unit().stmt, name.clone())) {
+                names.insert(name, variables.len());
+                variables.push(local);
+            }
+        }
+        (names, variables)
+    }
+
+    /// Where the routine names the variables, and the variables that another
+    /// routine names too, which may be read there.
+    fn mentions(
+        &self,
+        cfg: &Cfg,
+        names: &FxHashMap<String, usize>,
+        variables: &[Local],
+    ) -> (Vec<(usize, usize)>, u64) {
+        let mut mentions = Vec::new();
+        let mut elsewhere = 0_u64;
+        let scanned = if cfg.unit().kind == UnitKind::Main {
+            0..self.tokens.len()
+        } else {
+            self.range(cfg)
+        };
+        for i in scanned {
+            let name = self.tokens[i].slice(self.ctx.source).to_ascii_lowercase();
+            let Some(&v) = names.get(&name) else {
+                continue;
+            };
+            if self.owners[i] != cfg.id().index() {
+                elsewhere |= 1 << v;
+            } else if self.tokens[i].start != variables[v].declared {
+                mentions.push((i, v));
+            }
+        }
+        (mentions, elsewhere)
+    }
+
+    /// The variables that an `UNDO` or a `CATCH` can give an earlier value.
+    fn restored(&self, cfg: &Cfg, variables: &[Local]) -> u64 {
+        let range = self.range(cfg);
+        if !self.can_undo(range.start, range.end) {
+            return 0;
+        }
+        variables
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| !l.no_undo && !self.says_no_undo(l.declared))
+            .fold(0, |mask, (v, _)| mask | 1 << v)
     }
 
     /// What every node does.
@@ -581,7 +580,7 @@ impl File<'_> {
     fn leaves_an_output(&self, id: UnitId, span: Span) -> bool {
         let words = self.words(span);
         let base = self.tokens.partition_point(|t| t.start < span.start);
-        let own = |i: usize| self.owners[base + i] == id.index() as u32;
+        let own = |i: usize| self.owners[base + i] == id.index();
         (1..words.len()).any(|i| {
             let declares = words[i - 1].kind == Kind::Output
                 || (i >= 2
@@ -632,6 +631,44 @@ impl File<'_> {
 
 fn raises(edge: &Edge) -> bool {
     matches!(edge.kind, EdgeKind::Raise(_))
+}
+
+/// The `OUTPUT` arguments that no path reads, each with its variable and a
+/// node of its call, by token.
+fn dead_offers(cfg: &Cfg, events: &[Event], followed: u64) -> Vec<(usize, (usize, NodeIx))> {
+    let analysis = Liveness {
+        events,
+        every: followed,
+    };
+    let Ok(solution) = solve_within(cfg, &analysis, default_budget(cfg)) else {
+        return Vec::new();
+    };
+    let reachable = cfg.reachable();
+    // One verdict for each argument: every copy of its statement agrees.
+    let mut verdicts: FxHashMap<usize, (bool, usize, NodeIx)> = FxHashMap::default();
+    for (n, _) in cfg.nodes() {
+        if !reachable.contains(n.index()) {
+            continue;
+        }
+        for &(v, token) in &events[n.index()].offers {
+            let bit = 1_u64 << v;
+            if followed & bit == 0 {
+                continue;
+            }
+            let mut after = Live::default();
+            for edge in cfg.successors(n).filter(|e| !raises(e)) {
+                let entering = analysis.entering(cfg, edge, solution.before(edge.to));
+                analysis.join(&mut after, &entering);
+            }
+            let verdict = verdicts.entry(token).or_insert((true, v, n));
+            verdict.0 &= (after.read | after.exit) & bit == 0;
+        }
+    }
+    verdicts
+        .into_iter()
+        .filter(|(_, verdict)| verdict.0)
+        .map(|(token, (_, v, n))| (token, (v, n)))
+        .collect()
 }
 
 /// Whether the statement after the call resets the variable to a blank value.
