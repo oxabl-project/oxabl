@@ -24,7 +24,7 @@ export interface Block {
   reason: string;
   inTransaction: boolean;
   causeRange: Region | null;
-  /** The cause, when another file wrote it; absent from an older server. */
+  /** The cause, when another file wrote it; `null` when there is no place, absent from an older server. */
   causeFile?: { uri: string; range: Region } | null;
   /** The index of the closest block around this one. */
   parent: number | null;
@@ -190,6 +190,13 @@ export function destinationAt(answer: Answer, at: Pos, to: Destination): Navigat
   }
   if (block.causeFile) {
     return { at: block.causeFile.range.start, uri: block.causeFile.uri };
+  }
+  if (block.causeFile === undefined) {
+    return {
+      message:
+        "This oxabl server does not know where a statement that is not in this file is. " +
+        "A newer oxabl binary says which include holds it.",
+    };
   }
   return {
     message:

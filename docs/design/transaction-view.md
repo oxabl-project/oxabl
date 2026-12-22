@@ -69,7 +69,8 @@ Every other answer is a message and the cursor stays:
 - No block around the cursor: no transaction, or, in an `incomplete` answer, oxabl does not know, with the reason.
 - An `unknown` block: it may have started the transaction of the blocks inside it, so no header is a safe start.
 - A `subtransaction` with no block around it: the block that started the transaction has no entry.
-- No place for the cause: a preprocessor name or an include argument wrote it.
+- No place for the cause (`causeFile` is `null`): a preprocessor name or an include argument wrote it.
+- No `causeRange` and no `causeFile` field at all: the server is of daemon contract 12, which does not say where a statement of another file is. The message says that this server does not know.
 - No answer for the file (diagnostics are off, the server is older, or none arrived yet).
 
 The commands read the last answer of the file. They start no analysis. They never go by the lines of an older text:

@@ -168,6 +168,14 @@ describe("destinationAt", () => {
     expect(message(value, 5, "cause")).toContain("no place for the statement");
     expect(destinationAt(value, at(5), "start")).toEqual({ at: at(1) });
   });
+
+  it("says that an older server does not know where the statement is", () => {
+    // A server of contract 12 sends no `causeFile` at all.
+    const value = answer([implicit({ causeRange: null })]);
+    const said = message(value, 5, "cause");
+    expect(said).toContain("This oxabl server does not know");
+    expect(said).not.toContain("preprocessor");
+  });
 });
 
 describe("hoversOf", () => {
