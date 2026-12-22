@@ -47,7 +47,11 @@ impl Rig {
 
     pub fn with_config(script: Vec<Step>, config: Config) -> Rig {
         let fake = FakeAvm::start(script);
-        let link = must(TcpLink::connect(fake.address, Duration::from_secs(5)));
+        let link = must(TcpLink::connect(
+            fake.address,
+            Duration::from_secs(5),
+            || false,
+        ));
         Rig {
             client: Client::new(link, config),
             fake,

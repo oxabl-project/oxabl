@@ -38,6 +38,8 @@ The AVM allows one client for the life of the process. When the client disconnec
 
 With only the first connection made, the program stays held and the AVM sends nothing until the second connection sends commands. The client opens the first connection, and then the second.
 
+A client that closes its first connection before it made the second has left for good. On 12.8.9, a later pair connects, but the AVM sends nothing on it, ends its second connection and holds the program; when the client closes, the AVM prints `Lost connection to Progress Debugger. (4348)` and runs the program with no debugger. So the client tries the second connection again with the first one open, and never a new pair.
+
 A frame is the bytes up to a NUL. Several frames can arrive in one read, and a frame can arrive in several reads. The largest frame seen was 32 KB. The client buffers until the NUL and limits a frame to 4 MiB (`Config::frame_bytes_max`). A longer frame is dropped up to its NUL and reported as an error for that call. The session goes on, because the NUL finds the next frame. A `CHARACTER` value is up to about 32 KB, and `list variables` gives every variable of the program in one frame.
 
 An AVM frame has the form `CODE;payload`. A few frames have no `;` (`MSG_DISPLAY`). One error came with no code at all (`Command may not begin with a number: 1 (3116)`).

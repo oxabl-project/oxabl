@@ -32,17 +32,37 @@ pub struct TcpLink {
 }
 
 impl TcpLink {
-    /// Opens the first connection and then the second.
+    /// Opens the first connection and then the second. A second connection that fails is tried
+    /// again while `again` says so, with the first one open: the AVM serves one client for its
+    /// life, and a client that closes its first connection has left, so no later pair reaches it.
     ///
     /// # Errors
     ///
-    /// The error of the socket, `ConnectionRefused` when no AVM listens.
-    pub fn connect(address: SocketAddr, timeout: Duration) -> io::Result<TcpLink> {
-        let receive = TcpStream::connect_timeout(&address, timeout)?;
-        let send = TcpStream::connect_timeout(&address, timeout)?;
+    /// The error of the socket: of the first connection, `ConnectionRefused` when no AVM
+    /// listens, or of the last try of the second.
+    pub fn connect(
+        address: SocketAddr,
+        timeout: Duration,
+        again: impl FnMut() -> bool,
+    ) -> io::Result<TcpLink> {
+        let (receive, send) = open_pair(|| TcpStream::connect_timeout(&address, timeout), again)?;
         send.set_nodelay(true)?;
         send.set_write_timeout(Some(timeout))?;
         Ok(TcpLink { receive, send })
+    }
+}
+
+fn open_pair<S>(
+    mut open: impl FnMut() -> io::Result<S>,
+    mut again: impl FnMut() -> bool,
+) -> io::Result<(S, S)> {
+    let first = open()?;
+    loop {
+        match open() {
+            Ok(second) => return Ok((first, second)),
+            Err(error) if !again() => return Err(error),
+            Err(_) => {}
+        }
     }
 }
 
@@ -70,5 +90,62 @@ impl Drop for TcpLink {
         if self.receive.shutdown(Shutdown::Both).is_err() {
             // Already closed by the peer.
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn a_refused_second_connection_is_tried_again_with_the_first_one_open() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut tries = 0;
+        let (mut first, _second) = open_pair(
+            || {
+                tries += 1;
+                match tries {
+                    2 => Err(io::Error::from(io::ErrorKind::ConnectionRefused)),
+                    _ => TcpStream::connect(address),
+                }
+            },
+            || true,
+        )
+        .unwrap();
+
+        let (mut accepted, _) = listener.accept().unwrap();
+        let _second_accepted = listener.accept().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "the listener saw a third connection"
+        );
+        // The first connection that the listener took is still the one the client reads.
+        accepted.write_all(b"x").unwrap();
+        let mut byte = [0_u8; 1];
+        first.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"x");
+    }
+
+    #[test]
+    fn a_second_connection_that_is_not_tried_again_gives_its_error() {
+        let mut tries = 0;
+        let error = open_pair(
+            || {
+                tries += 1;
+                match tries {
+                    1 => Ok(()),
+                    _ => Err(io::Error::from(io::ErrorKind::TimedOut)),
+                }
+            },
+            || false,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(tries, 2);
     }
 }
