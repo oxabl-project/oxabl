@@ -5,6 +5,7 @@
 # not known, and leaves open what an unknown alias or a computed database names. A new field that
 # makes a bare field name ambiguous is `unsure` with one database too. `fails/rebinds`: `db check`
 # judges names and does not check that the record that a name now means is in scope (93).
+# A name that the change makes ambiguous is `fails`: `db check` lists the new `LINT0011` error.
 # A case: name, change, effect, program. The effect of the change on the compiler is `same`,
 # `rebinds` or `fails`; `compiler/oxabl` when `db check` says another one.
 
@@ -87,7 +88,7 @@ bound-add add-other same FIND FIRST dba.onlya. FIND FIRST onlya.
 bound-drop-other drop-acct-b same FIND FIRST dba.acct. FIND FIRST acct.
 bound-drop-own drop-acct-a fails FIND FIRST dba.acct. FIND FIRST acct.
 bound-layout layout same/unsure FIND FIRST dba.onlya. FIND FIRST onlya.
-exact-layout layout fails/unsure FIND FIRST onlya.
+exact-layout layout fails FIND FIRST onlya.
 
 # A qualified name.
 qualified-add add-other same FIND FIRST dba.onlya.
@@ -124,7 +125,7 @@ seq-drop seq-drop-own fails DISPLAY NEXT-VALUE(seqa).
 seq-rename-own seq-rename-own fails DISPLAY NEXT-VALUE(seqa).
 seq-rename-other seq-rename-other fails DISPLAY NEXT-VALUE(seqa).
 seq-db-rename-other seq-rename-other same DISPLAY NEXT-VALUE(seqa, dba).
-seq-layout layout fails/unsure DISPLAY NEXT-VALUE(seqa).
+seq-layout layout fails DISPLAY NEXT-VALUE(seqa).
 seq-db-add seq-add-other same DISPLAY NEXT-VALUE(seqa, dba).
 seq-db-drop seq-drop-own fails DISPLAY NEXT-VALUE(seqa, dba).
 seq-db-layout layout same DISPLAY NEXT-VALUE(seqa, dba).
