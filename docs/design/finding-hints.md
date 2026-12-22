@@ -76,7 +76,7 @@ The messages for kind, mode and type already name the argument. A count that dif
 
 ### `member-call-mismatch` (CL006)
 
-A mode is already in the message. For types, the first argument that no overload with that number of arguments takes, with the types they take there; no hint when the overloads stop at different arguments. For a count, the numbers of arguments that the overloads take.
+A mode is already in the message. For types, the first argument that no overload with that number of arguments takes, with its type and the types they take there; no hint when the overloads stop at different arguments. For a count, the numbers of arguments that the overloads take.
 
 ### Handle attributes and compiler messages
 

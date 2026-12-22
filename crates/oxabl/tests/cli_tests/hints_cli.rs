@@ -330,3 +330,39 @@ fn a_wrong_count_names_the_first_argument_or_parameter_that_does_not_fit() {
         assert_eq!(fix_titles(found[0]), Vec::<(&str, bool)>::new(), "{call}");
     }
 }
+
+#[test]
+fn a_member_call_names_the_counts_or_the_first_argument_that_no_overload_takes() {
+    const HELP: &str = "Check the parameters of the method in the Progress documentation.";
+    let report = project(
+        CONF_CALLS,
+        "DEFINE VARIABLE oIn AS Progress.IO.InputStream NO-UNDO.\n\
+         DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+         MESSAGE oErr:GetMessage().\n\
+         MESSAGE NEW Progress.Lang.AppError(1, 2, 3, 4).\n\
+         oIn:Read(\"f\", 0).\n\
+         oIn:Read(0, \"x\").\n",
+    )
+    .report(&["main.p"]);
+    let found = rows(&report, "CL006");
+    let helps: Vec<&str> = found
+        .iter()
+        .filter_map(|row| row["help"].as_str())
+        .collect();
+    assert_eq!(
+        helps,
+        vec![
+            format!("`GetMessage` takes 1 argument. {HELP}"),
+            format!("`NEW Progress.Lang.AppError` takes 0, 1 or 2 arguments. {HELP}"),
+            format!(
+                "argument 2 is the first that does not fit: it is `INTEGER`, and `CHARACTER` \
+                 or `LONGCHAR` is taken there. {HELP}"
+            ),
+            format!(
+                "argument 1 is the first that does not fit: it is `INTEGER`, and `CHARACTER` \
+                 is taken there. {HELP}"
+            ),
+        ],
+        "{report}"
+    );
+}

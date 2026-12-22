@@ -63,7 +63,8 @@ pub use inherited::{
     InheritedBinding, InheritedKind, InheritedRecord, InheritedRecords, inherited_records,
 };
 pub use misfit::{
-    CallMisfit, MisfitKind, UnknownBuiltinMember, builtin_call_misfit, unknown_builtin_member,
+    CallMisfit, MisfitKind, TypeStop, UnknownBuiltinMember, builtin_call_misfit,
+    unknown_builtin_member,
 };
 pub use namespace::{NUM_NAMESPACES, NamespaceId};
 pub use operators::{binary_op_result, unary_negate_result, unary_not_result};

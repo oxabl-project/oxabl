@@ -40,14 +40,32 @@ pub struct CallMisfit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MisfitKind {
     /// No overload has this number of arguments.
-    Count(usize),
-    /// Each overload with this number of arguments has one whose type never converts; the
-    /// argument types, in order.
-    Types(Vec<ResolvedType>),
+    Count {
+        passed: usize,
+        /// The numbers of arguments that the overloads take, ascending.
+        taken: Vec<usize>,
+    },
+    /// Each overload with this number of arguments has one whose type never converts.
+    Types {
+        /// The argument types, in order.
+        arguments: Vec<ResolvedType>,
+        /// Where every such overload stops first. `None` when they stop at different
+        /// arguments.
+        stop: Option<TypeStop>,
+    },
     /// Each overload with this number of arguments refuses an argument: a constant stands at
     /// an `OUTPUT` or `INPUT-OUTPUT` position of one of them, and the types rule out the
     /// others. `position` counts from 1 and names the first such position.
     Mode { position: usize, mode: ParamMode },
+}
+
+/// The first argument that no overload with the number of arguments of the call takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeStop {
+    /// Counts from 1.
+    pub position: usize,
+    /// What the overloads take there, each once.
+    pub wanted: Vec<CallParamKind>,
 }
 
 /// A member name that a complete built-in type does not have.
@@ -121,7 +139,7 @@ fn method_misfit(
     let constants = constant_arguments(ctx, arguments);
     let found = judge(&lists, &args, &constants, ClassLattice::new(&sem.symbols))?;
     // A set with static and instance candidates, or an open one, is judged by count alone.
-    if !matches!(found, Verdict::Count) && sem.symbols.is_untyped_member(expr.id) {
+    if !matches!(found, Verdict::Count { .. }) && sem.symbols.is_untyped_member(expr.id) {
         return None;
     }
     Some(misfit(class, member, found, args, expr.span))
@@ -217,8 +235,8 @@ pub fn unknown_builtin_member(
 
 /// How the arguments of a call fail to meet every overload of its set.
 enum Verdict {
-    Count,
-    Types,
+    Count { taken: Vec<usize> },
+    Types { stop: Option<TypeStop> },
     Mode { position: usize, mode: ParamMode },
 }
 
@@ -240,7 +258,10 @@ fn judge(
         .filter(|list| list.len() == args.len())
         .collect();
     if counted.is_empty() {
-        return Some(Verdict::Count);
+        let mut taken: Vec<usize> = lists.iter().map(|list| list.len()).collect();
+        taken.sort_unstable();
+        taken.dedup();
+        return Some(Verdict::Count { taken });
     }
     let possible = |lists: &[&[CallParam]]| {
         let params: Vec<_> = lists.iter().map(|&list| (Some(list), true)).collect();
@@ -249,7 +270,9 @@ fn judge(
             .is_empty()
     };
     if !possible(&counted) {
-        return Some(Verdict::Types);
+        return Some(Verdict::Types {
+            stop: type_stop(&counted, args, lattice),
+        });
     }
     // The overloads that a constant does not rule out by mode.
     let mut refused_by_mode = None;
@@ -262,6 +285,36 @@ fn judge(
     }
     let (position, mode) = refused_by_mode?;
     (left.is_empty() || !possible(&left)).then_some(Verdict::Mode { position, mode })
+}
+
+/// The first position that each list of `counted` refuses, when it is one and the same.
+fn type_stop(
+    counted: &[&[CallParam]],
+    args: &[ResolvedType],
+    lattice: ClassLattice<'_>,
+) -> Option<TypeStop> {
+    let refused = |list: &[CallParam], at: usize| {
+        let one = [(Some(&list[at..=at]), true)];
+        reachable_overloads(&one, &args[at..=at], lattice)
+            .possible
+            .is_empty()
+    };
+    let mut position = None;
+    let mut wanted: Vec<CallParamKind> = Vec::new();
+    for list in counted {
+        let at = (0..args.len()).find(|&at| refused(list, at))?;
+        if position.is_some_and(|position| position != at) {
+            return None;
+        }
+        position = Some(at);
+        if !wanted.contains(&list[at].kind) {
+            wanted.push(list[at].kind.clone());
+        }
+    }
+    Some(TypeStop {
+        position: position? + 1,
+        wanted,
+    })
 }
 
 /// The first position of `list` where a constant meets an `OUTPUT` or `INPUT-OUTPUT` value
@@ -289,8 +342,14 @@ fn misfit(
         class,
         member,
         kind: match found {
-            Verdict::Count => MisfitKind::Count(args.len()),
-            Verdict::Types => MisfitKind::Types(args),
+            Verdict::Count { taken } => MisfitKind::Count {
+                passed: args.len(),
+                taken,
+            },
+            Verdict::Types { stop } => MisfitKind::Types {
+                arguments: args,
+                stop,
+            },
             Verdict::Mode { position, mode } => MisfitKind::Mode { position, mode },
         },
         span,
