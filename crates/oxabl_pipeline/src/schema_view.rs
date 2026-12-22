@@ -29,7 +29,8 @@ use oxabl_schema::{
 use oxabl_workspace::{EncodedFileSystem, FileSystem};
 use serde::Serialize;
 
-use crate::config::{SchemaSources, schema_sources};
+use crate::config::{ConfigOverrides, SchemaSources, schema_sources};
+use crate::layout::{SchemaLayout, earlier_files_of, file_id};
 
 /// A line and a character offset, in the unit a client chose. The shape of an
 /// LSP `Position`.
@@ -252,6 +253,7 @@ struct Resolved {
     directories: Vec<PathBuf>,
     warnings: Vec<String>,
     decoding: oxabl_workspace::SourceDecoding,
+    layout: SchemaLayout,
 }
 
 /// The directories to watch for the schema `entries`: a directory entry
@@ -274,7 +276,7 @@ fn watched_directories(entries: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The configured files, or the empty view that says why there are none.
-fn resolve(anchor: &Path) -> Result<Resolved, Box<SchemaView>> {
+fn resolve(anchor: &Path, overrides: &ConfigOverrides) -> Result<Resolved, Box<SchemaView>> {
     let empty = |config: Option<PathBuf>,
                  reason: String,
                  warnings: Vec<String>,
@@ -287,7 +289,7 @@ fn resolve(anchor: &Path) -> Result<Resolved, Box<SchemaView>> {
             warnings,
         })
     };
-    match schema_sources(anchor) {
+    match schema_sources(anchor, overrides) {
         SchemaSources::NoConfig { searched_from } => Err(empty(
             None,
             format!(
@@ -310,6 +312,7 @@ fn resolve(anchor: &Path) -> Result<Resolved, Box<SchemaView>> {
             entries,
             warnings,
             decoding,
+            layout,
         } => {
             let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
             let directories = watched_directories(&entries);
@@ -334,6 +337,7 @@ fn resolve(anchor: &Path) -> Result<Resolved, Box<SchemaView>> {
                 directories,
                 warnings,
                 decoding,
+                layout,
             })
         }
     }
@@ -345,36 +349,51 @@ fn resolve(anchor: &Path) -> Result<Resolved, Box<SchemaView>> {
 /// Never an error: no `oxabl.toml`, an unreadable one, or one that names no
 /// `.df` file gives no database and a [`reason`](SchemaView::reason). A file
 /// that cannot be read is a database with a problem and `complete: false`.
-pub fn schema_view(anchor: &Path) -> SchemaView {
-    schema_view_until(anchor, &|| false).expect("never stopped")
+///
+/// `overrides` gives what it gives [`PipelineConfig::resolve`]: `--schema`, and
+/// whether the files may be two or more databases. Each file is read after the
+/// earlier files of its database, and a file of two databases is shown as the
+/// first one reads it.
+///
+/// [`PipelineConfig::resolve`]: crate::PipelineConfig::resolve
+pub fn schema_view(anchor: &Path, overrides: &ConfigOverrides) -> SchemaView {
+    schema_view_until(anchor, overrides, &|| false).expect("never stopped")
 }
 
 /// [`schema_view`], given up between two files when `stop` says so: `None`.
-pub fn schema_view_until(anchor: &Path, stop: &dyn Fn() -> bool) -> Option<SchemaView> {
-    let resolved = match resolve(anchor) {
+pub fn schema_view_until(
+    anchor: &Path,
+    overrides: &ConfigOverrides,
+    stop: &dyn Fn() -> bool,
+) -> Option<SchemaView> {
+    let resolved = match resolve(anchor, overrides) {
         Ok(resolved) => resolved,
         Err(view) => return Some(*view),
     };
     let fs = EncodedFileSystem::new(resolved.decoding);
-    // The schema that the files read so far fold into: each file is read
-    // after it, as the loader reads the files in order.
-    let mut earlier = Schema::empty();
+    // The schema that the files of each database read so far fold into: each
+    // file is read after it, as the loader reads the files in order.
+    let count = resolved.layout.database_count();
+    let mut folds: Vec<Schema> = (0..count).map(|_| Schema::empty()).collect();
     let mut databases = Vec::with_capacity(resolved.files.len());
     for (at, path) in resolved.files.iter().enumerate() {
         if stop() {
             return None;
         }
+        let id = file_id(at);
         let mut database = match fs.read(path) {
             Ok(text) => {
+                let mut holders = resolved.layout.holders(id).into_iter();
+                let first = holders.next().map_or(0, |(held, _)| held);
                 // The schema moves into the read and comes back with the file
                 // folded in, so no file copies it.
-                let (database, folded) = read_database(
-                    path,
-                    text.to_string(),
-                    file_id(at),
-                    std::mem::replace(&mut earlier, Schema::empty()),
-                );
-                earlier = folded;
+                let earlier = std::mem::replace(&mut folds[first], Schema::empty());
+                let (database, folded) = read_database(path, text.to_string(), id, earlier);
+                folds[first] = folded;
+                for (held, _) in holders {
+                    let earlier = std::mem::replace(&mut folds[held], Schema::empty());
+                    folds[held] = SchemaLoader::load_file_after(&text, id, earlier).folded;
+                }
                 database
             }
             Err(error) => unreadable_database(path, &error.to_string()),
@@ -397,10 +416,11 @@ pub fn schema_view_until(anchor: &Path, stop: &dyn Fn() -> bool) -> Option<Schem
 /// table; an error when `database` is not configured.
 pub fn schema_view_table(
     anchor: &Path,
+    overrides: &ConfigOverrides,
     database: &Path,
     table: &str,
 ) -> Result<Option<(SchemaDatabase, SchemaTable)>, String> {
-    let resolved = resolve(anchor).map_err(|view| {
+    let resolved = resolve(anchor, overrides).map_err(|view| {
         view.reason
             .unwrap_or_else(|| "no schema is configured".to_string())
     })?;
@@ -423,7 +443,10 @@ pub fn schema_view_table(
             let alone = SchemaLoader::load_file_after(&text, file_id(at), Schema::empty());
             // The earlier files are read only when the file needs them.
             let read = if alone.needs_earlier {
-                let earlier = folded_before(&fs, &resolved.files[..at]);
+                let histories = earlier_files_of(at, &resolved.files, &resolved.layout);
+                let earlier = histories
+                    .first()
+                    .map_or_else(Schema::empty, |first| folded_before(&fs, &first.files));
                 SchemaLoader::load_file_after(&text, file_id(at), earlier)
             } else {
                 alone
@@ -438,19 +461,13 @@ pub fn schema_view_table(
     Ok(found.map(|table| (database, table)))
 }
 
-/// The id of the file at place `at` of the configured list. It differs from
-/// the id of every other file of the list.
-fn file_id(at: usize) -> FileId {
-    FileId::new(u32::try_from(at + 1).unwrap_or(u32::MAX))
-}
-
 /// The schema that `files` fold into, each read after the ones before it.
-fn folded_before(fs: &EncodedFileSystem, files: &[PathBuf]) -> Schema {
+fn folded_before(fs: &EncodedFileSystem, files: &[(FileId, &Path)]) -> Schema {
     let mut earlier = Schema::empty();
-    for (at, path) in files.iter().enumerate() {
+    for &(id, path) in files {
         if let Ok(text) = fs.read(path) {
             let held = std::mem::replace(&mut earlier, Schema::empty());
-            earlier = SchemaLoader::load_file_after(&text, file_id(at), held).folded;
+            earlier = SchemaLoader::load_file_after(&text, id, held).folded;
         }
     }
     earlier

@@ -1191,13 +1191,14 @@ pub(crate) enum SchemaSources {
         entries: Vec<PathBuf>,
         warnings: Vec<ConfigWarning>,
         decoding: SourceDecoding,
+        layout: SchemaLayout,
     },
 }
 
 /// The `.df` files that [`PipelineConfig::resolve_for_editor`] loads for
 /// `anchor`, found by the same discovery and expansion. Nothing is read but
 /// `oxabl.toml` and the schema directories.
-pub(crate) fn schema_sources(anchor: &Path) -> SchemaSources {
+pub(crate) fn schema_sources(anchor: &Path, overrides: &ConfigOverrides) -> SchemaSources {
     let start = start_dir(anchor);
     let Some(root) = find_workspace_root(&start) else {
         return SchemaSources::NoConfig {
@@ -1212,13 +1213,16 @@ pub(crate) fn schema_sources(anchor: &Path) -> SchemaSources {
         },
         Ok(config) => {
             let mut warnings = Vec::new();
-            let files = schema_files(&config, &root, None, &mut warnings);
+            let schema_path = overrides.schema_path.as_ref();
+            let files = schema_files(&config, &root, schema_path, &mut warnings);
+            let (layout, _) = schema_layout(&config, &root, overrides, &files);
             SchemaSources::Files {
                 config: config_path,
                 files,
-                entries: schema_entries(&config, &root, None),
+                entries: schema_entries(&config, &root, schema_path),
                 warnings,
                 decoding: config.workspace.sources.decoding(),
+                layout,
             }
         }
     }

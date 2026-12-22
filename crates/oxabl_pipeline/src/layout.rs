@@ -368,6 +368,26 @@ fn multi_layout(
 }
 
 impl SchemaLayout {
+    /// The number of running folds that a read of the files in order keeps.
+    pub(crate) fn database_count(&self) -> usize {
+        match self {
+            SchemaLayout::Single => 1,
+            SchemaLayout::Multi(multi) => multi.databases.len(),
+        }
+    }
+
+    /// The position and name of each database that holds the file `id`. In
+    /// single mode, the one database, which has no name here.
+    pub(crate) fn holders(&self, id: FileId) -> Vec<(usize, Option<&str>)> {
+        match self {
+            SchemaLayout::Single => vec![(0, None)],
+            SchemaLayout::Multi(multi) => multi
+                .holding(id)
+                .map(|(at, database)| (at, Some(database.name.as_str())))
+                .collect(),
+        }
+    }
+
     /// The schema of the database `database` alone, loaded from its files as the
     /// schema of a one-database project, for what reads one database. `None` in
     /// single mode, where that is the workspace schema, and for a database that

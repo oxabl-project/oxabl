@@ -26,7 +26,7 @@ use oxabl_workspace::FileSystem;
 
 use crate::ROOT_FILE_ID;
 use crate::config::PipelineConfig;
-use crate::layout::{Earlier, SchemaLayout, earlier_files_of, file_id};
+use crate::layout::{Earlier, earlier_files_of, file_id};
 use crate::lint::batch_index;
 use crate::schema_valexp::{ValexpProblemKind, check_tree_valexps};
 
@@ -305,11 +305,8 @@ pub fn lint_df_files_with(
         uses,
     };
     // One running fold for each database: single mode has one.
-    let databases = match &config.schema_layout {
-        SchemaLayout::Single => 1,
-        SchemaLayout::Multi(multi) => multi.databases.len(),
-    };
-    let mut folds: Vec<Schema> = (0..databases).map(|_| Schema::empty()).collect();
+    let count = config.schema_layout.database_count();
+    let mut folds: Vec<Schema> = (0..count).map(|_| Schema::empty()).collect();
     let mut out = Vec::new();
     for (at, path) in config.schema_files[..=last].iter().enumerate() {
         let selected = select(path);
@@ -323,15 +320,8 @@ pub fn lint_df_files_with(
             }
         };
         let id = file_id(at);
-        let holders: Vec<(usize, Option<&str>)> = match &config.schema_layout {
-            SchemaLayout::Single => vec![(0, None)],
-            SchemaLayout::Multi(multi) => multi
-                .holding(id)
-                .map(|(database, files)| (database, Some(files.name.as_str())))
-                .collect(),
-        };
         let mut lints = Vec::new();
-        for (database, name) in holders {
+        for (database, name) in config.schema_layout.holders(id) {
             let earlier = std::mem::replace(&mut folds[database], Schema::empty());
             let file = SchemaLoader::load_file_after(&text, id, earlier);
             if !selected {

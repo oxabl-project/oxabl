@@ -12,8 +12,8 @@ use oxabl_daemon_protocol::{
     SchemaTreeSequence, SchemaTreeTable, method,
 };
 use oxabl_pipeline::{
-    PipelineConfig, SchemaDatabase, SchemaField, SchemaIndex, SchemaSequence, SchemaTable,
-    schema_view_table, schema_view_until,
+    ConfigOverrides, PipelineConfig, SchemaDatabase, SchemaField, SchemaIndex, SchemaSequence,
+    SchemaTable, schema_view_table, schema_view_until,
 };
 use serde_json::{Value, json};
 
@@ -199,7 +199,8 @@ fn assert_database_spans(actual: &SchemaTreeDatabase, expected: &SchemaDatabase)
 fn the_answer_is_the_pipeline_tree_with_byte_spans() {
     let dir = workspace();
     let mut daemon = Daemon::start(dir.path());
-    let expected = schema_view_until(dir.path(), &|| false).expect("the tree");
+    let expected =
+        schema_view_until(dir.path(), &ConfigOverrides::default(), &|| false).expect("the tree");
     let actual = daemon.tree(json!({}));
 
     assert_eq!(actual.databases.len(), expected.databases.len());
@@ -219,9 +220,10 @@ fn a_table_request_gives_the_table_of_that_database() {
     let dir = workspace();
     let mut daemon = Daemon::start(dir.path());
     let base = oxabl_common::canonical_path(dir.path().join("db/base.df")).unwrap();
-    let (expected_database, expected_table) = schema_view_table(dir.path(), &base, "customer")
-        .expect("the request")
-        .expect("the table");
+    let (expected_database, expected_table) =
+        schema_view_table(dir.path(), &ConfigOverrides::default(), &base, "customer")
+            .expect("the request")
+            .expect("the table");
 
     let answer = daemon.call(json!({
         "table": {"database": base, "table": "CUSTOMER"}
