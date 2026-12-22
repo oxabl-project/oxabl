@@ -883,6 +883,11 @@ const REPOSITORY_DF: &[&[&str]] = &[
     &["clients/vscode/test/grammar/snapshots/schema-tour.df"],
     &["crates/oxabl/tests/fixtures/explain/schema.df"],
     &["crates/oxabl/tests/fixtures/inlay_hints/schema.df"],
+    &[
+        "crates/oxabl/tests/fixtures/one-database/workspace/schema/base.df",
+        "crates/oxabl/tests/fixtures/one-database/workspace/schema/changes.df",
+        "crates/oxabl/tests/fixtures/one-database/workspace/delta/change.df",
+    ],
     &["crates/oxabl_effects/tests/fields/schema.df"],
     &["crates/oxabl_effects/tests/fixtures/schema.df"],
     &["crates/oxabl_effects/tests/xref/fields.df"],

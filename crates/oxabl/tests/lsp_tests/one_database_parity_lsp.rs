@@ -13,7 +13,8 @@ use oxabl_daemon_protocol::{Registration, method};
 use serde_json::{Value, json};
 
 use crate::common::parity::{
-    Config, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE, TWO_NAMES_TWO_STEMS, stable,
+    Config, MULTI_DATABASE, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE,
+    TWO_NAMES_TWO_STEMS, stable,
 };
 use crate::daemon_cli_smoke::{connect, send_handshake, try_read_frame, write_frame};
 use crate::session::{Launch, Session, file_uri};
@@ -123,8 +124,13 @@ impl Editor {
             }
         });
         // No installation of the person's machine may add names to an answer.
+        let gate = if project.config.multi_database {
+            "1"
+        } else {
+            ""
+        };
         let launch = Launch {
-            env: &[("DLC", ""), ("PROPATH", "")],
+            env: &[("DLC", ""), ("PROPATH", ""), (MULTI_DATABASE, gate)],
             ..Launch::default()
         };
         let params = json!({
@@ -555,4 +561,24 @@ fn two_database_names_and_the_file_of_one() {
 #[test]
 fn two_database_names_and_two_files_that_name_neither() {
     check(TWO_NAMES_TWO_STEMS);
+}
+
+#[test]
+fn two_schema_files_and_no_database_name_with_the_mode_allowed() {
+    check(TWO_FILES.with_multi_database());
+}
+
+#[test]
+fn one_database_name_and_its_file_with_the_mode_allowed() {
+    check(ONE_NAME.with_multi_database());
+}
+
+#[test]
+fn two_database_names_and_the_file_of_one_with_the_mode_allowed() {
+    check(TWO_NAMES_ONE_FILE.with_multi_database());
+}
+
+#[test]
+fn two_database_names_and_two_files_that_name_neither_with_the_mode_allowed() {
+    check(TWO_NAMES_TWO_STEMS.with_multi_database());
 }
