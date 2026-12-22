@@ -1099,3 +1099,20 @@ fn a_field_rename_edits_the_name_that_a_trigger_statement_writes() {
         );
     }
 }
+
+/// A bare field of the record that a `FIND` or a join puts in scope is a use of
+/// the field, so the rename changes it.
+#[test]
+fn a_bare_field_is_renamed_with_its_field() {
+    let bare = "FIND FIRST customer NO-LOCK.\nDISPLAY CustName.\n\
+        FOR EACH ordhead NO-LOCK, EACH customer NO-LOCK:\nEND.\nDISPLAY CustName.\n";
+    let ws = Workspace::new(&[("bare.p", bare)]);
+    let mut session = start(&ws);
+    let path = ws.path("bare.p");
+    session.open(&path, bare);
+
+    let at = position(bare, "CustName", 0, 1);
+    let answered = rename(&mut session, &file_uri(&path), at, "FullName");
+    let (files, _) = apply(&answered.answer);
+    assert_eq!(files[&path], bare.replace("CustName", "FullName"));
+}

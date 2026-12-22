@@ -15,6 +15,7 @@ mod session;
 #[path = "../class_members_ws/mod.rs"]
 mod ws;
 
+mod bare_field_lsp;
 mod block_class_variable_lsp;
 mod builtin_members_lsp;
 mod builtin_navigation_lsp;
