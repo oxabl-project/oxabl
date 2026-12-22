@@ -355,6 +355,9 @@ impl LintSeverityMap {
     /// for the precedence. Scopes not yet fixed by
     /// [`for_path`](Self::for_path) are ignored.
     pub fn severity_for(&self, rule: &LintRuleRef<'_>) -> Option<Severity> {
+        if self.applied.is_empty() && self.base.is_empty() {
+            return rule.enabled_by_default.then_some(rule.default_severity);
+        }
         let mut enabled = rule.enabled_by_default;
         let mut severity = rule.default_severity;
         // The most specific level that set the rule itself so far: the base is
