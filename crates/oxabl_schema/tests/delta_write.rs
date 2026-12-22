@@ -122,7 +122,7 @@ fn every_fixture_pair_loads_to_the_second_schema_and_back() {
         .chain(pairs("delta-write"))
         .collect();
     // A directory that goes missing must not pass as "no pair".
-    assert!(all.len() >= 17, "{} pairs", all.len());
+    assert!(all.len() >= 19, "{} pairs", all.len());
     for pair in &all {
         eprintln!("pair {}", pair.name);
         let refused = REVERSE_REFUSED
@@ -215,6 +215,53 @@ fn the_new_primary_index_is_set_before_the_old_one_is_dropped() {
     // The new index is added with no `PRIMARY` and made primary after.
     assert!(at(&text, "ADD INDEX \"fresh\"") < at(&text, "UPDATE PRIMARY INDEX"));
     assert!(!text.contains("  PRIMARY\n"), "{text}");
+}
+
+const CASE_FLAG_A: &str = include_str!("../fixtures/delta-write/case-flag/a.df");
+const CASE_FLAG_B: &str = include_str!("../fixtures/delta-write/case-flag/b.df");
+
+// OpenEdge refuses an `UPDATE FIELD` that changes `CASE-SENSITIVE` while an
+// index holds the field, an inactive one too (step DL16).
+#[test]
+fn an_index_of_a_field_whose_case_changes_is_dropped_first_and_added_after() {
+    for (a, b) in [(CASE_FLAG_A, CASE_FLAG_B), (CASE_FLAG_B, CASE_FLAG_A)] {
+        let text = delta_text(a, b, "");
+        for (index, field) in [("pk", "f2"), ("byf3", "f3")] {
+            let drop = at(&text, &format!("DROP INDEX \"{index}\" ON \"t\""));
+            let update = at(&text, &format!("UPDATE FIELD \"{field}\" OF \"t\""));
+            let add = at(&text, &format!("ADD INDEX \"{index}\""));
+            assert!(drop < update && update < add, "{text}");
+        }
+        assert!(at(&text, "ADD INDEX \"pk\"") < at(&text, "UPDATE PRIMARY INDEX \"pk\""));
+        assert!(!text.contains("\"byf1\""), "{text}");
+        assert_applies(a, &text, b);
+    }
+    // An index that only the first schema has goes before the field changes.
+    let text = delta_text(CASE_FLAG_A, CASE_FLAG_B, "");
+    assert!(
+        at(&text, "DROP INDEX \"gone\" ON \"t\"") < at(&text, "UPDATE FIELD \"f2\""),
+        "{text}"
+    );
+}
+
+// OpenEdge refuses to drop the last index that is not a word index, so no
+// order of directives changes the case of its field (step DL16).
+#[test]
+fn a_case_change_of_a_field_that_every_index_holds_is_refused() {
+    let table = |flag: &str| {
+        format!(
+            "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS character\n{flag}\
+             ADD INDEX \"pk\" ON \"t\"\n  PRIMARY\n  INDEX-FIELD \"f\" ASCENDING\n"
+        )
+    };
+    let refused = delta_of(&table("  CASE-SENSITIVE\n"), &table(""), "");
+    let Err(DeltaError::NotWritable(lines)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        lines.iter().any(|line| line.contains("last index")),
+        "{lines:?}"
+    );
 }
 
 // OpenEdge refuses a `DROP FIELD` that comes before the `DROP INDEX` of an index

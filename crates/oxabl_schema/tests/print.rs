@@ -893,6 +893,8 @@ const REPOSITORY_DF: &[&[&str]] = &[
     &["crates/oxabl_effects/tests/xref/fields.df"],
     &["crates/oxabl_lsp/tests/fixtures/effect_lenses/schema.df"],
     &["crates/oxabl_nulls/tests/fixtures/schema.df"],
+    &["crates/oxabl_schema/fixtures/delta-write/case-flag/a.df"],
+    &["crates/oxabl_schema/fixtures/delta-write/case-flag/b.df"],
     &["crates/oxabl_schema/fixtures/delta-write/case-rename/a.df"],
     &["crates/oxabl_schema/fixtures/delta-write/case-rename/b.df"],
     &["crates/oxabl_schema/fixtures/delta-write/clear-attributes/a.df"],
