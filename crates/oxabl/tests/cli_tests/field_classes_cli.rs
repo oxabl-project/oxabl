@@ -81,7 +81,40 @@ fn an_unknown_class_of_a_classes_file_names_the_file_and_the_place() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("classes.toml"), "{stderr}");
     assert!(stderr.contains("line 2, column 1"), "{stderr}");
-    assert!(stderr.contains("unknown field `personal`"), "{stderr}");
+    assert!(stderr.contains("unknown key"), "{stderr}");
+}
+
+/// `classes` can name any file, so a message quotes nothing from it.
+#[test]
+fn a_broken_classes_file_gives_the_place_and_the_kind_and_none_of_its_text() {
+    for (text, place, kind) in [
+        ("zzkey = []\n", "line 1, column 1", "unknown key"),
+        ("zzkey: zzvalue\n", "line 1", "not valid TOML"),
+        (
+            "pii = []\nsecret = \"zzvalue\"\n",
+            "line 2",
+            "list of field patterns",
+        ),
+        (
+            "pii = []\nsecret = [17017]\n",
+            "line 2",
+            "list of field patterns",
+        ),
+        (
+            "pii = [\"zzvalue\"]\npii = []\n",
+            "line 2",
+            "not valid TOML",
+        ),
+    ] {
+        let dir = workspace("classes = \"classes.toml\"", &[("classes.toml", text)]);
+        let (code, stderr) = check(&dir);
+        assert_eq!(code, 2, "{text}: {stderr}");
+        assert!(stderr.contains(place), "{text}: {stderr}");
+        assert!(stderr.contains(kind), "{text}: {stderr}");
+        for quoted in ["zzkey", "zzvalue", "17017"] {
+            assert!(!stderr.contains(quoted), "{text}: {stderr}");
+        }
+    }
 }
 
 #[test]

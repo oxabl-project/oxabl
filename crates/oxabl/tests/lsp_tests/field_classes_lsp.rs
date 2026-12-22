@@ -35,7 +35,8 @@ fn a_changed_classes_file_is_read_again() {
     }));
     let shown = session.wait_for(|m| m["method"] == json!("window/showMessage"));
     let message = shown["params"]["message"].as_str().unwrap();
-    assert!(message.contains("unknown field `personal`"), "{message}");
+    assert!(message.contains("unknown key"), "{message}");
+    assert!(!message.contains("personal"), "{message}");
     assert!(
         message.contains("security rules judge no field"),
         "{message}"

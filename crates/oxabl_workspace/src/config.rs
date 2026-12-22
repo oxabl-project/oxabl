@@ -992,9 +992,10 @@ pub struct ClassPatterns {
 }
 
 impl ClassPatterns {
-    /// Parse the text of a classes file.
+    /// Parse the text of a classes file. The error gives the place and the kind
+    /// and quotes nothing: the path can name any file, so its text can be secret.
     pub fn from_toml(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|error| error.to_string())
+        toml::from_str(text).map_err(|error| classes_error(text, &error))
     }
 
     /// Every pattern with its class.
@@ -1008,6 +1009,26 @@ impl ClassPatterns {
         .into_iter()
         .flat_map(|(class, patterns)| patterns.iter().map(move |p| (class, p.as_str())))
     }
+}
+
+fn classes_error(text: &str, error: &toml::de::Error) -> String {
+    // Only the start of the message is read: the rest can hold text of the file.
+    let message = error.message();
+    let kind = if message.starts_with("unknown field") {
+        "unknown key: the keys are `pii`, `secret`, `financial` and `credential`"
+    } else if message.starts_with("invalid type") {
+        "a key takes a list of field patterns"
+    } else {
+        "not valid TOML"
+    };
+    let Some(span) = error.span() else {
+        return kind.to_string();
+    };
+    let before = &text.as_bytes()[..span.start.min(text.len())];
+    let line = before.iter().filter(|byte| **byte == b'\n').count() + 1;
+    let line_start = before.iter().rposition(|byte| *byte == b'\n');
+    let column = before.len() - line_start.map_or(0, |at| at + 1) + 1;
+    format!("line {line}, column {column}: {kind}")
 }
 
 impl WorkspaceConfig {

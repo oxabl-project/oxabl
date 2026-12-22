@@ -1883,8 +1883,10 @@ fn resolve_style_arg(value: &str) -> Result<StyleGuide, String> {
         .map_err(|e| format!("--style `{value}`: invalid style TOML: {e}"))
 }
 
-/// The message of an `oxabl.toml` the run could not use, if any: the whole file
-/// was discarded, so continuing would run on defaults the user did not write.
+/// The message of a configuration the run could not use, if any: an
+/// `oxabl.toml`, which is then discarded whole, or a classes file. The command
+/// line stops on both, because it would run with settings the user did not write.
+/// `oxabl lsp` warns, and for a classes file applies the rest.
 fn config_error(warnings: &[ConfigWarning]) -> Option<&str> {
     warnings.iter().find_map(|w| match w {
         ConfigWarning::Config(msg) | ConfigWarning::Classes(msg) => Some(msg.as_str()),
