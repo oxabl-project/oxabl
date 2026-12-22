@@ -885,6 +885,8 @@ Each row is a kind of name in code. The keys column says what the probe reads; "
 
 Every row has a key or is reached through a row that has one, and the next table shows that every consumer reads each mechanism.
 
+The compiler checked these rules on 12.8.9 (`multi_database_changes.rs`): for each row but the last one, a program compiled before and after a change of the schema, and `db check` over the same two schemas. `db check` reported every program whose compile answer changed. Where it says another answer than the compiler, the case says so: a layout change, an unknown alias and a computed database are `unsure`, as the rows say; a new field that makes a bare field name ambiguous (1762) is `unsure` with one database too; and a new table that moves a field position `x.y` to a record of the database `x` is `rebinds`, where the compiler also refuses the use (93), because the judge compares names and not the records in scope. The test does not drive what-if, which shares the probe and the judge with `db check`.
+
 ### How each consumer sees a use
 
 | Mechanism and verdict | what-if | `db check` | `--check-delta` | DF012 and DF013 | `oxabl/impact` | usage requests | `LINT0011` | rename |

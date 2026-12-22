@@ -41,17 +41,17 @@ struct Table {
 }
 
 #[derive(Clone)]
-struct Database {
-    name: String,
+pub(super) struct Database {
+    pub(super) name: String,
     tables: Vec<Table>,
     sequences: Vec<String>,
 }
 
 #[derive(Default)]
-struct Variant {
-    databases: Vec<Database>,
+pub(super) struct Variant {
+    pub(super) databases: Vec<Database>,
     /// The aliases that the session creates before it compiles.
-    session: Vec<(String, String)>,
+    pub(super) session: Vec<(String, String)>,
     /// The aliases that the configuration of the project declares.
     declare: Vec<(String, String)>,
     files: Vec<(String, String)>,
@@ -83,13 +83,14 @@ impl Case {
     }
 }
 
-struct Suite {
+#[derive(Default)]
+pub(super) struct Suite {
     databases: BTreeMap<String, Database>,
-    variants: BTreeMap<String, Variant>,
+    pub(super) variants: BTreeMap<String, Variant>,
     cases: Vec<Case>,
 }
 
-fn words(text: &str) -> (&str, &str) {
+pub(super) fn words(text: &str) -> (&str, &str) {
     let text = text.trim_start();
     match text.split_once(char::is_whitespace) {
         Some((word, rest)) => (word, rest.trim_start()),
@@ -150,33 +151,35 @@ impl Suite {
     fn read(path: &Path) -> Suite {
         let text =
             fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let mut found = Suite {
-            databases: BTreeMap::new(),
-            variants: BTreeMap::new(),
-            cases: Vec::new(),
-        };
+        let mut found = Suite::default();
         let mut names = BTreeSet::new();
         for line in text.lines() {
             let (first, rest) = words(line);
-            match first {
-                "" => {}
-                first if first.starts_with('#') => {}
-                "db" => found.database(rest),
-                "variant" => found.variant(rest),
-                "file" => {
-                    let (variant, rest) = words(rest);
-                    let (name, content) = words(rest);
-                    let variant = found.variants.get_mut(variant).expect("a variant");
-                    variant.files.push((name.into(), content.into()));
-                }
-                name => {
-                    assert!(names.insert(name.to_string()), "two cases named {name}");
-                    found.case(name, rest);
-                }
+            if !found.declare(first, rest) {
+                assert!(names.insert(first.to_string()), "two cases named {first}");
+                found.case(first, rest);
             }
         }
         assert!(!found.cases.is_empty(), "no case in {}", path.display());
         found
+    }
+
+    /// Takes a line that is no case.
+    pub(super) fn declare(&mut self, first: &str, rest: &str) -> bool {
+        match first {
+            "" => {}
+            first if first.starts_with('#') => {}
+            "db" => self.database(rest),
+            "variant" => self.variant(rest),
+            "file" => {
+                let (variant, rest) = words(rest);
+                let (name, content) = words(rest);
+                let variant = self.variants.get_mut(variant).expect("a variant");
+                variant.files.push((name.into(), content.into()));
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn database(&mut self, line: &str) {
@@ -205,6 +208,9 @@ impl Suite {
             } else if let Some(dropped) = spec.strip_prefix('-') {
                 let database = variant.databases.last_mut().expect("a database");
                 database.tables.retain(|table| table.name != dropped);
+                database
+                    .sequences
+                    .retain(|name| dropped.strip_prefix("seq:") != Some(name));
             } else {
                 variant.databases.push(self.databases[spec].clone());
             }
@@ -227,7 +233,7 @@ impl Suite {
 }
 
 /// One statement on each line, so that `XREF` and oxabl name a line.
-fn lines_of(program: &str) -> String {
+pub(super) fn lines_of(program: &str) -> String {
     let mut out = String::with_capacity(program.len() + 32);
     let mut quoted = false;
     let mut chars = program.chars().peekable();
@@ -274,13 +280,13 @@ fn df(database: &Database) -> String {
 
 /// A directory that the host and the worker both see.
 #[derive(Clone)]
-struct Shared {
-    host: PathBuf,
-    worker: String,
+pub(super) struct Shared {
+    pub(super) host: PathBuf,
+    pub(super) worker: String,
 }
 
 impl Shared {
-    fn join(&self, name: &str) -> Shared {
+    pub(super) fn join(&self, name: &str) -> Shared {
         let shared = Shared {
             host: self.host.join(name),
             worker: format!("{}/{name}", self.worker),
@@ -289,16 +295,16 @@ impl Shared {
         shared
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(super) fn write(&self, name: &str, text: &str) {
         fs::write(self.host.join(name), text).unwrap();
     }
 
-    fn read(&self, name: &str) -> String {
+    pub(super) fn read(&self, name: &str) -> String {
         fs::read_to_string(self.host.join(name)).unwrap_or_default()
     }
 }
 
-struct Root(Shared);
+pub(super) struct Root(pub(super) Shared);
 
 impl Drop for Root {
     fn drop(&mut self) {
@@ -306,14 +312,14 @@ impl Drop for Root {
     }
 }
 
-struct Avm {
+pub(super) struct Avm {
     create: Vec<String>,
     command: Vec<String>,
 }
 
 impl Avm {
     /// Runs `program` of `dir` in one session that connects `databases`.
-    fn run(&self, dir: &Shared, databases: &[String], program: &str) {
+    pub(super) fn run(&self, dir: &Shared, databases: &[String], program: &str) {
         let (first, others) = databases.split_first().expect("a database");
         let argv: Vec<String> = self
             .command
@@ -339,7 +345,7 @@ impl Avm {
     }
 
     /// A new database at `path` that holds what `database` declares.
-    fn make(&self, dir: &Shared, database: &Database) -> String {
+    pub(super) fn make(&self, dir: &Shared, database: &Database) -> String {
         let path = format!("{}/{}", dir.worker, database.name);
         let argv: Vec<String> = self
             .create
@@ -365,7 +371,7 @@ impl Avm {
 }
 
 /// Compiles the files of `cases.lst`, and runs those that `run.lst` names.
-const DRIVER: &str = r#"DEFINE VARIABLE cFile AS CHARACTER NO-UNDO.
+pub(super) const DRIVER: &str = r#"DEFINE VARIABLE cFile AS CHARACTER NO-UNDO.
 DEFINE VARIABLE cNumbers AS CHARACTER NO-UNDO.
 DEFINE VARIABLE cText AS CHARACTER NO-UNDO.
 DEFINE VARIABLE i AS INTEGER NO-UNDO.
@@ -423,23 +429,42 @@ fn xref_tables(text: &str, aliases: &BTreeMap<String, String>) -> BTreeMap<u32, 
 }
 
 /// What one compile of one case said.
-struct Compiled {
+pub(super) struct Compiled {
     /// The messages of the errors; empty when the program compiles.
-    numbers: Vec<u32>,
+    pub(super) numbers: Vec<u32>,
     /// The text of the first error message.
-    message: String,
-    xref: BTreeMap<u32, BTreeSet<String>>,
-    output: String,
+    pub(super) message: String,
+    pub(super) xref: BTreeMap<u32, BTreeSet<String>>,
+    pub(super) output: String,
+}
+
+/// What `results`, the list of the driver, says about `file` of `dir`.
+pub(super) fn compiled(
+    dir: &Shared,
+    results: &str,
+    file: &str,
+    aliases: &BTreeMap<String, String>,
+) -> Option<Compiled> {
+    let said = results
+        .lines()
+        .find_map(|line| line.trim_end().strip_prefix(file)?.strip_prefix('|'))?;
+    let (said, message) = said.split_once('|').unwrap_or((said, ""));
+    Some(Compiled {
+        numbers: said.split(',').filter_map(|n| n.parse().ok()).collect(),
+        message: message.trim().to_string(),
+        xref: xref_tables(&dir.read(&format!("{file}.xref")), aliases),
+        output: dir.read(&format!("{file}.out")).trim().to_string(),
+    })
 }
 
 /// The project of one connection order, which oxabl reads.
-struct Project<'a> {
-    dir: &'a Shared,
-    home: &'a Path,
+pub(super) struct Project<'a> {
+    pub(super) dir: &'a Shared,
+    pub(super) home: &'a Path,
 }
 
 impl Project<'_> {
-    fn configure(&self, variant: &Variant, databases: &[&Database]) {
+    pub(super) fn configure(&self, variant: &Variant, databases: &[&Database]) {
         let names: Vec<String> = databases
             .iter()
             .map(|database| format!("{:?}", database.name))
@@ -550,7 +575,7 @@ impl Project<'_> {
     }
 }
 
-fn numbers(numbers: &[u32]) -> String {
+pub(super) fn numbers(numbers: &[u32]) -> String {
     match numbers {
         [] => "compiles".into(),
         numbers => format!("refused {numbers:?}"),
@@ -650,10 +675,6 @@ impl Order<'_> {
     /// Why cases are wrong, after the driver ran.
     fn compare(&self, home: &Path) -> Vec<String> {
         let results = self.work.read("results.txt");
-        let results: BTreeMap<&str, &str> = results
-            .lines()
-            .filter_map(|line| line.trim_end().split_once('|'))
-            .collect();
         let project = Project {
             dir: &self.work,
             home,
@@ -666,16 +687,9 @@ impl Order<'_> {
         let mut wrong = Vec::new();
         let order = self.at;
         for (case, file) in self.cases.iter().zip(&self.files) {
-            let Some(said) = results.get(file.as_str()) else {
+            let Some(compiled) = compiled(&self.work, &results, file, &aliases) else {
                 wrong.push(format!("{} [{order}]: not compiled", case.name));
                 continue;
-            };
-            let (said, message) = said.split_once('|').unwrap_or((said, ""));
-            let compiled = Compiled {
-                numbers: said.split(',').filter_map(|n| n.parse().ok()).collect(),
-                message: message.trim().to_string(),
-                xref: xref_tables(&self.work.read(&format!("{file}.xref")), &aliases),
-                output: self.work.read(&format!("{file}.out")).trim().to_string(),
             };
             let codes = findings.get(file.as_str()).cloned().unwrap_or_default();
             let resolutions = compiled
@@ -741,7 +755,7 @@ fn variant_cases(avm: &Avm, root: &Shared, home: &Path, suite: &Suite, name: &st
     wrong
 }
 
-fn avm() -> (Avm, Target) {
+pub(super) fn avm() -> (Avm, Target) {
     let target = setup();
     let avm = Avm {
         create: json_list("OXABL_OPENEDGE_SCRATCH_CREATE"),
