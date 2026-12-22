@@ -4,7 +4,8 @@
 //! through the wait helper of its test tree. The check counts the reads that are left, per crate,
 //! and compares them with `test-timing-ratchet.txt` as the tigerstyle ratchet does: a higher
 //! count fails, and a lower one fails until `--update` writes it. The file also names the wait
-//! helpers, which the scan does not count.
+//! helpers, which the scan does not count. A file that git ignores, such as the output of an
+//! end-to-end run, is no test of the repository and is not counted either.
 
 mod code;
 
@@ -13,7 +14,7 @@ use crate::checks::Outcome;
 use crate::tigerstyle::allows::rust_files;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 const RATCHET_FILE: &str = "test-timing-ratchet.txt";
 const USAGE: &str = "usage: cargo xtask test-timing [--update]";
@@ -154,7 +155,58 @@ fn compare(baseline: &Counts, current: &Counts) -> Outcome {
     Ok(format!("test timing ratchet ok ({total} clock reads)\n"))
 }
 
+/// What the scan leaves out.
+struct Skipped<'a> {
+    /// Paths from the root, with `/`.
+    helpers: &'a BTreeSet<String>,
+    /// The files and whole directories that git ignores.
+    ignored: Vec<PathBuf>,
+}
+
+impl Skipped<'_> {
+    fn ignored(&self, path: &Path) -> bool {
+        self.ignored.iter().any(|ignored| path.starts_with(ignored))
+    }
+
+    fn file(&self, root: &Path, file: &Path) -> bool {
+        is_helper(root, file, self.helpers) || self.ignored(file)
+    }
+}
+
+/// The ignored paths of the trees that are scanned. `--directory` names an ignored directory once
+/// and does not list `node_modules` or a build directory file by file.
+fn ignored_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let output = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--",
+            "crates",
+            "xtask",
+            VSCODE,
+        ])
+        .current_dir(root)
+        .output()
+        .map_err(|err| format!("cannot run git: {err}\n"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git ls-files failed:\n{stderr}"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split_terminator('\0')
+        .map(|path| root.join(path))
+        .collect())
+}
+
 fn collect_counts(root: &Path, helpers: &BTreeSet<String>) -> Result<Counts, String> {
+    let skipped = Skipped {
+        helpers,
+        ignored: ignored_paths(root)?,
+    };
     let mut counts = Counts::new();
     let crates = root.join("crates");
     let entries = std::fs::read_dir(&crates)
@@ -166,12 +218,12 @@ fn collect_counts(root: &Path, helpers: &BTreeSet<String>) -> Result<Counts, Str
         packages.push((name, entry.path()));
     }
     for (name, dir) in packages {
-        let count = count_rust_package(root, &dir, helpers)?;
+        let count = count_rust_package(root, &dir, &skipped)?;
         if count > 0 {
             counts.insert(name, count);
         }
     }
-    let count = count_vscode(root, helpers)?;
+    let count = count_vscode(root, &skipped)?;
     if count > 0 {
         counts.insert(VSCODE.to_owned(), count);
     }
@@ -197,11 +249,7 @@ fn read(file: &Path) -> Result<String, String> {
 }
 
 /// Every `.rs` file below `tests/`, and the `cfg(test)` items of `src/`.
-fn count_rust_package(
-    root: &Path,
-    dir: &Path,
-    helpers: &BTreeSet<String>,
-) -> Result<usize, String> {
+fn count_rust_package(root: &Path, dir: &Path, skipped: &Skipped) -> Result<usize, String> {
     let mut count = 0;
     let tests = dir.join("tests");
     let mut whole: BTreeSet<PathBuf> = BTreeSet::new();
@@ -224,12 +272,12 @@ fn count_rust_package(
         partial.push((file, items.clock_reads));
     }
     for (file, reads) in partial {
-        if !whole.contains(file) && !is_helper(root, file, helpers) {
+        if !whole.contains(file) && !skipped.file(root, file) {
             count += reads;
         }
     }
     for file in &whole {
-        if !is_helper(root, file, helpers) {
+        if !skipped.file(root, file) {
             count += code::rust_clock_reads(&code::rust(&read(file)?));
         }
     }
@@ -256,12 +304,12 @@ fn module_files(parent: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
 }
 
 /// `test/` and the `*.test.ts` files of `src/`.
-fn count_vscode(root: &Path, helpers: &BTreeSet<String>) -> Result<usize, String> {
+fn count_vscode(root: &Path, skipped: &Skipped) -> Result<usize, String> {
     let package = root.join(VSCODE);
     let mut count = 0;
     let mut pending = vec![package.join("test"), package.join("src")];
     while let Some(dir) = pending.pop() {
-        if !dir.is_dir() {
+        if !dir.is_dir() || skipped.ignored(&dir) {
             continue;
         }
         let entries = std::fs::read_dir(&dir)
@@ -281,7 +329,7 @@ fn count_vscode(root: &Path, helpers: &BTreeSet<String>) -> Result<usize, String
                 .iter()
                 .any(|suffix| name.ends_with(suffix));
             let test = path.starts_with(package.join("test")) || name.ends_with(".test.ts");
-            if script && test && !is_helper(root, &path, helpers) {
+            if script && test && !skipped.file(root, &path) {
                 count += code::script_clock_reads(&code::script(&read(&path)?));
             }
         }
@@ -299,9 +347,51 @@ mod tests {
         std::fs::write(path, text).expect("a file");
     }
 
+    /// An empty git repository of the test's own.
+    fn repository(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("xtask-timing-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("a directory");
+        let init = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(&root)
+            .status()
+            .expect("git");
+        assert!(init.success());
+        root
+    }
+
+    #[test]
+    fn a_file_that_git_ignores_is_not_counted() {
+        let root = repository("ignored");
+        write(&root, ".gitignore", ".work/\nout.rs\n");
+        write(&root, RATCHET_FILE, "");
+        write(
+            &root,
+            "clients/vscode/test/e2e/.work/a/b.js",
+            "Date.now();\n",
+        );
+        write(
+            &root,
+            "crates/a/tests/out.rs",
+            "fn t() { Instant::now(); }\n",
+        );
+        write(
+            &root,
+            "crates/a/src/out.rs",
+            "#[cfg(test)]\nfn t() { Instant::now(); }\n",
+        );
+        check_ratchet_at(&root).expect("nothing that is left counts");
+
+        // A test that is not added yet counts.
+        write(&root, "clients/vscode/test/e2e/new.mjs", "Date.now();\n");
+        let failed = check_ratchet_at(&root).expect_err("a new file");
+        assert!(failed.contains("clients/vscode: 0 -> 1"), "{failed}");
+        std::fs::remove_dir_all(&root).expect("removed");
+    }
+
     #[test]
     fn a_new_clock_read_in_a_test_fails_and_one_in_the_helper_does_not() {
-        let root = std::env::temp_dir().join(format!("xtask-timing-{}", std::process::id()));
+        let root = repository("ratchet");
         write(
             &root,
             "crates/a/tests/wait.rs",

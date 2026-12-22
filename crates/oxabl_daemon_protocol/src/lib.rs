@@ -18,7 +18,7 @@
 //! other, and the refusal names both numbers so the mismatch is diagnosable from
 //! one message. Bump it whenever a type here changes shape.
 //!
-//! The current contract is 12. It is not compatible with 11: there is no
+//! The current contract is 13. It is not compatible with 12: there is no
 //! negotiation step and no window in which the two interoperate, so a client and
 //! a daemon have to be built from the same contract and deployed together. A
 //! client that finds a daemon speaking another contract is refused at the
@@ -55,7 +55,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 12;
+pub const CONTRACT_VERSION: u32 = 13;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -1529,6 +1529,15 @@ pub struct TableLock {
     pub lock: String,
 }
 
+/// A place in another file than the one asked about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePlace {
+    pub path: PathBuf,
+    /// In the bytes of `path`.
+    pub span: ByteSpan,
+}
+
 /// One transaction block or buffer scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1552,6 +1561,11 @@ pub struct TransactionBlock {
     /// transaction, when it is in this file.
     #[serde(default)]
     pub cause_span: Option<ByteSpan>,
+    /// The cause, when another file wrote it: an include of this one, or, in a
+    /// selected include context, an include inside this one. `cause_span` is
+    /// then absent.
+    #[serde(default)]
+    pub cause_file: Option<FilePlace>,
     /// The index, in [`TransactionBlocksResponse::blocks`], of the closest
     /// block around this one. A buffer scope is never a parent.
     #[serde(default)]
