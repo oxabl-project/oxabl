@@ -5394,6 +5394,10 @@ impl<'a> ResolveWalker<'a> {
                             Some((operand.id, dotted_name(operand, self.ctx.pools)?))
                         })
                     };
+                // The operand of `AVAILABLE` and its siblings is a record.
+                let takes_record = args.len() == 1
+                    && is_record_operand_function(callee)
+                    && !matches!(self.references.get(expr.id), Some(Resolution::Resolved(_)));
                 // The arguments of `NEXT-VALUE` / `CURRENT-VALUE` are a sequence
                 // name and a logical database name, neither a symbol.
                 if !sequence.is_some_and(|op| op.is_static) {
@@ -5409,6 +5413,7 @@ impl<'a> ResolveWalker<'a> {
                             Some((id, raw)) if *id == a.id => {
                                 self.resolve_type_operand(a, raw, scope);
                             }
+                            _ if takes_record && self.resolve_db_qualified_record(a, scope) => {}
                             _ => {
                                 let arg_mode = match target {
                                     Some((index, access)) if index == i => access,
@@ -5431,9 +5436,7 @@ impl<'a> ResolveWalker<'a> {
                     self.symbols.record_expr_class(expr.id, *class);
                 }
                 self.note_method_call(expr.id, name);
-                // The operand of `AVAILABLE` and its siblings is a record.
-                if is_record_operand_function(callee)
-                    && !matches!(self.references.get(expr.id), Some(Resolution::Resolved(_)))
+                if takes_record
                     && let [arg_id] = args
                     && let arg = self.ctx.pools.expr(*arg_id)
                     && matches!(arg.kind, ExpressionKind::Identifier(_))
@@ -8734,6 +8737,56 @@ impl<'a> ResolveWalker<'a> {
         self.bump_count(bsym, AccessMode::Read);
         let resolution = self.field_resolution(bsym, field, mode);
         self.references.insert(expr_id, resolution);
+        true
+    }
+
+    /// Resolve `database.table` where only a record can stand, as in
+    /// `AVAILABLE sports.customer`. It has the shape of `table.field`, so the
+    /// ordinary path reports the database and the table as unknown names.
+    ///
+    /// Returns `true` when it took ownership of the expression. It declines
+    /// when the first part is a name in scope or a table that has the field:
+    /// both have a meaning of their own.
+    fn resolve_db_qualified_record(&mut self, operand: &Expression, scope: ScopeId) -> bool {
+        let ExpressionKind::FieldAccess {
+            qualifier,
+            field: table,
+        } = &operand.kind
+        else {
+            return false;
+        };
+        let db_expr = self.ctx.pools.expr(*qualifier);
+        let ExpressionKind::Identifier(db) = &db_expr.kind else {
+            return false;
+        };
+        let db_text = self.ctx.pools.ident(*db);
+        if !self.ctx.schema_loaded || self.is_local_name(db_text, scope) {
+            return false;
+        }
+        let schema = self.ctx.schema;
+        let table_atom = self.atom_of(table);
+        let is_field = schema
+            .resolve_table(&fold_atom(db_text))
+            .and_then(|id| schema.get_by_id(id))
+            .is_some_and(|row| {
+                matches!(row.resolve_field(&table_atom), FieldResolution::Unique(_))
+            });
+        let Some(tid) = schema.resolve_table(&table_atom).filter(|_| !is_field) else {
+            return false;
+        };
+        let db_name = self.fid(db);
+        self.references.insert(
+            db_expr.id,
+            Resolution::Unresolved {
+                name: self.atom_of_ident(db, db_name),
+                reason: UnresolvedReason::External,
+            },
+        );
+        let record = self.synth_table_buffer_symbol(tid, &table_atom, table);
+        self.references
+            .insert(operand.id, Resolution::Resolved(record));
+        self.note_site_as(table.span, SiteTarget::Symbol(record), AccessMode::Read);
+        self.bump_count(record, AccessMode::Read);
         true
     }
 
