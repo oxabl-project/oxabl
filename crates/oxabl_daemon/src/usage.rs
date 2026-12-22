@@ -748,6 +748,8 @@ pub fn answer_table_usage(
         response.next = (shown < usage.units.total).then(|| cursor_text(ready.pass, shown));
         response.total_units = clamp_u32(usage.units.total);
         response.total_unknowns = clamp_u32(usage.gaps.total);
+        response.no_file_uses = clamp_u32(usage.doubts.no_file);
+        response.not_certain_uses = clamp_u32(usage.doubts.not_certain);
         response.table = Some(usage.table);
         response.units = usage.units.rows.into_iter().map(unit_usage).collect();
         response.unknowns = usage.gaps.rows.into_iter().map(unknown).collect();
@@ -795,6 +797,8 @@ pub fn answer_field_usage(
         let shown = offset + usage.rows.rows.len();
         response.next = (shown < usage.rows.total).then(|| cursor_text(ready.pass, shown));
         response.total_rows = clamp_u32(usage.rows.total);
+        response.no_file_uses = clamp_u32(usage.doubts.no_file);
+        response.not_certain_uses = clamp_u32(usage.doubts.not_certain);
         response.table = Some(usage.table);
         response.field = Some(usage.field);
         response.rows = usage.rows.rows.into_iter().map(field_row).collect();
@@ -847,6 +851,8 @@ pub fn answer_index_usage(
     let found = resolve_table_name(schema, request.database.as_deref(), &request.table)
         .and_then(|table| ready.index.index_usage(schema, table));
     if let Some(usage) = found {
+        response.no_file_uses = clamp_u32(usage.doubts.no_file);
+        response.not_certain_uses = clamp_u32(usage.doubts.not_certain);
         response.table = Some(usage.table);
         response.indexes = usage.indexes.into_iter().map(index_row).collect();
         response.searches = usage.searches.into_iter().map(search).collect();
@@ -904,10 +910,10 @@ fn unit_usage(unit: pipeline::UnitUsage) -> UnitUsage {
                 access: effect.access.map(access),
                 fields: effect.fields.map(field_set),
                 place: place(effect.place),
-                how: None,
-                abbreviated: false,
-                no_file: false,
-                not_certain: false,
+                how: effect.how.map(str::to_string),
+                abbreviated: effect.abbreviated,
+                no_file: effect.no_file,
+                not_certain: effect.not_certain,
             })
             .collect(),
     }

@@ -52,6 +52,10 @@ A row cannot show everything. A gap is a unit or a file that can touch any table
 
 `unexpanded-include` and `recovered-parse` are also gaps of the file, with no unit: an include whose text is missing from the expansion, and a parse that skipped text, can use any table (`FileUsage::of`, `FileUsage::note_recovered_parse`). A file that the pass could not analyse is a gap too. A gap is never a use and never a proof that nothing uses a name. An answer lists the gaps beside its rows.
 
+## Names that are not sure
+
+With two or more databases, a row says how its statement names the table (`how`: `qualified`, `bound` or `unqualified`), whether the written name is a proper prefix (`abbreviated`) and whether a database with no file could hold the name (`noFile`). The builder also keeps a doubt list (`FileUsage::doubts`) from the names of the semantic pass. A name that a database with no file could hold, or that the bound buffers leave open, has a doubt for each table it may be. A doubt of a candidate is a `names` row of the table with `noFile` or `notCertain`, beside the gap of the use. It is information: it is in no other list, so no count of units and no place to rename reads it, and no consumer takes its absence as "not used". An answer about a table counts the doubts of that table in `noFileUses` and `notCertainUses`, and `noFileUses` also counts the names of the workspace that no table answers (`audit.acct`, or a name that no database with a file holds).
+
 ## The index
 
 `UsageIndex::build` groups the rows of all files of a workspace pass by table, in one walk over every row. It is built once for each pass, on the first request that needs it. An answer reads the rows of one table: one hash lookup, then those rows. Nothing is quadratic in the number of tables, fields, files or rows. `usage_scaling` counts the rows that the walk and the abbreviation check read (`ROW_STEP`) for 1,000 and for 4,000 files and fails when the second count is more than 4.5 times the first.

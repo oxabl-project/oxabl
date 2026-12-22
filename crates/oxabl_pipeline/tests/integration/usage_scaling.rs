@@ -52,6 +52,7 @@ fn part(schema: &Schema, n: usize, files: usize) -> Arc<FileUsage> {
         abbreviated: false,
         qualified: true,
         written_len: 5,
+        no_file: false,
     };
     Arc::new(FileUsage {
         files: vec![PathBuf::from(format!("/w/f{n}.p"))],
@@ -71,6 +72,9 @@ fn part(schema: &Schema, n: usize, files: usize) -> Arc<FileUsage> {
             access: None,
             fields: FieldSetRow::default(),
             place: place(10),
+            how: None,
+            abbreviated: false,
+            no_file: false,
         }],
         fields: vec![field(0, 20), field(1, 30)],
         tables: vec![TableNameRow {
@@ -79,6 +83,8 @@ fn part(schema: &Schema, n: usize, files: usize) -> Arc<FileUsage> {
             place: place(40),
             abbreviated: true,
             written_len: 2,
+            how: None,
+            no_file: false,
         }],
         ..FileUsage::default()
     })

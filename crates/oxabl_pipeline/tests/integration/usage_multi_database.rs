@@ -10,7 +10,8 @@ use oxabl_effects::{Detail, EffectOptions};
 use oxabl_index::calls::FileCalls;
 use oxabl_lint::{SchemaObject, SchemaUses};
 use oxabl_pipeline::usage::{
-    FileUsage, GapKind, UsageIndex, UsageUses, index_report, resolve_table_name, usage_line,
+    Doubt, FileUsage, GapKind, NAMES_OPERATION, NameHow, UsageIndex, UsageUses, Window,
+    index_report, resolve_table_name, usage_line,
 };
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader, TableId, fold_atom};
 use oxabl_scope::{Inherited, InheritedKind, InheritedRecord, InheritedTable, ScopeOptions};
@@ -29,11 +30,12 @@ fn df(tables: &[TableDef<'_>]) -> String {
                 "ADD FIELD \"{field}\" OF \"{table}\" AS integer\n\n"
             ));
         }
-        // An index on the first field, named after it.
-        let first = fields[0];
-        text.push_str(&format!(
-            "ADD INDEX \"{first}idx\" ON \"{table}\"\n  INDEX-FIELD \"{first}\" ASCENDING\n\n"
-        ));
+        // An index on each field, named after it: the first is the primary one.
+        for field in *fields {
+            text.push_str(&format!(
+                "ADD INDEX \"{field}idx\" ON \"{table}\"\n  INDEX-FIELD \"{field}\" ASCENDING\n\n"
+            ));
+        }
     }
     text
 }
@@ -398,4 +400,144 @@ fn a_use_of_a_table_is_counted_for_its_database_by_name() {
     assert_eq!(index_report(&index, &schema, Some("acct")), None);
     assert_eq!(resolve_table_name(&schema, Some("dbb"), "acc"), Some(dbb));
     assert_eq!(resolve_table_name(&schema, Some("xx"), "acct"), None);
+}
+
+/// The doubtful names that may mean a table: the word at each place, and
+/// whether the name has no row but this one.
+fn doubts(source: &str, usage: &FileUsage) -> Vec<(Doubt, Option<TableId>, String, bool)> {
+    let mut found: Vec<_> = usage
+        .doubts
+        .iter()
+        .map(|row| {
+            let word = &source[row.place.start as usize..row.place.end as usize];
+            (row.doubt, row.table, word.to_owned(), row.candidate)
+        })
+        .collect();
+    found.sort_by_key(|(_, table, word, _)| (word.clone(), table.map(|id| id.raw())));
+    found
+}
+
+fn counted(usage: FileUsage, table: TableId) -> (usize, usize, bool) {
+    let index = UsageIndex::build(vec![Arc::new(usage)], Vec::new());
+    let counts = index.doubt_counts(table);
+    (counts.no_file, counts.not_certain, index.has_gaps())
+}
+
+/// The names of the rows of `table` in the table answer, with their flags.
+fn answered(schema: &Schema, usage: FileUsage, table: TableId) -> Vec<(&'static str, bool, bool)> {
+    let index = UsageIndex::build(vec![Arc::new(usage)], Vec::new());
+    let window = Window {
+        offset: 0,
+        limit: 100,
+    };
+    let answer = index
+        .table_usage(schema, table, window)
+        .expect("the schema has the table");
+    answer
+        .units
+        .rows
+        .iter()
+        .flat_map(|unit| &unit.effects)
+        .map(|effect| (effect.operation, effect.no_file, effect.not_certain))
+        .collect()
+}
+
+#[test]
+fn a_name_that_the_bound_buffers_leave_open_is_a_row_of_each_table_it_may_be() {
+    let schema = databases(&[]);
+    let source = "FOR EACH dba.acct BY acct.ka: END.\nDISPLAY acct.kb.\n";
+    let found = usage(&schema, source);
+    let (dba, dbb) = (table(&schema, "dba", "acct"), table(&schema, "dbb", "acct"));
+    assert_eq!(
+        doubts(source, &found),
+        [
+            (Doubt::NotCertain, Some(dba), "acct".to_owned(), true),
+            (Doubt::NotCertain, Some(dbb), "acct".to_owned(), true),
+        ]
+    );
+    // The row is the `acct` of the `DISPLAY`, not one of the loop.
+    let display = source.rfind("acct").expect("the DISPLAY");
+    assert_eq!(found.doubts[0].place.start as usize, display);
+    assert_eq!(gaps(&found), [(0, GapKind::UnknownTable)]);
+    assert_eq!(counted(found.clone(), dba), (0, 1, true));
+    assert_eq!(counted(found.clone(), dbb), (0, 1, true));
+    assert_eq!(
+        answered(&schema, found, dbb),
+        [(NAMES_OPERATION, false, true)]
+    );
+}
+
+#[test]
+fn an_abbreviation_beside_a_database_with_no_file_is_a_candidate_row() {
+    let schema = databases(&["audit"]);
+    let source = "FIND FIRST cust.\n";
+    let found = usage(&schema, source);
+    let customer = table(&schema, "dba", "customer");
+    assert_eq!(
+        doubts(source, &found),
+        [(Doubt::NoFile, Some(customer), "cust".to_owned(), true)]
+    );
+    assert_eq!(gaps(&found), [(0, GapKind::UnknownTable)]);
+    assert_eq!(counted(found.clone(), customer), (1, 0, true));
+    assert_eq!(
+        answered(&schema, found, customer),
+        [(NAMES_OPERATION, true, false)]
+    );
+}
+
+#[test]
+fn an_exact_name_beside_a_database_with_no_file_marks_the_rows_of_its_table() {
+    let schema = databases(&["audit"]);
+    let source = "FIND FIRST customer.\nDISPLAY customer.custnum.\n";
+    let found = usage(&schema, source);
+    let customer = table(&schema, "dba", "customer");
+    assert_eq!(gaps(&found), []);
+    assert!(
+        found.doubts.iter().all(|row| !row.candidate),
+        "no other row"
+    );
+    assert!(found.effects.iter().all(|row| row.no_file));
+    assert!(found.fields.iter().all(|row| row.no_file));
+    assert!(found.tables.iter().all(|row| row.no_file));
+    assert_eq!(found.fields.len(), 1);
+    assert_eq!(counted(found.clone(), customer), (2, 0, false));
+    assert_eq!(
+        answered(&schema, found, customer),
+        [("read", true, false), (NAMES_OPERATION, true, false)]
+    );
+}
+
+#[test]
+fn a_name_that_no_table_answers_beside_a_database_with_no_file_is_counted_and_no_gap() {
+    let schema = databases(&["audit"]);
+    for source in ["FIND FIRST audtab.\n", "FIND FIRST audit.acct.\n"] {
+        let found = usage(&schema, source);
+        assert_eq!(gaps(&found), [], "{source}");
+        assert_eq!(
+            counted(found, table(&schema, "dba", "acct")),
+            (1, 0, false),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_row_says_how_the_statement_names_the_table() {
+    let schema = databases(&[]);
+    let source = "FIND FIRST dba.acct.\nFIND NEXT acct.\nFIND FIRST onlya.\nFIND FIRST custom.\n";
+    let found = usage(&schema, source);
+    let how: Vec<_> = found
+        .effects
+        .iter()
+        .map(|row| (row.how.map(NameHow::as_str), row.abbreviated))
+        .collect();
+    assert_eq!(
+        how,
+        [
+            (Some("qualified"), false),
+            (Some("bound"), false),
+            (Some("unqualified"), false),
+            (Some("unqualified"), true),
+        ]
+    );
 }
