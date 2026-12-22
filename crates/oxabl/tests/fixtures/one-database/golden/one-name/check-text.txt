@@ -52,12 +52,12 @@ exit: 1
 ./src/post.p:17:8: warning[TX005]: `invoice` scopes `invoice` to the main block, outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: the scope of that block is raised to it
    17 | CREATE invoice.
   help: Give the reference a buffer of its own (`DEFINE BUFFER binvoice FOR invoice.`), or scope it to a block (`DO FOR invoice:`). Until the main block ends, the buffer keeps the last record the block read, and any lock on it (lock-outlives-transaction, LK002, reports the locks that outlive a transaction).
-./src/post.p:21:16: warning[DB001]: `FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: a database request for every row (N+1)
+./src/post.p:21:16: warning[DB001]: `FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: keyed on `invoice.InvNum`, a database request for every row (N+1)
    21 |     FIND FIRST invline WHERE invline.InvNum = invoice.InvNum NO-LOCK.
-  help: Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it once before the loop when it does not depend on the row.
-./src/post.p:27:10: warning[DB001]: `FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: a database request for every row (N+1)
+  help: Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the records into a temp-table once and search that.
+./src/post.p:27:10: warning[DB001]: `FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: keyed on `customer.CustNum`, a database request for every row (N+1)
    27 |     FIND invoice WHERE invoice.CustNum = customer.CustNum NO-LOCK.
-  help: Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it once before the loop when it does not depend on the row.
+  help: Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the records into a temp-table once and search that.
 ./src/post.p:27:10: warning[DB005]: `FIND` of `invoice` can match more than one record: no unique index of `invoice` has an equality match on all its fields
    27 |     FIND invoice WHERE invoice.CustNum = customer.CustNum NO-LOCK.
   help: Match every field of a unique index (`WHERE Table.Key = value`), or write `FIND FIRST` when the first of several records is the answer.

@@ -606,8 +606,8 @@ exit: 1
       "code": "DB001",
       "severity": "warning",
       "source": "lint",
-      "message": "`FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: a database request for every row (N+1)",
-      "help": "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it once before the loop when it does not depend on the row.",
+      "message": "`FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: keyed on `invoice.InvNum`, a database request for every row (N+1)",
+      "help": "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the records into a temp-table once and search that.",
       "span": {
         "start": 608,
         "end": 615
@@ -628,8 +628,8 @@ exit: 1
       "code": "DB001",
       "severity": "warning",
       "source": "lint",
-      "message": "`FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: a database request for every row (N+1)",
-      "help": "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it once before the loop when it does not depend on the row.",
+      "message": "`FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: keyed on `customer.CustNum`, a database request for every row (N+1)",
+      "help": "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the records into a temp-table once and search that.",
       "span": {
         "start": 823,
         "end": 830

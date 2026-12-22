@@ -262,6 +262,7 @@ exit: 1
   "uses": [
     {
       "change": "dropped",
+      "copies": [],
       "count": 1,
       "object": "field customer.Phone",
       "places": [
@@ -271,6 +272,7 @@ exit: 1
     },
     {
       "change": "renamed to lineamount",
+      "copies": [],
       "count": 2,
       "object": "field invline.amount",
       "places": [
@@ -281,6 +283,7 @@ exit: 1
     },
     {
       "change": "dropped",
+      "copies": [],
       "count": 6,
       "object": "table warehouse",
       "places": [
@@ -295,6 +298,7 @@ exit: 1
     },
     {
       "change": "dropped",
+      "copies": [],
       "count": 2,
       "object": "sequence seqinv",
       "places": [

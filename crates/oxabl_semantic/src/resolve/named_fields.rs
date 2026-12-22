@@ -104,7 +104,7 @@ impl ResolveWalker<'_> {
                 start: span.start + byte_count(name.start),
                 end: span.start + byte_count(name.end),
             };
-            let Some(source) = self.record_named(&text[name], record_at, scope) else {
+            let Some(source) = self.record_named(&text[name], scope) else {
                 continue;
             };
             if place_record && let RecordSource::Schema(table) = source {
@@ -150,20 +150,15 @@ impl ResolveWalker<'_> {
         position.is_some()
     }
 
-    /// The record that `written` names at `span`: a local buffer or temp-table,
-    /// or a table of the schema.
-    pub(super) fn record_named(
-        &mut self,
-        written: &str,
-        span: Span,
-        scope: ScopeId,
-    ) -> Option<RecordSource> {
+    /// The record that `written` names: a local buffer or temp-table, or a
+    /// table of the schema.
+    pub(super) fn record_named(&mut self, written: &str, scope: ScopeId) -> Option<RecordSource> {
         let records = [NamespaceId::Buffers, NamespaceId::Tables];
         if let Some(sym) = self.lookup_name(written, scope, &records) {
             return self.symbols.record_source(sym);
         }
         if self.ctx.schema.is_multi() {
-            return self.record_table(written, span).map(RecordSource::Schema);
+            return self.certain_table(written).map(RecordSource::Schema);
         }
         [Some(written), strip_db_qualifier(written)]
             .into_iter()

@@ -479,7 +479,7 @@
   },
   {
     "code": "DB001",
-    "message": "`FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: a database request for every row (N+1)",
+    "message": "`FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: keyed on `invoice.InvNum`, a database request for every row (N+1)",
     "range": {
       "end": {
         "character": 22,
@@ -495,7 +495,7 @@
   },
   {
     "code": "DB001",
-    "message": "`FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: a database request for every row (N+1)",
+    "message": "`FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: keyed on `customer.CustNum`, a database request for every row (N+1)",
     "range": {
       "end": {
         "character": 16,

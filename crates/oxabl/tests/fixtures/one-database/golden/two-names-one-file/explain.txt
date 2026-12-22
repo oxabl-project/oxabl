@@ -323,25 +323,7 @@ exit: 0
           "fields": {
             "read": [],
             "written": [
-              "Balance"
-            ],
-            "all_read": false,
-            "all_written": false
-          },
-          "joins": []
-        },
-        {
-          "table": "customer",
-          "operation": "update",
-          "lock": "n/a",
-          "shape": "once",
-          "line": 14,
-          "index": null,
-          "reason": null,
-          "via": null,
-          "fields": {
-            "read": [],
-            "written": [
+              "Balance",
               "Region"
             ],
             "all_read": false,
@@ -460,7 +442,13 @@ exit: 0
               "line": 21,
               "conjunct": true
             }
-          ]
+          ],
+          "loop_key": {
+            "kind": "row",
+            "on": [
+              "invoice.InvNum"
+            ]
+          }
         },
         {
           "table": "invoice",
@@ -528,7 +516,13 @@ exit: 0
               "line": 27,
               "conjunct": true
             }
-          ]
+          ],
+          "loop_key": {
+            "kind": "row",
+            "on": [
+              "customer.CustNum"
+            ]
+          }
         }
       ],
       "summary": {
@@ -790,9 +784,7 @@ unit main <main> @1
   direct: read customer exclusive-lock once @11 index=CustNum (unique-equality; tie=none; whole=false; equality=1; range=false)
     fields: read CustNum
   direct: update customer n/a once @13
-    fields: written Balance
-  direct: update customer n/a once @14
-    fields: written Region
+    fields: written Balance, Region
   direct: create invoice n/a once @17
   direct: update invoice n/a once @18
     fields: written amount

@@ -8599,11 +8599,7 @@ impl<'a> ResolveWalker<'a> {
             let Some((table, field)) = text[name.clone()].rsplit_once('.') else {
                 continue;
             };
-            let at = Span {
-                start: span.start + byte_count(name.start),
-                end: span.start + byte_count(name.start + table.len()),
-            };
-            if let Some(record) = self.record_named(table, at, scope) {
+            if let Some(record) = self.record_named(table, scope) {
                 let end = span.start + byte_count(name.end);
                 let field_span = Span {
                     start: end - byte_count(field.len()),
@@ -8926,11 +8922,7 @@ impl<'a> ResolveWalker<'a> {
                     return false;
                 }
                 while let Some(record) = next_name(&mut tokens, text) {
-                    let at = Span {
-                        start: span.start + byte_count(record.start),
-                        end: span.start + byte_count(record.end),
-                    };
-                    if let Some(source) = self.record_named(&text[record.clone()], at, scope) {
+                    if let Some(source) = self.record_named(&text[record.clone()], scope) {
                         let lazy = self.lazy.get_or_insert_with(Default::default);
                         lazy.queries.entry(query.clone()).or_default().push(source);
                     }
@@ -9806,6 +9798,26 @@ impl<'a> ResolveWalker<'a> {
             driver.refer(schema, written, &resolution, &key);
         }
         Some((resolution, key))
+    }
+
+    /// The table that `written` names with two or more databases, when only one
+    /// is possible. The name is no use of the table: it is not kept, and the
+    /// default buffers do not get it.
+    fn certain_table(&mut self, written: &str) -> Option<TableId> {
+        let schema = self.ctx.schema;
+        let (found, _) = table_use(schema, written)?;
+        let driver = self.lazy.as_deref().and_then(|lazy| lazy.driver.as_deref());
+        let binding = driver.map_or(Binding::None, |driver| driver.lookup(schema, written).0);
+        let resolution = match bound_resolution(schema, written, binding) {
+            Some(bound) => bound,
+            None => self.doubt_unread(written, found?),
+        };
+        match resolution {
+            TableResolution::One(id) => Some(id),
+            TableResolution::Uncertain { .. }
+            | TableResolution::Ambiguous { .. }
+            | TableResolution::NotKnown { .. } => None,
+        }
     }
 
     fn driver(&mut self) -> Option<&mut Driver> {
