@@ -174,7 +174,7 @@ const NEXTEST: Need = Need::Tool {
 };
 
 /// The names of the jobs, in the order of `ci.yml`.
-pub const JOB_NAMES: [&str; 19] = [
+pub const JOB_NAMES: [&str; 20] = [
     "check",
     "test",
     "remote-cache",
@@ -189,6 +189,7 @@ pub const JOB_NAMES: [&str; 19] = [
     "fuzz-targets",
     "audit",
     "wasm",
+    "benches",
     "schema-drift",
     "grammar-drift",
     "vscode-client",
@@ -240,6 +241,7 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
         fuzz_targets(),
         audit(),
         wasm(),
+        benches(),
         schema_drift(),
         grammar_drift(),
         vscode_client(),
@@ -1071,6 +1073,18 @@ fn wasm() -> Job {
                 wasm_gzip_in_budget,
             ),
         ],
+    )
+}
+
+/// Each benchmark runs once and is not measured. CodSpeed measures them after the merge only,
+/// where a panic in the setup of one bench stops the whole run.
+fn benches() -> Job {
+    job(
+        "benches",
+        vec![step(
+            "run each benchmark once",
+            Command::cargo(&["test", "--workspace", "--bench", "*"]),
+        )],
     )
 }
 
