@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use oxabl_lint::{SchemaObject, SchemaUses};
 use oxabl_schema::{DatabaseScope, Lookup, Schema, TableId, fold_atom};
+use rustc_hash::FxHashSet;
 
 use super::index::{PlaceUsage, RowRef, rows};
 use super::{AccessRow, ConflictKind, NewName, PlaceLines, UsageCounts, UsageIndex};
@@ -796,7 +797,7 @@ impl UsageUses<'_> {
             let line = start.and_then(|start| self.lines.line(path, start));
             (path.to_path_buf(), line)
         };
-        let reached: Vec<_> = probed.iter().map(|at| line(&at.0, at.1)).collect();
+        let reached: FxHashSet<_> = probed.iter().map(|at| line(&at.0, at.1)).collect();
         let mut uses: Vec<UsedAt> = edges
             .into_iter()
             .map(|(path, start)| {
