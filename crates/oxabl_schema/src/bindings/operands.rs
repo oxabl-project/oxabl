@@ -77,6 +77,9 @@ pub fn statement_operands<'s>(
         _ => {
             if let Some(tail) = stmt.skipped_tail.as_deref() {
                 regions.push(tail.span);
+                if form == StatementForm::ForEach {
+                    places = Places::ForTail { by_next: false };
+                }
             }
             // The parser keeps the whole body of the frame as text.
             if matches!(stmt.kind, StatementKind::DefineFrame { .. }) {
@@ -300,6 +303,10 @@ enum Places {
         options: bool,
         depth: u32,
     },
+    /// The text after the header of `FOR EACH`: a bare field may follow `BY`.
+    ForTail {
+        by_next: bool,
+    },
 }
 
 impl Places {
@@ -359,6 +366,16 @@ impl Places {
         let other = qualified.then_some(Operand::Tail);
         match self {
             Places::Uniform(place) => Some(*place),
+            Places::ForTail { by_next } => {
+                if kind == Kind::By {
+                    *by_next = true;
+                    Some(Operand::Tail)
+                } else if std::mem::take(by_next) && !qualified {
+                    Some(Operand::By)
+                } else {
+                    Some(Operand::Tail)
+                }
+            }
             Places::DefineQuery {
                 record_next,
                 after_for,

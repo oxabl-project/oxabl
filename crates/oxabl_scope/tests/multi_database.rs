@@ -40,6 +40,10 @@ fn databases(no_file: &[&str]) -> Schema {
         ("q", &["c"]),
     ]);
     let dbb = df(&[("acct", &["k", "kb"]), ("onlyb", &["y"])]);
+    loaded(dba, dbb, no_file)
+}
+
+fn loaded(dba: String, dbb: String, no_file: &[&str]) -> Schema {
     let mut fs = InMemoryFileSystem::new();
     let mut files = Vec::new();
     for (at, (name, text)) in [("dba", dba), ("dbb", dbb)].into_iter().enumerate() {
@@ -634,4 +638,41 @@ fn the_includer_may_hide_the_full_name_in_a_routine_of_an_include() {
             "fragment {fragment}"
         );
     }
+}
+
+/// The table of the buffer that the last `item` of `source` uses.
+fn last_item(source: &str) -> String {
+    let dba = df(&[
+        ("item", &["i"]),
+        ("orderline", &["n", "item"]),
+        ("shipline", &["item"]),
+    ]);
+    let schema = loaded(dba, df(&[("item", &["j"])]), &[]);
+    let scopes = scopes_in(&schema, source);
+    let at = source.rfind("item").unwrap();
+    let at = u32::try_from(at).unwrap();
+    let reference = scopes.references().iter().rfind(|r| r.at.start == at);
+    let read = scopes.reads().iter().rfind(|r| r.at.start == at);
+    match (reference, read) {
+        (Some(r), _) => table(&scopes.buffers()[r.buffer.index()].table),
+        (None, Some(read)) => table(&read.table),
+        (None, None) => "-".to_owned(),
+    }
+}
+
+#[test]
+fn a_bare_name_of_two_tables_is_the_field_of_a_record_in_scope() {
+    let found = "FIND FIRST orderline NO-ERROR.\n";
+    let field = ["DISPLAY item.", "ASSIGN item = 1.", "EXPORT item."];
+    for statement in field {
+        let source = format!("{found}{statement}\n");
+        assert_eq!(last_item(&source), "dba.orderline", "{source}");
+    }
+    let by = "FOR EACH orderline BREAK BY item: END.\n";
+    assert_eq!(last_item(by), "dba.orderline", "{by}");
+    let choose = format!("{found}CHOOSE FIELD item.\n");
+    assert!(!last_item(&choose).starts_with("ambiguous"), "{choose}");
+    assert_eq!(last_item("DISPLAY item.\n"), "ambiguous 2");
+    let record = format!("{found}MESSAGE AVAILABLE item.\n");
+    assert_eq!(last_item(&record), "ambiguous 2");
 }

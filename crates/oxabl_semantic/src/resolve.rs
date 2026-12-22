@@ -226,6 +226,16 @@ pub enum UnresolvedReason {
     Unknowable,
 }
 
+/// Outcome of [`ResolveWalker::find_bare_field`].
+enum FoundField {
+    /// The one record that has the field. `None` for the record that an earlier
+    /// statement put in scope.
+    Unique(Option<RecordSource>, FieldHit),
+    Ambiguous,
+    Unknown,
+    Absent,
+}
+
 /// Outcome of [`ResolveWalker::resolve_bare_block_field`].
 enum BareField {
     /// Exactly one record at the nearest level has the field.
@@ -6221,6 +6231,15 @@ impl<'a> ResolveWalker<'a> {
         // a call named like a table stays `NotInScope`.
         // The name may carry its database: `CAN-FIND(sports.customer ...)`.
         let is_multi = self.ctx.schema.is_multi();
+        // `CAN-FIND` looks a record up without the values namespace.
+        if is_multi
+            && namespaces.contains(&NamespaceId::Values)
+            && namespaces.contains(&NamespaceId::Buffers)
+            && self.takes_field_of_scope(&atom)
+            && self.resolve_field_over_tables((&atom, id), expr_id, scope, mode)
+        {
+            return;
+        }
         if self.ctx.schema_loaded
             && namespaces.contains(&NamespaceId::Buffers)
             && is_multi
@@ -7591,6 +7610,31 @@ impl<'a> ResolveWalker<'a> {
         id: &Identifier,
         scope: ScopeId,
     ) -> BareField {
+        let (record, hit) = match self.find_bare_field((name, atom), scope) {
+            FoundField::Unique(record, hit) => (record, hit),
+            FoundField::Ambiguous => return BareField::Ambiguous,
+            FoundField::Unknown => return BareField::Unknown,
+            FoundField::Absent => return BareField::Absent,
+        };
+        let sym = self.field_hit_symbol(hit.clone(), atom, id);
+        // A temp-table's copy of a database field is not the database field:
+        // navigation needs the temp-table.
+        if let (Some(RecordSource::TempTable(tt)), FieldHit::Schema(table, _)) = (record, hit) {
+            self.note_copied_field(table, self.ctx.pools.ident(*id), id.span);
+            if self.ctx.record_sites {
+                self.symbols
+                    .record_like_field_owner(identifier_span(id), tt);
+            }
+        }
+        BareField::Field(sym)
+    }
+
+    /// The record that has the field, with no symbol made for it.
+    fn find_bare_field(
+        &mut self,
+        (name, atom): (Option<FoldedNameId>, &OxablAtom),
+        scope: ScopeId,
+    ) -> FoundField {
         let mut opaque = false;
         for sid in self.tree.ancestors(scope) {
             if self
@@ -7616,47 +7660,24 @@ impl<'a> ResolveWalker<'a> {
             );
             match found {
                 ScopeBareMatch::None => continue,
+                _ if opaque => return FoundField::Unknown,
                 ScopeBareMatch::Unique(record, hit) => {
-                    if opaque {
-                        return BareField::Unknown;
-                    }
-                    let sym = self.field_hit_symbol(hit.clone(), atom, id);
-                    // A temp-table's copy of a database field is not the
-                    // database field: navigation needs the temp-table.
-                    if let (RecordSource::TempTable(tt), FieldHit::Schema(table, _)) = (record, hit)
-                    {
-                        self.note_copied_field(table, self.ctx.pools.ident(*id), id.span);
-                        if self.ctx.record_sites {
-                            self.symbols
-                                .record_like_field_owner(identifier_span(id), tt);
-                        }
-                    }
-                    return BareField::Field(sym);
+                    return FoundField::Unique(Some(record), hit);
                 }
-                ScopeBareMatch::Ambiguous => {
-                    if opaque {
-                        return BareField::Unknown;
-                    }
-                    return BareField::Ambiguous;
-                }
+                ScopeBareMatch::Ambiguous => return FoundField::Ambiguous,
             }
         }
         if self.under_not_known_record(scope) {
-            return BareField::Unknown;
+            return FoundField::Unknown;
         }
-        self.field_of_scoped_record(name, atom, id)
+        self.field_of_scoped_record(name, atom)
     }
 
     /// The field of a record that an earlier statement put in scope. Only a
     /// name that no buffer of a block has comes here.
-    fn field_of_scoped_record(
-        &mut self,
-        name: Option<FoldedNameId>,
-        atom: &OxablAtom,
-        id: &Identifier,
-    ) -> BareField {
+    fn field_of_scoped_record(&self, name: Option<FoldedNameId>, atom: &OxablAtom) -> FoundField {
         let Some(lazy) = &self.lazy else {
-            return BareField::Absent;
+            return FoundField::Absent;
         };
         let look = |records| {
             lookup_bare_in_scope(
@@ -7672,13 +7693,11 @@ impl<'a> ResolveWalker<'a> {
             ScopeBareMatch::None
                 if !matches!(look(lazy.record_scope.maybe()), ScopeBareMatch::None) =>
             {
-                BareField::Unknown
+                FoundField::Unknown
             }
-            ScopeBareMatch::None => BareField::Absent,
-            ScopeBareMatch::Unique(_, hit) => {
-                BareField::Field(self.field_hit_symbol(hit, atom, id))
-            }
-            ScopeBareMatch::Ambiguous => BareField::Ambiguous,
+            ScopeBareMatch::None => FoundField::Absent,
+            ScopeBareMatch::Unique(_, hit) => FoundField::Unique(None, hit),
+            ScopeBareMatch::Ambiguous => FoundField::Ambiguous,
         }
     }
 
@@ -9820,6 +9839,66 @@ impl<'a> ResolveWalker<'a> {
         true
     }
 
+    /// Whether `atom` stands where a field may and more than one table answers
+    /// it, with no bound name to choose one.
+    fn takes_field_of_scope(&mut self, atom: &OxablAtom) -> bool {
+        if !self.ctx.schema_loaded || atom.contains('.') {
+            return false;
+        }
+        if self.ctx.schema.tables_named(atom).len() < 2 {
+            return false;
+        }
+        let place = self.driver().map(|driver| driver.at.place);
+        if !matches!(place, Some(Place::Operand(operand, _)) if operand.takes_field()) {
+            return false;
+        }
+        matches!(
+            self.peek_table(atom),
+            Some(TableResolution::Ambiguous { .. })
+        )
+    }
+
+    /// Whether `written` is a field of a record in scope and no table, as
+    /// [`Self::resolve_field_over_tables`] reads it.
+    fn reads_field_of_scope(&mut self, written: &str, scope: ScopeId) -> bool {
+        let atom = fold_atom(written);
+        if !self.takes_field_of_scope(&atom) {
+            return false;
+        }
+        let name = self.tree.names().lookup(&atom);
+        !matches!(
+            self.find_bare_field((name, &atom), scope),
+            FoundField::Absent
+        )
+    }
+
+    /// Resolve `name` as the field of a record in scope. `false` when no record
+    /// there has one, so that the name stays the tables that answer it.
+    fn resolve_field_over_tables(
+        &mut self,
+        (atom, id): (&OxablAtom, &Identifier),
+        expr_id: NodeId,
+        scope: ScopeId,
+        mode: AccessMode,
+    ) -> bool {
+        let folded = self.fid(id);
+        let reason = match self.resolve_bare_block_field(folded, atom, id, scope) {
+            BareField::Field(fsym) => {
+                self.references.insert(expr_id, Resolution::Resolved(fsym));
+                self.bump_count(fsym, mode);
+                return true;
+            }
+            // The compiler refuses the field, or oxabl does not know it.
+            BareField::Ambiguous => UnresolvedReason::PresentButUnusable,
+            BareField::Unknown => UnresolvedReason::External,
+            BareField::Absent => return false,
+        };
+        let name = atom.clone();
+        self.references
+            .insert(expr_id, Resolution::Unresolved { name, reason });
+        true
+    }
+
     /// Record each node as `External`, the state that no rule reports.
     fn suppress<const N: usize>(&mut self, nodes: [(NodeId, OxablAtom); N]) {
         for (node, name) in nodes {
@@ -9981,19 +10060,24 @@ impl<'a> ResolveWalker<'a> {
     /// is possible. The name is no use of the table: it is not kept, and the
     /// default buffers do not get it.
     fn certain_table(&mut self, written: &str) -> Option<TableId> {
-        let schema = self.ctx.schema;
-        let (found, _) = table_use(schema, written)?;
-        let driver = self.lazy.as_deref().and_then(|lazy| lazy.driver.as_deref());
-        let binding = driver.map_or(Binding::None, |driver| driver.lookup(schema, written).0);
-        let resolution = match bound_resolution(schema, written, binding) {
-            Some(bound) => bound,
-            None => self.doubt_unread(written, found?),
-        };
-        match resolution {
+        match self.peek_table(written)? {
             TableResolution::One(id) => Some(id),
             TableResolution::Uncertain { .. }
             | TableResolution::Ambiguous { .. }
             | TableResolution::NotKnown { .. } => None,
+        }
+    }
+
+    /// What [`Self::multi_resolve`] would answer for `written`, with no use
+    /// kept.
+    fn peek_table(&mut self, written: &str) -> Option<TableResolution> {
+        let schema = self.ctx.schema;
+        let (found, _) = table_use(schema, written)?;
+        let driver = self.lazy.as_deref().and_then(|lazy| lazy.driver.as_deref());
+        let binding = driver.map_or(Binding::None, |driver| driver.lookup(schema, written).0);
+        match bound_resolution(schema, written, binding) {
+            Some(bound) => Some(bound),
+            None => Some(self.doubt_unread(written, found?)),
         }
     }
 
@@ -10203,7 +10287,9 @@ impl<'a> ResolveWalker<'a> {
             form,
             place: Place::Operand(operand.place, at),
         };
-        if let Some(found) = self.multi_resolve(written, operand.span, LookupKind::Record) {
+        if !self.reads_field_of_scope(&operand.written, scope)
+            && let Some(found) = self.multi_resolve(written, operand.span, LookupKind::Record)
+        {
             let lazy = self.lazy.get_or_insert_with(Default::default);
             lazy.records.operand_resolutions.insert(operand.span, found);
             if names_a_table(form, operand.place, &operand.written) {

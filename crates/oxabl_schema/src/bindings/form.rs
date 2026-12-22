@@ -118,6 +118,17 @@ pub enum Operand {
     ForeignQuery,
 }
 
+impl Operand {
+    /// Whether a field may stand in this position. There the compiler reads a
+    /// name that two tables answer as the field of a record in scope.
+    pub const fn takes_field(self) -> bool {
+        matches!(
+            self,
+            Operand::Field | Operand::FieldArgument | Operand::Where | Operand::By
+        )
+    }
+}
+
 /// What a statement does with the table in one position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
