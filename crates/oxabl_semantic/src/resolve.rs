@@ -31,10 +31,10 @@ use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataRelation,
     DataSourceKeys, DataType, DbTriggerEvent, DisplayItem, ExprId, ExprList, Expression,
     ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, HeaderRecordList,
-    Identifier, Literal, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent,
-    ParameterType, ParentIdRelation, PersistentRunTarget, RunTarget, Span, Statement,
-    StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget, TempTableIndex,
-    TypeArguments, TypeSource, UsingSource,
+    HeaderStrength, Identifier, JoinRecordList, Literal, NodeId, OnAction, OnKind,
+    ParameterDirection, ParameterExtent, ParameterType, ParentIdRelation, PersistentRunTarget,
+    RunTarget, Span, Statement, StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget,
+    TempTableIndex, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -66,6 +66,7 @@ use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
 use crate::index::{ImportCandidate, Spelling};
 use crate::inherited::{ChainStart, InheritedBinding, InheritedRecords, chain_records};
+use crate::record_scope::RecordScope;
 use crate::row_types::{RowRef, builtin_primitive};
 use crate::signature::MemberParamShape;
 use crate::symbol::{Overload, RecordSource};
@@ -2054,6 +2055,8 @@ struct LazyWalkerState {
     records: ResolveRecords,
     /// The bound default buffers. There with two or more databases only.
     driver: Option<Box<Driver>>,
+    /// The records that statements put in scope, with one database.
+    record_scope: RecordScope,
 }
 
 /// Cached entry for a temp-table field name visible in one scope.
@@ -2065,12 +2068,13 @@ enum TempFieldEntry {
     Ambiguous,
 }
 
-/// Precomputed bare-field lookup data for a single scope that binds buffers.
-struct ScopeBareFields {
+/// Precomputed bare-field lookup data for the records of one level.
+#[derive(Default)]
+pub(crate) struct ScopeBareFields {
     /// Whether any buffer bound in this scope has no known [`RecordSource`].
     opaque: bool,
     /// Deduplicated schema tables bound by buffers in this scope.
-    schema_tables: SmallVec<[TableId; 4]>,
+    pub(crate) schema_tables: SmallVec<[TableId; 4]>,
     /// Exact field names declared by temp-tables in this scope (and their
     /// `LIKE` temp-table chains).
     tt_fields: FxHashMap<FoldedNameId, TempFieldEntry>,
@@ -4109,6 +4113,15 @@ impl<'a> ResolveWalker<'a> {
     fn walk_statement(&mut self, stmt: &Statement, scope: ScopeId) {
         if self.ctx.schema.is_multi() {
             self.walk_bound_statement(stmt, scope);
+        } else if matches!(
+            stmt.kind,
+            StatementKind::Procedure { .. }
+                | StatementKind::Function { .. }
+                | StatementKind::Method { .. }
+                | StatementKind::Constructor { .. }
+                | StatementKind::Destructor { .. }
+        ) {
+            self.in_record_routine(|walker| walker.walk_statement_parts(stmt, scope));
         } else {
             self.walk_statement_parts(stmt, scope);
         }
@@ -4504,6 +4517,8 @@ impl<'a> ResolveWalker<'a> {
                 let bs = self
                     .find_child_scope(scope, stmt.id, ScopeKind::Block)
                     .unwrap_or(scope);
+                let depth = self.record_depth();
+                self.scope_header_records(*records, bs);
                 self.note_block_records(stmt.span, bs);
                 self.bind_header_records(stmt, *records, bs);
                 if let Some(counter) = loop_var {
@@ -4536,6 +4551,7 @@ impl<'a> ResolveWalker<'a> {
                 }
                 self.read_block_header(stmt, *body, bs);
                 self.walk_block(*body, bs);
+                self.leave_record_depth(depth);
             }
             StatementKind::Repeat {
                 while_condition,
@@ -4547,6 +4563,8 @@ impl<'a> ResolveWalker<'a> {
                 let bs = self
                     .find_child_scope(scope, stmt.id, ScopeKind::Block)
                     .unwrap_or(scope);
+                let depth = self.record_depth();
+                self.scope_header_records(*records, bs);
                 self.note_block_records(stmt.span, bs);
                 self.bind_header_records(stmt, *records, bs);
                 if let Some(e) = *while_condition {
@@ -4557,6 +4575,7 @@ impl<'a> ResolveWalker<'a> {
                 }
                 self.read_block_header(stmt, *body, bs);
                 self.walk_block(*body, bs);
+                self.leave_record_depth(depth);
             }
             StatementKind::ForEach {
                 buffer,
@@ -4579,6 +4598,7 @@ impl<'a> ResolveWalker<'a> {
                         self.bind_header_name(StatementForm::ForEach, &join.name, bs);
                     }
                 }
+                self.scope_for_records(buffer, *joins, bs);
                 // The header has opened the buffer: this use opens nothing.
                 self.in_place(Place::Unread, |walker| {
                     let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
@@ -4743,7 +4763,15 @@ impl<'a> ResolveWalker<'a> {
                             let ts = self
                                 .find_child_scope(scope, stmt.id, ScopeKind::Trigger)
                                 .unwrap_or(scope);
-                            self.walk_statement(self.ctx.pools.stmt(*body), ts);
+                            self.in_record_routine(|walker| {
+                                if let OnKind::DbEvent { event, target, .. } = kind
+                                    && let Some(table) =
+                                        walker.trigger_record(*event, target, scope)
+                                {
+                                    walker.records_in_scope().enter_strong(table);
+                                }
+                                walker.walk_statement(walker.ctx.pools.stmt(*body), ts);
+                            });
                             if let Some(driver) = self.driver() {
                                 driver.leave_unit();
                             }
@@ -4783,6 +4811,9 @@ impl<'a> ResolveWalker<'a> {
                 self.in_place(Place::Event(event), |walker| {
                     walker.note_trigger_table(def.event, &def.target, scope);
                 });
+                if let Some(table) = self.trigger_record(def.event, &def.target, scope) {
+                    self.open_record(table);
+                }
             }
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);
@@ -5858,17 +5889,20 @@ impl<'a> ResolveWalker<'a> {
                     );
                 });
                 self.soften_record_miss_without_schema(expr.id);
-                if let Some(w) = *where_clause {
-                    self.walk_expression(w, scope, AccessMode::Read);
-                }
-                let end = where_clause.map_or(expr.span.end, |w| self.ctx.pools.expr(w).span.start);
-                self.note_unmodelled_text(
-                    Span {
-                        start: buffer.span.end,
-                        end,
-                    },
-                    scope,
-                );
+                self.with_can_find_record(buffer, scope, |walker| {
+                    if let Some(w) = *where_clause {
+                        walker.walk_expression(w, scope, AccessMode::Read);
+                    }
+                    let end =
+                        where_clause.map_or(expr.span.end, |w| walker.ctx.pools.expr(w).span.start);
+                    walker.note_unmodelled_text(
+                        Span {
+                            start: buffer.span.end,
+                            end,
+                        },
+                        scope,
+                    );
+                });
             }
 
             ExpressionKind::IncludeReference { .. }
@@ -6033,6 +6067,11 @@ impl<'a> ResolveWalker<'a> {
             let bsym = self.synth_table_buffer_symbol(tid, &table_atom, id);
             self.references.insert(expr_id, Resolution::Resolved(bsym));
             self.bump_count(bsym, mode);
+            // `CAN-FIND` looks a record up without the values namespace, and
+            // leaves no record in scope.
+            if namespaces.contains(&NamespaceId::Values) {
+                self.open_record(tid);
+            }
             return;
         }
         // Unqualified field fallback: ABL lets a field of a buffer in scope
@@ -6077,6 +6116,9 @@ impl<'a> ResolveWalker<'a> {
                 let bsym = self.synth_table_buffer_symbol(tid, &atom, id);
                 self.references.insert(expr_id, Resolution::Resolved(bsym));
                 self.bump_count(bsym, mode);
+                if namespaces.contains(&NamespaceId::Values) {
+                    self.open_record(tid);
+                }
                 return;
             }
         }
@@ -7429,7 +7471,173 @@ impl<'a> ResolveWalker<'a> {
         if self.under_not_known_record(scope) {
             return BareField::Unknown;
         }
-        BareField::Absent
+        self.field_of_scoped_record(name, atom, id)
+    }
+
+    /// The field of a record that an earlier statement put in scope. Only a
+    /// name that no buffer of a block has comes here.
+    fn field_of_scoped_record(
+        &mut self,
+        name: Option<FoldedNameId>,
+        atom: &OxablAtom,
+        id: &Identifier,
+    ) -> BareField {
+        let Some(lazy) = &self.lazy else {
+            return BareField::Absent;
+        };
+        let found = lookup_bare_in_scope(
+            lazy.record_scope.visible(),
+            (name, atom),
+            self.ctx.schema,
+            self.tree,
+            self.symbols,
+        );
+        match found {
+            ScopeBareMatch::None => BareField::Absent,
+            ScopeBareMatch::Unique(_, hit) => {
+                BareField::Field(self.field_hit_symbol(hit, atom, id))
+            }
+            ScopeBareMatch::Ambiguous => BareField::Ambiguous,
+        }
+    }
+
+    /// The schema table that `written` names, with one database. No use of it
+    /// is kept, and no table is found with two or more.
+    fn one_database_table(&self, written: &str) -> Option<TableId> {
+        if !self.reads_table_words() {
+            return None;
+        }
+        [Some(written), strip_db_qualifier(written)]
+            .into_iter()
+            .flatten()
+            .find_map(|name| self.ctx.schema.resolve_table(&fold_atom(name)))
+    }
+
+    fn records_in_scope(&mut self) -> &mut RecordScope {
+        &mut self.lazy.get_or_insert_with(Default::default).record_scope
+    }
+
+    /// What [`Self::leave_record_depth`] takes. Without a schema no set is
+    /// kept, so a block allocates nothing.
+    fn record_depth(&mut self) -> Option<usize> {
+        self.reads_table_words()
+            .then(|| self.records_in_scope().strong_depth())
+    }
+
+    /// End the records that the blocks entered since `depth` hold.
+    fn leave_record_depth(&mut self, depth: Option<usize>) {
+        if let Some(depth) = depth {
+            self.records_in_scope().leave_strong(depth);
+        }
+    }
+
+    /// Walk a routine, which starts with no record in scope.
+    fn in_record_routine(&mut self, walk: impl FnOnce(&mut Self)) {
+        if !self.reads_table_words() {
+            return walk(self);
+        }
+        let outer = self.records_in_scope().enter_routine();
+        walk(self);
+        self.records_in_scope().leave_routine(outer);
+    }
+
+    /// A statement here put the default buffer of `table` in scope.
+    fn open_record(&mut self, table: TableId) {
+        if self.reads_table_words() {
+            self.records_in_scope().open(table);
+        }
+    }
+
+    /// A qualified field `table.field` puts the record in scope in a routine.
+    /// In the main block the compiler refuses one that has no record.
+    fn open_record_of_field(&mut self, table: TableId) {
+        if self.reads_table_words() && self.records_in_scope().in_routine() {
+            self.open_record(table);
+        }
+    }
+
+    /// The table of a database trigger, `table` or, for `ASSIGN`, `table.field`.
+    fn trigger_record(
+        &self,
+        event: DbTriggerEvent,
+        target: &Identifier,
+        scope: ScopeId,
+    ) -> Option<TableId> {
+        let text = self.ctx.pools.ident(*target);
+        let name = match (event, text.rsplit_once('.')) {
+            (DbTriggerEvent::Assign, Some((table, _))) => table,
+            _ => text,
+        };
+        if self.is_local_name(name, scope) {
+            return None;
+        }
+        self.one_database_table(name)
+    }
+
+    /// The `WHERE` of `CAN-FIND` reads the fields of its record, which is in
+    /// scope there only.
+    fn with_can_find_record(
+        &mut self,
+        buffer: &Identifier,
+        scope: ScopeId,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        let text = self.ctx.pools.ident(*buffer);
+        let table = self
+            .one_database_table(text)
+            .filter(|_| !self.is_local_name(text, scope));
+        let Some(table) = table else {
+            return walk(self);
+        };
+        let depth = self.records_in_scope().strong_depth();
+        self.records_in_scope().enter_strong(table);
+        walk(self);
+        self.records_in_scope().leave_strong(depth);
+    }
+
+    /// The records of a `FOR` header stay in scope after its block.
+    fn scope_for_records(&mut self, buffer: &Identifier, joins: JoinRecordList, block: ScopeId) {
+        if !self.reads_table_words() {
+            return;
+        }
+        let records = self.ctx.pools.stmts.join_records(joins);
+        for name in std::iter::once(buffer).chain(records.iter().map(|join| &join.name)) {
+            let text = self.ctx.pools.ident(*name);
+            let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+            let table = match self.lookup_name(text, block, &namespaces) {
+                // The buffer that a `FOR` declared for the table itself.
+                Some(sym) => {
+                    let symbol = self.symbols.get(sym);
+                    let own = symbol.flags.contains(SymbolFlags::DEFAULT_RECORD);
+                    symbol.table_id.filter(|_| own)
+                }
+                None => self.one_database_table(text),
+            };
+            if let Some(table) = table {
+                self.open_record(table);
+            }
+        }
+    }
+
+    /// The records of a `DO` or `REPEAT` header: `FOR` holds its buffer for the
+    /// block, `PRESELECT` does not.
+    fn scope_header_records(&mut self, records: HeaderRecordList, block: ScopeId) {
+        if !self.reads_table_words() {
+            return;
+        }
+        for record in self.ctx.pools.stmts.header_records(records) {
+            let text = self.ctx.pools.ident(record.name);
+            if self.is_local_name(text, block) {
+                continue;
+            }
+            let Some(table) = self.one_database_table(text) else {
+                continue;
+            };
+            match record.strength {
+                HeaderStrength::Strong => self.records_in_scope().enter_strong(table),
+                HeaderStrength::Preselect => self.open_record(table),
+            }
+        }
     }
 
     /// Whether a record in scope at `scope` has a table that is not known, so
@@ -8030,6 +8238,9 @@ impl<'a> ResolveWalker<'a> {
             && let Some(sym) = self.schema_default_buffer_as(id, site)
         {
             self.bump_count(sym, mode);
+            if let Some(table) = self.symbols.get(sym).table_id {
+                self.open_record(table);
+            }
         }
     }
 
@@ -8547,8 +8758,11 @@ impl<'a> ResolveWalker<'a> {
         }
         for id in names {
             let name = self.ctx.pools.ident(*id);
-            if !self.is_local_name(name, scope) {
-                self.bind_schema_default_buffer(name, id.span, AccessMode::Read);
+            if !self.is_local_name(name, scope)
+                && let Some((_, table)) =
+                    self.bind_schema_default_buffer(name, id.span, AccessMode::Read)
+            {
+                self.open_record(table);
             }
         }
     }
@@ -8563,8 +8777,10 @@ impl<'a> ResolveWalker<'a> {
     }
 
     fn note_unmodelled_schema_table(&mut self, name: &str, span: Span, scope: ScopeId) {
-        if !self.is_local_name(name, scope) {
-            self.bind_schema_default_buffer(name, span, AccessMode::Read);
+        if !self.is_local_name(name, scope)
+            && let Some((_, table)) = self.bind_schema_default_buffer(name, span, AccessMode::Read)
+        {
+            self.open_record(table);
         }
         self.note_skipped_table(name, span, scope);
     }
@@ -8680,7 +8896,11 @@ impl<'a> ResolveWalker<'a> {
             self.note_default_record(sym, span);
             return None;
         }
-        self.note_schema_table_name(written, span)
+        let table = self.note_schema_table_name(written, span);
+        if let Some(table) = table {
+            self.open_record(table);
+        }
+        table
     }
 
     /// The namespace lookup half of [`Self::resolve_statement_ident`], with no
@@ -9100,6 +9320,7 @@ impl<'a> ResolveWalker<'a> {
                     self.bump_count(bsym, AccessMode::Read);
                     let resolution = self.field_resolution(bsym, field, mode);
                     self.references.insert(expr_id, resolution);
+                    self.open_record_of_field(tid);
                     return;
                 }
                 // Unknown qualifier — either schema-absent buffer (NoSchema)
@@ -9265,6 +9486,7 @@ impl<'a> ResolveWalker<'a> {
         self.bump_count(bsym, AccessMode::Read);
         let resolution = self.field_resolution(bsym, field, mode);
         self.references.insert(expr_id, resolution);
+        self.open_record_of_field(tid);
         true
     }
 
@@ -9543,7 +9765,7 @@ impl<'a> ResolveWalker<'a> {
         if let Some(driver) = self.driver() {
             driver.enter_unit(unit, false);
         }
-        walk(self);
+        self.in_record_routine(walk);
         if let Some(driver) = self.driver() {
             driver.leave_unit();
         }
@@ -9818,6 +10040,7 @@ impl<'a> ResolveWalker<'a> {
             .insert(operand.id, Resolution::Resolved(record));
         self.note_site_as(table.span, SiteTarget::Symbol(record), AccessMode::Read);
         self.bump_count(record, AccessMode::Read);
+        self.open_record(tid);
         true
     }
 

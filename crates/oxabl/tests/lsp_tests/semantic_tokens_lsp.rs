@@ -324,6 +324,21 @@ fn every_kind_of_name_has_its_token() {
 }
 
 #[test]
+fn a_bare_field_after_find_has_the_token_of_a_table_field() {
+    let text = "FIND FIRST Customer NO-LOCK.\nDISPLAY Customer.Name.\nDISPLAY Name.\n";
+    let ws = Workspace::new();
+    let file = ws.path("bare.p");
+    std::fs::write(&file, text).unwrap();
+    let mut session = Session::start_with(&ws.root, capabilities());
+    session.open(&file, text);
+
+    let got = summary(&full(&mut session, &file, text));
+    let names: Vec<_> = got.iter().filter(|t| t.1 == "Name").collect();
+    assert_eq!(names.len(), 2, "{got:?}");
+    assert_eq!((&names[0].2, &names[0].3), (&names[1].2, &names[1].3));
+}
+
+#[test]
 fn a_name_that_does_not_resolve_has_no_token() {
     let ws = Workspace::new();
     let file = ws.path("kinds.p");

@@ -1418,8 +1418,9 @@ fn a_cancelled_search_answers_request_cancelled() {
     assert_eq!(answer["error"]["code"], json!(-32800), "{answer}");
 }
 
+/// The bare `ItemNum` stands before any record is in scope, so it names nothing.
 const SHOP_FIELDS: &str =
-    "FIND FIRST Item NO-LOCK NO-ERROR.\nDISPLAY ItemNum.\nDISPLAY Item.ItemNum.\n";
+    "DISPLAY ItemNum.\nFIND FIRST Item NO-LOCK NO-ERROR.\nDISPLAY Item.ItemNum.\n";
 
 #[test]
 fn a_name_like_the_referent_that_does_not_resolve_is_counted() {
@@ -2190,7 +2191,7 @@ fn the_gaps_of_many_files_fold_into_one_line_for_each_kind() {
         ),
         (
             "unresolved",
-            "FIND FIRST Item NO-LOCK NO-ERROR.\nDISPLAY ItemNum.\nDISPLAY Item.ItemNum.\n",
+            "DISPLAY ItemNum.\nFIND FIRST Item NO-LOCK NO-ERROR.\nDISPLAY Item.ItemNum.\n",
             "20 name(s)",
             "did not resolve",
         ),
