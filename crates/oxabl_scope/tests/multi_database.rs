@@ -35,6 +35,7 @@ fn databases(no_file: &[&str]) -> Schema {
     let dba = df(&[
         ("acct", &["k", "ka"]),
         ("onlya", &["x"]),
+        ("customer", &["num"]),
         ("p", &["c"]),
         ("q", &["c"]),
     ]);
@@ -234,6 +235,34 @@ fn an_unknown_qualifier_in_a_field_position_may_be_an_alias() {
         buffers(&databases(&["audit"]), held_nowhere),
         ["not known UnknownQualifier"]
     );
+}
+
+#[test]
+fn a_database_with_no_file_leaves_open_only_the_names_it_could_hold() {
+    let schema = databases(&["audit"]);
+    let held = |source: &str| {
+        let mut buffers = scopes_in(&schema, source).buffers().to_vec();
+        assert_eq!(buffers.len(), 1, "{source}");
+        buffers.pop().expect("one buffer").table
+    };
+    assert_eq!(
+        table(&held("FIND FIRST audit.acct.\n")),
+        "not known NoFileQualifier"
+    );
+    // An exact name of one known database is that table or no compile.
+    let exact = held("FIND FIRST onlya.\n");
+    assert_eq!(table(&exact), "dba.onlya");
+    assert!(matches!(exact, Table::Database { no_file: true, .. }));
+    let abbreviated = held("FIND FIRST cust.\n");
+    assert_eq!(table(&abbreviated), "not known NoFile");
+    let Table::NotKnown { candidates, .. } = abbreviated else {
+        unreachable!("not known, by the line above");
+    };
+    let names: Vec<_> = candidates
+        .iter()
+        .map(|&id| schema.qualified_name(id).to_owned())
+        .collect();
+    assert_eq!(names, ["dba.customer"]);
 }
 
 #[test]

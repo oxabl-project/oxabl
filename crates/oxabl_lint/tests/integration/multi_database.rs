@@ -22,17 +22,27 @@ fn schema(databases: &[&str]) -> Schema {
     if let [_] = databases {
         return oxabl_schema::test_support::schema_from_df(df);
     }
+    // Only `dba` has `customer`, and `audit` is listed with no schema file.
+    let own = |name: &str| match name {
+        "dba" => "ADD TABLE \"customer\"\n\nADD FIELD \"num\" OF \"customer\" AS integer\n\n",
+        _ => "",
+    };
     let mut fs = InMemoryFileSystem::new();
     let mut files = Vec::new();
     for (at, name) in databases.iter().enumerate() {
         let path = PathBuf::from(format!("/schema/{name}.df"));
-        fs.insert(path.clone(), df.to_string());
+        fs.insert(path.clone(), format!("{df}{}", own(name)));
+        let file = DatabaseFile {
+            id: FileId::new(at as u32 + 1),
+            path,
+        };
         files.push(DatabaseFiles {
             name: (*name).to_owned(),
-            files: vec![DatabaseFile {
-                id: FileId::new(at as u32 + 1),
-                path,
-            }],
+            files: if *name == "audit" {
+                Vec::new()
+            } else {
+                vec![file]
+            },
         });
     }
     let (schema, diagnostics) = SchemaLoader::load_databases(&files, &[], &fs);
@@ -265,4 +275,15 @@ fn a_join_of_the_two_tables_locks_the_one_that_is_found_again() {
                   END.\n";
     let text = text(Rule::Lk003, source);
     assert!(text.contains("the record of `dbb.acct`"), "{text}");
+}
+
+#[test]
+fn an_index_of_a_table_that_is_not_known_is_not_judged() {
+    let source = "FIND FIRST cust USE-INDEX regionidx.\n";
+    assert_eq!(findings(Rule::Db006, &["dba", "dbb", "audit"], source), []);
+    let known = "FIND FIRST dba.customer USE-INDEX regionidx.\n";
+    assert_eq!(
+        findings(Rule::Db006, &["dba", "dbb", "audit"], known).len(),
+        1
+    );
 }
