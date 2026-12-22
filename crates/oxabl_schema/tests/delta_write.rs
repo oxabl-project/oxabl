@@ -429,6 +429,28 @@ fn cleared_attributes_are_written_as_the_dump_clears_them() {
 }
 
 #[test]
+fn a_yes_or_no_attribute_that_goes_away_is_written_as_no() {
+    let a = "ADD TABLE \"t\"\n  MULTITENANT yes\n";
+    let b = "ADD TABLE \"t\"\n";
+    let text = delta_text(a, b, "");
+    assert!(
+        text.starts_with("UPDATE TABLE \"t\"\n  MULTITENANT no\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_field_attribute_whose_name_is_not_a_keyword_is_refused() {
+    let a = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\n  X?Y 1\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\n  X?Y 2\n";
+    let lines = refused(a, b, "");
+    assert!(
+        lines.iter().any(|l| l.contains("has no directive")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn an_index_is_made_inactive_with_an_update_and_made_active_with_a_new_index() {
     let a = include_str!("../fixtures/delta-write/inactive/a.df");
     let b = include_str!("../fixtures/delta-write/inactive/b.df");
