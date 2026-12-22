@@ -9,6 +9,7 @@
 //! start wait, and `OXABL-TEST-LIMIT=lsp.initialize@<ms>` that of the wait for the
 //! answer to `initialize`, in test builds only.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::Path;
@@ -20,12 +21,18 @@ use session::{Launch, Session, file_uri};
 /// Longer than the fixed two-second wait the server once had.
 const SLOW: &str = "OXABL-TEST-HOLD=daemon.ready@3500";
 
-/// A daemon that stays in its start for far longer than the limit below.
-const HUNG: &str = "OXABL-TEST-HOLD=daemon.ready@60000-OXABL-TEST-LIMIT@4000";
+/// A daemon that stays in its start for longer than a test waits, with a short limit
+/// of the start wait.
+const HUNG: &str = "OXABL-TEST-HOLD=daemon.ready@600000-OXABL-TEST-LIMIT@4000";
 
-/// A daemon that serves the root but does not answer `initialize` for far longer
-/// than the limit below.
-const SILENT: &str = "OXABL-TEST-HOLD=daemon.initialize@60000-OXABL-TEST-LIMIT=lsp.initialize@4000";
+/// A daemon that serves the root but does not answer `initialize` for longer than a
+/// test waits, with a short limit of that answer.
+const SILENT: &str =
+    "OXABL-TEST-HOLD=daemon.initialize@600000-OXABL-TEST-LIMIT=lsp.initialize@4000";
+
+/// What a test build of `oxabl lsp` logs when its wait for the daemon ends by its
+/// time, not by the exit of the daemon.
+const RAN_OUT: &str = "oxabl-test: the wait for the daemon ran out";
 
 const MAIN: &str = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\ncName = \"x\".\n";
 
@@ -147,20 +154,19 @@ fn a_daemon_that_exits_during_a_slow_start_is_reported_at_once() {
     let parent = tempfile::tempdir().unwrap();
     let root = workspace(
         parent.path(),
-        &format!("ws-{SLOW}-OXABL-TEST-PANIC=daemon.ready"),
+        &format!("ws-{SLOW}-OXABL-TEST-PANIC=daemon.ready-OXABL-TEST-LIMIT@600000"),
     );
-    let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
+    // The limit of the start wait is longer than this wait for the exit.
     let status = session
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(wait::HANG_LIMIT)
         .expect("`oxabl lsp` exits when its daemon exits during the start");
-    let elapsed = started.elapsed();
     let stderr = session.stderr();
 
     assert!(!status.success(), "the start failed: {stderr}");
     assert!(
-        elapsed < Duration::from_secs(20),
-        "the failure comes soon after the daemon exits, not at the time limit: {elapsed:?}"
+        !stderr.contains(RAN_OUT),
+        "the exit ends the wait, not its time: {stderr}"
     );
     assert!(
         stderr.contains("exited") && stderr.contains("before it served the root"),
@@ -254,19 +260,21 @@ fn a_daemon_that_never_serves_ends_the_wait_at_the_limit_and_is_named() {
     let root = workspace(parent.path(), &format!("ws-{HUNG}"));
     let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
-    let status = session.wait_exit(Duration::from_secs(40));
+    // The daemon holds for longer than this wait for the exit.
+    let status = session.wait_exit(wait::HANG_LIMIT);
     let elapsed = started.elapsed();
     let stderr = session.stderr();
     let daemon = named_daemon(&stderr);
 
     let status = status.unwrap_or_else(|| {
-        panic!("`oxabl lsp` is still waiting 40 s after a limit of 4 s: {stderr}")
+        panic!("`oxabl lsp` is still waiting long after a limit of 4 s: {stderr}")
     });
     assert!(!status.success(), "the start failed: {stderr}");
     assert!(
-        elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(20),
-        "the wait ends soon after its limit: {elapsed:?}"
+        elapsed >= Duration::from_secs(4),
+        "the wait ends at its limit, not before: {elapsed:?}"
     );
+    assert!(stderr.contains(RAN_OUT), "the wait ran out: {stderr}");
     let pid = daemon.as_ref().expect("the message names the daemon").0;
     assert!(
         stderr.contains("still runs after 4 s")
@@ -287,18 +295,19 @@ fn a_daemon_that_never_answers_initialize_ends_the_wait_at_the_limit_and_is_name
     let root = workspace(parent.path(), &format!("ws-{SILENT}"));
     let mut session = Session::launch(&root, json!({}));
     let started = Instant::now();
-    let status = session.wait_exit(Duration::from_secs(40));
+    // The daemon holds for longer than this wait for the exit.
+    let status = session.wait_exit(wait::HANG_LIMIT);
     let elapsed = started.elapsed();
     let stderr = session.stderr();
     let daemon = named_daemon(&stderr);
 
     let status = status.unwrap_or_else(|| {
-        panic!("`oxabl lsp` is still waiting 40 s after a limit of 4 s: {stderr}")
+        panic!("`oxabl lsp` is still waiting long after a limit of 4 s: {stderr}")
     });
     assert!(!status.success(), "the wait failed: {stderr}");
     assert!(
-        elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(20),
-        "the wait ends soon after its limit, long before the hold of 60 s: {elapsed:?}"
+        elapsed >= Duration::from_secs(4),
+        "the wait ends at its limit, not before: {elapsed:?}"
     );
     let pid = daemon.as_ref().expect("the message names the daemon").0;
     assert!(
@@ -325,35 +334,30 @@ fn a_wait_that_ends_with_a_running_daemon_names_what_the_client_could_not_read()
     use std::os::unix::fs::PermissionsExt;
 
     // The limit is far longer than the start needs on any machine; the wait ends a
-    // short time after the directory changes, which is the only thing under test.
+    // short time after the directory changes.
     let parent = tempfile::tempdir().unwrap();
     let root = workspace(
         parent.path(),
         "ws-OXABL-TEST-HOLD=daemon.ready@60000-OXABL-TEST-LIMIT@10000",
     );
-    let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
     // The daemon has bound its socket and waits before it registers.
     let socket = session.registration_path().with_extension("sock");
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !socket.exists() {
-        assert!(Instant::now() < deadline, "the daemon binds its socket");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait::until("the daemon binds its socket", || socket.exists());
     // A directory that the daemon would not have created makes every look for it
     // undecided.
     let directory = socket.parent().unwrap();
     std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let changed = started.elapsed();
+    assert!(
+        session.wait_exit(Duration::ZERO).is_none(),
+        "the wait ended before the directory changed: {}",
+        session.stderr()
+    );
 
-    let status = session.wait_exit(Duration::from_secs(40));
+    let status = session.wait_exit(wait::HANG_LIMIT);
     let stderr = session.stderr();
     let _daemon = named_daemon(&stderr);
 
-    assert!(
-        changed < Duration::from_secs(9),
-        "the test changed the directory {changed:?} after the start, too late to test it"
-    );
     assert!(status.is_some_and(|status| !status.success()), "{stderr}");
     let verdict = stderr
         .lines()
@@ -377,42 +381,24 @@ fn a_daemon_that_exits_while_its_registration_is_unreadable_is_reported_at_once(
         parent.path(),
         "ws-OXABL-TEST-HOLD=daemon.ready@4000-OXABL-TEST-PANIC=daemon.ready-OXABL-TEST-LIMIT@30000",
     );
-    let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
     let socket = session.registration_path().with_extension("sock");
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !socket.exists() {
-        assert!(Instant::now() < deadline, "the daemon binds its socket");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait::until("the daemon binds its socket", || socket.exists());
     let directory = socket.parent().unwrap();
     std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let changed = started.elapsed();
-
-    // The daemon holds for 4 s, then writes its panic and exits. The time is measured
-    // from that line, so a slow start of the daemon does not count.
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !session.stderr().contains("injected test panic") {
-        assert!(
-            Instant::now() < deadline,
-            "the daemon panics: {}",
-            session.stderr()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let panicked = Instant::now();
-    let status = session.wait_exit(Duration::from_secs(40));
-    let ended = panicked.elapsed();
-    let stderr = session.stderr();
+    // The daemon holds for 4 s, then writes its panic and exits.
     assert!(
-        changed < Duration::from_secs(3),
-        "the test changed the directory {changed:?} after the start, too late to test it"
+        !session.stderr().contains("injected test panic"),
+        "the daemon panicked before the directory changed: {}",
+        session.stderr()
     );
+
+    let status = session.wait_exit(wait::HANG_LIMIT);
+    let stderr = session.stderr();
     assert!(status.is_some_and(|status| !status.success()), "{stderr}");
-    // A wait that missed the exit goes on for 2 s or more after it.
     assert!(
-        ended < Duration::from_millis(1500),
-        "`oxabl lsp` ended {ended:?} after the daemon wrote its panic, not at its exit"
+        !stderr.contains(RAN_OUT),
+        "the exit ends the wait, not its time: {stderr}"
     );
     let verdict = stderr
         .lines()
@@ -469,7 +455,7 @@ fn a_restarted_daemon_that_fails_shows_its_own_error() {
     let mut session = Session::launch_after(&root, json!({}), |registration| {
         *holder.borrow_mut() = Some(hold_start_lock(registration, 2));
     });
-    let status = session.wait_exit(Duration::from_secs(30));
+    let status = session.wait_exit(wait::HANG_LIMIT);
     let stderr = session.stderr();
     holder.borrow_mut().take().unwrap().join().unwrap();
 
@@ -521,15 +507,9 @@ fn a_restarted_daemon_outlives_the_client_that_started_it() {
     #[cfg(target_os = "linux")]
     {
         let fd = format!("/proc/{pid}/fd/2");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while std::fs::read_link(&fd).ok() != Some(log.clone()) {
-            assert!(
-                Instant::now() < deadline,
-                "the daemon moves its stderr to its log: {:?}",
-                std::fs::read_link(&fd)
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait::until("the daemon moves its stderr to its log", || {
+            std::fs::read_link(&fd).ok() == Some(log.clone())
+        });
     }
 
     let (mut second, _) =
@@ -583,7 +563,7 @@ fn the_last_line_of_a_daemon_that_aborts_reaches_the_editor() {
         &format!("/* OXABL-TEST-ABORT:lsp.diagnostics */\n{MAIN}"),
     );
     let stderr = session.read_stderr_slowly(Duration::from_secs(30));
-    let status = session.wait_exit(Duration::from_secs(10));
+    let status = session.wait_exit(wait::HANG_LIMIT);
     let tail = &stderr[stderr.len().saturating_sub(400)..];
     assert!(
         status.is_some_and(|status| !status.success()),
