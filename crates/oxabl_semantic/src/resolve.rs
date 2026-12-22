@@ -8885,12 +8885,14 @@ impl<'a> ResolveWalker<'a> {
 
     /// The records of the skipped statements whose grammar puts them at a known
     /// place: `DEFINE QUERY`, `OPEN QUERY` and `INSERT`. Returns whether the
-    /// statement can use no other table.
+    /// statement can use no other table. Two or more databases read the uses
+    /// elsewhere, and only the records of a query are kept here.
     fn note_skipped_records(&mut self, span: Span, scope: ScopeId) -> bool {
         use oxabl_lexer::Kind;
-        if !self.reads_table_words() {
+        if !self.ctx.schema_loaded {
             return false;
         }
+        let multi = self.ctx.schema.is_multi();
         let source = self.ctx.source;
         let Some(text) = source.get(span.start as usize..span.end as usize) else {
             return false;
@@ -8900,8 +8902,8 @@ impl<'a> ResolveWalker<'a> {
             .peekable();
         match tokens.next().map(|t| t.kind) {
             // The effects read the records of `OPEN QUERY`.
-            Some(Kind::Open) => tokens.next().is_some_and(|t| t.kind == Kind::Query),
-            Some(Kind::Insert) => {
+            Some(Kind::Open) if !multi => tokens.next().is_some_and(|t| t.kind == Kind::Query),
+            Some(Kind::Insert) if !multi => {
                 tokens.next_if(|t| t.kind == Kind::Into);
                 let Some(record) = next_name(&mut tokens, text) else {
                     return false;
@@ -8921,12 +8923,19 @@ impl<'a> ResolveWalker<'a> {
                 if tokens.next_if(|t| t.kind == Kind::KwFor).is_none() {
                     return false;
                 }
+                // A query with no certain record still has its own records.
+                if multi {
+                    let lazy = self.lazy.get_or_insert_with(Default::default);
+                    lazy.queries.entry(query.clone()).or_default();
+                }
                 while let Some(record) = next_name(&mut tokens, text) {
                     if let Some(source) = self.record_named(&text[record.clone()], scope) {
                         let lazy = self.lazy.get_or_insert_with(Default::default);
                         lazy.queries.entry(query.clone()).or_default().push(source);
                     }
-                    let table = self.note_record_name(text, record, span.start, scope);
+                    let table = (!multi)
+                        .then(|| self.note_record_name(text, record, span.start, scope))
+                        .flatten();
                     let mut depth = 0u32;
                     for token in tokens.by_ref() {
                         match token.kind {
@@ -8947,7 +8956,7 @@ impl<'a> ResolveWalker<'a> {
                         }
                     }
                 }
-                true
+                !multi
             }
             _ => false,
         }

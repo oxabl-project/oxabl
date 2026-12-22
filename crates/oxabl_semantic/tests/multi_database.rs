@@ -1612,3 +1612,22 @@ fn a_database_with_no_file_could_hold_a_run_time_name() {
         assert_eq!(run_time(&schema, source), [expected], "{source}");
     }
 }
+
+#[test]
+fn a_browse_column_is_a_field_of_the_table_of_its_query() {
+    let dba = table("item", &["k"]);
+    let dbb = table("item", &["k"]);
+    let schema = load_texts(&[("dba", Some(dba)), ("dbb", Some(dbb))], &[]);
+    let source = "DEFINE QUERY q FOR dbb.item.\n\
+                  FIND FIRST dba.item.\n\
+                  DEFINE BROWSE br QUERY q DISPLAY k WITH 5 DOWN.\n";
+    let semantic = analyze(source, &schema);
+    let column = u32::try_from(source.find("DISPLAY k").unwrap() + "DISPLAY ".len()).unwrap();
+    let databases: Vec<&str> = semantic
+        .lookups
+        .iter()
+        .filter(|lookup| lookup.span.start == column)
+        .map(|lookup| schema.qualified_name(lookup.table))
+        .collect();
+    assert_eq!(databases, ["dbb.item"]);
+}
