@@ -7,6 +7,7 @@
 //!
 //! All fixtures are synthetic.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -568,12 +569,22 @@ fn a_save_that_changes_a_program_changes_the_count_after_the_refresh() {
     }
 }
 
+/// Holds the build of the usage index of `ws` until the test makes the returned file.
+/// The hold outlasts the wait for an answer, so a request that waits for the build fails.
+fn hold_usage_index(ws: &Workspace) -> std::path::PathBuf {
+    let release = ws.path("release");
+    let held = format!(
+        "# OXABL-TEST-HOLD:daemon.usage-index@120000|{}|\n",
+        release.display()
+    );
+    std::fs::write(ws.path("oxabl-relations.toml"), held).unwrap();
+    release
+}
+
 #[test]
 fn a_lens_never_waits_for_the_index_and_the_client_is_asked_again_when_it_is_built() {
-    let ws = Workspace::new(&[(
-        "oxabl-relations.toml",
-        "# OXABL-TEST-HOLD:daemon.usage-index@5000\n",
-    )]);
+    let ws = Workspace::new(&[]);
+    let release = hold_usage_index(&ws);
     let mut session = start(&ws);
     let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
     let lenses = session.request(
@@ -583,23 +594,18 @@ fn a_lens_never_waits_for_the_index_and_the_client_is_asked_again_when_it_is_bui
         .clone();
     let first = lenses.as_array().unwrap()[0].clone();
     // The first resolve asks for the rows and the pass; the build of the index
-    // is held for 5 s. Each resolve answers at once and says so.
-    let started = Instant::now();
-    let mut answered = 0;
-    while started.elapsed() < Duration::from_millis(2500) {
-        let asked = Instant::now();
+    // is held until the test makes `release`. Each resolve answers meanwhile.
+    let mut resolve = |session: &mut Session| {
         let resolved = session.request("codeLens/resolve", first.clone());
-        assert!(
-            asked.elapsed() < Duration::from_millis(2000),
-            "a lens waited {:?} for the index",
-            asked.elapsed()
-        );
         let title = resolved["result"]["command"]["title"].as_str().unwrap();
         assert_eq!(title, "usage not known yet", "{resolved}");
-        answered += 1;
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(answered > 3, "{answered}");
+    };
+    wait::until("the build of the index is held", || {
+        resolve(&mut session);
+        session.stderr().contains("usage index build held")
+    });
+    resolve(&mut session);
+    std::fs::write(&release, "").unwrap();
     // The held build ends, and the server asks for the lenses again.
     session.wait_for(|m| m["method"] == "workspace/codeLens/refresh");
     let resolved = session.request("codeLens/resolve", first);
@@ -792,10 +798,16 @@ fn a_sequence_lens_counts_its_places_and_a_computed_name_makes_it_a_lower_bound(
 
 #[test]
 fn a_sequence_lens_never_waits_for_a_search_and_the_client_is_asked_again_when_it_ends() {
-    // The analysis of one program that reads the sequence is held for 4 s.
-    const HELD: &str = "/* OXABL-TEST-HOLD:daemon.reference-unit@4000 */\n\
-        DEFINE VARIABLE n AS INT64 NO-UNDO.\nn = NEXT-VALUE(OrderNum).\n";
-    let ws = sequence_workspace(&[("seq-held.p", HELD)]);
+    // The analysis of one program that reads the sequence is held until the test
+    // makes `release`.
+    let scratch = tempfile::tempdir().unwrap();
+    let release = scratch.path().join("release");
+    let held = format!(
+        "/* OXABL-TEST-HOLD:daemon.reference-unit@120000|{}| */\n\
+         DEFINE VARIABLE n AS INT64 NO-UNDO.\nn = NEXT-VALUE(OrderNum).\n",
+        release.display()
+    );
+    let ws = sequence_workspace(&[("seq-held.p", &held)]);
     let mut session = start(&ws);
     let uri = open_df(&mut session, &ws.path("db/shop.df"), SEQUENCES);
     let lenses = session.request(
@@ -826,16 +838,11 @@ fn a_sequence_lens_never_waits_for_a_search_and_the_client_is_asked_again_when_i
     // The search for the places of the sequences is held now. No lens waits for
     // it: a table lens has its title, and the sequence lens says that it is not
     // known yet.
-    let asked = Instant::now();
     let resolved = session.request("codeLens/resolve", table);
     assert!(title(&resolved).contains("used in "), "{resolved}");
     let resolved = session.request("codeLens/resolve", sequence.clone());
     assert_eq!(title(&resolved), "\"usage not known yet\"", "{resolved}");
-    assert!(
-        asked.elapsed() < Duration::from_millis(2500),
-        "the lenses waited {:?} for the search of a sequence",
-        asked.elapsed()
-    );
+    std::fs::write(&release, "").unwrap();
 
     // The search ends, and the client is asked again.
     session.wait_for(|m| m["method"] == "workspace/codeLens/refresh");
@@ -845,12 +852,11 @@ fn a_sequence_lens_never_waits_for_a_search_and_the_client_is_asked_again_when_i
 
 #[test]
 fn a_references_request_that_waits_for_the_index_of_another_reads_its_cancel() {
-    // The build of the usage index is held for 8 s. The first request builds it;
-    // the second waits for that build, and a cancel must end its wait.
-    let ws = Workspace::new(&[(
-        "oxabl-relations.toml",
-        "# OXABL-TEST-HOLD:daemon.usage-index@8000\n",
-    )]);
+    // The build of the usage index is held until the test makes `release`. The
+    // first request builds it; the second waits for that build, and a cancel must
+    // end its wait.
+    let ws = Workspace::new(&[]);
+    let release = hold_usage_index(&ws);
     let mut session = start(&ws);
     let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
     let at = position(SHOP, "\"customer\"", 0, 1);
@@ -864,20 +870,17 @@ fn a_references_request_that_waits_for_the_index_of_another_reads_its_cancel() {
         id
     };
     let builder = ask(&mut session);
-    std::thread::sleep(Duration::from_millis(2000));
+    wait::until("the build of the index is held", || {
+        session.stderr().contains("usage index build held")
+    });
     let waiter = ask(&mut session);
     std::thread::sleep(Duration::from_millis(300));
-    let cancelled = Instant::now();
     session.send(json!({
         "jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": waiter}
     }));
     let answer = session.wait_for(|m| m["id"] == json!(waiter) && m.get("method").is_none());
-    assert!(
-        cancelled.elapsed() < Duration::from_millis(2500),
-        "the cancelled request answered after {:?}",
-        cancelled.elapsed()
-    );
     assert!(answer.get("error").is_some(), "{answer}");
+    std::fs::write(&release, "").unwrap();
     // The control: the request that builds is not cut short, and gives its list.
     let answer = session.wait_for(|m| m["id"] == json!(builder) && m.get("method").is_none());
     assert!(answer["result"].is_array(), "{answer}");
