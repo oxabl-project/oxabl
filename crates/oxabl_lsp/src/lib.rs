@@ -913,6 +913,13 @@ const START_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
 /// A start that takes longer than this is shown to the editor.
 const SLOW_START: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// [`SLOW_START`], or the one that a test build reads from the root's path
+/// (`OXABL-TEST-LIMIT:lsp.slow-start@<ms>`).
+fn slow_start(root: &Path) -> std::time::Duration {
+    oxabl_common::injected_limit_at("lsp.slow-start", &root.to_string_lossy())
+        .unwrap_or(SLOW_START)
+}
+
 /// What the editor sees of a slow daemon start: a log message and, when the editor
 /// sent a `workDoneToken` with `initialize`, a progress report on it. Both are among
 /// the few messages a server may send before it answers `initialize`.
@@ -963,7 +970,7 @@ impl<'a> StartProgress<'a> {
 
     /// Called on each poll: shows the start once it has taken [`SLOW_START`].
     fn waiting(&mut self, root: &Path) {
-        if self.shown || self.since.elapsed() < SLOW_START {
+        if self.shown || self.since.elapsed() < slow_start(root) {
             return;
         }
         self.shown = true;
