@@ -827,3 +827,40 @@ fn a_field_with_the_name_of_its_table_is_told_apart_from_it() {
          DEFINE VARIABLE v LIKE stamp.mark.\nDEFINE VARIABLE w LIKE shop.stamp.mark.\n"
     );
 }
+
+/// An alias and `DICTDB` name a database in a validation expression as they do
+/// in code. Each database has the table, so only the qualifier says which one.
+#[test]
+fn a_validation_expression_that_writes_an_alias_of_the_database_refuses() {
+    let config = format!("{TWO}aliases = {{ app = \"dba\" }}\n");
+    let dba = dump(&[("acct", "code")]);
+    let with_expression = |expression: &str| {
+        dump(&[("acct", "num")]).replace(
+            "  ORDER 10\n",
+            &format!("  ORDER 10\n  VALEXP \"{expression}\"\n"),
+        )
+    };
+    for expression in [
+        "CAN-FIND(FIRST app.acct)",
+        "CAN-FIND(FIRST dictdb.acct)",
+        "CAN-FIND(FIRST APP.acct WHERE app.acct.code = '')",
+    ] {
+        let dbb = with_expression(expression);
+        let files = [
+            ("db/dba.df", dba.as_str()),
+            ("db/dbb.df", &dbb),
+            ("a.p", "FIND FIRST dba.acct NO-LOCK.\n"),
+        ];
+        let (_dir, root) = project(&config, &files);
+        refused(&root, ("a.p", "acct"), "ledger", "of another database");
+    }
+    let dbb = with_expression("CAN-FIND(FIRST dbb.acct)");
+    let files = [
+        ("db/dba.df", dba.as_str()),
+        ("db/dbb.df", &dbb),
+        ("a.p", "FIND FIRST dba.acct NO-LOCK.\n"),
+    ];
+    let (_dir, root) = project(&config, &files);
+    goes_through(&root, ("a.p", "acct"), "ledger");
+    assert_eq!(read(&root, "db/dbb.df"), dbb);
+}
