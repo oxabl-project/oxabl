@@ -169,6 +169,10 @@ fn a_name_that_two_databases_hold_is_reported() {
             ("MN09 named", "DEFINE VARIABLE v LIKE dbb.acct.kb.", SILENT),
             ("MN10 buffer", "DEFINE BUFFER b FOR acct.", &["1:acct"]),
             ("MN10 query", "DEFINE QUERY q FOR acct.", &["1:acct"]),
+            ("OPEN QUERY", "OPEN QUERY qq FOR EACH acct.", &["1:acct"]),
+            ("INSERT", "INSERT acct.", &["1:acct"]),
+            ("UNDERLINE", "UNDERLINE acct.k.", &["1:acct"]),
+            ("frame", "DEFINE FRAME f acct.k.", &["1:acct"]),
             (
                 "MN10 can-find",
                 "DISPLAY CAN-FIND(FIRST acct).",
@@ -540,4 +544,395 @@ fn a_name_that_two_databases_abbreviate_after_an_exact_one_is_silent() {
     // `wz` is one table of `dbb` and two of `dba` (MN23).
     let databases: &[Spec] = &[("dba", Some("wza:x wzb:x")), ("dbb", Some("wzc:x"))];
     each(databases, &[("MN23", "FIND FIRST wz.", SILENT)]);
+}
+
+const BUTTON: &str = "DEFINE BUTTON bt.\nDEFINE FRAME fr bt.";
+
+#[test]
+fn a_block_and_its_level_decide_whether_the_name_is_bound() {
+    let trigger = format!(
+        "{BUTTON}\nFOR EACH dba.onlya:\nON CHOOSE OF bt IN FRAME fr DO:\nFIND FIRST dba.acct.\nEND.\nEND.\nFIND FIRST acct."
+    );
+    each(
+        TWO,
+        &[
+            (
+                "MB34",
+                "FIND FIRST dba.acct.\nFOR EACH dbb.acct:\nFIND FIRST acct.\nEND.",
+                SILENT,
+            ),
+            (
+                "MB34 in a procedure",
+                "PROCEDURE p:\nFIND FIRST dba.acct.\nFOR EACH dbb.acct:\nFIND FIRST acct.\nEND.\nEND PROCEDURE.",
+                &["4:acct"],
+            ),
+            ("MB35", &trigger, SILENT),
+            (
+                "MB49 inside",
+                "FIND FIRST dba.acct.\nDO FOR dba.onlya:\nFIND FIRST dbb.acct.\nFIND FIRST acct.\nEND.",
+                &["4:acct"],
+            ),
+            (
+                "MB49 after DO FOR",
+                "DO FOR dba.onlya:\nFIND FIRST dbb.acct.\nEND.\nFIND FIRST acct.",
+                SILENT,
+            ),
+            (
+                "MB49 after REPEAT FOR",
+                "REPEAT FOR dba.onlya:\nFIND FIRST dbb.acct.\nLEAVE.\nEND.\nFIND FIRST dba.acct.\nFIND FIRST acct.",
+                SILENT,
+            ),
+            (
+                "MB49 s11",
+                "DO PRESELECT EACH dba.acct:\nFIND FIRST dbb.acct.\nDISPLAY acct.ka.\nEND.",
+                SILENT,
+            ),
+            (
+                "MB50 FOR",
+                "FOR EACH dba.onlya:\nFOR EACH dba.acct:\nEND.\nDISPLAY dba.acct.ka.\nEND.\nFIND FIRST dbb.acct.\nFIND FIRST acct.",
+                SILENT,
+            ),
+            (
+                "MB50 DO FOR",
+                "DO FOR dba.onlya:\nFOR EACH dba.acct:\nEND.\nDISPLAY dba.acct.ka.\nEND.\nFIND FIRST dbb.acct.\nFIND FIRST acct.",
+                &["7:acct"],
+            ),
+            (
+                "MB53 header",
+                "DO FOR dba.acct:\nFIND FIRST dba.acct.\nEND.\nFIND FIRST dbb.acct.\nFIND FIRST acct.",
+                SILENT,
+            ),
+            (
+                "MB53 alone",
+                "DO FOR dba.acct:\nFIND FIRST dba.acct.\nEND.\nFIND FIRST acct.",
+                &["4:acct"],
+            ),
+            (
+                "MB57",
+                "FOR EACH dba.acct:\nEND.\nREPEAT:\nFIND FIRST dba.acct.\nLEAVE.\nEND.\nFIND FIRST acct.",
+                SILENT,
+            ),
+            (
+                "MB31 in a method",
+                "CLASS c:\nMETHOD VOID m():\nFOR EACH dba.acct:\nEND.\nFIND FIRST acct.\nEND METHOD.\nEND CLASS.",
+                SILENT,
+            ),
+            (
+                "MB31 in a function",
+                "FUNCTION f RETURNS LOGICAL ():\nREPEAT:\nFIND FIRST dba.acct.\nLEAVE.\nEND.\nFIND FIRST acct.\nEND FUNCTION.",
+                SILENT,
+            ),
+            (
+                "MB31 in a constructor",
+                "CLASS c:\nCONSTRUCTOR c():\nDO PRESELECT EACH dba.acct:\nEND.\nFIND FIRST acct.\nEND CONSTRUCTOR.\nEND CLASS.",
+                SILENT,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_statement_that_no_run_decided_silences_the_name() {
+    let after = |first: &str| format!("{first}\nFIND FIRST acct.");
+    let copy = after("DEFINE VARIABLE m AS LONGCHAR NO-UNDO.\nCOPY-LOB dba.acct.ka TO m.");
+    let skipped = after("DISCONNECT VALUE(STRING(dba.acct.ka)).");
+    let hide = "PROCEDURE p:\nHIDE dba.acct.ka IN FRAME f.\nFIND FIRST acct.\nEND PROCEDURE.";
+    let preprocessed =
+        after("&IF 1 = 1 &THEN\nFIND FIRST dba.acct.\n&ELSE\nFIND FIRST dbb.acct.\n&ENDIF");
+    each(
+        TWO,
+        &[
+            ("COPY-LOB", &copy, SILENT),
+            ("unmodelled", &skipped, SILENT),
+            ("HIDE", hide, SILENT),
+            ("--no-preprocess", &preprocessed, SILENT),
+            (
+                "REPEAT FOR in a method",
+                "CLASS c:\nMETHOD VOID m():\nREPEAT FOR dba.acct:\nLEAVE.\nEND.\nFIND FIRST acct.\nEND METHOD.\nEND CLASS.",
+                SILENT,
+            ),
+            (
+                "IMPORT in a UI trigger",
+                "DEFINE BUTTON bt.\nDEFINE FRAME fr bt.\nON CHOOSE OF bt IN FRAME fr DO:\nIMPORT dba.acct.ka.\nFIND FIRST acct.\nEND.",
+                SILENT,
+            ),
+            (
+                "MESSAGE in a destructor",
+                "CLASS c:\nDESTRUCTOR c():\nMESSAGE dba.acct.ka.\nFIND FIRST acct.\nEND DESTRUCTOR.\nEND CLASS.",
+                SILENT,
+            ),
+            (
+                "shared query",
+                "DEFINE NEW SHARED QUERY q FOR dba.acct.\nFIND FIRST acct.",
+                SILENT,
+            ),
+            (
+                "UPDATE SET",
+                "PROCEDURE p:\nUPDATE dba.acct SET ka = 1 WHERE dba.acct.k = 0.\nFIND FIRST dbb.acct.\nFIND FIRST acct.\nEND PROCEDURE.",
+                SILENT,
+            ),
+            (
+                "EDITING",
+                "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nPROCEDURE p:\nUPDATE x WITH FRAME f EDITING:\nFIND FIRST dba.acct.\nEND.\nFIND FIRST dbb.acct.\nFIND FIRST acct.\nEND PROCEDURE.",
+                SILENT,
+            ),
+            (
+                "CREATE BUTTON TRIGGERS",
+                "DEFINE VARIABLE hb AS HANDLE NO-UNDO.\nCREATE BUTTON hb TRIGGERS:\nON CHOOSE DO:\nFIND FIRST dba.acct.\nEND.\nEND TRIGGERS.\nFIND FIRST acct.",
+                SILENT,
+            ),
+            (
+                "join",
+                "FOR EACH dba.onlya, EACH dbb.acct:\nDISPLAY acct.kb.\nEND.",
+                SILENT,
+            ),
+            (
+                "MB39 in a procedure",
+                "PROCEDURE p:\nENABLE dba.acct.ka WITH FRAME f.\nFIND FIRST acct.\nEND PROCEDURE.",
+                SILENT,
+            ),
+            (
+                "MB36 in the main block",
+                "ENABLE dba.acct.ka WITH FRAME f.\nFIND FIRST acct.",
+                &["2:acct"],
+            ),
+            (
+                "MB42",
+                "ON ASSIGN OF dba.acct.ka DO:\nFIND FIRST acct.\nEND.",
+                SILENT,
+            ),
+            (
+                "OF in a condition",
+                "PROCEDURE pr:\nIF CAN-FIND(FIRST dba.p OF dbb.q) THEN\nMESSAGE 1.\nFIND FIRST q.\nEND PROCEDURE.",
+                SILENT,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_trigger_of_a_button_definition_silences_the_name() {
+    // The parser does not model the phrase, so `TRIGGERS` also gets LINT0001.
+    let source = "DEFINE BUTTON bt TRIGGERS:\nON CHOOSE DO:\nFIND FIRST dba.acct.\nEND.\nEND TRIGGERS.\nFIND FIRST acct.";
+    let found = reported(TWO, source);
+    assert!(found.iter().all(|f| f.starts_with("LINT0001")), "{found:?}");
+}
+
+#[test]
+fn a_taint_past_lookup_step_two_silences_the_name() {
+    let dbb: Spec = ("dbb", Some("acct:k,kb acctx:k"));
+    each(
+        &[DBA, dbb],
+        &[
+            ("step 2", "FIND FIRST dbb.acctx.\nFIND FIRST acct.", SILENT),
+            ("control", "FIND FIRST acct.", &["1:acct"]),
+        ],
+    );
+}
+
+#[test]
+fn a_field_of_an_ambiguous_or_unknown_record_is_left_alone() {
+    let by = "FOR EACH dba.acct BY acct.ka:\nDISPLAY acct.kb.\nEND.\nFIND FIRST acct.";
+    each(TWO, &[("BY taint", by, &["LINT0003 2:kb"])]);
+}
+
+#[test]
+fn a_qualifier_that_names_a_database_is_a_database_first() {
+    // MN15 and MN18: `dba` has a table named as the other database.
+    let dba: Spec = ("dba", Some("acct:k dbb:acct,fa,invl,onlyb"));
+    let dbb: Spec = ("dbb", Some("acct:k,kb invline:i onlyb:y"));
+    let after = |statement: &str| format!("FIND FIRST dbb.\nDISPLAY {statement}.");
+    let (fa, f) = (after("dbb.fa"), after("dbb.f"));
+    each(
+        &[dba, dbb],
+        &[
+            (
+                "MN15 table",
+                "FIND FIRST dbb.acct.\nDISPLAY dbb.acct.kb.",
+                SILENT,
+            ),
+            ("MN15 field", "FIND FIRST dbb.\nDISPLAY dbb.fa.", SILENT),
+            ("MN18 fa", &fa, SILENT),
+            ("MN18 f", &f, SILENT),
+            (
+                "MN18 invl",
+                "FIND FIRST dbb.invline.\nDISPLAY dbb.invl.",
+                SILENT,
+            ),
+            (
+                "MN18 buffer",
+                "DEFINE TEMP-TABLE ttx FIELD fx AS INTEGER.\nDEFINE BUFFER dbb FOR ttx.\nCREATE dbb.\nDISPLAY dbb.fx.",
+                SILENT,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_field_of_the_table_that_the_known_databases_give_is_left_alone() {
+    // MN27: a database with no file may hold the exact name `wz` or `cust`.
+    let dba: Spec = ("dba", Some("wza:x wzb:x customer:name,zone"));
+    let dbb: Spec = ("dbb", Some("wzc:w"));
+    let typed = "DEFINE VARIABLE v AS CHARACTER NO-UNDO.\nFIND FIRST cust.\nv = cust.zone.";
+    let programs = [
+        ("region", "FIND FIRST cust.\nDISPLAY cust.region."),
+        ("type", typed),
+    ];
+    each(
+        &[dba, dbb, AUDIT],
+        &programs.map(|(step, source)| (step, source, SILENT)),
+    );
+    each(
+        &[dba, dbb],
+        &[
+            (programs[0].0, programs[0].1, &["LINT0003 2:region"]),
+            (programs[1].0, programs[1].1, &["LINT0004 3:v"]),
+        ],
+    );
+}
+
+#[test]
+fn a_sequence_call_that_oxabl_cannot_know_is_silent() {
+    each(
+        WITH_AUDIT,
+        &[
+            ("named", "DISPLAY NEXT-VALUE(seqzz, audit).", SILENT),
+            (
+                "dynamic",
+                "DISPLAY DYNAMIC-NEXT-VALUE(\"seqzz\", \"audit\").",
+                SILENT,
+            ),
+            ("unqualified", "DISPLAY CURRENT-VALUE(seqzz).", SILENT),
+        ],
+    );
+    each(
+        TWO,
+        &[("qualified", "DISPLAY NEXT-VALUE(dbb.seqab).", SILENT)],
+    );
+}
+
+#[test]
+fn a_name_that_a_database_with_no_file_may_decide_is_silent() {
+    // MB45: the statements of a database or an alias that oxabl does not know.
+    let after = |first: &str| format!("{first}\nFIND FIRST acct.");
+    let third = after("FIND FIRST audit.acct.");
+    let alias = after("FIND FIRST xx.acct.");
+    each(
+        WITH_AUDIT,
+        &[
+            ("audit.acct", &third, SILENT),
+            ("xx.acct", &alias, SILENT),
+            ("xx.only", "FIND FIRST xx.only.\nFIND FIRST onl.", SILENT),
+            (
+                "FOR audit.acct",
+                "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.\nFOR EACH audit.acct:\nDISPLAY acct.x.\nEND.",
+                SILENT,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_word_that_no_statement_form_names_as_a_table_is_left_alone() {
+    // `q` is a table of both databases, and `a` abbreviates `acct` of both.
+    each(
+        TWO,
+        &[
+            (
+                "shared query",
+                "DEFINE NEW SHARED QUERY q FOR dba.acct.",
+                SILENT,
+            ),
+            (
+                "frame",
+                "DEFINE FRAME q WITH SIZE 10 BY 1.\nVIEW FRAME q.",
+                SILENT,
+            ),
+            (
+                "menu item",
+                "DEFINE SUB-MENU q MENU-ITEM a LABEL \"a\".",
+                SILENT,
+            ),
+            // A bare word after the record of a query is no table.
+            (
+                "index name",
+                "OPEN QUERY qq FOR EACH dba.onlya USE-INDEX q.",
+                SILENT,
+            ),
+            (
+                "variable",
+                "DEFINE VARIABLE q AS INTEGER NO-UNDO.\nOPEN QUERY qq FOR EACH dba.onlya WHERE dba.onlya.x = q.",
+                SILENT,
+            ),
+            ("field of a list", "CHOOSE FIELD q.", SILENT),
+            (
+                "tail",
+                "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nUPDATE x VIEW-AS FILL-IN WITH FRAME q.",
+                SILENT,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_for_block_leaves_the_name_bound_in_each_unit_outside_the_main_block() {
+    let body = "FOR EACH dba.acct:\nEND.\nFIND FIRST acct.";
+    let units = [
+        (
+            "method",
+            format!("CLASS c:\nMETHOD VOID m():\n{body}\nEND METHOD.\nEND CLASS."),
+        ),
+        (
+            "getter",
+            format!(
+                "CLASS c:\nDEFINE PUBLIC PROPERTY pp AS INTEGER NO-UNDO\nGET():\n{body}\nRETURN 1.\nEND GET.\nEND CLASS."
+            ),
+        ),
+        (
+            "constructor",
+            format!("CLASS c:\nCONSTRUCTOR c():\n{body}\nEND CONSTRUCTOR.\nEND CLASS."),
+        ),
+        (
+            "destructor",
+            format!("CLASS c:\nDESTRUCTOR c():\n{body}\nEND DESTRUCTOR.\nEND CLASS."),
+        ),
+        (
+            "function",
+            format!("FUNCTION f RETURNS LOGICAL ():\n{body}\nEND FUNCTION."),
+        ),
+        (
+            "trigger",
+            format!("{BUTTON}\nON CHOOSE OF bt IN FRAME fr DO:\n{body}\nEND."),
+        ),
+        (
+            "trigger in a procedure",
+            format!(
+                "{BUTTON}\nPROCEDURE p:\nON CHOOSE OF bt IN FRAME fr DO:\n{body}\nEND.\nEND PROCEDURE."
+            ),
+        ),
+    ];
+    let programs: Vec<(&str, &str, &[&str])> = units
+        .iter()
+        .map(|(unit, source)| (*unit, source.as_str(), SILENT))
+        .collect();
+    each(TWO, &programs);
+}
+
+#[test]
+fn an_abbreviation_after_an_undecided_statement_on_its_table_is_silent() {
+    let disconnect = "DISCONNECT VALUE(STRING(dba.onlya.x)).\nFIND FIRST onl.";
+    let editing = "DEFINE VARIABLE v AS INTEGER NO-UNDO.\nPROCEDURE pr:\nIF CAN-FIND(FIRST dba.p OF dbb.q) THEN UPDATE v WITH FRAME f EDITING: READKEY. APPLY LASTKEY. END.\nFIND FIRST q.\nEND PROCEDURE.";
+    each(
+        TWO,
+        &[
+            ("MP05", disconnect, SILENT),
+            ("control", "FIND FIRST onl.", &["1:onl"]),
+            ("OF with EDITING", editing, SILENT),
+            (
+                "without the OF",
+                "PROCEDURE pr:\nFIND FIRST q.\nEND PROCEDURE.",
+                &["2:q"],
+            ),
+        ],
+    );
 }

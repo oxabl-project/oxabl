@@ -66,7 +66,11 @@ pub fn run(_program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Dia
     // By position: the side tables are hash maps, and an operand can start where
     // a record name of the AST does.
     let mut findings = BTreeMap::new();
-    let tables = sem.table_resolutions.iter().chain(&sem.operand_resolutions);
+    let operands = sem
+        .operand_resolutions
+        .iter()
+        .filter(|(span, _)| sem.table_operands.contains(span));
+    let tables = sem.table_resolutions.iter().chain(operands);
     for (&span, (resolution, key)) in tables {
         if let Some((at, finding)) = table_finding(ctx, span, resolution, key) {
             findings.entry(at).or_insert(finding);

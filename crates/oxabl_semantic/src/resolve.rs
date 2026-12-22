@@ -9653,6 +9653,9 @@ impl<'a> ResolveWalker<'a> {
         if let Some(found) = self.multi_resolve(written, operand.span, LookupKind::Record) {
             let lazy = self.lazy.get_or_insert_with(Default::default);
             lazy.records.operand_resolutions.insert(operand.span, found);
+            if names_a_table(form, operand.place, &operand.written) {
+                lazy.records.table_operands.insert(operand.span);
+            }
         }
         if let Some(driver) = self.driver() {
             driver.at = outer;
@@ -12365,6 +12368,31 @@ pub(crate) fn lookup_supertype_with(
     SupertypeLookup::Missing {
         root_object: names_root_object(imports, raw),
         shipped: names_shipped_class(imports, raw),
+    }
+}
+
+/// Whether a statement of `form` names a table with the word `written` at
+/// `place`. The reader also takes the words of a form that the parser does not
+/// model, and of the text around the tables of one that it does: a widget, a
+/// frame, an index or a query there can be named as a table.
+fn names_a_table(form: StatementForm, place: Operand, written: &str) -> bool {
+    if !matches!(
+        form,
+        StatementForm::DefineQuery
+            | StatementForm::OpenQuery
+            | StatementForm::Insert
+            | StatementForm::RawTransfer
+            | StatementForm::Underline
+            | StatementForm::Choose
+            | StatementForm::DefineFrame
+    ) {
+        return false;
+    }
+    match place {
+        Operand::Record | Operand::Source | Operand::Target => true,
+        // A bare word here is a field, a variable or an option.
+        Operand::Field | Operand::Where | Operand::By => written.contains('.'),
+        _ => false,
     }
 }
 

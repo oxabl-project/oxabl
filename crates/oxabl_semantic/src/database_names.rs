@@ -390,6 +390,8 @@ pub struct ResolveRecords {
     pub table_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
     /// [`Semantic::operand_resolutions`](crate::Semantic::operand_resolutions).
     pub operand_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
+    /// [`Semantic::table_operands`](crate::Semantic::table_operands).
+    pub table_operands: FxHashSet<Span>,
     /// [`Semantic::table_bindings`](crate::Semantic::table_bindings).
     pub table_bindings: FxHashMap<Span, oxabl_schema::Binding>,
     /// [`Semantic::sequence_resolutions`](crate::Semantic::sequence_resolutions).
