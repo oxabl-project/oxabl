@@ -250,6 +250,7 @@ pub(super) struct TableSlot {
     pub fields: Vec<RowRef>,
     pub records: Vec<RowRef>,
     pub tables: Vec<RowRef>,
+    pub names: Vec<RowRef>,
     /// The units that have an effect on the table or name one of its fields.
     pub counts: UsageCounts,
     /// The units that name each field of the table (by position), counted
@@ -370,6 +371,9 @@ impl UsageIndex {
                 let slot = slots.entry(row.table).or_default();
                 slot.tables.push(at_row(at));
                 seen.name(&mut slot.counts, (row.table, None, row.unit));
+            }
+            for (at, row) in rows(&part.names) {
+                slots.entry(row.table).or_default().names.push(at_row(at));
             }
             for (at, _) in rows(&part.unknowns) {
                 unknowns.push(at_row(at));

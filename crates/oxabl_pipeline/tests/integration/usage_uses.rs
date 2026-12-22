@@ -76,6 +76,26 @@ fn a_field_that_only_a_record_statement_covers_is_used() {
     );
 }
 
+/// A temp-table that copies a field is no access of the database field: the
+/// hover and the `fieldUsage` answer do not count a name of the copy.
+#[test]
+fn a_name_of_a_temp_table_copy_is_no_use_of_the_database_field() {
+    let copy = "DEFINE TEMP-TABLE tt LIKE customer.\nFIND FIRST tt.\nDISPLAY tt.Region.\n";
+    let ws = Workspace::new(&[("a.p", copy)], &[]);
+    let index = ws.index();
+    let customer = ws.table("customer");
+    let counts = index.field_counts(customer, 1);
+    assert_eq!((counts.units, counts.read, counts.write), (0, 0, 0));
+    let window = oxabl_pipeline::usage::Window {
+        offset: 0,
+        limit: 10,
+    };
+    let listed = index
+        .field_usage(&ws.schema, (customer, 1), window)
+        .unwrap();
+    assert_eq!(listed.rows.total, 0);
+}
+
 /// A unit that names a field and also covers it in a record statement is one
 /// unit.
 #[test]

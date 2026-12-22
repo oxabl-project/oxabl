@@ -93,6 +93,16 @@ fn describe(counts: UsageCounts, doubt: Doubt) -> String {
     )
 }
 
+/// The places of the uses of one object, as `path:line`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShownUses {
+    pub places: Vec<String>,
+    /// The places that name the field through a temp-table that copies it.
+    pub copies: Vec<String>,
+    /// How many places there are of both kinds, shown or not.
+    pub total: usize,
+}
+
 /// The places of the code that use one object of the schema, from one pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectUses {
@@ -152,6 +162,43 @@ impl UsageIndex {
             self.collect_object_rows(slot, (wanted, position), &mut found);
         }
         Some(self.object_places(found, matches!(wanted, Wanted::Table), limit))
+    }
+
+    /// The places that name `object`, a field, and do not access it: the
+    /// program does not compile without the field. `copy` chooses the names
+    /// through a temp-table that copies it, else those of `EXCEPT` lists.
+    /// Empty for any other object.
+    fn name_places(
+        &self,
+        schema: &Schema,
+        object: &SchemaObject<'_>,
+        copy: bool,
+    ) -> Vec<PlaceUsage> {
+        let SchemaObject::Field { table, name } = *object else {
+            return Vec::new();
+        };
+        let Some((id, def)) = schema
+            .table_id(&fold_atom(table))
+            .and_then(|id| Some((id, schema.get_by_id(id)?)))
+        else {
+            return Vec::new();
+        };
+        let position = def
+            .field(name)
+            .and_then(|found| def.fields.iter().position(|f| std::ptr::eq(f, found)));
+        let (Some(position), Some(slot)) = (position, self.slots.get(&id)) else {
+            return Vec::new();
+        };
+        let found = slot
+            .names
+            .iter()
+            .filter_map(|at| {
+                let row = &self.part(*at).names[at.row as usize];
+                let wanted = row.copy == copy && usize::from(row.field) == position;
+                wanted.then_some((*at, row.place, Held::Field))
+            })
+            .collect();
+        self.object_places(found, false, usize::MAX).places
     }
 
     /// The roots with a row that uses the field `table.field`: a reference to
@@ -380,20 +427,9 @@ impl SchemaUses for UsageUses<'_> {
         if let SchemaObject::Sequence(name) = object {
             return self.sequence_uses(name, limit);
         }
-        let mut found = self.index.object_uses(self.schema, object, usize::MAX)?;
-        // A place is shown as `path:line`, so two names on one line are one
-        // place. With no line, the two cannot be told apart and both count.
-        found.places.dedup_by(|a, b| {
-            let line = |at: &PlaceUsage| self.lines.line(&at.path, at.start);
-            a.path == b.path && line(a).is_some() && line(a) == line(b)
-        });
-        let shown = found
-            .places
-            .iter()
-            .take(limit)
-            .map(|place| self.place(&place.path, place.start))
-            .collect();
-        Some((shown, found.places.len()))
+        let mut found = self.places_and_copies(object, limit)?;
+        found.places.append(&mut found.copies);
+        Some((found.places, found.total))
     }
 
     fn index_chosen(&self, table: &str, index: &str) -> Option<bool> {
@@ -409,6 +445,49 @@ impl SchemaUses for UsageUses<'_> {
 }
 
 impl UsageUses<'_> {
+    /// The uses of a table, a field or an index, with the copies of a field
+    /// apart. The first `limit` of the two lists together are shown.
+    pub fn places_and_copies(&self, object: &SchemaObject<'_>, limit: usize) -> Option<ShownUses> {
+        let mut found = self.index.object_uses(self.schema, object, usize::MAX)?;
+        let excepted = self.index.name_places(self.schema, object, false);
+        found.places.extend(excepted);
+        found
+            .places
+            .sort_by(|a, b| (&a.path, a.start).cmp(&(&b.path, b.start)));
+        let mut copies = self.index.name_places(self.schema, object, true);
+        let line = |at: &PlaceUsage| self.lines.line(&at.path, at.start);
+        // A place is shown as `path:line`, so two names on one line are one
+        // place. With no line, the two cannot be told apart and both count.
+        let same = |a: &PlaceUsage, b: &PlaceUsage| {
+            a.path == b.path && line(a).is_some() && line(a) == line(b)
+        };
+        found.places.dedup_by(|a, b| same(a, b));
+        copies.dedup_by(|a, b| same(a, b));
+        // Both lists are in the order of their path and position, so of their
+        // line.
+        copies.retain(|copy| {
+            let at = found
+                .places
+                .partition_point(|place| (&place.path, line(place)) < (&copy.path, line(copy)));
+            !found.places.get(at).is_some_and(|place| same(place, copy))
+        });
+        let total = found.places.len() + copies.len();
+        let show = |places: &[PlaceUsage], limit: usize| -> Vec<String> {
+            places
+                .iter()
+                .take(limit)
+                .map(|place| self.place(&place.path, place.start))
+                .collect()
+        };
+        let places = show(&found.places, limit);
+        let copies = show(&copies, limit - places.len());
+        Some(ShownUses {
+            places,
+            copies,
+            total,
+        })
+    }
+
     /// The files that name the sequence, from the graph's edges of that name.
     /// The files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` can
     /// read any sequence and are not counted. `None` with no graph, and for a
