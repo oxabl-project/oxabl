@@ -936,7 +936,7 @@ a single word after `-p` (a `[run].command` in another form) gives an error that
 `command` in `launch.json`, so a wrong word is never replaced. For `docker exec` and `podman exec`
 the provider adds `-e PROPATH={propath}` after `exec`: the variable of the process does not reach
 the container. A class has no `-p` form, so the provider asks `oxabl run` for a placeholder program
-and replaces it by the wrapper. The adapter ends an AVM behind `docker exec` with `kill -KILL`
+and replaces it by the wrapper. A launch with `method` does the same and keeps `program`, the `.cls` file, for the adapter to read ("Launch a class method" in the debugger design). The adapter ends an AVM behind `docker exec` with `kill -KILL`
 (its default terminate command); `terminateCommand` in `launch.json` sets another. The wait for
 the build of the project (`BuildController.settled`) is the same as for a run, because the AVM runs
 the r-code that it finds first.
@@ -994,10 +994,10 @@ directory and the terminate command, with the same written-out characters as the
 person approves exactly what runs, so the question shows the command as the adapter expands it
 (`expandPlaceholders`, one pass, so a value is never expanded again, as in
 `oxabl_dap::debuggee::expand`), the variables that the process gets (`propath` wins over a `PROPATH`
-of `env`), and the values `root`, `wrapperPath`, `wrapperAvmPath`, `host`, `propath` and the path
+of `env`), and the values `method`, `root`, `wrapperPath`, `wrapperAvmPath`, `host`, `propath` and the path
 map (`pathMappings`, or `localRoot` and `remoteRoot`: it changes the file that the AVM runs for a
 `program`, so a changed map asks again). The
-key (`debugApprovalKey`) holds the command, the variables, the directory, `root`, `wrapperPath`,
+key (`debugApprovalKey`) holds the command, the variables, the directory, `method`, `root`, `wrapperPath`,
 `wrapperAvmPath`, `host`, the path map, the terminate command and the content of the `-pf` files. The PROPATH is
 in the key when a command word uses `{propath}`, when `env` names a `PROPATH`, and for a command in
 `launch.json`. One word is excepted: the `PROPATH={propath}` word that `derivedFields` added to a

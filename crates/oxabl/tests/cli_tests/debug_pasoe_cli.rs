@@ -537,6 +537,27 @@ fn a_launch_runs_the_avm_with_the_agents_propath_and_parameters_and_changes_noth
 }
 
 #[test]
+fn a_method_of_a_class_on_the_agents_propath_is_launched() {
+    let project = Project::new();
+    let instance = Instance::new();
+    fs::remove_dir_all(project.dir.path().join("calls")).expect("remove");
+    let pasoe = json!({"instance": instance.root().to_string_lossy(), "application": "alpha"});
+    let mut arguments = launch_arguments(&project, pasoe);
+    arguments["program"] = json!("calls/Calc.cls");
+    arguments["method"] = json!("Stat");
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let class = instance.root().join("code/calls/Calc.cls");
+    dap.set_breakpoints(&class.display().to_string(), &[9]);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    assert_eq!(dap.frames(), [frame("calls.Calc:Stat", "Calc.cls", 9)]);
+    dap.disconnect();
+}
+
+#[test]
 fn a_launch_that_names_an_agent_that_cannot_be_read_starts_no_avm() {
     let project = Project::new();
     let instance = Instance::new();

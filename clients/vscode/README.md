@@ -129,6 +129,7 @@ See all of oxabl's major features with screenshots at [oxabl.org/vscode](https:/
 - Debugger
     - F5 to debug a file
     - `launch.json` is supported for custom setups
+    - Run a class method with no parameters (`program` is the `.cls` file, `method` its name)
     - Requires debugging to be enabled for the OpenEdge installation (`proDebugEnable -enable-all`)
     - Breakpoints in programs, include files, and classes
     - Locals, parameters, buffers, temp-tables and objects

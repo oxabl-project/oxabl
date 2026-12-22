@@ -415,6 +415,18 @@ impl Source {
             .position(|unit| kinds.contains(&unit.kind) && unit.name.eq_ignore_ascii_case(name))
     }
 
+    /// The unit of that name and kind with `count` parameters, or the first of the name.
+    #[must_use]
+    pub fn find_overload(&self, name: &str, kind: UnitKind, count: usize) -> Option<usize> {
+        (0..self.units.len())
+            .find(|&at| {
+                self.units[at].kind == kind
+                    && self.units[at].name.eq_ignore_ascii_case(name)
+                    && self.decls.params.iter().filter(|p| p.unit == at).count() == count
+            })
+            .or_else(|| self.find_unit(name, &[kind]))
+    }
+
     #[must_use]
     pub fn directory(&self) -> &Path {
         Path::new(&self.path).parent().unwrap_or(Path::new("."))

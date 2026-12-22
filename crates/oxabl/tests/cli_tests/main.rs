@@ -40,6 +40,7 @@ mod conformance_cli;
 #[cfg(unix)]
 mod create_triggers;
 mod debug_adapter_cli;
+mod debug_method_cli;
 mod debug_pasoe_cli;
 mod debug_paths_cli;
 mod debug_rules_cli;

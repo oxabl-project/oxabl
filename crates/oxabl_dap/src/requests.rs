@@ -281,9 +281,14 @@ impl<W: Write> Adapter<W> {
         };
         if stops::is_wrapper(&stop.listing.file, session.wrapper.as_deref()) {
             // The program left its last line and is back in the wrapper: let it end. A pause that
-            // was asked for is lost with it, and must not mark the next stop.
+            // was asked for is lost with it, and must not mark the next stop. The wrapper of a
+            // method launch may still have the method to call, so a step goes on into it.
             session.pause_requested = false;
-            if let Err(error) = session.client.resume(Resume::Continue) {
+            let how = match (session.ran_because, session.runs_method) {
+                (RanBecause::Step, true) => Resume::Step,
+                _ => Resume::Continue,
+            };
+            if let Err(error) = session.client.resume(how) {
                 self.fail(error);
             }
             return;
@@ -498,6 +503,7 @@ mod tests {
             stdin: None,
             wrapper: Some("oxabl_debug_wrapper.p".to_string()),
             stop_on_entry: false,
+            runs_method: false,
             book: Book::default(),
             ran_because: RanBecause::Step,
             pause_requested: true,
@@ -535,6 +541,7 @@ mod tests {
             stdin: None,
             wrapper: Some("oxabl_debug_wrapper.p".to_string()),
             stop_on_entry: false,
+            runs_method: false,
             book: Book::default(),
             ran_because: RanBecause::Continue,
             pause_requested: false,

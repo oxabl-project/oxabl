@@ -67,6 +67,12 @@ MESSAGE \"oxabl-debug-pid:\" + STRING(iPid).\n\
 READKEY.\n\
 IF cTarget BEGINS \"class:\" THEN\n\
     oTarget = DYNAMIC-NEW SUBSTRING(cTarget, 7) ().\n\
+ELSE IF cTarget BEGINS \"static-method:\" THEN\n\
+    DYNAMIC-INVOKE(ENTRY(2, cTarget, \":\"), ENTRY(3, cTarget, \":\")).\n\
+ELSE IF cTarget BEGINS \"new-method:\" THEN DO:\n\
+    oTarget = DYNAMIC-NEW ENTRY(2, cTarget, \":\") ().\n\
+    DYNAMIC-INVOKE(oTarget, ENTRY(3, cTarget, \":\")).\n\
+END.\n\
 ELSE\n\
     RUN VALUE(cTarget).\n\
 &IF \"{&OPSYS}\" = \"WIN32\" &THEN\n\
@@ -264,8 +270,11 @@ pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan
 
 // The target that the wrapper runs, after the checks of the arguments.
 fn target_of(arguments: &LaunchArguments) -> Result<String, String> {
+    if arguments.method.is_some() && arguments.program.is_none() {
+        return Err("method needs program, the .cls file of the class".to_string());
+    }
     let target = match (&arguments.program, &arguments.class) {
-        (Some(program), None) => program.clone(),
+        (Some(program), None) => arguments.method_target.as_ref().unwrap_or(program).clone(),
         (None, Some(class)) => format!("{CLASS_PREFIX}{class}"),
         _ => return Err("give exactly one of program and class".to_string()),
     };

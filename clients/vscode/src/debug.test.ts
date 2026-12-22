@@ -248,6 +248,14 @@ describe("a launch from oxabl.toml", () => {
     expect(calls().find((call) => call.startsWith("run"))).toMatch(/-- .*oxabl-debug\.p$/);
   });
 
+  it("starts a method of a class file with the command that oxabl run gives for a placeholder program", async () => {
+    const launched = { ...base, program: path.join(project, "src", "A.cls"), method: "Run" };
+    const config = await make().resolveDebugConfigurationWithSubstitutedVariables(undefined, launched);
+    expect(config).toMatchObject({ program: launched.program, method: "Run", command: expect.arrayContaining(["{wrapper}"]) });
+    expect(calls().find((call) => call.startsWith("run"))).toMatch(/-- .*oxabl-debug\.p$/);
+    expect(state.questions).toHaveLength(1);
+  });
+
   it("says why when oxabl run has no command, and asks nothing", async () => {
     writeBinary({ fail: "OpenEdge was not found: `_progres` is not on the PATH." });
     expect(await make().resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...base, program: path.join(project, "src", "a.p") })).toBeNull();

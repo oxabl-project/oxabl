@@ -93,6 +93,11 @@ describe("derivedFields", () => {
     expect(pair).toMatchObject({ localRoot: "/w", remoteRoot: "/other" });
   });
 
+  it("names the class file and the method, not the placeholder program, for a method", () => {
+    const fields = fieldsOf(derivedFields({ ...launch, program: "oxabl-debug.p" }, { program: "app/Main.cls", method: "Run" }));
+    expect(fields).toMatchObject({ program: "app/Main.cls", method: "Run", command: expect.arrayContaining(["{wrapper}"]) });
+  });
+
   it("names the class, not the placeholder program, for a class", () => {
     const fields = fieldsOf(derivedFields({ ...launch, program: "oxabl-debug.p" }, { class: "app.Main" }));
     expect(fields).toMatchObject({ class: "app.Main", command: expect.arrayContaining(["{wrapper}"]) });
@@ -344,6 +349,9 @@ describe("targetOf", () => {
   it("is a program or a class, and never both or none", () => {
     expect(targetOf({ program: "a.p" })).toEqual({ program: "a.p" });
     expect(targetOf({ class: "app.Main" })).toEqual({ class: "app.Main" });
+    expect(targetOf({ program: "a.cls", method: "Run" })).toEqual({ program: "a.cls", method: "Run" });
+    expect(targetOf({ class: "app.Main", method: "Run" })).toHaveProperty("error");
+    expect(targetOf({ method: "Run" })).toHaveProperty("error");
     expect(targetOf({ program: "a.p", class: "app.Main" })).toHaveProperty("error");
     expect(targetOf({})).toHaveProperty("error");
     expect(targetOf({ program: "" })).toHaveProperty("error");
@@ -625,6 +633,7 @@ const FIELD_CLASS: Record<string, { class: "keyed+shown"; changed: Record<string
     changed: { pasoe: { instance: "/pasoe-instance-changed", application: "erp" } },
     text: "/pasoe-instance-changed",
   },
+  method: { class: "keyed+shown", changed: { method: "method-changed" }, text: "method-changed" },
   program: { class: "exempt", reason: "the program is data for the wrapper (-param); the key leaves it out on purpose, so one command debugs many programs" },
   class: { class: "exempt", reason: "the type name is data for the wrapper (-param), like program" },
   port: { class: "exempt", reason: "a number: the port that the debugger connects to on the keyed host" },

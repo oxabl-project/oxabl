@@ -1318,12 +1318,16 @@
             "properties": {
               "program": {
                 "type": "string",
-                "description": "The procedure to debug: a file below the workspace, or a name on the PROPATH. oxabl.toml gives the command, the PROPATH and the databases (`oxabl run --print-command`). Exactly one of `program` and `class`.",
+                "description": "The procedure to debug: a file below the workspace, or a name on the PROPATH. With `method`, the `.cls` file of the class. oxabl.toml gives the command, the PROPATH and the databases (`oxabl run --print-command`). Exactly one of `program` and `class`.",
                 "default": "${file}"
               },
               "class": {
                 "type": "string",
                 "description": "The type name of a class to start with NEW, for example `app.Main`. Exactly one of `program` and `class`."
+              },
+              "method": {
+                "type": "string",
+                "description": "A PUBLIC method with no parameters of the class in `program` (a `.cls` file). A static method runs on its class; any other runs on a NEW object."
               },
               "command": {
                 "type": "array",

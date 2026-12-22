@@ -635,7 +635,10 @@ impl Avm {
             true => wire::stopped_status(&self.machine),
             false => String::new(),
         };
-        let listing = wire::listing(&self.machine, &self.breakpoints);
+        // With no frame of the program, the stop is in the wrapper.
+        let newest = self.machine.depth().checked_sub(1);
+        let listing =
+            wire::listing_of_selected(&self.machine, newest, &self.wrapper, &self.breakpoints);
         self.send(&format!("{status}MSG_ENTER;\0{listing}"))?;
         Ok(true)
     }

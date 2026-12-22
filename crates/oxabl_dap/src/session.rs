@@ -180,6 +180,8 @@ pub struct Session {
     /// The file name of the wrapper, whose frames the editor does not see.
     pub wrapper: Option<String>,
     pub stop_on_entry: bool,
+    /// The wrapper calls a method, after it has made the object of an instance method.
+    pub runs_method: bool,
     pub book: Book,
     pub ran_because: RanBecause,
     pub pause_requested: bool,

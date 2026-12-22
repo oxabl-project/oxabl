@@ -14,6 +14,7 @@ pub mod fake_runtime;
 pub mod include_cases;
 pub mod key_spec;
 pub mod keyed;
+pub mod method_cases;
 pub mod openedge;
 pub mod path_text;
 #[cfg(feature = "remote-cache")]
