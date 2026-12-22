@@ -3,6 +3,8 @@
 //! a count that can be short says so, and the setting is the user's own, apart
 //! from the effect lenses.
 
+#[cfg(target_os = "linux")]
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -67,8 +69,14 @@ struct Workspace {
 
 impl Workspace {
     fn new(files: &[(&str, &str)]) -> Workspace {
+        Workspace::new_under("ws", files)
+    }
+
+    /// A workspace whose root directory has the name `name`.
+    fn new_under(name: &str, files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = oxabl_common::canonical_path(dir.path()).unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap().join(name);
+        std::fs::create_dir(&root).unwrap();
         for (name, text) in files {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -766,9 +774,23 @@ fn a_standing_gap_is_written_to_the_log_once() {
     );
 }
 
-/// The text of `util.p` with a marker that holds each search of its lenses.
-fn held_util() -> String {
-    format!("{UTIL}/* OXABL-TEST-HOLD:lsp.reference-lens@1500 */\n")
+/// A marker that makes a test build log each search that it runs for the lenses of a file.
+const COUNT_SEARCHES: &str = "/* OXABL-TEST-COUNT:lsp.reference-lens */\n";
+
+/// The answer of a resolve of `lens`, with the number of searches that ran for it.
+/// The line of a search comes before the answers it made.
+fn resolve_counting(session: &mut Session, lens: &Value) -> (Value, usize) {
+    let id = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": id, "method": "codeLens/resolve", "params": lens
+    }));
+    let mut searches = 0;
+    let answer = session.wait_for(|message| {
+        let line = message["params"]["message"].as_str().unwrap_or_default();
+        searches += usize::from(line.contains(" reference lenses searched "));
+        message["id"] == json!(id) && message.get("method").is_none()
+    });
+    (answer["result"].clone(), searches)
 }
 
 #[test]
@@ -776,25 +798,13 @@ fn a_second_resolve_of_an_unchanged_lens_runs_no_new_search() {
     let ws = Workspace::standard();
     let util = ws.path("lib/util.p");
     let mut session = start(&ws);
-    session.open(&util, &held_util());
+    session.open(&util, &format!("{UTIL}{COUNT_SEARCHES}"));
     let listed = lenses(&mut session, &util);
-    let timed = |session: &mut Session| {
-        let started = std::time::Instant::now();
-        let lens = resolve(session, &listed[1]);
-        (started.elapsed(), title(&lens))
-    };
-    // The marker holds a search for 1.5 s; an answer from the cache does not.
-    let (first, first_title) = timed(&mut session);
-    assert!(
-        first >= std::time::Duration::from_millis(1400),
-        "the first resolve ran no search: {first:?}"
-    );
-    let (second, second_title) = timed(&mut session);
-    assert!(
-        second < std::time::Duration::from_millis(1000),
-        "the second resolve of an unchanged lens ran a search again: {second:?}"
-    );
-    assert_eq!(first_title, second_title);
+    let (first, searches) = resolve_counting(&mut session, &listed[1]);
+    assert_eq!(searches, 1, "the first resolve ran no search");
+    let (second, searches) = resolve_counting(&mut session, &listed[1]);
+    assert_eq!(searches, 0, "a resolve of an unchanged lens searched again");
+    assert_eq!(title(&first), title(&second));
 }
 
 #[test]
@@ -1270,7 +1280,7 @@ fn a_title_that_a_clear_overtook_is_not_kept_though_the_pass_is_the_same() {
     ]);
     let calc = ws.path("app/Calc.cls");
     let mut session = start(&ws);
-    session.open(&calc, &held_twice_calc());
+    session.open(&calc, &format!("{}{COUNT_SEARCHES}", held_twice_calc()));
     let listed = lenses(&mut session, &calc);
     let id = session.next_request_id();
     session.send(json!({
@@ -1285,14 +1295,9 @@ fn a_title_that_a_clear_overtook_is_not_kept_though_the_pass_is_the_same() {
     }));
     let first = session.wait_for(|m| m["id"] == json!(id));
     assert_eq!(title(&first["result"]), exact(1));
-    // A kept title answers at once. A search waits 1 s at its start.
-    let started = std::time::Instant::now();
-    assert_eq!(title(&resolve(&mut session, &listed[ADD])), exact(1));
-    assert!(
-        started.elapsed() >= std::time::Duration::from_millis(900),
-        "the answer that the clear overtook was kept: {:?}",
-        started.elapsed()
-    );
+    let (again, searches) = resolve_counting(&mut session, &listed[ADD]);
+    assert_eq!(title(&again), exact(1));
+    assert_eq!(searches, 1, "the answer that the clear overtook was kept");
 }
 
 #[test]
@@ -1304,27 +1309,19 @@ fn an_answer_that_a_later_request_can_change_is_not_kept() {
     let mut session = start(&ws);
     session.open(
         &calc,
-        &format!(
-            "{CALC}/* OXABL-TEST-HOLD:lsp.reference-lens@1000 */\n\
-             /* OXABL-TEST-HOLD:lsp.closing-reference-lens@1000 */\n"
-        ),
+        &format!("{CALC}{COUNT_SEARCHES}/* OXABL-TEST-HOLD:lsp.closing-reference-lens@1000 */\n"),
     );
     let listed = lenses(&mut session, &calc);
     // The marker keeps the first batch open after its answer, so the second
     // resolve always comes while the batch is open.
     for time in 0..2 {
-        let started = std::time::Instant::now();
-        let lens = resolve(&mut session, &listed[ADD]);
+        let (lens, searches) = resolve_counting(&mut session, &listed[ADD]);
         assert!(
             title(&lens).contains("incomplete: other files are not searched"),
             "{}",
             title(&lens)
         );
-        assert!(
-            started.elapsed() >= std::time::Duration::from_millis(900),
-            "resolve {time} came from the cache: {:?}",
-            started.elapsed()
-        );
+        assert_eq!(searches, 1, "resolve {time} came from the cache");
     }
 }
 
@@ -1886,20 +1883,16 @@ fn waiting_resolves_and_searches_hold_no_threads_of_their_own() {
     }
     let mut most = before;
     let mut left = ids.len();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while left > 0 {
+    wait::until("each resolve has its answer", || {
         most = most.max(threads_of(pid));
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{left} answers missing"
-        );
         while let Some(message) = session.try_next(std::time::Duration::from_millis(20)) {
             if ids.iter().any(|id| message["id"] == json!(id)) && message.get("method").is_none() {
                 assert!(message.get("error").is_none(), "{message}");
                 left -= 1;
             }
         }
-    }
+        left == 0
+    });
     // A runner for each of the three batches, a thread for each find
     // references request, and a thread for each of these six that waits for
     // the workspace pass. No thread for a resolve that waits, and no new
@@ -1912,15 +1905,7 @@ fn waiting_resolves_and_searches_hold_no_threads_of_their_own() {
     );
     // The threads of the searches end soon after them, and the memory that
     // they freed goes back with them.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while threads_of(pid) > idle {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{} threads 15 s after the searches, {idle} before them",
-            threads_of(pid)
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    wait::until("the threads of the searches end", || threads_of(pid) <= idle);
 }
 
 /// A class `app.<name>` with a lens for the class, `Size`, `Run` and `Stop`,
@@ -2471,48 +2456,45 @@ const NEW_CALLER: &str = "DEFINE VARIABLE hNew AS HANDLE NO-UNDO.\n\
     RUN doWork IN hNew.\n";
 
 /// A file that the client reports within the interval of the last walk is in
-/// the next search, and the lens count of the search before is not kept. A walk
-/// is reused for one second, so only a run inside that second shows it: on a
-/// loaded machine the test runs again.
+/// the next search, and the lens count of the search before is not kept. The
+/// name of the workspace makes a test build reuse a walk for ten minutes, so the
+/// next search walks again only because of the report.
 #[test]
 fn a_file_created_within_the_walk_interval_is_searched() {
-    const ATTEMPTS: usize = 10;
-    let inside =
-        (0..ATTEMPTS).any(|_| a_created_file_is_searched_in() < std::time::Duration::from_secs(1));
-    assert!(
-        inside,
-        "no run of {ATTEMPTS} stayed inside the walk interval"
-    );
-}
-
-/// Creates a file after a search, checks the next search and the lens, and gives the
-/// time from the walk to the last answer.
-fn a_created_file_is_searched_in() -> std::time::Duration {
-    let ws = Workspace::standard();
+    let files = [
+        ("oxabl.toml", CONFIG),
+        ("main.p", MAIN),
+        ("lib/util.p", UTIL),
+        ("other.p", OTHER),
+        ("third.p", THIRD),
+        ("app/Calc.cls", CALC),
+        ("app/IShape.cls", SHAPE),
+    ];
+    let ws = Workspace::new_under("OXABL-TEST-LIMIT=daemon.reference-walk@600000", &files);
     let util = ws.path("lib/util.p");
     let mut session = start_watching(&ws);
     session.open(&util, UTIL);
     // The first lens is the one of the program, the second is `doWork`.
     let lens = lenses(&mut session, &util).remove(1);
-    let start = std::time::Instant::now();
     // The first search walks the workspace.
     let before = find_places(&mut session, &util, UTIL, "doWork:");
     let kept = count_of(&title(&resolve(&mut session, &lens)));
     assert_eq!(kept, before.len(), "the lens counts the search before");
 
     std::fs::write(ws.path("new.p"), NEW_CALLER).unwrap();
+    // With no report, the search reuses the walk.
+    let unreported = find_places(&mut session, &util, UTIL, "doWork:");
+    assert_eq!(unreported, before, "the workspace was walked again");
     watched(&mut session, &ws, "new.p", 1);
     let after = find_places(&mut session, &util, UTIL, "doWork:");
     let counted = count_of(&title(&resolve(&mut session, &lens)));
-    let elapsed = start.elapsed();
-    let new_uri = file_uri(&ws.path("new.p"));
+    // The server writes the `=` and `@` of the directory in its own way.
     assert!(
-        after.iter().any(|(uri, _)| *uri == new_uri),
+        after.iter().any(|(uri, _)| uri.ends_with("/new.p")),
         "the new file is not in {after:?}"
     );
     assert_eq!(after.len(), before.len() + 1);
     assert_eq!(counted, after.len(), "the lens keeps the short count");
-    elapsed
 }
 
 /// Two procedures and two functions: each case below reaches some of them.

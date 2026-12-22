@@ -595,7 +595,7 @@ fn a_lens_never_waits_for_the_index_and_the_client_is_asked_again_when_it_is_bui
     let first = lenses.as_array().unwrap()[0].clone();
     // The first resolve asks for the rows and the pass; the build of the index
     // is held until the test makes `release`. Each resolve answers meanwhile.
-    let mut resolve = |session: &mut Session| {
+    let resolve = |session: &mut Session| {
         let resolved = session.request("codeLens/resolve", first.clone());
         let title = resolved["result"]["command"]["title"].as_str().unwrap();
         assert_eq!(title, "usage not known yet", "{resolved}");
