@@ -2088,8 +2088,7 @@ impl ProcessContext<'_> {
             // A value holding `{file.i}` includes that file where it is
             // referenced, as the AVM does. A name already being expanded is
             // left as text, so a value that names itself ends.
-            let rescan = val_len > 0
-                && depth < MAX_INCLUDE_DEPTH
+            let rescan = depth < MAX_INCLUDE_DEPTH
                 && holds_include_ref(&val)
                 && !self
                     .expanding_vars
