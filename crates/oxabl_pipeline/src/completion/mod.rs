@@ -416,7 +416,7 @@ pub fn complete(
             text,
             &tokens,
             at,
-            found.window_start,
+            &found,
             reference,
         )?),
         None => None,

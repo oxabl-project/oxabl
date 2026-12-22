@@ -214,9 +214,18 @@ impl Engine<'_, '_, '_, '_> {
             .changed
             .is_some_and(|(from, _)| from < self.found.word_start);
         let semantic = &base.navigation.model.semantic;
-        for place in &mapped.places {
+        // The bindings stop before the word, which the base can hold in part:
+        // it must not bind a table for its own spelling.
+        let before = if mapped.word_places.is_empty() {
+            &mapped.places
+        } else {
+            &mapped.word_places
+        };
+        for place in before {
             oxabl_common::test_tally::count(REPLAYED);
             speller.places.extend(semantic.bindings_at(schema, *place));
+        }
+        for place in &mapped.places {
             self.take_names(base, *place, &mut speller);
         }
         speller

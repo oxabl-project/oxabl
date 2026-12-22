@@ -700,3 +700,58 @@ fn an_edit_before_the_cursor_of_a_stale_base_keeps_the_database_of_a_name() {
         tables_named(first.list(), "Customer")
     );
 }
+
+/// `cust` abbreviates one table of `dbb` and two of `dba`, so the analysis of
+/// the partial word binds the table of `dbb`. The word does not bind for its
+/// own spelling: with the whole name written, `Customer` is of two databases.
+#[test]
+fn the_word_under_the_cursor_binds_no_table_for_its_own_spelling() {
+    const DBA: &str = "ADD TABLE \"Customer\"\nADD FIELD \"a\" OF \"Customer\" AS integer\n\
+                       ADD TABLE \"CustOrder\"\nADD FIELD \"a\" OF \"CustOrder\" AS integer\n";
+    const DBB: &str = "ADD TABLE \"Customer\"\nADD FIELD \"b\" OF \"Customer\" AS integer\n";
+    let files = || {
+        Files::config_a(Case::Upper)
+            .file(
+                "oxabl.toml",
+                "[workspace]\nname = \"complete\"\n\
+                 [workspace.sources]\ninclude_paths = [\".\"]\n\
+                 [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+                 [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n\
+                 [workspace.style]\nkeyword_case = \"Uppercase\"\n",
+            )
+            .file("db/dba.df", DBA)
+            .file("db/dbb.df", DBB)
+    };
+    let both = pairs(&[
+        ("Database table, dba", "dba.Customer"),
+        ("Database table, dbb", "dbb.Customer"),
+    ]);
+    for marked in [
+        "FIND FIRST cust|.\n",
+        "FIND FIRST cu|st.\n",
+        "FOR EACH cust|:\nEND.\n",
+    ] {
+        let answer = files().start_multi().complete("main.p", marked);
+        // A `FOR` header also lists the buffer that it declares.
+        let (tables, buffers): (BTreeSet<_>, BTreeSet<_>) = tables_named(answer.list(), "Customer")
+            .into_iter()
+            .partition(|(detail, _)| detail.starts_with("Database table"));
+        assert_eq!(tables, both, "{marked}");
+        assert!(
+            buffers.iter().all(|(_, insert)| insert != "Customer"),
+            "{marked}: {buffers:?}"
+        );
+    }
+
+    // An earlier statement does bind it.
+    let answer = files()
+        .start_multi()
+        .complete("main.p", "FIND FIRST cust.\nFIND NEXT cust|.\n");
+    assert_eq!(
+        tables_named(answer.list(), "Customer"),
+        pairs(&[
+            ("Database table, dba", "dba.Customer"),
+            ("Database table, dbb", "Customer"),
+        ])
+    );
+}

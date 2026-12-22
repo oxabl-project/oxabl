@@ -8,6 +8,7 @@ use oxabl_lexer::Kind;
 use oxabl_semantic::{ScopeId, ScopeKind};
 
 use super::CompletionBase;
+use super::context::Found;
 use super::tokens::{TextDiff, TokenStream};
 
 /// The cursor and the window start of the current text, placed in a base.
@@ -18,6 +19,8 @@ pub(crate) struct Mapped {
     /// Each place of the cursor in the expanded text of the base, one for each
     /// expansion of the document.
     pub places: Vec<u32>,
+    /// Each place of the start of the word at the cursor.
+    pub word_places: Vec<u32>,
     /// Each place of the start of the statement window.
     pub window_places: Vec<u32>,
     /// The base was made from an older text.
@@ -53,8 +56,8 @@ impl Mapped {
     }
 }
 
-/// Place the cursor at byte `cursor` and the window at `window_start` of
-/// `text` in `base`. `None` when the cursor has no place in the analysed text:
+/// Place the cursor at byte `cursor` of `text`, and the window and the word of
+/// `found`, in `base`. `None` when the cursor has no place in the analysed text:
 /// an `&IF` branch the preprocessor did not take, or text the expansion lost.
 /// With `reference`, the cursor is the `{` of a reference that the expansion
 /// replaced: its place is right after the byte before it.
@@ -64,7 +67,7 @@ pub(crate) fn map(
     text: &str,
     tokens: &TokenStream<'_>,
     cursor: u32,
-    window_start: u32,
+    found: &Found,
     reference: bool,
 ) -> Option<Mapped> {
     let ids = base
@@ -191,7 +194,8 @@ pub(crate) fn map(
     if places.is_empty() {
         return None;
     }
-    let window_places = places_of(window_start);
+    let window_places = places_of(found.window_start);
+    let word_places = places_of(found.word_start);
     let changed = stale.then(|| (prefix as u32, (old.len() - suffix) as u32));
     let scope_changed = stale && {
         let new_changed = (prefix, new.len() - suffix);
@@ -208,6 +212,7 @@ pub(crate) fn map(
     Some(Mapped {
         ids,
         places,
+        word_places,
         window_places,
         stale,
         changed,
