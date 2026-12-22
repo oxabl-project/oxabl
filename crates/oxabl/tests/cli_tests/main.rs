@@ -69,6 +69,7 @@ mod format_df_cli;
 mod format_stability;
 mod handles_recovered_cli;
 mod head_parse_forms_cli;
+mod hints_cli;
 mod include_arg_quotes_cli;
 mod include_findings_cli;
 mod include_includers_cli;

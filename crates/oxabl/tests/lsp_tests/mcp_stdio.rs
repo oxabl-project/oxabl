@@ -1835,3 +1835,16 @@ fn the_worker_tools_take_the_inputs_of_the_tools_of_the_extension() {
         assert_eq!(ours["additionalProperties"], false);
     }
 }
+
+#[test]
+fn the_check_tool_shows_the_hint_of_a_finding() {
+    let workspace = Workspace::new();
+    std::fs::write(workspace.root.join("typo.p"), "DISPLAY Customer.CustNun.\n").unwrap();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let text = mcp.text("check", json!({"path": "typo.p"}));
+    assert!(
+        text.contains("  help: did you mean `CustNum`?"),
+        "got {text}"
+    );
+}

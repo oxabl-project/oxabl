@@ -2606,8 +2606,13 @@ impl IncludeRows {
         };
         let mut candidate = self.newest.get(&key).copied();
         while let Some(row) = candidate {
-            if out.include_origin[row].diagnostic.message == d.message {
-                out.include_origin[row].expansions.push(occurrence);
+            let found = &mut out.include_origin[row];
+            if found.diagnostic.message == d.message {
+                // Two expansions can see different names.
+                if found.diagnostic.hint != d.hint {
+                    found.diagnostic.drop_hint();
+                }
+                found.expansions.push(occurrence);
                 return;
             }
             candidate = self.older[row];

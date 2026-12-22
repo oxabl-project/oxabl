@@ -65,6 +65,7 @@ mod expanded_unit_lsp;
 mod folding_selection_lsp;
 mod hierarchy_index_lsp;
 mod hierarchy_lsp;
+mod hints_lsp;
 mod hover_cancel_lsp;
 mod hover_effects_lsp;
 mod hover_effects_unknown_read_lsp;

@@ -59,6 +59,8 @@ pub mod unused_variable;
 pub mod valexp_bypassed;
 pub mod whole_index_scan;
 
+mod spelling;
+
 // The `RUN` statements and call-graph entries the call rules read.
 mod call_support;
 // The class default buffers, for DB008 and DB009.
