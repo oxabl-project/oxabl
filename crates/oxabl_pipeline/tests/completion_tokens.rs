@@ -13,7 +13,7 @@ use oxabl_pipeline::completion::{
     CompletionBase, CompletionList, CompletionRequest, FreshListing, Prior, complete, lex,
     wants_base,
 };
-use oxabl_pipeline::{LintPipeline, PipelineConfig};
+use oxabl_pipeline::{LintPipeline, PipelineConfig, lex_parse_counts};
 use oxabl_style::KeywordCase;
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -241,4 +241,52 @@ fn a_request_answers_as_with_a_full_lex_and_lexes_only_the_edit() {
         "no filled built-in function"
     );
     assert_eq!(after - before, 0, "a request for a built-in function lexed");
+
+    // The members of a handle variable come from the statements that store
+    // into it. Each request of the server has its own navigation over the
+    // model of the base: none parses the base, and one model is lexed once.
+    let source = format!("DEFINE VARIABLE hq AS HANDLE NO-UNDO.\nCREATE QUERY hq.\n{source}");
+    let (text, offset) = typed_at(&source, lines / 2, "  hq:");
+    let expansion = handle.expand(&text);
+    let model = Arc::new(
+        handle
+            .navigation_model(&expansion)
+            .expect("it preprocesses"),
+    );
+    let tokens = lex(&text);
+    let ask_handle = || {
+        let navigation = handle
+            .navigation_with(&expansion, Arc::clone(&model), &none)
+            .expect("it preprocesses");
+        let base = CompletionBase {
+            navigation: &navigation,
+            text: &text,
+            fragment: false,
+            stale: false,
+            tokens: Some(&tokens),
+            classes: None,
+            callees: None,
+        };
+        let (lexed, parses, _) = lex_parse_counts().expect("the counters are on");
+        let list = complete(&request(&text, offset as u32), Some(&base)).expect("a list");
+        let (lexed_after, parses_after, _) = lex_parse_counts().expect("the counters are on");
+        assert!(
+            list.items
+                .iter()
+                .any(|item| item.label.eq_ignore_ascii_case("QUERY-PREPARE")),
+            "not the members of a query handle"
+        );
+        (lexed_after - lexed, parses_after - parses)
+    };
+    let (first, second) = (ask_handle(), ask_handle());
+    assert_eq!(
+        (first.1, second.1),
+        (0, 0),
+        "a handle member request parsed"
+    );
+    assert!(
+        first.0 >= expansion.expanded().expect("it preprocesses").text.len(),
+        "the first request reads the tokens of the base"
+    );
+    assert_eq!(second.0, 0, "a later request lexed the base again");
 }

@@ -448,7 +448,7 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
         let navigation = self.base.navigation;
         let semantic = &navigation.model.semantic;
         let expanded = Expanded {
-            tokens: navigation.parsed().tokens,
+            tokens: navigation.tokens(),
             text: &navigation.expanded.text,
         };
         if let Some(known) = self.memo.borrow().get(&(sym, depth)) {
