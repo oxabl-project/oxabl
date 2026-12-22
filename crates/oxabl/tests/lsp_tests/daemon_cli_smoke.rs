@@ -366,7 +366,7 @@ fn a_socket_path_over_the_limit_ends_the_client_at_once() {
     std::fs::create_dir(&base).expect("a long base directory");
 
     let mut editor = Editor::start(root.path(), &base);
-    let status = exits_within(&mut editor.child.0, Duration::from_secs(15))
+    let status = wait::exited_within(&mut editor.child.0, wait::HANG_LIMIT)
         .expect("the editor shim gives up");
     assert!(!status.success());
     let stderr = editor.stderr(Duration::from_secs(5));
@@ -640,7 +640,7 @@ impl TwoBuilds {
         let old_daemon = wait_for_registration(&self.registration_path);
         let newer = self.editor(&self.new_binary);
         assert!(
-            exits_within(&mut old.child.0, Duration::from_secs(15)).is_some(),
+            wait::exited_within(&mut old.child.0, wait::HANG_LIMIT).is_some(),
             "the newer build stops the older daemon"
         );
         let said = old.stderr(Duration::from_secs(5));
@@ -661,7 +661,7 @@ fn a_newer_build_keeps_the_root_when_the_older_client_restarts() {
     let (old_daemon, newer) = builds.take_over();
 
     let mut restarted = builds.editor(&builds.old_binary);
-    let (notifications, response) = restarted.frames(Duration::from_secs(15));
+    let (notifications, response) = restarted.frames(wait::HANG_LIMIT);
     let response = response.expect("the older client answers initialize");
     assert_eq!(
         response["error"]["data"]["oxablReason"], "newerBuild",
@@ -678,7 +678,7 @@ fn a_newer_build_keeps_the_root_when_the_older_client_restarts() {
             .any(|notification| notification["method"] == "window/showMessage"),
         "an editor that does not show the error itself gets a message: {notifications:?}"
     );
-    let status = exits_within(&mut restarted.child.0, Duration::from_secs(15))
+    let status = wait::exited_within(&mut restarted.child.0, wait::HANG_LIMIT)
         .expect("the older client ends");
     assert!(!status.success());
 
@@ -704,7 +704,7 @@ fn a_newer_build_keeps_the_root_when_the_older_client_restarts() {
         &[],
         serde_json::json!({"showsNewerBuild": true}),
     );
-    let (notifications, response) = shows.frames(Duration::from_secs(15));
+    let (notifications, response) = shows.frames(wait::HANG_LIMIT);
     let response = response.expect("the older client answers initialize");
     assert_eq!(response["error"]["data"]["oxablReason"], "newerBuild");
     assert!(
@@ -738,7 +738,7 @@ fn a_newer_build_takes_over_again_from_a_client_that_knows_no_marker() {
     let _replacement = PidGuard(replacement.pid);
     assert_ne!(replacement.build, old_daemon.build);
     assert!(
-        exits_within(&mut restarted.child.0, Duration::from_secs(15)).is_some(),
+        wait::exited_within(&mut restarted.child.0, wait::HANG_LIMIT).is_some(),
         "the second older daemon is stopped"
     );
 }
@@ -756,14 +756,7 @@ fn a_second_newer_client_joins_when_the_older_daemon_is_already_replaced() {
     let first = builds.editor(&builds.new_binary);
     // The first client claims the root just before it holds.
     let marker = builds.registration_path.with_extension("marker");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !marker.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the newer client claims the root"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait::until("the newer client claims the root", || marker.exists());
     let second = builds.editor(&builds.new_binary);
 
     let answer = first.answer();
@@ -771,7 +764,7 @@ fn a_second_newer_client_joins_when_the_older_daemon_is_already_replaced() {
     let replacement = wait_for_registration(&builds.registration_path);
     let _replacement = PidGuard(replacement.pid);
     assert_ne!(replacement.build, old_daemon.build);
-    let (_, response) = second.frames(Duration::from_secs(15));
+    let (_, response) = second.frames(wait::HANG_LIMIT);
     let response = response.unwrap_or_else(|| {
         panic!(
             "the second client has no session: {}",
@@ -779,7 +772,7 @@ fn a_second_newer_client_joins_when_the_older_daemon_is_already_replaced() {
         )
     });
     assert!(response["result"]["capabilities"].is_object(), "{response}");
-    assert!(exits_within(&mut old.child.0, Duration::from_secs(15)).is_some());
+    assert!(wait::exited_within(&mut old.child.0, wait::HANG_LIMIT).is_some());
 }
 
 /// A released client tries three times in one process, and its editor starts it four
@@ -805,13 +798,15 @@ fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
             ))
         };
         let mut daemon = launch();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while std::fs::read(&builds.registration_path)
-            .ok()
-            .and_then(|body| serde_json::from_slice::<Registration>(&body).ok())
-            .is_none_or(|registration| registration.pid != daemon.0.id())
-        {
-            assert!(Instant::now() < deadline, "the older daemon registers");
+        let mut stopped = false;
+        wait::until("the older daemon registers", || {
+            let registered = std::fs::read(&builds.registration_path)
+                .ok()
+                .and_then(|body| serde_json::from_slice::<Registration>(&body).ok())
+                .is_some_and(|registration| registration.pid == daemon.0.id());
+            if registered {
+                return true;
+            }
             if let Some(status) = daemon.0.try_wait().expect("the state of the daemon") {
                 match status.code() {
                     // Windows can release the lock of the daemon before it only after its
@@ -824,11 +819,14 @@ fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
                     // The newer client found this daemon while it still waited for the one
                     // before, and stopped it at once. A stop ends the process with code 0
                     // on Windows, where the registration goes too, and with a signal on Unix.
-                    Some(0) | None => return daemon,
+                    Some(0) | None => stopped = true,
                     Some(code) => panic!("the older daemon ends with {code}"),
                 }
             }
-            std::thread::sleep(Duration::from_millis(10));
+            stopped
+        });
+        if stopped {
+            return daemon;
         }
         end_hold(&daemon.0.id().to_string());
         daemon
@@ -837,13 +835,13 @@ fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
     let newer = builds.editor(&builds.new_binary);
     for count in 1..13 {
         assert!(
-            exits_within(&mut old.0, Duration::from_secs(15)).is_some(),
+            wait::exited_within(&mut old.0, wait::HANG_LIMIT).is_some(),
             "older daemon {count} is stopped"
         );
         old = start_old();
     }
     assert!(
-        exits_within(&mut old.0, Duration::from_secs(15)).is_some(),
+        wait::exited_within(&mut old.0, wait::HANG_LIMIT).is_some(),
         "the last older daemon is stopped"
     );
     end_hold("");
@@ -863,10 +861,13 @@ fn only_a_marker_with_a_live_writer_holds_a_start_back() {
     let registration_path = registration_path_in(root.path(), cache.path());
     let first = ChildGuard(launch_daemon(root.path(), cache.path()));
     wait_for_registration(&registration_path);
+    let now = std::fs::metadata(&registration_path)
+        .and_then(|file| file.modified())
+        .expect("the time of the registration");
     drop(first);
     let marker = registration_path.with_extension("marker");
     let write_marker = |pid: u32| {
-        let written_ms = std::time::SystemTime::now()
+        let written_ms = now
             .duration_since(std::time::UNIX_EPOCH)
             .expect("a time after 1970")
             .as_millis();
@@ -883,7 +884,7 @@ fn only_a_marker_with_a_live_writer_holds_a_start_back() {
 
     write_marker(std::process::id());
     let held = Editor::start(root.path(), cache.path());
-    let (_, response) = held.frames(Duration::from_secs(15));
+    let (_, response) = held.frames(wait::HANG_LIMIT);
     let response = response.expect("an answer to initialize");
     assert_eq!(
         response["error"]["data"]["oxablReason"], "newerBuild",
@@ -1829,7 +1830,7 @@ impl Editor {
         registration_path: &std::path::Path,
         old_pid: u32,
     ) -> (Vec<serde_json::Value>, serde_json::Value) {
-        match self.frames(Duration::from_secs(15)) {
+        match self.frames(wait::HANG_LIMIT) {
             (notifications, Some(response)) => (notifications, response),
             (_, None) => {
                 let started = std::fs::read(registration_path)
@@ -1850,7 +1851,7 @@ impl Editor {
     /// The answer to `initialize`, for an editor that stays.
     fn answer(&self) -> serde_json::Value {
         // A slow start sends a log message first.
-        self.frames(Duration::from_secs(15))
+        self.frames(wait::HANG_LIMIT)
             .1
             .unwrap_or_else(|| panic!("the editor shim did not answer initialize"))
     }

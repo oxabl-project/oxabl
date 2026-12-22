@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::dap::{Dap, Project, frame};
 use common::fake_avm;
@@ -924,14 +924,7 @@ impl WindowsAvm {
     }
 
     fn ends_within(&self, wait: Duration) -> bool {
-        let deadline = std::time::Instant::now() + wait;
-        while self.runs() {
-            if std::time::Instant::now() > deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        true
+        common::wait::poll_within(wait, || !self.runs())
     }
 }
 
@@ -966,11 +959,7 @@ fn keep_to_the_end(project: &Project, command: Value) {
 }
 
 fn wait_for_file(path: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !Path::new(path).exists() {
-        assert!(Instant::now() < deadline, "{path} was not written");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    common::wait::until("the program writes its file", || Path::new(path).exists());
 }
 
 #[test]

@@ -355,13 +355,11 @@ fn a_client_names_the_abort_of_its_daemon_after_the_starter_has_gone() {
     let pid = joiner.daemon_pid().expect("a daemon serves the session");
     starter.end_client();
     // The daemon moves its stderr when it sees that the reader has gone.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while std::fs::read_link(format!("/proc/{pid}/fd/2"))
-        .is_ok_and(|target| target.to_string_lossy().starts_with("pipe:"))
-    {
-        assert!(Instant::now() < deadline, "the daemon kept the dead pipe");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let stderr = format!("/proc/{pid}/fd/2");
+    wait::until("the daemon leaves the dead pipe", || {
+        !std::fs::read_link(&stderr)
+            .is_ok_and(|target| target.to_string_lossy().starts_with("pipe:"))
+    });
 
     joiner.open(
         &root.join("aborts.p"),
