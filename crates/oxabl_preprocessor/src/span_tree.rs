@@ -338,6 +338,10 @@ pub struct PreprocessedFile {
     pub skipped_includes: Vec<SkippedInclude>,
     /// Every stretch of text, at any depth, inside a branch that was not taken.
     pub skipped_text: Vec<SkippedText>,
+    /// Every `&IF` chain of every processed source, at any depth, from its
+    /// `&IF` to the end of its `&ENDIF`, or of the source when it is not
+    /// closed. In the order the chains end.
+    pub conditional_chains: Vec<FileSpan>,
     /// Every branch of every `&IF` chain, at any depth, in the order the
     /// branches end.
     pub branches: Vec<IfBranch>,
@@ -393,6 +397,7 @@ impl PreprocessedFile {
             resolved_includes: Vec::new(),
             skipped_includes: Vec::new(),
             skipped_text: Vec::new(),
+            conditional_chains: Vec::new(),
             branches: Vec::new(),
             include_files: Vec::new(),
             missed_expansion: false,

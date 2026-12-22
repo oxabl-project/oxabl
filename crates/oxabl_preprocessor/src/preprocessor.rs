@@ -221,6 +221,7 @@ impl<'fs> Preprocessor<'fs> {
             resolved_includes: Vec::new(),
             skipped_includes: Vec::new(),
             skipped_text: Vec::new(),
+            conditional_chains: Vec::new(),
             branches: Vec::new(),
             include_files: Vec::new(),
             tracking: self.branch_tracking,
@@ -277,6 +278,7 @@ impl<'fs> Preprocessor<'fs> {
         processed.resolved_includes = ctx.resolved_includes;
         processed.skipped_includes = ctx.skipped_includes;
         processed.skipped_text = ctx.skipped_text;
+        processed.conditional_chains = ctx.conditional_chains;
         processed.branches = ctx.branches;
         processed.include_files = ctx.include_files;
         processed.missed_expansion = ctx.missed_expansion;
@@ -351,6 +353,8 @@ struct ProcessContext<'a> {
     skipped_includes: Vec<SkippedInclude>,
     /// Stretches of text in branches that were not taken.
     skipped_text: Vec<SkippedText>,
+    /// See [`PreprocessedFile::conditional_chains`].
+    conditional_chains: Vec<FileSpan>,
     /// Every branch of every `&IF` chain, with what is known of it.
     branches: Vec<IfBranch>,
     /// The path of each include expansion, by the file id of its text.
@@ -795,6 +799,7 @@ impl ProcessContext<'_> {
                                         (true, false) => BranchState::NotTaken,
                                     },
                                     body_start: directive.end,
+                                    chain_start: i,
                                     branches_from: self.branches.len(),
                                 });
                                 emitting = emitting && cond_result;
@@ -949,6 +954,7 @@ impl ProcessContext<'_> {
                                 }
                                 if let Some(state) = if_stack.pop() {
                                     self.close_branch(file, &state, i);
+                                    self.note_chain(file, state.chain_start, directive.end);
                                 }
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
@@ -1233,6 +1239,7 @@ impl ProcessContext<'_> {
         for state in if_stack.iter_mut().rev() {
             state.state = BranchState::Undecided;
             self.close_branch(file, state, len);
+            self.note_chain(file, state.chain_start, len);
             self.knowledge.all_uncertain = true;
             let site = FileSpan {
                 file,
@@ -1357,6 +1364,16 @@ impl ProcessContext<'_> {
                 self.knowledge.learn(name, known, scoped);
             }
         }
+    }
+
+    fn note_chain(&mut self, file: FileId, start: usize, end: usize) {
+        self.conditional_chains.push(FileSpan {
+            file,
+            span: Span {
+                start: u32::try_from(start).unwrap_or(u32::MAX),
+                end: u32::try_from(end).unwrap_or(u32::MAX),
+            },
+        });
     }
 
     /// List the text in `[start, end)` of `source`, inside a branch that is not
@@ -3396,6 +3413,8 @@ struct IfState {
     state: BranchState,
     /// Where the text of the current branch starts.
     body_start: usize,
+    /// Where the chain's `&IF` starts.
+    chain_start: usize,
     /// How many branches the run had recorded when the chain opened.
     branches_from: usize,
 }

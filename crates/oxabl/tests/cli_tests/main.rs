@@ -39,6 +39,7 @@ mod class_contracts_cli;
 mod class_members_cli;
 mod class_name_cli;
 mod command_text_cli;
+mod condition_cli;
 mod config_schema_cli;
 mod conformance_cli;
 #[cfg(unix)]
@@ -68,6 +69,7 @@ mod format_df_cli;
 mod format_stability;
 mod handles_recovered_cli;
 mod head_parse_forms_cli;
+mod hints_cli;
 mod include_arg_quotes_cli;
 mod include_findings_cli;
 mod include_includers_cli;
@@ -103,6 +105,7 @@ mod related_cli;
 // The scripts need a POSIX shell.
 #[cfg(unix)]
 mod release_vsix_script;
+mod rename_blockers_cli;
 mod rename_cli;
 mod schema_cache;
 mod schema_check_cli;

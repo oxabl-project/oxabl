@@ -616,6 +616,9 @@ All findings of one class name in a file get the same fix, so `--fix` adds one `
 `Add OVERRIDE` is preferred. It inserts ` OVERRIDE` after the last access word of the method header, or after `METHOD`.
 
 `Add a stub of <method, property or event> <name>` is not preferred. It inserts the member before the `END` of the class, at the indentation of the first member. `class-members.md`, "Class contracts", says when each fix is offered.
+### Change to a near name
+
+Title ``Change to `x` ``, not preferred: the name is a guess, so `--fix` never applies it. The edit writes the near name over the misspelled one. A finding has it only when its hint names exactly one candidate (`docs/design/finding-hints.md`).
 
 ## Out of scope
 

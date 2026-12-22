@@ -11,4 +11,5 @@
 # The number below also holds the strict rules and the class name rules (36 KB).
 # The number below also holds the transaction view (34 KB).
 # The number below also holds the security and class contract rules (56 KB).
-2495703
+# The number below also holds the flow rules and the hints (85 KB).
+2581050

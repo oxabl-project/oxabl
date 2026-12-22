@@ -67,6 +67,11 @@ pub struct Diagnostic {
     pub span: FileSpan,
     pub labels: Vec<Label>,
     pub help: Option<String>,
+    /// What the author probably meant, or a fact that helps to see it
+    /// (`docs/design/finding-hints.md`). `help` starts with it. It is never
+    /// part of `message`, which a baseline and the include fold compare.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub hint: Option<String>,
     /// The fixes of this finding, preferred first. Empty for most findings.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub fixes: Vec<Fix>,
@@ -181,6 +186,7 @@ impl Diagnostic {
             span,
             labels: Vec::new(),
             help: None,
+            hint: None,
             fixes: Vec::new(),
             needs_complete_class_listing: false,
             unless_skipped_text_holds: None,
@@ -196,6 +202,7 @@ impl Diagnostic {
             span,
             labels: Vec::new(),
             help: None,
+            hint: None,
             fixes: Vec::new(),
             needs_complete_class_listing: false,
             unless_skipped_text_holds: None,
@@ -211,6 +218,7 @@ impl Diagnostic {
             span,
             labels: Vec::new(),
             help: None,
+            hint: None,
             fixes: Vec::new(),
             needs_complete_class_listing: false,
             unless_skipped_text_holds: None,
@@ -247,6 +255,33 @@ impl Diagnostic {
     pub fn with_help(mut self, help: String) -> Self {
         self.help = Some(help);
         self
+    }
+
+    /// Set the hint, a whole sentence, and put it at the start of `help`. Call
+    /// it once, after [`with_help`](Self::with_help).
+    pub fn with_hint(mut self, hint: String) -> Self {
+        debug_assert!(self.hint.is_none());
+        self.help = Some(match self.help.take() {
+            Some(help) => format!("{hint} {help}"),
+            None => hint.clone(),
+        });
+        self.hint = Some(hint);
+        self
+    }
+
+    /// Remove the hint, also from `help`.
+    pub fn drop_hint(&mut self) {
+        let Some(hint) = self.hint.take() else {
+            return;
+        };
+        self.help = self
+            .help
+            .take()
+            .and_then(|help| {
+                help.strip_prefix(&hint)
+                    .map(|rest| rest.trim_start().to_string())
+            })
+            .filter(|rest| !rest.is_empty());
     }
 }
 

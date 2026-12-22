@@ -99,6 +99,9 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | DB003 | order-from-index | `FOR EACH` without `BY` where the order is consumed (output, `FIRST-OF`, `FIRST`/`LAST`) | No |
 | DB004 | missing-fields-list | Query without `FIELDS` in client/server code paths | Yes, from fields used in scope |
 | DB007 | break-group-skipped | `FIRST-OF` or `LAST-OF` that a `NEXT` or a condition on the row can skip | No |
+| DB008 | class-buffer-moved | A class default buffer used after a call of a method of the class that positions it | No |
+| DB009 | class-buffer-unpositioned | A class default buffer tested or read before the method positions it | No |
+| DB010 | condition-always-false | A condition that is never true: AVAILABLE after RELEASE, or a literal FALSE | No |
 | DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
 | DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |
@@ -116,6 +119,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | CL003 | signature-mismatch | Static `RUN` arguments differ from callee parameters in count, type or mode | No |
 | CL004 | unresolved-call | `RUN` target not found on PROPATH | No |
 | CL005 | shared-state | `NEW SHARED` or `SHARED` variables, buffers, frames, streams | No |
+| CL015 | output-overwritten | An OUTPUT argument overwritten on every path before it is read | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.

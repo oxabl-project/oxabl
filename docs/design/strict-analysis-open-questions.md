@@ -1198,6 +1198,31 @@ What the later slices need:
   rules' own selection functions over the same facts. See
   [`inlay-hints.md`](inlay-hints.md).
 
+### 8.9 Class default buffers across methods (DB008, DB009)
+
+Both rules rest on B3. These facts add to it, from compiler runs with OpenEdge 12.8:
+
+- A method that positions the default buffer moves the record its caller holds. After a `FIND LAST`, or a `FOR EACH ... LEAVE`, in the callee the caller reads the callee's record. After a `FOR EACH` that ran to the end the caller has no record. A `FOR FIRST` keeps its record after the block.
+- In `t.f = method()`, also inside `ASSIGN`, the write goes to the record the method positioned: the target is written after the call.
+- A base class and a subclass have separate default buffers. A method inherited from the base class does not move the buffer of the subclass.
+- A static method cannot use a default buffer that instance methods use (error 14422).
+
+One analysis (`class_buffer.rs`) follows each default buffer of a database table through the methods of the class. It takes at most 64 buffers, follows calls through 16 levels and names at most 63 calls of one method. A buffer is not followed when a `DEFINE QUERY`, a `DEFINE DATA-SOURCE` or `BUFFER t:` names it, or a trigger or a property accessor reads it.
+
+A method moves a buffer when it positions or releases it on a path where the buffer may still hold the record the method was entered with: `IF NOT AVAILABLE t THEN FIND ...` moves nothing for a caller that holds a record. A method that reads `ROWID(t)` or `RECID(t)` is taken to restore the record.
+
+DB009 has one known cost. A class that loads a record in one method and reads it in others gives a finding in each reader that some caller in the class does not supply, and in each public reader that the class does not call. That is the order dependence the rule reports, and it can also be the design of the class.
+
+### 8.10 Conditions that are never true (DB010)
+
+A compiler run with OpenEdge 12.8 shows that a buffer is not available after `RELEASE`. The rule follows "every path released this buffer" over the CFG of each routine. Any other statement that names the buffer ends the fact. A buffer that the routine does not define itself also loses the fact at a call, an input statement and an object or handle member, because the code they run can find a record into it.
+
+The fact starts on the normal edge out of the `RELEASE` only. What a `RELEASE` or a `DELETE` that fails leaves in the buffer is not confirmed with a compiler run, so a `RELEASE` that raises an error, `RELEASE ... NO-ERROR` and `DELETE` do not give the fact. The same holds for what an `UNDO` does to a released buffer: an `UNDO` ends the fact.
+
+A literal is read only when the root file or an include wrote it outside every `&IF` chain. A literal that a `{&name}` or an include argument gave, or that stands in a branch of an `&IF`, is a build choice and is unknown. A condition is not reported when a chain starts or ends inside it or between it and the words around it, because another build can have other text there. The decision uses the places of the directives, which the preprocessor records, and not the text of a skipped branch. The analysis asks for one byte at a time, so a run without the rule only records the places of the chains.
+
+A literal in the plain text of an include that a branch names is reported: the include wrote it outside every chain.
+
 ## 9. Unknown values and records that may be missing
 
 `oxabl_nulls` follows three things through the flow graph of each unit (`oxabl_flow`): the unknown
@@ -1824,3 +1849,19 @@ bare name that nothing defines (a typo, a procedure that was removed, a class th
 procedures of a template that no longer exists). Some right findings depend on the configured
 search path: in the second corpus, callers in one directory call two programs that exist in two
 directories with different lists, and only one of the directories is on the configured path.
+
+### 10.7 An output argument that nobody reads (CL015)
+
+CL015 `output-overwritten` runs a backward analysis over the CFG of each routine. After an `OUTPUT` argument it asks two things of every path: does something read the variable, and does the routine end normally with it (an output parameter only). A finding needs "no" for both on every path, and an overwrite on some path.
+
+A compiler run with OpenEdge 12.8 gives these facts:
+
+| The callee | The variable of the caller afterwards |
+|---|---|
+| never sets its `OUTPUT` parameter | the initial value of the parameter, so a second `OUTPUT` argument overwrites |
+| sets it, then `RETURN ERROR` | the old value, so a path that ends with `RETURN ERROR` does not hand a value to the caller |
+| sets it, then `UNDO, THROW` | the new value, so a path with `UNDO, THROW` reads an output parameter |
+
+The rule does not report a variable that another routine names, or a local variable that nothing reads. A reset to a blank value right after the call is a deliberate discard as far as the rule can tell. A callee is known not to set its output only when it is a routine of the same file that declares an output parameter and never names it again. The rule reads nothing about a callee in another file.
+
+The finding does not ask to remove the call, because the call may run for its side effect.

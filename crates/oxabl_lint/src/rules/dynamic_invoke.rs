@@ -64,11 +64,13 @@ use oxabl_ast::{
     StmtList,
 };
 use oxabl_common::{Diagnostic, Severity};
+use oxabl_index::calls::Cause;
 use oxabl_lexer::{Kind, tokenize};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::CL002;
 use super::syntactic::{Visitor, file_span, source_of, walk_block};
+use crate::RunShared;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "dynamic-invoke";
@@ -79,14 +81,31 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.
 pub const DESCRIPTION: &str = "DYNAMIC-FUNCTION, DYNAMIC-INVOKE, DYNAMIC-NEW, DYNAMIC-PROPERTY and CALL objects are resolved at run time";
 
+/// [`check`] with nothing shared with other rules.
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
 /// Entry point.
-pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn check(
+    program: StmtList,
+    _sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     let mut v = DynamicCalls {
         ctx,
         diags: Vec::new(),
         reported: std::collections::HashSet::new(),
     };
     walk_block(&mut v, ctx.pools, program);
+    // A `DYNAMIC-FUNCTION` that the rename of a routine counts and that the
+    // walk did not reach.
+    for blocker in &shared.calls(program, ctx).blockers {
+        if blocker.cause == Cause::DynamicFunction {
+            v.report(blocker.at, "DYNAMIC-FUNCTION");
+        }
+    }
     v.diags
 }
 

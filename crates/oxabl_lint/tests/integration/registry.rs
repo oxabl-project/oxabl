@@ -110,6 +110,10 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("CL009", "missing-abstract-member", "strict.calls", warning),
             ("CL010", "missing-override", "strict.calls", warning),
             ("CL011", "override-without-base", "strict.calls", warning),
+            ("CL015", "output-overwritten", "strict.calls", warning),
+            ("CL012", "computed-event-name", "rename", warning),
+            ("CL013", "unfollowed-handle-call", "rename", warning),
+            ("CL014", "super-procedure", "rename", warning),
             ("TX006", "missing-no-undo", "strict.transactions", warning),
             ("HD001", "handle-not-deleted", "strict.handles", warning),
             ("HD002", "delete-not-in-finally", "strict.handles", warning),
@@ -160,6 +164,14 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("DB005", "find-not-unique", "strict.access", warning),
             ("DB006", "unknown-use-index", "strict.access", warning),
             ("DB007", "break-group-skipped", "strict.access", warning),
+            ("DB008", "class-buffer-moved", "strict.access", warning),
+            (
+                "DB009",
+                "class-buffer-unpositioned",
+                "strict.access",
+                warning
+            ),
+            ("DB010", "condition-always-false", "strict.access", warning),
             ("NL001", "unknown-in-comparison", "strict.nulls", warning),
             ("NL002", "unknown-propagation", "strict.nulls", warning),
             ("NL003", "field-after-failed-find", "strict.nulls", warning),
@@ -191,7 +203,8 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
         let m = rule.meta();
         // The `style` and `security` rules are in preview, as the strict rules
         // are.
-        let strict = m.group.starts_with("strict.") || matches!(m.group, "style" | "security");
+        let strict =
+            m.group.starts_with("strict.") || matches!(m.group, "style" | "rename" | "security");
         assert!(!m.description.is_empty(), "{}", m.code);
         assert_eq!(m.context_free, strict, "{}", m.code);
         assert_eq!(
@@ -203,10 +216,11 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 || m.group == "strict.integrity"
                 || m.group == "style"
                 || m.group == "security"
+                || m.code == "CL013"
                 || (m.group == "strict.transactions" && m.code != "TX006")
                 || matches!(
                     m.code,
-                    "CL003" | "CL004" | "CL008" | "CL009" | "CL010" | "CL011"
+                    "CL003" | "CL004" | "CL008" | "CL009" | "CL010" | "CL011" | "CL015"
                 ),
             "{}",
             m.code
@@ -248,7 +262,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_seven_strict_groups_schema_style_and_security() {
+fn the_builtin_groups_are_default_seven_strict_groups_schema_style_rename_and_security() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -263,6 +277,7 @@ fn the_builtin_groups_are_default_seven_strict_groups_schema_style_and_security(
             "strict.integrity",
             "schema",
             "style",
+            "rename",
             "security",
         ]
     );
