@@ -213,6 +213,9 @@ pub struct AnalysisContext<'a> {
     /// Where the analysed class file sits on the include paths. `None` for a
     /// file that is no class file, or that no include path holds.
     pub class_file: Option<&'a ClassFile>,
+    /// Whether the project's OpenEdge is newer than the catalog of built-in types, so that
+    /// the absence of a member or an overload there proves nothing.
+    pub builtin_catalog_behind: bool,
     /// Interned names and flat expression arena for the parsed AST.
     pub pools: &'a AstPools,
 }
@@ -249,6 +252,7 @@ impl<'a> AnalysisContext<'a> {
             unclosed_blocks: &[],
             dotnet: None,
             class_file: None,
+            builtin_catalog_behind: false,
             pools,
         }
     }
@@ -321,6 +325,13 @@ impl<'a> AnalysisContext<'a> {
     /// assemblies or unlisted include paths (builder-style).
     pub fn with_workspace_class_listing_opaque(mut self, opaque: bool) -> Self {
         self.workspace_class_listing_opaque = opaque;
+        self
+    }
+
+    /// Record that the project's OpenEdge is newer than the catalog of built-in types
+    /// (builder-style).
+    pub fn with_builtin_catalog_behind(mut self, behind: bool) -> Self {
+        self.builtin_catalog_behind = behind;
         self
     }
 

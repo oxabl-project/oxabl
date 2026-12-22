@@ -2074,6 +2074,7 @@ pub fn collect_from_expanded_with_summaries(
             summaries,
             external_packages: &[],
             workspace_class_listing_opaque: false,
+            builtin_catalog_behind: false,
             sink: None,
             class_file: None,
         },
@@ -2109,6 +2110,8 @@ pub struct CollectSettings<'a> {
     pub external_packages: &'a [String],
     /// Whether the workspace names .NET assemblies or unlisted include paths.
     pub workspace_class_listing_opaque: bool,
+    /// Whether the project's OpenEdge is newer than the catalog of built-in types.
+    pub builtin_catalog_behind: bool,
     /// Reads the run's shared facts once the rules ran, so a client can keep
     /// what they computed (the database effects) with no second analysis.
     pub sink: Option<&'a dyn SharedFactsSink>,
@@ -2155,6 +2158,7 @@ pub fn collect_from_parsed(
         summaries,
         external_packages,
         workspace_class_listing_opaque,
+        builtin_catalog_behind,
         sink,
         class_file,
     } = *settings;
@@ -2224,6 +2228,7 @@ pub fn collect_from_parsed(
     .with_external_packages(external_packages)
     .with_class_file(class_file)
     .with_workspace_class_listing_opaque(workspace_class_listing_opaque)
+    .with_builtin_catalog_behind(builtin_catalog_behind)
     .with_parse_recovered(out.parse_recovered)
     .with_unclosed_blocks(&program.unclosed_blocks)
     .with_lint_severities(lint_severities.clone())

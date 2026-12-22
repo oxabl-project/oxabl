@@ -565,6 +565,9 @@ pub trait ClassFiles {
     fn resolver(&self, path: &Path) -> Rc<dyn WorkspaceIndex + '_>;
     /// The facts of the class file `path`, an open buffer over the disk.
     fn facts(&self, path: &Path) -> Arc<FileFacts>;
+    /// Whether the project's OpenEdge is newer than the table of built-in types, which then
+    /// may lack a method.
+    fn builtin_catalog_behind(&self) -> bool;
 }
 
 impl SubtypeIndex {
@@ -1448,6 +1451,13 @@ impl SuperWalk<'_> {
             self.gaps.push(format!(
                 "oxabl does not know every member of the built-in type `{builtin}`: it may \
                  declare `{}`",
+                self.name.as_written()
+            ));
+        }
+        if declared.complete && declared.found.is_empty() && self.source.builtin_catalog_behind() {
+            self.gaps.push(format!(
+                "the project uses a newer OpenEdge than oxabl knows: its built-in type \
+                 `{builtin}` may declare `{}`",
                 self.name.as_written()
             ));
         }

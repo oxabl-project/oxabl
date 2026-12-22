@@ -62,9 +62,9 @@ Reflection gives modes, access, extents and every overload, so this design has n
 
 ### One catalog, and the project version
 
-One table: OpenEdge 12.8, the version that was reflected. No code reads the version of the project. A project on an older OpenEdge can use a member that 12.8 has and its version does not have. oxabl then types a call that does not compile there, which adds no finding to correct code.
+One table: OpenEdge 12.8, the version that was reflected. A project on an older OpenEdge can use a member that 12.8 has and its version does not have. oxabl then types a call that does not compile there, which adds no finding to correct code.
 
-A project on a newer OpenEdge can use a member, or an overload, that a later version added. A member of the current documentation (13.1 when it was crawled) that 12.8 does not have is a documentation-only row, and a level with such a row is not complete, so `CL006` and `CL007` stay silent there. A member that no documentation page lists is not in the table. `CL007` and the count verdict of `CL006` can then report a call that is correct on the newer version. This is a known limit, and both rules are opt-in (`strict.calls`). The same limit holds when the `OpenEdge.*` source on the PROPATH of the project is of another version: oxabl reads the 12.8 table for it. A rule that reads `[workspace.preprocessor].proversion` is not built.
+A project on a newer OpenEdge can use a member, or an overload, that a later version added, so the absence of one in the table proves nothing. When `[workspace.preprocessor].proversion` has a later major or minor version than `Catalog::version()` (`Catalog::is_behind`), `CL006` and `CL007` report nothing, and go to super method gives a gap where a complete built-in type declares no match. With no `proversion`, or with one that is not later, nothing changes. A workspace class that inherits a built-in class is not judged by either rule at any version. The other analyses read the table at every version: a member that it has stays valid. When the `OpenEdge.*` source on the PROPATH of the project is of another version, oxabl still reads the 12.8 table for it.
 
 ## Name resolution
 
@@ -235,7 +235,7 @@ A finding needs every one of these facts. One missing fact gives no finding:
 - The built-in type is complete (`TypeView::is_complete()`: every verdict of both rules reads it). For `CL006` on `NEW`, the table lists at least one constructor of the class, and `can_new()` is true (the compiler reports the other case).
 - The receiver role reaches the name with no static mismatch on the anchor. A set with both static and instance candidates is judged by count over all candidates (the compiler takes no call whose count fits none of them).
 - `CL007`: the name is in no namespace of the surface (method, property, event, enum member), with any role. A property used as a method is no `CL007`.
-- `CL007` and the count verdict of `CL006` read no project version (see "One catalog, and the project version"): the limit is the table and its `complete` flag.
+- The project's `proversion` is not later than the version of the table (see "One catalog, and the project version").
 - No argument of the call is an include reference or a preprocessor reference that did not expand, and the call is not in an include analysed alone.
 - `CL006` for types: every argument type that makes a `No` is known. `?`, a narrowing, a class pair at a position of unknown mode, a `TABLE`, `DATASET` or `BUFFER` argument and an `Unknown` type are `Maybe`, which never removes a candidate.
 - No documentation-only row is at the level of the name.
@@ -307,7 +307,7 @@ Built in step 7 (#853). Signature help and the parameter-name hints read the row
 
 ## Go to super method
 
-Built in step 8 (#826). `oxabl/superMethod` answers a built-in method that a workspace method overrides or implements. The match is by name and by the parameter list (types, modes, extents; names do not count), as ABL matches an override: `builtin_declares(type, method, params)` in `oxabl_index::hierarchy`. A name match with other parameters is no answer and no gap when the type is reflected. The supertypes of a built-in interface are its `interfaces()`, each as `Inherits`.
+Built in step 8 (#826). `oxabl/superMethod` answers a built-in method that a workspace method overrides or implements. The match is by name and by the parameter list (types, modes, extents; names do not count), as ABL matches an override: `builtin_declares(type, method, params)` in `oxabl_index::hierarchy`. A name match with other parameters is no answer and no gap when the type is reflected. For a project on a newer OpenEdge than the table, a type with no match is a gap. The supertypes of a built-in interface are its `interfaces()`, each as `Inherits`.
 
 A location needs a source file, and a built-in type has none. So the answer gets a list `builtins`: one entry for each built-in method, with the class, the kind, the member, the signature and the JSON of `oxabl/docEntry`. A request without `"builtins": true` gets the same facts as gap texts, so an old client shows a warning and never "this method does not override or implement another". The VS Code command opens the documentation view at the member when the answer has one built-in match and no location, and offers "Open documentation" when it also has locations. With a class source from the installation (next section), the match is a location, and it is no `builtins` entry.
 
@@ -414,7 +414,7 @@ Benches (`AGENTS.md`, "Benchmarks"):
 | --- | --- | --- |
 | .NET types (`System.*`, `Telerik.*`, `FROM ASSEMBLY`) | #465 | A .NET supertype or type is outside the table; the lookup gives `Unknown`, and a level with a .NET supertype is opaque. An assembly catalog is a further level source of the walk. |
 | Generic types (`List<T>` with type arguments) | none | `Unknown` for a type parameter and a generic instance; the table keeps the type parameter names. |
-| A catalog for each OpenEdge version | none | One table today, with documentation-only rows for the members that the documentation has and 12.8 lacks; a second table needs a rule that picks it from `proversion`, which no code reads. |
+| A catalog for each OpenEdge version | none | One table today, with documentation-only rows for the members that the documentation has and 12.8 lacks; a second table needs a rule that picks it from `proversion`. Today `proversion` only tells that the table is behind. |
 | Member checks on user classes (`CL006`, `CL007` for a workspace or local receiver) | none | One condition in each rule (the receiver origin); needs a dogfood pass first. |
 | One-line descriptions in the hover | #473 | The row has the page link. |
 | A `.pl` reader for class sources | none | The source folder of "Class sources from the installation". |

@@ -68,7 +68,10 @@ pub fn builtin_call_misfit(
     ctx: &AnalysisContext,
     expr: &Expression,
 ) -> Option<CallMisfit> {
-    if ctx.source_context.is_include_fragment() || has_unexpanded_text(ctx, expr) {
+    if ctx.builtin_catalog_behind
+        || ctx.source_context.is_include_fragment()
+        || has_unexpanded_text(ctx, expr)
+    {
         return None;
     }
     match expr.kind {
@@ -168,7 +171,7 @@ pub fn unknown_builtin_member(
         ExpressionKind::MethodCall { object, method, .. } => (object, method),
         _ => return None,
     };
-    if ctx.source_context.is_include_fragment() {
+    if ctx.builtin_catalog_behind || ctx.source_context.is_include_fragment() {
         return None;
     }
     // The resolve pass records a member that no lookup reached, and nothing for a receiver whose

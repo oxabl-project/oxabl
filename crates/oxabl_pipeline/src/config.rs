@@ -46,6 +46,7 @@ use oxabl_semantic::ClassFile;
 
 use crate::dotnet::DotnetTypes;
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
+use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
     BaselineConfig, EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig,
@@ -444,6 +445,12 @@ impl PipelineConfig {
     /// (an undeclared `$LIB:` or an unresolved `$DLC`).
     pub fn class_listing_opaque(&self) -> bool {
         self.has_assemblies || self.has_unlisted_include_paths
+    }
+
+    /// Whether `proversion` names a later OpenEdge than the catalog of built-in types.
+    pub fn builtin_catalog_behind(&self) -> bool {
+        let proversion = self.preprocessor.proversion.as_deref();
+        proversion.is_some_and(|version| Catalog::shipped().is_behind(version))
     }
 
     /// Resolve configuration for a run anchored at `anchor`, which may be the

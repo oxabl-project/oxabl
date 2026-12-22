@@ -2499,6 +2499,10 @@ impl<'a> HierarchyUnit<'a> {
 }
 
 impl ClassFiles for HierarchyUnit<'_> {
+    fn builtin_catalog_behind(&self) -> bool {
+        self.snapshot.config().pipeline.builtin_catalog_behind()
+    }
+
     fn path_of(&self, file: IndexedFileId) -> Option<PathBuf> {
         HierarchyUnit::path_of(self, file)
     }
