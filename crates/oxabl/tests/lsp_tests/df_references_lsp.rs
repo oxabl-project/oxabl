@@ -1104,3 +1104,20 @@ fn a_name_that_a_database_with_no_file_leaves_open_is_still_a_reference() {
         );
     }
 }
+
+#[test]
+fn a_variable_after_an_uncertain_record_name_is_no_use_of_its_field() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\", \"audit\"]\n";
+    let other = "ADD TABLE \"other\"\n\nADD FIELD \"kz\" OF \"other\" AS integer\n  ORDER 10\n\n";
+    let program = "DEFINE VARIABLE ka AS CHARACTER NO-UNDO.\nDISPLAY acct ka.\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[("dba.df", ACCT), ("dbb.df", other), ("a.p", program)],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+    let at = position(ACCT, "\"ka\"", 0, 1);
+    let (found, _) = references(&mut session, &root, &df, at, false);
+    assert_eq!(only_code(&found), [], "the variable of line 2 is no field");
+}

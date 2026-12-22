@@ -1928,8 +1928,9 @@ impl Navigation<'_, '_> {
                 let certain = for_rename
                     && *reason == NotKnownReason::NoFile
                     && table.display_name.eq_ignore_ascii_case(name);
-                // The field name starts after the dot that follows the record.
-                Some((span.end + 1, (*best, certain)))
+                // A field name starts after a dot that touches the record.
+                let dot = self.text(VirtualSpan::new(span.end, span.end + 1))?;
+                (dot == ".").then_some((span.end + 1, (*best, certain)))
             })
             .collect();
         if records.is_empty() {

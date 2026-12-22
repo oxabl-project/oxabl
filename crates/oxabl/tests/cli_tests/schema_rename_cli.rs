@@ -878,3 +878,26 @@ fn with_two_databases_a_field_with_no_label_gets_the_note_about_it() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stderr(&out).contains(note), "{}", stderr(&out));
 }
+
+/// `customer name` is a record and then a variable: only a period makes a field.
+#[test]
+fn a_variable_after_an_uncertain_record_name_is_not_its_field() {
+    let ledger = dump(&[("customer", "name")]);
+    let stock = dump(&[("item", "code")]);
+    let program = "FIND FIRST customer NO-LOCK.\n\
+        DEFINE VARIABLE name AS CHARACTER NO-UNDO.\nDISPLAY customer name.\n\
+        DISPLAY customer.name.\n";
+    let (_dir, root) = project(
+        THREE,
+        &[
+            ("db/ledger.df", &ledger),
+            ("db/stock.df", &stock),
+            ("a.p", program),
+        ],
+    );
+    goes_through(&root, ("db/ledger.df", "\"name\""), "nickname");
+    assert_eq!(
+        read(&root, "a.p"),
+        program.replace("customer.name", "customer.nickname")
+    );
+}
