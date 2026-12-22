@@ -1,4 +1,4 @@
-//! `super-procedure` lint (CL014), group `strict.calls`.
+//! `super-procedure` lint (CL014), group `rename`.
 //!
 //! Fires on `ADD-SUPER-PROCEDURE`. A super procedure can then supply a routine
 //! that a program runs and does not declare, so a rename of a routine refuses
@@ -19,7 +19,7 @@ use crate::RunShared;
 /// Kebab-case rule name.
 pub const NAME: &str = "super-procedure";
 /// Rule group, enabled together with its siblings.
-pub const GROUP: &str = "strict.calls";
+pub const GROUP: &str = "rename";
 /// Severity when the config does not set one.
 pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.

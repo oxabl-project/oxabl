@@ -1,4 +1,4 @@
-//! `unfollowed-handle-call` lint (CL013), group `strict.calls`.
+//! `unfollowed-handle-call` lint (CL013), group `rename`.
 //!
 //! Fires on a call that runs a procedure or a function in a program that oxabl
 //! cannot name:
@@ -32,7 +32,7 @@ use crate::RunShared;
 /// Kebab-case rule name.
 pub const NAME: &str = "unfollowed-handle-call";
 /// Rule group, enabled together with its siblings.
-pub const GROUP: &str = "strict.calls";
+pub const GROUP: &str = "rename";
 /// Severity when the config does not set one.
 pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.

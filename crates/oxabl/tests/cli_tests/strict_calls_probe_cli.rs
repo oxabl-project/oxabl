@@ -93,8 +93,6 @@ fn a_probe_of_a_procedure_the_file_defines_stays_silent() {
 #[test]
 fn a_run_in_a_member_of_this_procedure_is_not_reported() {
     let dir = tree("RUN hook IN THIS-PROCEDURE:INSTANTIATING-PROCEDURE.\n");
-    let (_, found) = check(dir.path());
-    // Another procedure can run it, so only the rule about renames reports it.
-    let codes: Vec<_> = found.iter().map(|d| d["code"].as_str().unwrap()).collect();
-    assert_eq!(codes, ["CL013"], "{found:?}");
+    let (exit, found) = check(dir.path());
+    assert_eq!(exit, Some(0), "{found:?}");
 }

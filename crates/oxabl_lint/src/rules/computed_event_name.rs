@@ -1,4 +1,4 @@
-//! `computed-event-name` lint (CL012), group `strict.calls`.
+//! `computed-event-name` lint (CL012), group `rename`.
 //!
 //! Fires on an event statement or a callback that names its procedure with an
 //! expression: `SUBSCRIBE` with no string, `RUN-PROCEDURE` or `EVENT-PROCEDURE`
@@ -25,7 +25,7 @@ use crate::RunShared;
 /// Kebab-case rule name.
 pub const NAME: &str = "computed-event-name";
 /// Rule group, enabled together with its siblings.
-pub const GROUP: &str = "strict.calls";
+pub const GROUP: &str = "rename";
 /// Severity when the config does not set one.
 pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.

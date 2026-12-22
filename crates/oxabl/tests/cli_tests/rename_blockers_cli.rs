@@ -1,4 +1,4 @@
-//! `strict.calls` reports each call that makes a routine rename refuse: with
+//! The groups `strict.calls` and `rename` report each call that makes a routine rename refuse: with
 //! the call there is a finding and `oxabl rename` refuses, and without it there
 //! is neither.
 
@@ -9,7 +9,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 const CONFIG: &str = "[workspace]\nname = \"t\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
-    [workspace.lint]\nenable = [\"strict.calls\"]\n";
+    [workspace.lint]\nenable = [\"strict.calls\", \"rename\"]\n";
 const LIB: &str = "PROCEDURE total:\nEND PROCEDURE.\n";
 const PRELUDE: &str = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
     DEFINE VARIABLE h AS HANDLE NO-UNDO.\n\
