@@ -29,8 +29,8 @@
 //! rule reports a situation is a decision that belongs in the rule.
 
 use oxabl_ast::{
-    ExprId, ExprList, ExpressionKind, OnAction, OnKind, Statement, StatementKind, StmtList,
-    StreamOperation, SubscribeTarget,
+    ExprId, ExprList, ExpressionKind, NameId, NodeId, OnAction, OnKind, Span, Statement,
+    StatementKind, StmtList, StreamOperation, SubscribeTarget,
 };
 use oxabl_common::{Deferred, Diagnostic, FileSpan, Fix, FixCondition};
 use oxabl_semantic::{
@@ -38,6 +38,7 @@ use oxabl_semantic::{
 };
 
 use super::LINT0001;
+use super::undefined_names::{Unresolved, UseSite, add_hints};
 
 /// Entry point for the rule — returns every `undefined-symbol` diagnostic
 /// produced by walking `program` against the resolved [`Semantic`].
@@ -46,9 +47,13 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         sem,
         ctx,
         diags: Vec::new(),
+        unresolved: Vec::new(),
+        routines: Vec::new(),
+        statement: Span::DUMMY,
     };
     v.walk_block(program);
     v.check_unresolved_types();
+    add_hints(&mut v.diags, &v.unresolved, &v.routines, sem, ctx);
     v.diags
 }
 
@@ -56,6 +61,11 @@ struct Visitor<'a> {
     sem: &'a Semantic,
     ctx: &'a AnalysisContext<'a>,
     diags: Vec<Diagnostic>,
+    /// The findings that can get a hint.
+    unresolved: Vec<Unresolved>,
+    routines: Vec<(NodeId, NameId)>,
+    /// The statement that the walk is in.
+    statement: Span,
 }
 
 impl Visitor<'_> {
@@ -67,6 +77,12 @@ impl Visitor<'_> {
     }
 
     fn walk_statement(&mut self, stmt: &Statement) {
+        let outer = std::mem::replace(&mut self.statement, stmt.span);
+        self.walk_statement_kind(stmt);
+        self.statement = outer;
+    }
+
+    fn walk_statement_kind(&mut self, stmt: &Statement) {
         match &stmt.kind {
             // ---- Declarations with initializer expressions --------------
             StatementKind::VariableDeclaration { initial_value, .. } => {
@@ -92,16 +108,26 @@ impl Visitor<'_> {
             }
 
             // ---- Scope-opening declarations -----------------------------
-            StatementKind::Procedure { body, .. }
-            | StatementKind::Function { body, .. }
-            | StatementKind::Class { body, .. }
+            StatementKind::Procedure { name, body, .. }
+            | StatementKind::Function { name, body, .. } => {
+                self.routines.push((stmt.id, name.name));
+                self.walk_block(*body);
+            }
+            StatementKind::Class { body, .. }
             | StatementKind::Interface { body, .. }
             | StatementKind::Destructor { body }
             | StatementKind::Finally { body } => self.walk_block(*body),
             StatementKind::Method {
-                parameters, body, ..
+                name,
+                parameters,
+                body,
+                ..
+            } => {
+                self.routines.push((stmt.id, name.name));
+                self.walk_block(*parameters);
+                self.walk_block(*body);
             }
-            | StatementKind::Constructor {
+            StatementKind::Constructor {
                 parameters, body, ..
             } => {
                 self.walk_block(*parameters);
@@ -375,7 +401,9 @@ impl Visitor<'_> {
                     // `Dynamic` gets no id because it names nothing statically,
                     // and the resolver files it `Unknowable`.
                     oxabl_ast::RunTarget::Literal { id, name, name_span } => {
-                        self.check(*id, self.ctx.pools.name(*name), *name_span);
+                        // A miss here names a file, which gets no hint.
+                        let name = self.ctx.pools.name(*name);
+                        self.report(*id, name, *name_span, ClassSite::None);
                     }
                 }
                 for arg in self.ctx.pools.run_args(*arguments) {
@@ -524,10 +552,10 @@ impl Visitor<'_> {
         let expr = pools.expr(id);
         match &expr.kind {
             ExpressionKind::Identifier(id) => {
-                self.check(expr.id.to_owned_id(), pools.ident(*id), id.span);
+                self.check(expr.id, pools.ident(*id), id.span, UseSite::Value);
             }
             ExpressionKind::FunctionCall { name, arguments } => {
-                self.check(expr.id.to_owned_id(), pools.ident(*name), name.span);
+                self.check(expr.id, pools.ident(*name), name.span, UseSite::Function);
                 // A sequence name is not a symbol; an unknown one is LINT0003's.
                 if sequence_operand(name, *arguments, pools).is_some_and(|op| op.is_static) {
                     return;
@@ -557,7 +585,7 @@ impl Visitor<'_> {
                 // own — the same gap that keeps the `AS CLASS` declaration
                 // spelling out of this rule, except here there is at least an
                 // enclosing node to underline.
-                self.check_class(expr.id.to_owned_id(), pools.name(*class_name), expr.span);
+                self.check_class(expr.id, pools.name(*class_name), expr.span);
                 self.walk_exprs(*arguments);
             }
             ExpressionKind::CanFind {
@@ -565,7 +593,7 @@ impl Visitor<'_> {
                 where_clause,
                 ..
             } => {
-                self.check(expr.id.to_owned_id(), pools.ident(*buffer), buffer.span);
+                self.check(expr.id, pools.ident(*buffer), buffer.span, UseSite::Record);
                 self.walk_opt_expr(*where_clause);
             }
             ExpressionKind::FieldAccess { qualifier, .. } => {
@@ -573,7 +601,13 @@ impl Visitor<'_> {
                 // the qualifier (bare identifier) here if it's NotInScope.
                 // The FieldAccess Expression's own id is NoSchema/NotInScope
                 // on miss — *that* is LINT0003's to emit.
-                self.walk_expression(*qualifier);
+                let record = pools.expr(*qualifier);
+                match &record.kind {
+                    ExpressionKind::Identifier(id) => {
+                        self.check(record.id, pools.ident(*id), id.span, UseSite::Record);
+                    }
+                    _ => self.walk_expression(*qualifier),
+                }
             }
             ExpressionKind::MemberAccess { object, .. } => self.walk_expression(*object),
             ExpressionKind::MethodCall {
@@ -630,8 +664,23 @@ impl Visitor<'_> {
         }
     }
 
-    fn check(&mut self, expr_id: oxabl_ast::NodeId, name: &str, span: oxabl_ast::Span) {
+    fn check(&mut self, expr_id: NodeId, name: &str, span: Span, site: UseSite) {
+        let found = self.diags.len();
         self.report(expr_id, name, span, ClassSite::None);
+        // A declaration can be missing from an include file that is checked
+        // alone, or from a file that was not read whole.
+        let whole = !self.ctx.source_context.is_include_fragment()
+            && !self.ctx.parse_recovered
+            && self.ctx.elided_includes.is_empty();
+        if whole && self.diags.len() > found {
+            self.unresolved.push(Unresolved {
+                diagnostic: found,
+                name: name.into(),
+                span,
+                statement: self.statement,
+                site,
+            });
+        }
     }
 
     /// [`check`](Self::check) for the class of a `NEW`, or the type that a
@@ -736,17 +785,6 @@ fn workspace_miss_diagnostic(name: &str, span: FileSpan) -> Diagnostic {
          directory with `-I`; oxabl only searches the paths it is given"
             .to_string(),
     )
-}
-
-// Stand-in for `NodeId::to_owned_id` — `NodeId` is `Copy`, so passing it
-// by value already works. The named helper keeps the call sites readable.
-trait IdCopy {
-    fn to_owned_id(self) -> oxabl_ast::NodeId;
-}
-impl IdCopy for oxabl_ast::NodeId {
-    fn to_owned_id(self) -> oxabl_ast::NodeId {
-        self
-    }
 }
 
 #[cfg(test)]

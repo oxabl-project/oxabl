@@ -50,12 +50,13 @@ Else a near spelling, from the names that the use can see:
 
 | Use | Candidates |
 | --- | --- |
-| A name in an expression | variables, parameters, properties and buffers declared before the use, in the scopes around it |
+| A name in an expression | variables, parameters, properties and buffers declared before the use, in the scopes around it, and the system handles |
 | The record before a field (`x.field`) and of `CAN-FIND` | buffers and temp-tables in those scopes, and the tables of the schema |
 | A function call | the functions of the file |
-| `RUN name` | the internal procedures of the file |
 
-A class name gets no hint: its candidates are in the workspace, and a hint does not walk it. There is no hint in an include file checked alone, in a file with an include that did not arrive or in a file with a parse error, because a declaration can be missing.
+A name that is spelled as a declaration of the file, but that the use does not see, gets no near spelling: only the fact above, when there is one.
+
+A class name and a file name (`RUN x.p`) get no hint: their candidates are in the workspace, and a hint does not walk it. There is no hint in an include file checked alone, in a file with an include that did not arrive or in a file with a parse error, because a declaration can be missing.
 
 ### `unknown-table-or-field` (LINT0003)
 

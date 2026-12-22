@@ -60,6 +60,7 @@ pub mod valexp_bypassed;
 pub mod whole_index_scan;
 
 mod spelling;
+mod undefined_names;
 
 // The `RUN` statements and call-graph entries the call rules read.
 mod call_support;

@@ -121,3 +121,111 @@ fn an_include_finding_drops_a_hint_that_the_expansions_do_not_share() {
     assert_eq!(found.len(), 1, "{report}");
     assert_eq!(found[0]["help"], Value::Null, "{report}");
 }
+
+/// The LINT0001 row of `name` in `main.p`, checked with `config`.
+#[track_caller]
+fn undefined_row(config: &str, text: &str, name: &str) -> Value {
+    let project = project(config, text);
+    let report = project.report(&["main.p"]);
+    let found = rows(&report, "LINT0001");
+    let start = text.rfind(name).unwrap();
+    let row = found
+        .iter()
+        .find(|row| row["span"]["start"] == json!(start));
+    (*row.unwrap_or_else(|| panic!("no finding on `{name}`: {report}"))).clone()
+}
+
+#[track_caller]
+fn assert_hint(text: &str, name: &str, hint: &str) {
+    let row = undefined_row(CONF, text, name);
+    assert_eq!(row["help"], json!(hint), "{row}");
+}
+
+#[test]
+fn a_misspelled_variable_gets_the_near_one_and_a_fix() {
+    let text = "DEFINE VARIABLE orderTotal AS INTEGER.\nDISPLAY ordrTotal.\n";
+    let row = undefined_row(CONF, text, "ordrTotal");
+    assert_eq!(row["message"], json!("undefined symbol `ordrTotal`"));
+    assert_eq!(row["help"], json!("did you mean `orderTotal`?"));
+    assert_eq!(fix_titles(&row), vec![("Change to `orderTotal`", false)]);
+    assert_eq!(
+        apply_fix(text, &row["fixes"][0]),
+        "DEFINE VARIABLE orderTotal AS INTEGER.\nDISPLAY orderTotal.\n"
+    );
+}
+
+#[test]
+fn a_record_and_a_function_get_their_own_kind_of_name() {
+    assert_hint(
+        "DISPLAY custmer.cust-num.\n",
+        "custmer",
+        "did you mean `Customer`?",
+    );
+    assert_hint(
+        "DEFINE TEMP-TABLE ttOrder FIELD n AS INTEGER.\nDISPLAY ttOrdr.n.\n",
+        "ttOrdr",
+        "did you mean `ttOrder`?",
+    );
+    // A function is used before its text.
+    assert_hint(
+        "DISPLAY totalOf(1).\nFUNCTION totalsOf RETURNS INTEGER (n AS INTEGER):\n  RETURN n.\nEND.\n",
+        "totalOf",
+        "did you mean `totalsOf`?",
+    );
+}
+
+#[test]
+fn a_name_of_another_routine_says_where_it_is() {
+    assert_hint(
+        "PROCEDURE p1:\n  DEFINE VARIABLE cOut AS CHARACTER.\nEND.\nPROCEDURE p2:\n  DISPLAY cOut.\nEND.\n",
+        "cOut",
+        "`cOut` is defined in procedure `p1`, not here",
+    );
+    // The routine that holds it comes after the use.
+    assert_hint(
+        "DISPLAY cOut.\nFUNCTION f1 RETURNS INTEGER (cOut AS INTEGER):\n  RETURN cOut.\nEND.\n",
+        "cOut.\nFUNCTION",
+        "`cOut` is defined in function `f1`, not here",
+    );
+    assert_hint(
+        "DO ON ERROR UNDO, THROW:\n  CATCH oops AS Progress.Lang.Error:\n  END CATCH.\nEND.\nDISPLAY oops.\n",
+        "oops.\n",
+        "`oops` is the variable of a `CATCH` block and ends with it",
+    );
+}
+
+#[test]
+fn a_name_that_the_use_cannot_see_is_no_candidate() {
+    for text in [
+        "PROCEDURE p1:\n  DEFINE VARIABLE orderTotal AS INTEGER.\nEND.\nDISPLAY ordrTotal.\n",
+        "DISPLAY ordrTotal.\nDEFINE VARIABLE orderTotal AS INTEGER.\n",
+    ] {
+        assert_no_hint(&undefined_row(CONF, text, "ordrTotal"));
+    }
+}
+
+#[test]
+fn a_file_that_can_lack_a_declaration_gets_no_hint() {
+    let declared = "DEFINE VARIABLE orderTotal AS INTEGER.\nDISPLAY ordrTotal.\n";
+    let broken = format!("{declared}DISPLAY (.\n");
+    assert_no_hint(&undefined_row(CONF, &broken, "ordrTotal"));
+    let missing = format!("{{absent.i}}\n{declared}");
+    assert_no_hint(&undefined_row(CONF_INCLUDE, &missing, "ordrTotal"));
+    let project = project(CONF, "");
+    project.write("part.i", declared);
+    let report = project.report(&["part.i"]);
+    for row in rows(&report, "LINT0001") {
+        assert_no_hint(row);
+    }
+}
+
+#[test]
+fn two_equal_names_are_both_named_and_no_near_name_gets_no_hint() {
+    let declared = "DEFINE VARIABLE totalA AS INTEGER.\nDEFINE VARIABLE totalB AS INTEGER.\n";
+    let text = format!("{declared}DISPLAY totalC.\n");
+    let row = undefined_row(CONF, &text, "totalC");
+    assert_eq!(row["help"], json!("did you mean `totalA` or `totalB`?"));
+    assert_eq!(fix_titles(&row), Vec::<(&str, bool)>::new());
+    let text = format!("{declared}DISPLAY balance.\n");
+    assert_no_hint(&undefined_row(CONF, &text, "balance"));
+}
