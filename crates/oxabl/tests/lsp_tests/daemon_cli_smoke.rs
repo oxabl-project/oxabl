@@ -3,7 +3,7 @@
 use crate::common::wait;
 use crate::session;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -1731,15 +1731,27 @@ impl Editor {
         environment: &[(&str, &str)],
         options: serde_json::Value,
     ) -> Self {
-        let mut child = Command::new(binary)
-            .arg("lsp")
-            .envs(isolated_base(base))
-            .envs(environment.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("launch the editor shim");
+        // Another test that forks while this one writes its copy of the binary holds the
+        // copy open until its child execs. A start in that window is ETXTBSY.
+        let mut started = None;
+        wait::until("the copied binary can run", || {
+            match Command::new(binary)
+                .arg("lsp")
+                .envs(isolated_base(base))
+                .envs(environment.iter().copied())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => false,
+                result => {
+                    started = Some(result.expect("launch the editor shim"));
+                    true
+                }
+            }
+        });
+        let mut child = started.expect("a started editor shim");
         let mut input = child.stdin.take().expect("editor stdin");
         let mut output = child.stdout.take().expect("editor stdout");
         let mut error = child.stderr.take().expect("editor stderr");
