@@ -36,8 +36,8 @@
 //!
 //! The finding names a clearly near member (`docs/design/finding-hints.md`).
 
-use oxabl_ast::{Span, StmtList};
-use oxabl_common::{Diagnostic, Severity};
+use oxabl_ast::StmtList;
+use oxabl_common::{Diagnostic, FileSpan, Severity};
 use oxabl_semantic::{
     AnalysisContext, ClassKind, Semantic, UnknownBuiltinMember,
     builtin::{AccessModifier, BuiltinMemberKind, BuiltinTypeId, Catalog, MemberView, Tail},
@@ -77,7 +77,8 @@ pub fn run(_program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Dia
                 file_span(ctx, found.span),
             )
             .with_help("Check the name in the Progress documentation.".to_string());
-            hint(diagnostic, &mut speller, ctx, &found, name, phrase)
+            let spans = [file_span(ctx, found.span), file_span(ctx, phrase)];
+            hint(diagnostic, &mut speller, &found, name, spans)
         })
         .collect();
     diags.sort_by_key(|d| d.span.span.start);
@@ -135,10 +136,9 @@ impl Members {
 fn hint(
     diagnostic: Diagnostic,
     speller: &mut Speller<Members>,
-    ctx: &AnalysisContext,
     found: &UnknownBuiltinMember,
     name: &str,
-    phrase: Span,
+    [at, phrase]: [FileSpan; 2],
 ) -> Diagnostic {
     let members = Members {
         class: found.class,
@@ -164,11 +164,6 @@ fn hint(
             };
             diagnostic.with_hint(format!("did you mean {} or {}?", named(one), named(two)))
         }
-        _ => suggest(
-            diagnostic,
-            near,
-            file_span(ctx, found.span),
-            file_span(ctx, phrase),
-        ),
+        _ => suggest(diagnostic, near, at, phrase),
     }
 }

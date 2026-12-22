@@ -156,7 +156,8 @@ fn diagnostic(sem: &Semantic, ctx: &AnalysisContext, misfit: &CallMisfit) -> Dia
 
 /// "1 argument", "2 arguments", "0, 1 or 3 arguments".
 fn counts(taken: &[usize]) -> String {
-    let (last, rest) = taken.split_last().expect("a count of some overload");
+    assert!(!taken.is_empty(), "a count of some overload");
+    let (rest, last) = (&taken[..taken.len() - 1], taken[taken.len() - 1]);
     let word = if taken == [1] {
         "argument"
     } else {

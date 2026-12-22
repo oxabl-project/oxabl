@@ -167,11 +167,11 @@ fn distance(written: &str, candidate: &str) -> Option<u8> {
     let mut before = [0u8; NAME_CHARS_MAX + 1];
     let mut previous = [0u8; NAME_CHARS_MAX + 1];
     let mut row = [0u8; NAME_CHARS_MAX + 1];
-    for (j, cell) in previous.iter_mut().enumerate() {
-        *cell = j as u8;
+    for (cell, distance) in previous.iter_mut().zip(0u8..) {
+        *cell = distance;
     }
-    for i in 1..=a.len() {
-        row[0] = i as u8;
+    for (i, distance) in (1..=a.len()).zip(1u8..) {
+        row[0] = distance;
         for j in 1..=b.len() {
             let replaced = previous[j - 1] + u8::from(a[i - 1] != b[j - 1]);
             let mut best = replaced.min(previous[j] + 1).min(row[j - 1] + 1);

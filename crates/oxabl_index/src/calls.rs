@@ -158,6 +158,13 @@ pub struct FileCalls {
     pub blockers: Vec<Blocker>,
 }
 
+/// What the rename of a routine refuses on, and the places.
+#[derive(Default)]
+struct Facts {
+    dynamic: DynamicCalls,
+    blockers: Vec<Blocker>,
+}
+
 /// A place that can call a routine by a name that the search for the routine
 /// does not follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,15 +350,14 @@ impl FileCalls {
             functions: decls.functions.clone(),
             ..FileCalls::default()
         };
-        let mut dynamic = DynamicCalls::default();
-        let mut blockers = Vec::new();
+        let mut facts = Facts::default();
         walk(program, pools, &mut |s| {
             for (target, in_handle) in persistent_runs(s) {
                 match target {
                     // A program by a computed name.
                     PersistentRunTarget::Value(value) => {
-                        dynamic.run_value = true;
-                        blockers.push(run_value(pools, *value, s.span));
+                        facts.dynamic.run_value = true;
+                        facts.blockers.push(run_value(pools, *value, s.span));
                     }
                     PersistentRunTarget::Name(name) => out.sites.push(CallSite {
                         at: s.span,
@@ -367,41 +373,34 @@ impl FileCalls {
                 }
             }
             if let Some(tail) = &s.skipped_tail {
-                skipped_runs(source, tokens, tail.span, &mut dynamic, &mut blockers);
+                skipped_runs(source, tokens, tail.span, &mut facts);
             }
             if let StatementKind::Run {
                 target: RunTarget::Dynamic(value),
                 ..
             } = &s.kind
             {
-                dynamic.run_value = true;
-                blockers.push(run_value(pools, *value, s.span));
+                facts.dynamic.run_value = true;
+                facts.blockers.push(run_value(pools, *value, s.span));
             }
             out.sites.extend(run_site(s, pools, tokens, &decls));
         });
-        expression_calls(
-            source,
-            tokens,
-            &decls,
-            &mut out.sites,
-            &mut dynamic,
-            &mut blockers,
-        );
-        note_event_names(source, tokens, &mut dynamic, &mut blockers);
-        note_name_facts(source, tokens, &mut dynamic, &mut blockers);
-        note_site_names(&out.sites, decls.class, &mut dynamic, &mut blockers);
+        expression_calls(source, tokens, &decls, &mut out.sites, &mut facts);
+        note_event_names(source, tokens, &mut facts);
+        note_name_facts(source, tokens, &mut facts);
+        note_site_names(&out.sites, decls.class, &mut facts);
         out.sites.sort_by_key(|s| (s.at.start, s.at.end));
         if let Some(dropped) = out.sites.get(MAX_SITES) {
-            blockers.push(Blocker {
+            facts.blockers.push(Blocker {
                 at: dropped.at,
                 cause: Cause::TooManyCalls,
             });
             out.sites.truncate(MAX_SITES);
             out.truncated = true;
-            dynamic.unfollowed_any = true;
+            facts.dynamic.unfollowed_any = true;
         }
-        out.blockers = once_each(blockers);
-        out.dynamic = dynamic;
+        out.blockers = once_each(facts.blockers);
+        out.dynamic = facts.dynamic;
         out
     }
 }
@@ -776,13 +775,8 @@ fn persistent_runs(s: &Statement) -> impl Iterator<Item = (&PersistentRunTarget,
 
 /// The `RUN`s in a tail that the parser reads and drops, such as the body of an
 /// `EDITING:` block. No handle is followed there.
-fn skipped_runs(
-    source: &str,
-    tokens: &[Token],
-    tail: Span,
-    dynamic: &mut DynamicCalls,
-    blockers: &mut Vec<Blocker>,
-) {
+fn skipped_runs(source: &str, tokens: &[Token], tail: Span, facts: &mut Facts) {
+    let Facts { dynamic, blockers } = facts;
     let mut it = tokens_in(tokens, tail).peekable();
     while let Some(t) = it.next() {
         if t.kind != Kind::Run {
@@ -1058,12 +1052,8 @@ fn is_name_list(content: &str) -> bool {
 
 /// The strings that can name a routine, and the callbacks that name one with
 /// no string.
-fn note_name_facts(
-    source: &str,
-    tokens: &[Token],
-    dynamic: &mut DynamicCalls,
-    blockers: &mut Vec<Blocker>,
-) {
+fn note_name_facts(source: &str, tokens: &[Token], facts: &mut Facts) {
+    let Facts { dynamic, blockers } = facts;
     let mut computed = |dynamic: &mut DynamicCalls, token: &Token, word| {
         dynamic.event_computed = true;
         blockers.push(Blocker {
@@ -1154,12 +1144,8 @@ fn argument_is_string(tokens: &[Token], open: usize, index: usize) -> bool {
 /// follows: a call through a handle or a super procedure, and a `RUN` of a
 /// name that no file of the unit declares. A method call runs no procedure and
 /// no function, and `SUPER` in a class (`class`) calls a superclass.
-fn note_site_names(
-    sites: &[CallSite],
-    class: bool,
-    dynamic: &mut DynamicCalls,
-    blockers: &mut Vec<Blocker>,
-) {
+fn note_site_names(sites: &[CallSite], class: bool, facts: &mut Facts) {
+    let Facts { dynamic, blockers } = facts;
     for site in sites {
         match &site.target {
             CallTarget::Unknown {
@@ -1209,12 +1195,8 @@ fn rcode_stem(target: &str) -> Option<String> {
 
 /// The strings of the event statements, and `ADD-SUPER-PROCEDURE`: names that a
 /// routine runs by at run time, in any file of the workspace.
-fn note_event_names(
-    source: &str,
-    tokens: &[Token],
-    dynamic: &mut DynamicCalls,
-    blockers: &mut Vec<Blocker>,
-) {
+fn note_event_names(source: &str, tokens: &[Token], facts: &mut Facts) {
+    let Facts { dynamic, blockers } = facts;
     const ADD_SUPER: &str = "add-super-procedure";
     for (at, token) in tokens.iter().enumerate() {
         let word = text(source, token);
@@ -1352,9 +1334,9 @@ fn expression_calls(
     tokens: &[Token],
     decls: &Decls,
     out: &mut Vec<CallSite>,
-    dynamic: &mut DynamicCalls,
-    blockers: &mut Vec<Blocker>,
+    facts: &mut Facts,
 ) {
+    let Facts { dynamic, blockers } = facts;
     let toks: Vec<&Token> = tokens
         .iter()
         .take_while(|t| t.kind != Kind::Eof)
@@ -1509,6 +1491,13 @@ fn walk(stmts: StmtList, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
     }
 }
 
+/// The statements of a trigger's block.
+fn walk_action(action: &OnAction, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
+    if let OnAction::Block(body) = action {
+        walk_one(pools.stmt(*body), pools, f);
+    }
+}
+
 fn walk_one(s: &Statement, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
     f(s);
     match &s.kind {
@@ -1559,22 +1548,12 @@ fn walk_one(s: &Statement, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
             ..
         } => {
             for trigger in &create.triggers {
-                if let OnAction::Block(body) = trigger.action {
-                    walk_one(pools.stmt(body), pools, f);
-                }
+                walk_action(&trigger.action, pools, f);
             }
         }
         StatementKind::On {
-            kind:
-                OnKind::UiEvent {
-                    action: OnAction::Block(body),
-                    ..
-                }
-                | OnKind::DbEvent {
-                    action: OnAction::Block(body),
-                    ..
-                },
-        } => walk_one(pools.stmt(*body), pools, f),
+            kind: OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. },
+        } => walk_action(action, pools, f),
         StatementKind::PreprocIf(pif) => {
             walk(pif.then_branch, pools, f);
             for (_, b) in &pif.elseif_branches {
