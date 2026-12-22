@@ -78,6 +78,18 @@ impl Driver {
         self.units.last().copied().unwrap_or(UnitKind::Main)
     }
 
+    /// Whether the walk is in a trigger, the one unit that can sit inside a
+    /// block of another unit.
+    pub(crate) fn in_trigger(&self) -> bool {
+        matches!(
+            self.unit(),
+            UnitKind::UiTrigger
+                | UnitKind::WidgetTrigger
+                | UnitKind::TableTrigger
+                | UnitKind::FieldTrigger
+        )
+    }
+
     pub(crate) fn enter_unit(&mut self, kind: UnitKind, opaque: bool) {
         self.units.push(kind);
         self.bindings.enter_unit(kind, opaque);

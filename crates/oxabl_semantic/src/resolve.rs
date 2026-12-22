@@ -8116,6 +8116,12 @@ impl<'a> ResolveWalker<'a> {
             && let Some(table) = symbol.table_id
         {
             self.note_written_table(table, span);
+            // A trigger inside the block has buffers of its own.
+            if self.driver().is_some_and(|driver| driver.in_trigger())
+                && let Some(written) = self.ctx.source.get(span.start as usize..span.end as usize)
+            {
+                self.multi_table(written, span);
+            }
         }
     }
 
