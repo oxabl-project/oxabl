@@ -6231,6 +6231,7 @@ impl<'a> ResolveWalker<'a> {
         }
         if self.ctx.schema_loaded
             && namespaces.contains(&NamespaceId::Buffers)
+            && !is_multi
             && let Some((tid, table_atom)) = self.schema_table_of(&atom)
         {
             let bsym = self.synth_table_buffer_symbol(tid, &table_atom, id);
@@ -6280,6 +6281,7 @@ impl<'a> ResolveWalker<'a> {
                 return;
             }
             if self.ctx.schema_loaded
+                && !is_multi
                 && let Some(tid) = self.ctx.schema.resolve_table(&atom)
             {
                 let bsym = self.synth_table_buffer_symbol(tid, &atom, id);
@@ -8982,7 +8984,10 @@ impl<'a> ResolveWalker<'a> {
     /// a widget or a label to say that the text uses the table.
     fn note_skipped_table(&mut self, name: &str, span: Span, scope: ScopeId) {
         let schema = self.ctx.schema;
-        if self.is_local_name(name, scope) || follows_object_keyword(self.ctx.source, span) {
+        if !self.reads_table_words()
+            || self.is_local_name(name, scope)
+            || follows_object_keyword(self.ctx.source, span)
+        {
             return;
         }
         let after = self.ctx.source.get(span.end as usize..).unwrap_or_default();
@@ -9520,6 +9525,7 @@ impl<'a> ResolveWalker<'a> {
                     }
                 }
                 if self.ctx.schema_loaded
+                    && !self.ctx.schema.is_multi()
                     && let Some(tid) = self.ctx.schema.resolve_table(&qatom)
                 {
                     let bsym = self.synth_table_buffer_symbol(tid, &qatom, qid);
@@ -9560,7 +9566,9 @@ impl<'a> ResolveWalker<'a> {
                     // `db.table`, the record of `AVAILABLE db.table` or
                     // `BUFFER db.table`: the whole is the table.
                     let written = fold_atom(self.ctx.pools.ident(*field));
-                    if let Some(table) = self.ctx.schema.resolve_table(&written) {
+                    if !self.ctx.schema.is_multi()
+                        && let Some(table) = self.ctx.schema.resolve_table(&written)
+                    {
                         if self.may_be_a_field_of_a_hidden_record(qid) {
                             self.note_lookup(SemanticLookup {
                                 span: field.span,

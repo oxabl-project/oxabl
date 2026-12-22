@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use oxabl_common::test_hooks::refuse_multi;
 use oxabl_common::{FileId, FileSpan};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use rustc_hash::FxHashMap;
@@ -806,11 +807,14 @@ impl Schema {
     }
 
     /// Case-insensitive sequence lookup by folded atom.
+    #[track_caller]
     pub fn get_sequence(&self, name: &OxablAtom) -> Option<&Sequence> {
+        refuse_multi(self.is_multi());
         self.sequence_index.get(name).map(|&i| &self.sequences[i])
     }
 
     /// `&str` convenience for [`get_sequence`](Self::get_sequence).
+    #[track_caller]
     pub fn sequence(&self, name: &str) -> Option<&Sequence> {
         self.get_sequence(&fold_atom(name))
     }
@@ -821,6 +825,7 @@ impl Schema {
 
     /// Case-insensitive lookup by folded atom. Falls through to the built-in
     /// metaschema when [`enable_metaschema`](Self::enable_metaschema) is on.
+    #[track_caller]
     pub fn get(&self, name: &OxablAtom) -> Option<&Table> {
         self.get_by_id(self.table_id(name)?)
     }
@@ -828,6 +833,7 @@ impl Schema {
     /// `&str` convenience for [`get`](Self::get): folds `name` to an atom
     /// internally so a consumer can ask `schema.table("customer")` without
     /// reaching for [`fold_atom`](crate::fold_atom). Case-insensitive, per ABL.
+    #[track_caller]
     pub fn table(&self, name: &str) -> Option<&Table> {
         self.get(&fold_atom(name))
     }
@@ -858,8 +864,11 @@ impl Schema {
     ///
     /// This and the other lookups that take no database read a schema of one
     /// database: with two or more they answer `None` for every name, because
-    /// a choice between the databases would give a wrong table.
+    /// a choice between the databases would give a wrong table. A test build
+    /// panics there instead ([`refuse_multi`]).
+    #[track_caller]
     pub fn table_id(&self, name: &OxablAtom) -> Option<TableId> {
+        refuse_multi(self.is_multi());
         if self.multi.is_some() {
             None
         } else if self.metaschema {
@@ -887,17 +896,21 @@ impl Schema {
     ///
     /// Only schema tables take abbreviations; a temp-table or buffer name must
     /// be written in full. `name` is expected to be case-folded.
+    #[track_caller]
     pub fn resolve_table(&self, name: &OxablAtom) -> Option<TableId> {
         self.resolve_table_inner(name, self.metaschema)
     }
 
     /// Resolve an explicit record name or abbreviation with the metaschema
     /// available, even when no application schema is loaded.
+    #[track_caller]
     pub fn resolve_table_with_metaschema(&self, name: &OxablAtom) -> Option<TableId> {
         self.resolve_table_inner(name, true)
     }
 
+    #[track_caller]
     fn resolve_table_inner(&self, name: &OxablAtom, metaschema: bool) -> Option<TableId> {
+        refuse_multi(self.is_multi());
         if self.multi.is_some() {
             return None;
         }

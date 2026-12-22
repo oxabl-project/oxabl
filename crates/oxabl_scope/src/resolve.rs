@@ -318,8 +318,10 @@ impl<'a> Resolver<'a> {
         self.schema.is_some_and(Schema::is_multi)
     }
 
+    /// The table that the name alone gives. With two or more databases a name
+    /// alone gives none: the bound names say which table it is.
     fn schema_table(&self, key: &str) -> Option<&'a oxabl_schema::Table> {
-        let schema = self.schema?;
+        let schema = self.schema.filter(|s| !s.is_multi())?;
         if let Some(t) = self.tables.borrow().get(key) {
             return *t;
         }
@@ -332,7 +334,7 @@ impl<'a> Resolver<'a> {
     /// reads a table name: only a schema table takes an abbreviation, and a
     /// name that matches two tables is none. `None` for an exact name too.
     fn abbreviated_table(&self, key: &str) -> Option<&'a oxabl_schema::Table> {
-        let schema = self.schema?;
+        let schema = self.schema.filter(|s| !s.is_multi())?;
         // A name that the includer, a superclass or an include that did not
         // arrive may define is not shown.
         if self.opaque || self.c.fragment || self.c.lost_include || self.schema_table(key).is_some()

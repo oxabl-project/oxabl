@@ -181,25 +181,30 @@ fn one_table_name_in_two_databases_is_two_tables() {
     );
 }
 
+/// The assertion of a test build. A release build answers `None` for each.
 #[test]
-fn a_lookup_that_takes_no_database_answers_nothing_with_two() {
+fn a_lookup_that_takes_no_database_is_refused_with_two() {
     let schema = two(&["acct"], &["other"]);
-    for written in ["acct", "other", "_file", "oth"] {
-        let atom = fold_atom(written);
-        assert_eq!(schema.table_id(&atom), None, "{written}");
-        assert_eq!(schema.resolve_table(&atom), None, "{written}");
-        assert_eq!(
-            schema.resolve_table_with_metaschema(&atom),
-            None,
-            "{written}"
+    let atom = fold_atom("acct");
+    let lookups: [(&str, &dyn Fn()); 7] = [
+        ("get", &|| _ = schema.get(&atom)),
+        ("table", &|| _ = schema.table("acct")),
+        ("table_id", &|| _ = schema.table_id(&atom)),
+        ("resolve_table", &|| _ = schema.resolve_table(&atom)),
+        ("resolve_table_with_metaschema", &|| {
+            _ = schema.resolve_table_with_metaschema(&atom);
+        }),
+        ("get_sequence", &|| _ = schema.get_sequence(&atom)),
+        ("sequence", &|| _ = schema.sequence("acct")),
+    ];
+    for (name, lookup) in lookups {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lookup)).expect_err(name);
+        let message = panic.downcast_ref::<&str>().copied().unwrap_or_default();
+        assert!(
+            message.contains("a lookup of one database"),
+            "{name}: {message:?}"
         );
-        assert!(schema.table(written).is_none(), "{written}");
     }
-    let sequences = load(&[
-        ("dba", &[("a.df", sequences(&["next-k"]))]),
-        ("dbb", &[("b.df", tables(&["t"]))]),
-    ]);
-    assert!(sequences.sequence("next-k").is_none());
 }
 
 #[test]
