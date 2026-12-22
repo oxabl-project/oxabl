@@ -68,7 +68,9 @@ impl Engine<'_, '_, '_, '_> {
         if !matches!(wanted, Wanted::Records(_)) {
             names.extend(self.value_keywords(base, mapped.places[0], wanted));
         }
-        names.extend(self.tables(wanted));
+        let speller = self.speller();
+        self.default_buffers(wanted, &speller, &mut names);
+        names.extend(self.tables(wanted, &speller));
         if wanted != Wanted::StatementStart && !base.navigation.run.config().schema_loaded {
             incomplete |= matches!(wanted, Wanted::Records(_));
         }
@@ -243,8 +245,8 @@ impl Engine<'_, '_, '_, '_> {
             SymbolKind::Buffer => {
                 let table = symbol
                     .table_id
-                    .and_then(|id| schema.get_by_id(id))
-                    .map(|table| table.display_name.clone())
+                    .filter(|id| schema.get_by_id(*id).is_some())
+                    .map(|id| schema.qualified_name(id).to_string())
                     .or_else(|| {
                         let tt = symbols.temp_table_of(sym)?;
                         Some(self.spelling(base, symbols.get(tt))?.to_string())

@@ -552,3 +552,63 @@ fn a_metaschema_table_of_two_databases_is_one_item_with_the_plain_name() {
     let answer = ask_multi("DISPLAY crm._File.|");
     assert!(answer.list().find(FIELD, "_File-Name").is_some());
 }
+
+/// Both databases' `Customer` in the default buffers of one procedure.
+const TWO_BUFFERS: &str = "PROCEDURE p:
+    FIND FIRST shop.Customer.
+    FIND FIRST crm.Customer.
+";
+
+#[test]
+fn two_default_buffers_of_one_name_are_two_items() {
+    for statement in ["FIND NEXT |.", "DISPLAY Cus|."] {
+        let answer = ask_multi(&format!("{TWO_BUFFERS}    {statement}\nEND PROCEDURE."));
+        assert_eq!(
+            tables_named(answer.list(), "Customer"),
+            pairs(&[
+                ("Database table, shop", "shop.Customer"),
+                ("Database table, crm", "crm.Customer"),
+                ("Buffer for shop.Customer", "shop.Customer"),
+                ("Buffer for crm.Customer", "crm.Customer"),
+            ]),
+            "{statement}"
+        );
+    }
+
+    // A `DEFINE BUFFER ... FOR` names a table, never a default buffer.
+    let answer = ask_multi(&format!(
+        "{TWO_BUFFERS}    DEFINE BUFFER b FOR |\nEND PROCEDURE."
+    ));
+    assert_eq!(
+        tables_named(answer.list(), "Customer")
+            .iter()
+            .filter(|(detail, _)| detail.starts_with("Buffer"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_buffer_item_names_the_database_of_its_table() {
+    let answer = ask_multi("DEFINE BUFFER bSeg FOR crm.Customer.\nFIND FIRST |");
+    let list = answer.list();
+    assert_eq!(
+        tables_named(list, "bSeg"),
+        pairs(&[("Buffer for crm.Customer", "bSeg")])
+    );
+
+    // The record of a `FOR` block completes plain inside it.
+    let answer = ask_multi("FOR EACH crm.Customer:\n    FIND NEXT |.\nEND.");
+    let buffers: BTreeSet<(String, String)> = answer
+        .list()
+        .items
+        .iter()
+        .filter(|i| {
+            i["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("Buffer"))
+        })
+        .map(|i| (completion::label(i).to_string(), new_text(i).to_string()))
+        .collect();
+    assert_eq!(buffers, pairs(&[("Customer", "Customer")]));
+}

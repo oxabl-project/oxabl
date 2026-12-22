@@ -12,7 +12,7 @@ use oxabl_semantic::{
 };
 
 use super::context::RecordsAfter;
-use super::databases::{self, DatabaseRef};
+use super::databases::{self, DatabaseRef, Speller};
 use super::names::Wanted;
 use super::rank::{fit, nearness};
 use super::snippets::SnippetDef;
@@ -60,14 +60,13 @@ impl Engine<'_, '_, '_, '_> {
     /// The tables of the schema a record position takes, and the databases
     /// when there are several. A table of the OpenEdge metaschema (`_file`,
     /// ...) only when the word starts with `_`.
-    pub(super) fn tables(&self, wanted: Wanted) -> Vec<Candidate> {
+    pub(super) fn tables(&self, wanted: Wanted, speller: &Speller) -> Vec<Candidate> {
         if matches!(wanted, Wanted::Records(RecordsAfter::BufferForTempTable)) {
             return Vec::new();
         }
         let schema = self.schema();
         let databases = databases::listed(schema);
         let several = databases.len() > 1;
-        let speller = self.speller();
         let word = &self.request.text[self.found.word_start as usize..self.request.offset as usize];
         let item = |id: TableId, table: &Table| {
             let database = several

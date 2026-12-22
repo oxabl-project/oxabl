@@ -11,12 +11,15 @@ use std::path::Path;
 
 use oxabl_ast::NodeId;
 use oxabl_schema::{
-    Binding, Bindings, DatabaseId, DatabaseScope, Lookup, Place, Schema, Spelling, TableId,
+    Binding, Bindings, DatabaseId, DatabaseScope, Lookup, Place, Schema, Spelling, Table, TableId,
     fold_atom, spelling,
 };
-use oxabl_semantic::{NamespaceId, ScopeKind, SymbolKind};
+use oxabl_semantic::{NamespaceId, ScopeKind, SymbolFlags, SymbolId, SymbolKind};
 
-use super::{CompletionBase, Engine, base};
+use super::context::RecordsAfter;
+use super::names::Wanted;
+use super::rank::{fit, nearness};
+use super::{Candidate, CompletionBase, Engine, ItemData, ItemKind, base};
 
 /// One database of a schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +164,20 @@ impl Speller {
             &table.display_name
         }
     }
+
+    /// The tables of the names that two or more default buffers bind at every
+    /// place of the cursor.
+    fn many<'s>(&self, schema: &'s Schema) -> impl Iterator<Item = (TableId, &'s Table)> {
+        schema.tables().filter(|(id, table)| {
+            let name = table.name.as_str();
+            !self.places.is_empty()
+                && !self.taken.contains(name)
+                && self.places.iter().all(|bindings| {
+                    let bound = bindings.lookup(name, schema).binding;
+                    matches!(bound, Binding::Many(tables) if tables.contains(id))
+                })
+        })
+    }
 }
 
 impl Engine<'_, '_, '_, '_> {
@@ -179,6 +196,57 @@ impl Engine<'_, '_, '_, '_> {
             self.take_names(base, *place, &mut speller);
         }
         speller
+    }
+
+    /// The default buffers among `names`, with two or more databases: the one
+    /// that a `FOR` block declares is written as its table, and two or more of
+    /// one name, which no symbol holds, are one item each.
+    pub(super) fn default_buffers(
+        &self,
+        wanted: Wanted,
+        speller: &Speller,
+        names: &mut Vec<Candidate>,
+    ) {
+        let schema = self.schema();
+        let Some((base, _)) = self.based() else {
+            return;
+        };
+        if !schema.is_multi() {
+            return;
+        }
+        let symbols = &base.navigation.model.semantic.symbols;
+        for item in names.iter_mut() {
+            let ItemData::Symbol(raw) = item.data else {
+                continue;
+            };
+            let symbol = symbols.get(SymbolId::new(raw));
+            if symbol.kind == SymbolKind::Buffer
+                && symbol.flags.contains(SymbolFlags::DEFAULT_RECORD)
+                && let Some(id) = symbol.table_id
+                && let Some(table) = schema.get_by_id(id)
+            {
+                item.label = table.display_name.clone();
+                item.insert = speller.write(schema, id).to_string();
+            }
+        }
+        // A default buffer is no table of `FOR`, and a `LIKE` reads a table.
+        let takes = matches!(
+            wanted,
+            Wanted::Values | Wanted::StatementStart | Wanted::Records(RecordsAfter::Record)
+        );
+        if !takes {
+            return;
+        }
+        names.extend(speller.many(schema).map(|(id, table)| Candidate {
+            label: table.display_name.clone(),
+            insert: speller.write(schema, id).to_string(),
+            kind: ItemKind::Struct,
+            detail: Some(format!("Buffer for {}", schema.qualified_name(id))),
+            snippet: false,
+            data: ItemData::Table(id.raw()),
+            fit: fit::OTHER,
+            nearness: nearness::SCOPE,
+        }));
     }
 
     /// Add the buffers and temp-tables that are visible at byte `virt`.
