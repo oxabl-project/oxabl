@@ -2,6 +2,9 @@
 //! tests: a project with one database gives the same output, byte for byte,
 //! whatever oxabl learns about more than one database.
 //!
+//! A configuration has a golden of its own only for an output that differs from
+//! the one it shares ([`shared_with`]).
+//!
 //! `OXABL_PARITY_BLESS=1` writes the goldens in place of comparing them.
 
 use std::fs;
@@ -62,6 +65,16 @@ const COPIED: &[&str] = &[
     "delta/change.df",
     "delta/renames.txt",
 ];
+
+/// The configuration whose goldens `config` uses where it has none of its own.
+/// Two of the four load the same schema files, and so do the other two.
+fn shared_with(config: &str) -> Option<&'static str> {
+    match config {
+        "two-files" => None,
+        "two-names-one-file" => Some("one-name"),
+        _ => Some("two-files"),
+    }
+}
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/one-database")
@@ -168,13 +181,10 @@ impl Project {
     /// Compare `actual` with the golden `name` of this configuration.
     pub fn golden(&mut self, name: &str, actual: &str) {
         let actual = self.normalize(actual);
-        let path = fixture().join("golden").join(self.config.name).join(name);
         if std::env::var_os("OXABL_PARITY_BLESS").is_some() {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, actual).unwrap();
-            return;
+            return bless(self.config.name, name, &actual);
         }
-        let expected = fs::read_to_string(&path).unwrap_or_default();
+        let expected = golden_of(self.config.name, name);
         if actual != expected {
             self.differences.push(difference(name, &expected, &actual));
         }
@@ -190,6 +200,31 @@ impl Project {
             self.differences.join("\n")
         );
     }
+}
+
+fn golden_path(config: &str, name: &str) -> PathBuf {
+    fixture().join("golden").join(config).join(name)
+}
+
+/// The golden `name` of `config`: its own, or the one that it shares.
+fn golden_of(config: &str, name: &str) -> String {
+    let own = fs::read_to_string(golden_path(config, name)).ok();
+    own.or_else(|| shared_with(config).map(|shared| golden_of(shared, name)))
+        .unwrap_or_default()
+}
+
+/// Write a golden. The configurations run at the same time, so one can compare
+/// with a shared golden that is not written yet: run it twice.
+fn bless(config: &str, name: &str, actual: &str) {
+    let own = golden_path(config, name);
+    if shared_with(config).is_some_and(|shared| golden_of(shared, name) == actual) {
+        if own.exists() {
+            fs::remove_file(&own).unwrap();
+        }
+        return;
+    }
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, actual).unwrap();
 }
 
 /// Where `actual` first differs from `expected`.
