@@ -1809,3 +1809,66 @@ Result on OpenEdge 12.8.9, Linux x86-64:
 The campaign fails when `schema_use` is broken: without the expressions of a table, and without the field rule, it reports counterexamples.
 
 The corpus is synthetic: 9 tables, one database, 27 units with full and abbreviated names, `LIKE`, buffers, queries, classes, sequences and preprocessor names. The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases. The result says nothing about another OpenEdge version, Windows, two databases, aliases, SQL DDL or `proutil`.
+
+## Design: the compile key v2
+
+**Proposed. Not implemented: the key is v1.** It has two independent parts, a class entry by signature and a schema section per unit. Each can ship alone. A part that ships later changes the context strings again.
+
+### Contexts and sharing
+
+The key context is `oxabl 2026-12 compile key v2`. The environment identity no longer holds the schema identity, so it gets a `v2` context too. A `v1` key and a `v2` key are never equal, so no cache entry is shared across the change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string.
+
+### The class entry
+
+The closure section keeps its form, `str(path) str(algorithm) hash`. A class source gets the algorithm `signature` and the hash of its [signature](#the-signature-extractor) when all of these hold; otherwise it keeps its bytes:
+
+- The file is not the unit, and every edge of the unit's closure that reaches it is a class edge. A `.cls` that a file includes is text.
+- The class has a signature.
+- The closure of the unit is not observed.
+
+Include files keep their bytes, also those of a class. The order of the compiles does not change.
+
+A signature entry saves the compile of a user after a body, comment or layout edit of a class. It saves nothing after an edit of a declaration, also a private one.
+
+### The schema section
+
+```text
+section("schema")        list(database, in logical-name order)
+                         database = str(logical_name) hash(db entry) hash(system entry)
+                                    list(table, sorted)    str(name) hash(entry)
+                                    list(sequence, sorted) str(name) hash(entry)
+                                    list(word, sorted)     str(namespace) str(word)   # ambiguous
+section("schema-whole")  hash(schema_identity)
+```
+
+The entries are those of the [schema image](#schema-identity). A unit has `schema-whole`, and not `schema`, when any of these holds:
+
+- [`schema_use`](#the-schema-that-a-unit-uses) gives a reason.
+- The closure of the unit is observed, or is keyed by the PROPATH tree or by declared reads: a file that no list names can hold a table name.
+- The unit reaches class r-code or a class of an external package: the source that names its tables is not read.
+- The worker gave no names for a database.
+
+A table that a unit does not use can then change, appear or go with no compile of the unit. A new table or field that makes a word of the unit resolve, or makes it ambiguous, changes the section.
+
+The worker protocol changes: a schema image reports, for each table, its field names and the texts of its validation expressions and view-as phrases, and the names of the sequences. `schema-images.json` keeps them with the image.
+
+### The store
+
+`STORE_FORMAT` goes up by one, so a store of the old format is replaced and the next refresh analyses every file. `analyses` gains:
+
+- for a class source, the signature hash or the reason for none, from an expansion that tracks its branches;
+- for every file, what `schema_use` reads: the words, the runs that touch a preprocessor reference, and whether the file has no readable text or two references that touch. The check that a run is a part of a schema name moves to the plan, which has the names.
+
+`results.components` gains the digest of the schema section.
+
+### Verification
+
+V1 does not change: it compares the bytes of every closure file, also of a class that the key holds by its signature, with the bytes that the refresh read.
+
+`[build.verify].sample` (proposed, default `0.02`, at least 20 units) checks the new key against the compiler. The candidates are the units that `v2` calls unchanged and that `v1` would compile. A build compiles a sample of them into a scratch directory, each twice in two AVM processes, and compares the kept r-code with the r-code oracle, which moves from the tests to `oxabl_build`. The time stamps of the tables are blanked, as in [the schema campaign](#the-schema-campaign). A unit that differs is compiled once more alone, because r-code can depend on what its process compiled before. A unit that still differs fails the build, names itself and its saved entries, and gets its new r-code. A `ci` build may raise the sample and may not lower it.
+
+### Before a key changes
+
+The words of comments count today. A comment is not compiled, so leaving comments out makes the part of a unit much smaller. It needs the comment rules of the compiler (the oxabl lexer), probes and a new campaign run with table names in comments.
+
+No proof covers another OpenEdge version, Windows, two connected databases, aliases, SQL DDL or `proutil`. Until it does, the sample is the guard.
