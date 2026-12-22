@@ -11,7 +11,7 @@
 //! same change, so that the next change cannot spend it. The file also names the clippy release
 //! that counted: an older clippy can neither check nor update it.
 
-mod allows;
+pub(crate) mod allows;
 mod release;
 #[cfg(test)]
 mod workspace_tests;

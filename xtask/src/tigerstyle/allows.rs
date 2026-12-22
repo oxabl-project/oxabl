@@ -44,7 +44,7 @@ pub(super) fn count_package(
     Ok(())
 }
 
-fn rust_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn rust_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -92,14 +92,14 @@ pub(super) fn allowed_lints(source: &str) -> Vec<String> {
     lints
 }
 
-fn line_end(bytes: &[u8], at: usize) -> usize {
+pub(crate) fn line_end(bytes: &[u8], at: usize) -> usize {
     bytes[at..]
         .iter()
         .position(|b| *b == b'\n')
         .map_or(bytes.len(), |n| at + n + 1)
 }
 
-fn block_comment_end(bytes: &[u8], at: usize) -> usize {
+pub(crate) fn block_comment_end(bytes: &[u8], at: usize) -> usize {
     let mut depth = 0_u32;
     let mut i = at;
     while i + 1 < bytes.len() {
@@ -122,7 +122,7 @@ fn block_comment_end(bytes: &[u8], at: usize) -> usize {
 }
 
 /// The index after the closing quote of the string that opens at `at`.
-fn string_end(bytes: &[u8], at: usize) -> usize {
+pub(crate) fn string_end(bytes: &[u8], at: usize) -> usize {
     let mut i = at + 1;
     while i < bytes.len() {
         match bytes[i] {
@@ -134,19 +134,19 @@ fn string_end(bytes: &[u8], at: usize) -> usize {
     bytes.len()
 }
 
-fn is_ident(byte: u8) -> bool {
+pub(crate) fn is_ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 /// `r"`, `r#"`, `br"`, ... start a raw string; `for"` or `bar#` do not.
-fn raw_string_starts(bytes: &[u8], at: usize) -> bool {
+pub(crate) fn raw_string_starts(bytes: &[u8], at: usize) -> bool {
     let free = |i: usize| i == 0 || !is_ident(bytes[i - 1]);
     let starts = free(at) || (bytes[at - 1] == b'b' && free(at - 1));
     let hashes = bytes[at + 1..].iter().take_while(|b| **b == b'#').count();
     starts && bytes.get(at + 1 + hashes) == Some(&b'"')
 }
 
-fn raw_string_end(bytes: &[u8], at: usize) -> usize {
+pub(crate) fn raw_string_end(bytes: &[u8], at: usize) -> usize {
     let hashes = bytes[at + 1..].iter().take_while(|b| **b == b'#').count();
     let mut closing = vec![b'"'];
     closing.extend(std::iter::repeat_n(b'#', hashes));
@@ -158,7 +158,7 @@ fn raw_string_end(bytes: &[u8], at: usize) -> usize {
 }
 
 /// Skip a char literal (`'a'`, `'\n'`, `'→'`); a lifetime skips its quote only.
-fn char_end(source: &str, at: usize) -> usize {
+pub(crate) fn char_end(source: &str, at: usize) -> usize {
     let bytes = source.as_bytes();
     if bytes.get(at + 1) == Some(&b'\\') {
         // The escaped character is at `at + 2`; the closing quote follows it.
@@ -180,7 +180,7 @@ fn char_end(source: &str, at: usize) -> usize {
 }
 
 /// For `#[...]` or `#![...]` at `at`, the range inside the brackets.
-fn attribute_body(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+pub(crate) fn attribute_body(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     let mut i = at + 1;
     if bytes.get(i) == Some(&b'!') {
         i += 1;
