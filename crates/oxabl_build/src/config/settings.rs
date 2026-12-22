@@ -73,7 +73,7 @@ impl BuildSettings {
             )
             .map_err(|error| BuildError::Usage(format!("[run].command {error}")))?;
         }
-        lower_scratch(&build.scratch)?;
+        lower_scratch(&build.scratch, &config.workspace.preprocessor)?;
         let sources = &config.workspace.sources;
         let source_excludes = Excludes::new(&sources.exclude).map_err(BuildError::Usage)?;
         let build_excludes =
@@ -101,17 +101,27 @@ impl BuildSettings {
 
 /// Checks the placeholders of `[build.scratch]`. An unset key is not an
 /// error here: the commands that need a scratch database say so when they run.
-fn lower_scratch(scratch: &oxabl_workspace::BuildScratch) -> Result<(), BuildError> {
+/// A project that lists several databases may have a scratch database for each
+/// one, which `create` knows as `{ldb}` and `command` as `{db:<name>}`.
+fn lower_scratch(
+    scratch: &oxabl_workspace::BuildScratch,
+    preprocessor: &oxabl_workspace::PreprocessorConfig,
+) -> Result<(), BuildError> {
+    let databases = oxabl_pipeline::database_names(preprocessor);
+    let mut create = vec!["db".to_string()];
+    let mut command = vec!["db".to_string()];
+    if databases.len() > 1 {
+        create.push("ldb".to_string());
+        command.extend(databases.iter().map(|name| format!("db:{name}")));
+    }
+    command.extend(["root".to_string(), "program".to_string()]);
     for (key, argv, names) in [
-        ("[build.scratch].create", &scratch.create, &["db"][..]),
-        (
-            "[build.scratch].command",
-            &scratch.command,
-            &["db", "root", "program"][..],
-        ),
+        ("[build.scratch].create", &scratch.create, create),
+        ("[build.scratch].command", &scratch.command, command),
     ] {
         if !argv.is_empty() {
-            crate::worker::command::validate_names(argv, names)
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            crate::worker::command::validate_names(argv, &names)
                 .map_err(|error| BuildError::Usage(format!("{key} {error}")))?;
         }
     }

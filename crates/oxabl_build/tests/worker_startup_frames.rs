@@ -22,7 +22,7 @@ fn reply(line: &str) -> Result<Reply, String> {
 
 #[test]
 fn a_hello_without_a_startup_program_has_two_fields() {
-    assert_eq!(hello(None), "OXW1\tHELLO\t1\ttok\n");
+    assert_eq!(hello(None), "OXW1\tHELLO\t2\ttok\n");
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn a_hello_carries_the_path_the_private_directory_and_then_each_propath_entry() 
 
     assert_eq!(
         hello(Some(&spec)),
-        "OXW1\tHELLO\t1\ttok\tsrc/startup.p\t/w/.oxabl/build/startup\tsrc/inc\t$DLC/tty\n"
+        "OXW1\tHELLO\t2\ttok\tsrc/startup.p\t/w/.oxabl/build/startup\tsrc/inc\t$DLC/tty\n"
     );
 }
 

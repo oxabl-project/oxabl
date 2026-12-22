@@ -1310,6 +1310,18 @@ pub fn configured_schema_files(
     (files, warnings)
 }
 
+/// [`configured_schema_files`] with the layout of those files. The problems of
+/// the layout are not among the warnings: the analysis reports them.
+pub fn configured_schema_layout(
+    config: &WorkspaceConfig,
+    root: &Path,
+    overrides: &ConfigOverrides,
+) -> (Vec<PathBuf>, SchemaLayout, Vec<ConfigWarning>) {
+    let (files, warnings) = configured_schema_files(config, root, overrides);
+    let (layout, _) = schema_layout(config, root, overrides, &files);
+    (files, layout, warnings)
+}
+
 impl PipelineConfig {
     /// Load the schema of `config` into a configuration that
     /// [`resolve_from_config_deferred`] left without one, as

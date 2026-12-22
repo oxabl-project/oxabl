@@ -588,3 +588,326 @@ fn a_delta_that_affects_more_programs_than_one_run_compiles_is_exit_2() {
     assert!(outcome.err.contains("narrow the delta"), "{}", outcome.err);
     assert!(requests(&workspace).is_empty(), "no worker was started");
 }
+
+/// The tables `acct` and `wzb` and the sequence `seqab` of `dba`.
+const DBA: &str = "ADD TABLE \"acct\"\n  AREA \"Schema Area\"\n\nADD FIELD \"k\" OF \"acct\" AS integer\n  FORMAT \"9\"\n\nADD TABLE \"wzb\"\n  AREA \"Schema Area\"\n\nADD FIELD \"k\" OF \"wzb\" AS integer\n  FORMAT \"9\"\n\nADD SEQUENCE \"seqab\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n";
+/// The tables `acct`, with other fields, and `wzc` of `dbb`.
+const DBB: &str = "ADD TABLE \"acct\"\n  AREA \"Schema Area\"\n\nADD FIELD \"kb\" OF \"acct\" AS integer\n  FORMAT \"9\"\n\nADD TABLE \"wzc\"\n  AREA \"Schema Area\"\n\nADD FIELD \"k\" OF \"wzc\" AS integer\n  FORMAT \"9\"\n";
+
+const READS_DBA: &str = "FIND FIRST dba.acct NO-LOCK.\nDISPLAY dba.acct.k.\n";
+const READS_DBB_KB: &str =
+    "FIND FIRST dbb.acct NO-LOCK.\nDISPLAY dbb.acct.kb.\n/* FAKE-FAIL no field kb */\n";
+
+const BOTH: &str = r#""--db", "{db:dba}", "--ld", "dba", "--db", "{db:dbb}", "--ld", "dbb""#;
+
+/// A project of the databases `dba` and `dbb`, with the file of each, and a
+/// scratch command that connects both.
+fn two_databases(sources: &[(&str, &str)]) -> Workspace {
+    let workspace = Workspace::new(
+        "count = 1\nenv = { FAKE_AVM_LOG = \"fake-avm.log\", FAKE_AVM_REQUEST_LOG = \"requests.log\" }\n",
+        &["--env", "{root}/env.json"],
+    );
+    workspace.declare_databases(&["dba", "dbb"]);
+    workspace.env_file(
+        "env.json",
+        &json!({ "databases": [{ "ldb": "dba", "df": DBA }, { "ldb": "dbb", "df": DBB }] }),
+    );
+    let fake = fake_avm().to_string_lossy().into_owned();
+    let create = quoted(&[fake.clone(), "--create-db".into(), "{db}".into()]);
+    let command = quoted(&[
+        fake,
+        "{program}".into(),
+        "--env".into(),
+        "{root}/env.json".into(),
+    ]);
+    workspace.write("schema/dba.df", DBA);
+    workspace.write("schema/dbb.df", DBB);
+    for (path, text) in sources {
+        workspace.write(path, text);
+    }
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &format!(
+            "{config}\n[workspace.schema]\nfiles = [\"schema/dba.df\", \"schema/dbb.df\"]\n\n[build.scratch]\ncreate = [{create}]\ncommand = [{command}, {BOTH}]\n"
+        ),
+    );
+    workspace
+}
+
+fn replace_config(workspace: &Workspace, from: &str, to: &str) {
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    assert!(config.contains(from), "{config}");
+    workspace.write("oxabl.toml", &config.replace(from, to));
+}
+
+/// `--check-delta <delta>` of a project whose files divide into databases.
+fn check_by_database(workspace: &Workspace, delta: &str, args: &[&str]) -> Outcome {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .current_dir(workspace.root())
+        .env("OXABL_TEST_MULTI_DATABASE", "1")
+        .args(["build", "--check-delta", delta])
+        .args(args);
+    let output = run(command);
+    Outcome {
+        code: output.status.code(),
+        out: stdout(&output),
+        err: stderr(&output),
+    }
+}
+
+/// The databases of the loads, in order.
+fn loads(workspace: &Workspace) -> Vec<String> {
+    fake_log(workspace)
+        .iter()
+        .filter_map(|line| line.strip_prefix("load ").map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn a_dropped_field_of_one_database_compiles_the_programs_that_read_it() {
+    let workspace = two_databases(&[("src/a.p", READS_DBA), ("src/b.p", READS_DBB_KB)]);
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/b.p"], "{}", outcome.out);
+    assert!(outcome.out.contains("1 with errors"), "{}", outcome.out);
+    assert_eq!(
+        loads(&workspace),
+        ["dba", "dbb", "dbb"],
+        "each file in its database, in the order of `databases`"
+    );
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_delta_of_the_first_database_loads_into_it_alone() {
+    let workspace = two_databases(&[("src/a.p", READS_DBA), ("src/b.p", READS_DBB_KB)]);
+    workspace.write("changes.df", "DROP FIELD \"k\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "changes.df", &["--database", "DBA"]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/a.p"], "{}", outcome.out);
+    assert_eq!(loads(&workspace), ["dba", "dba", "dbb"]);
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_sequence_that_a_second_database_gains_compiles_the_programs_that_use_the_name() {
+    let next = "DEFINE VARIABLE n AS INTEGER NO-UNDO.\nn = NEXT-VALUE(seqab).\n/* FAKE-FAIL seqab is ambiguous */\n";
+    let workspace = two_databases(&[("src/a.p", next), ("src/b.p", READS_DBA)]);
+    workspace.write(
+        "dbb.df",
+        "ADD SEQUENCE \"seqab\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n",
+    );
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/a.p"], "{}", outcome.out);
+}
+
+#[test]
+fn a_dropped_table_compiles_the_program_whose_abbreviation_now_means_another_database() {
+    let abbreviated = "FIND FIRST wz NO-LOCK.\n/* FAKE-FAIL wz changed */\n";
+    let workspace = two_databases(&[("src/a.p", abbreviated), ("src/b.p", READS_DBA)]);
+    workspace.write("dba.df", "DROP TABLE \"wzb\"\n");
+
+    let outcome = check_by_database(&workspace, "dba.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/a.p"], "{}", outcome.out);
+}
+
+#[test]
+fn a_shared_schema_file_loads_into_each_of_its_databases() {
+    let workspace = two_databases(&[("src/a.p", READS_DBA)]);
+    workspace.write(
+        "schema/common.df",
+        "ADD TABLE \"code\"\n  AREA \"Schema Area\"\n",
+    );
+    replace_config(
+        &workspace,
+        "\"schema/dbb.df\"]",
+        "\"schema/dbb.df\", \"schema/common.df\"]\n\n[workspace.schema.database]\n\"schema/common.df\" = [\"dba\", \"dbb\"]",
+    );
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert_eq!(loads(&workspace), ["dba", "dba", "dbb", "dbb", "dbb"]);
+    nothing_left(&workspace);
+}
+
+#[test]
+fn the_configured_delta_of_a_database_is_the_last_of_its_files() {
+    let workspace = two_databases(&[("src/a.p", READS_DBB_KB)]);
+    // Listed first, so the model and the load both need it moved after dbb.df.
+    workspace.write(
+        "schema/changes.df",
+        "ADD FIELD \"extra\" OF \"acct\" AS integer\n  FORMAT \"9\"\n",
+    );
+    replace_config(
+        &workspace,
+        "files = [",
+        "delta = \"schema/changes.df\"\nfiles = [\"schema/changes.df\", ",
+    );
+    replace_config(
+        &workspace,
+        "[build.scratch]",
+        "[workspace.schema.database]\n\"schema/changes.df\" = \"dbb\"\n\n[build.scratch]",
+    );
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(loads(&workspace), ["dba", "dbb", "dbb", "dbb"]);
+}
+
+#[test]
+fn a_use_under_a_qualifier_that_is_not_known_is_compiled_for_the_compiler_to_decide() {
+    let unknown = "FIND FIRST xx.acct NO-LOCK.\n/* FAKE-FAIL no database xx */\n";
+    let workspace = two_databases(&[("src/a.p", unknown), ("src/b.p", READS_DBA)]);
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/a.p"], "{}", outcome.out);
+}
+
+#[test]
+fn a_delta_that_two_databases_share_changes_both() {
+    let in_dba = "FIND FIRST dba.code NO-LOCK.\n/* FAKE-FAIL dba.code is new */\n";
+    let in_dbb = "FIND FIRST dbb.code NO-LOCK.\n/* FAKE-FAIL dbb.code is new */\n";
+    let workspace = two_databases(&[("src/a.p", in_dba), ("src/b.p", in_dbb)]);
+    workspace.write(
+        "schema/both.df",
+        "ADD TABLE \"code\"\n  AREA \"Schema Area\"\n",
+    );
+    replace_config(
+        &workspace,
+        "\"schema/dbb.df\"]",
+        "\"schema/dbb.df\", \"schema/both.df\"]\n\n[workspace.schema.database]\n\"schema/both.df\" = [\"dba\", \"dbb\"]",
+    );
+
+    let outcome = check_by_database(&workspace, "schema/both.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(
+        compiled(&workspace),
+        ["src/a.p", "src/b.p"],
+        "{}",
+        outcome.out
+    );
+    assert_eq!(loads(&workspace), ["dba", "dba", "dbb", "dbb"]);
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_load_that_fails_names_the_database() {
+    let workspace = two_databases(&[("src/a.p", READS_DBB_KB)]);
+    workspace.write(
+        "dbb.df",
+        "DROP FIELD \"kb\" OF \"acct\"\n/* FAKE-LOAD-ERROR no such area */\n",
+    );
+
+    let outcome = check_by_database(&workspace, "dbb.df", &["--json"]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    let report: Value = serde_json::from_str(&outcome.out).unwrap();
+    assert_eq!(report["load"]["database"], "dbb", "{report}");
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_listed_database_with_no_file_is_refused() {
+    let workspace = two_databases(&[("src/a.p", READS_DBA)]);
+    replace_config(
+        &workspace,
+        "[\"dba\", \"dbb\"]",
+        "[\"dba\", \"dbb\", \"audit\"]",
+    );
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.err.contains(
+            "--check-delta needs a schema file for each database of [workspace.preprocessor] databases: audit has none"
+        ),
+        "{}",
+        outcome.err
+    );
+    assert!(requests(&workspace).is_empty(), "no worker starts");
+}
+
+#[test]
+fn a_delta_of_an_unknown_database_needs_database_and_it_must_agree() {
+    let workspace = two_databases(&[("src/a.p", READS_DBA)]);
+    workspace.write("changes.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    for (delta, args, message) in [
+        ("changes.df", &[][..], "name it with --database <ldb>"),
+        (
+            "changes.df",
+            &["--database", "audit"][..],
+            "no such database",
+        ),
+        ("dbb.df", &["--database", "dba"][..], "does not agree"),
+        (
+            "schema/dbb.df",
+            &["--database", "dba"][..],
+            "does not agree",
+        ),
+    ] {
+        let outcome = check_by_database(&workspace, delta, args);
+        assert_eq!(outcome.code, Some(2), "{delta} {args:?}: {}", outcome.err);
+        assert!(
+            outcome.err.contains(message),
+            "{delta} {args:?}: {}",
+            outcome.err
+        );
+    }
+    assert!(requests(&workspace).is_empty(), "no worker starts");
+}
+
+#[test]
+fn database_is_refused_for_a_project_of_one_database() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+
+    let outcome = check_delta(&workspace, &["--database", "db"]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.err.contains("do not divide into databases"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_scratch_command_that_connects_the_databases_in_another_order_is_refused() {
+    let workspace = two_databases(&[("src/a.p", READS_DBB_KB)]);
+    let reversed = r#""--db", "{db:dbb}", "--ld", "dbb", "--db", "{db:dba}", "--ld", "dba""#;
+    replace_config(&workspace, BOTH, reversed);
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_ne!(outcome.code, Some(0), "{}", outcome.out);
+    assert!(
+        outcome.err.contains("is not a scratch worker"),
+        "{}",
+        outcome.err
+    );
+    assert!(loads(&workspace).is_empty(), "nothing is loaded");
+}

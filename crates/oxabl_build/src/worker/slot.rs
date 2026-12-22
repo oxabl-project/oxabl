@@ -168,16 +168,13 @@ impl Worker {
     /// Whether oxabl named a scratch database to this worker: only then does
     /// [`Worker::load_df`] send a request.
     pub fn is_scratch(&self) -> bool {
-        self.session.scratch.is_some()
+        !self.session.scratch.is_empty()
     }
 
-    /// The logical name of the scratch database of a scratch worker: what its
-    /// command named the one database it connects.
+    /// The logical name of the first scratch database of a scratch worker, as
+    /// its command named it.
     pub fn scratch_ldb(&self) -> Option<&str> {
-        self.session
-            .scratch
-            .as_ref()
-            .map(|named| named.ldb.as_str())
+        self.session.scratch.first().map(String::as_str)
     }
 
     /// Dumps the schema of the connected database `ldb` to the worker-side

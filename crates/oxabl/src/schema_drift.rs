@@ -1,13 +1,18 @@
 //! `oxabl build --schema-drift`: compare the databases that a worker connects
 //! with the `.df` files of `[workspace.schema]`.
 //!
-//! One worker of the normal pool dumps each database it connects. The dumps,
-//! in connection order, are one schema; the configured files, in their
-//! configured order, are another. The two are compared as unions, not database
-//! by database, because `[workspace.schema]` lists files and does not say which
+//! One worker of the normal pool dumps each database it connects. In a project
+//! whose files divide into databases (`docs/design/multi-database.md`), the dump
+//! of each database is compared with the files of that database, and the report
+//! names each object `database.name`. A database with no file is not compared.
+//!
+//! Otherwise the dumps, in connection order, are one schema; the configured
+//! files, in their configured order, are another. The two are compared as
+//! unions, not database by database, because the files do not say which
 //! database each one describes. A table or sequence that two databases both have
 //! is refused (exit 2): a union keeps one definition of it, so it would hide a
 //! drift of the other. The report names the database of each table.
+//!
 //! The comparison is `oxabl_schema::diff` with no rename hints, over the
 //! logical attributes unless `--physical` is given: a dump holds storage
 //! (areas, buffer pools) that a project's `.df` may leave out.
@@ -30,7 +35,7 @@ use oxabl_build::error::BuildError;
 use oxabl_build::key::DatabaseInfo;
 use oxabl_build::worker::{Cancel, DfError, Pool, PoolSpec, SchemaDir, WorkerError, random};
 use oxabl_common::Severity;
-use oxabl_pipeline::{ConfigOverrides, configured_schema_files};
+use oxabl_pipeline::{ConfigOverrides, MultiLayout, SchemaLayout, configured_schema_layout};
 use oxabl_schema::{
     DATABASES_MAX, ObjectChange, RenameHints, SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema,
     SchemaDiff, SchemaLoader, SchemaType, diff,
@@ -60,6 +65,20 @@ struct Origins {
 }
 
 impl Origins {
+    /// Records that the database `ldb` holds each table and sequence of
+    /// `schema`, under its name after `prefix`.
+    fn add(&mut self, schema: &Schema, prefix: &str, ldb: &str) {
+        let key = |name: &str| fold(&format!("{prefix}{name}"));
+        for (_, table) in schema.tables() {
+            let holders = self.tables.entry(key(&table.name)).or_default();
+            holders.push(ldb.to_string());
+        }
+        for sequence in schema.sequences() {
+            let holders = self.sequences.entry(key(&sequence.name)).or_default();
+            holders.push(ldb.to_string());
+        }
+    }
+
     /// The refusal for a table or sequence that two databases both have, or
     /// `None`. The union keeps one definition of it, so a difference in the
     /// other database would be hidden, or a difference would be made by the
@@ -97,49 +116,134 @@ pub fn run(workspace: &BuildWorkspace, options: Options) -> ExitCode {
     }
 }
 
-fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, BuildError> {
-    let configured_files = configured_files(
-        workspace,
-        "--schema-drift compares the databases with the .df files of [workspace.schema]",
-    )?;
-    let configured = load_whole(workspace, &configured_files).map_err(BuildError::Usage)?;
-    let run = dump_databases(workspace)?;
-    let (dumped, origins) = load_dumps(&run.dumps).map_err(BuildError::Infrastructure)?;
-    if let Some(error) = origins.ambiguous() {
-        return Err(BuildError::Usage(error));
-    }
+/// The two sides of a comparison and what differs between them.
+struct Comparison {
+    diff: SchemaDiff,
+    origins: Origins,
+    /// The configured files.
+    a: Vec<String>,
+    /// The databases that the files are compared with.
+    b: Vec<String>,
+}
 
-    let hints = RenameHints::default();
-    let mut result = diff(&configured, &dumped, &hints);
-    for note in leave_out(&configured, &dumped, &mut result) {
-        eprintln!("note: {note}");
-    }
-    fill_in(&dumped, &mut result);
+const PURPOSE: &str =
+    "--schema-drift compares the databases with the .df files of [workspace.schema]";
+
+fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, BuildError> {
+    let (files, layout) = configured(workspace);
+    require_files(&files, PURPOSE)?;
+    let mut comparison = match &layout {
+        SchemaLayout::Single => compare_union(workspace, &files)?,
+        SchemaLayout::Multi(multi) => compare_by_database(workspace, multi)?,
+    };
     if !options.physical {
-        result = result.logical_only();
+        comparison.diff = comparison.diff.logical_only();
     }
-    let a: Vec<String> = configured_files
-        .iter()
-        .map(|file| file.display().to_string())
-        .collect();
-    let b: Vec<String> = run
-        .dumps
-        .iter()
-        .map(|dump| format!("database {}", dump.ldb))
-        .collect();
     let report = Report {
-        diff: &result,
-        origins: &origins,
+        diff: &comparison.diff,
+        origins: &comparison.origins,
         physical: options.physical,
-        a: &a,
-        b: &b,
+        a: &comparison.a,
+        b: &comparison.b,
     };
     let text = match options.json {
         true => report.json()?,
         false => report.text(),
     };
     println!("{text}");
-    Ok(ExitCode::from(u8::from(!result.is_empty())))
+    Ok(ExitCode::from(u8::from(!comparison.diff.is_empty())))
+}
+
+fn compare_union(workspace: &BuildWorkspace, files: &[PathBuf]) -> Result<Comparison, BuildError> {
+    let configured = load_whole(workspace, files).map_err(BuildError::Usage)?;
+    let run = dump_databases(workspace)?;
+    let (dumped, origins) = load_dumps(&run.dumps).map_err(BuildError::Infrastructure)?;
+    if let Some(error) = origins.ambiguous() {
+        return Err(BuildError::Usage(error));
+    }
+    Ok(Comparison {
+        diff: difference(&configured, &dumped, ""),
+        origins,
+        a: files
+            .iter()
+            .map(|file| file.display().to_string())
+            .collect(),
+        b: run.dumps.iter().map(|dump| compared(&dump.ldb)).collect(),
+    })
+}
+
+/// Each database with files, its dump compared with its files. The handshake of
+/// the worker has already refused a worker whose databases are not the listed
+/// ones, so each of them has a dump.
+fn compare_by_database(
+    workspace: &BuildWorkspace,
+    layout: &MultiLayout,
+) -> Result<Comparison, BuildError> {
+    let mut configured = Vec::with_capacity(layout.databases.len());
+    let mut a = Vec::new();
+    for database in &layout.databases {
+        let files: Vec<PathBuf> = database
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        a.extend(files.iter().map(|file| file.display().to_string()));
+        let schema = load_whole(workspace, &files).map_err(BuildError::Usage)?;
+        configured.push((database.name.as_str(), schema));
+    }
+    let run = dump_databases(workspace)?;
+    let mut comparison = Comparison {
+        diff: SchemaDiff::default(),
+        origins: Origins::default(),
+        a,
+        b: Vec::new(),
+    };
+    for dump in &run.dumps {
+        let Some((_, schema)) = configured
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&dump.ldb))
+        else {
+            eprintln!(
+                "note: the database {} has no schema file and is not compared",
+                dump.ldb
+            );
+            continue;
+        };
+        let dumped = load_dump(dump).map_err(BuildError::Infrastructure)?;
+        let prefix = format!("{}.", dump.ldb);
+        comparison.origins.add(&dumped, &prefix, &dump.ldb);
+        let result = difference(schema, &dumped, &prefix);
+        comparison.diff.tables.extend(result.tables);
+        comparison.diff.sequences.extend(result.sequences);
+        comparison.b.push(compared(&dump.ldb));
+    }
+    Ok(comparison)
+}
+
+/// How a report names a database that it compared.
+fn compared(ldb: &str) -> String {
+    format!("database {ldb}")
+}
+
+/// What differs between the configured files and a dump. `prefix` goes before
+/// the name of each table and sequence: the database, when each is compared
+/// alone.
+fn difference(configured: &Schema, dumped: &Schema, prefix: &str) -> SchemaDiff {
+    let mut result = diff(configured, dumped, &RenameHints::default());
+    for note in leave_out(configured, dumped, &mut result, prefix) {
+        eprintln!("note: {note}");
+    }
+    fill_in(dumped, &mut result);
+    for table in &mut result.tables {
+        table.name.insert_str(0, prefix);
+    }
+    for sequence in &mut result.sequences {
+        sequence.name.insert_str(0, prefix);
+    }
+    result
 }
 
 /// The attributes of a field that the database fills in when a `.df` leaves
@@ -202,7 +306,12 @@ fn fill_in(dumped: &Schema, result: &mut SchemaDiff) {
 /// configured sequences when the dump holds no table at all and the files hold
 /// a hidden one (a database whose only tables are hidden dumps no sequence
 /// either). Returns a line for each object left out.
-fn leave_out(configured: &Schema, dumped: &Schema, result: &mut SchemaDiff) -> Vec<String> {
+fn leave_out(
+    configured: &Schema,
+    dumped: &Schema,
+    result: &mut SchemaDiff,
+    prefix: &str,
+) -> Vec<String> {
     let mut notes = Vec::new();
     result.tables.retain(|table| {
         let hidden = table.change == ObjectChange::Removed
@@ -211,7 +320,7 @@ fn leave_out(configured: &Schema, dumped: &Schema, result: &mut SchemaDiff) -> V
                 .is_some_and(|configured| configured.hidden);
         if hidden {
             notes.push(format!(
-                "the hidden table `{}` is not compared: a dump of all tables leaves it out",
+                "the hidden table `{prefix}{}` is not compared: a dump of all tables leaves it out",
                 table.name
             ));
         }
@@ -223,7 +332,7 @@ fn leave_out(configured: &Schema, dumped: &Schema, result: &mut SchemaDiff) -> V
             let left_out = sequence.change == ObjectChange::Removed;
             if left_out {
                 notes.push(format!(
-                    "the sequence `{}` is not compared: the dump holds no table, and a dump of a database with only hidden tables has no sequence either",
+                    "the sequence `{prefix}{}` is not compared: the dump holds no table, and a dump of a database with only hidden tables has no sequence either",
                     sequence.name
                 ));
             }
@@ -233,14 +342,10 @@ fn leave_out(configured: &Schema, dumped: &Schema, result: &mut SchemaDiff) -> V
     notes
 }
 
-/// The files of `[workspace.schema]`, directories expanded, in load order.
-/// `purpose` says what the command needs them for, for the error when none is
-/// configured.
-pub(crate) fn configured_files(
-    workspace: &BuildWorkspace,
-    purpose: &str,
-) -> Result<Vec<PathBuf>, BuildError> {
-    let (files, warnings) = configured_schema_files(
+/// The files of `[workspace.schema]`, directories expanded, in load order, and
+/// how they divide into databases. Prints the warnings of the expansion.
+pub(crate) fn configured(workspace: &BuildWorkspace) -> (Vec<PathBuf>, SchemaLayout) {
+    let (files, layout, warnings) = configured_schema_layout(
         &workspace.config,
         &workspace.settings.root,
         &ConfigOverrides::from_environment(),
@@ -248,12 +353,18 @@ pub(crate) fn configured_files(
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
+    (files, layout)
+}
+
+/// The refusal when no schema file is configured. `purpose` says what the
+/// command needs them for.
+pub(crate) fn require_files(files: &[PathBuf], purpose: &str) -> Result<(), BuildError> {
     if files.is_empty() {
         return Err(BuildError::Usage(format!(
             "{purpose}, and none is configured"
         )));
     }
-    Ok(files)
+    Ok(())
 }
 
 /// Starts one worker, dumps each database it connects into the schema
@@ -345,28 +456,19 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
     })?;
     let mut origins = Origins::default();
     for dump in dumps {
-        let own = load_named(
-            std::slice::from_ref(&dump.file),
-            Duplicates::Allowed,
-            &RealFileSystem,
-            |_| format!("database {}", dump.ldb),
-        )?;
-        for (_, table) in own.tables() {
-            origins
-                .tables
-                .entry(fold(&table.name))
-                .or_default()
-                .push(dump.ldb.clone());
-        }
-        for sequence in own.sequences() {
-            origins
-                .sequences
-                .entry(fold(&sequence.name))
-                .or_default()
-                .push(dump.ldb.clone());
-        }
+        origins.add(&load_dump(dump)?, "", &dump.ldb);
     }
     Ok((schema, origins))
+}
+
+/// One dump as the schema of its database.
+fn load_dump(dump: &Dump) -> Result<Schema, String> {
+    load_named(
+        std::slice::from_ref(&dump.file),
+        Duplicates::Allowed,
+        &RealFileSystem,
+        |_| format!("database {}", dump.ldb),
+    )
 }
 
 /// The configured files as one schema. A load error, and a directive that the

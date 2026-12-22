@@ -1021,6 +1021,11 @@ enum Cli {
         #[arg(long, value_name = "DELTA", conflicts_with_all = CHECK_DELTA_CONFLICTS)]
         check_delta: Option<PathBuf>,
 
+        /// With `--check-delta`, the database that DELTA changes, when neither
+        /// its name nor `[workspace.schema.database]` says.
+        #[arg(long, value_name = "LDB", requires = "check_delta")]
+        database: Option<String>,
+
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
         #[arg(value_name = "FILE", requires = "view_choice")]
@@ -1599,6 +1604,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             schema_drift,
             physical,
             check_delta,
+            database,
             file,
         } => {
             #[cfg(windows)]
@@ -1632,6 +1638,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 schema_drift,
                 physical,
                 check_delta: check_delta.as_deref(),
+                database: database.as_deref(),
                 file: file.as_deref(),
             })
         }

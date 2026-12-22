@@ -3,8 +3,10 @@
 //! (`docs/design/build-tool/config.md`, `[build.scratch]`).
 //!
 //! A `.df` file loads only into a scratch database. The database lives in
-//! `<state>/scratch/<id>/db` (the directory is private to the current user),
-//! and a lock file in the directory says that a process still uses it. A run removes the directory by its name when the
+//! `<state>/scratch/<id>/db`, or the databases of one run in `db0`, `db1` and
+//! so on there, never under a logical name (the directory is private to the
+//! current user), and a lock file in the directory says that a process still
+//! uses it. A run removes the directory by its name when the
 //! [`ScratchDb`] drops, also after a failure, and a run that finds directories
 //! of earlier runs that no process holds lists and removes them by name.
 //!
@@ -22,7 +24,7 @@ use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::worker::command;
 use crate::worker::random;
-use crate::worker::{Cancel, Pool, PoolError, PoolSpec, ScratchTarget};
+use crate::worker::{Cancel, Pool, PoolError, PoolSpec, ScratchDatabase, ScratchTarget};
 
 /// The directory below the state directory.
 pub const DIRECTORY: &str = "scratch";
@@ -210,10 +212,30 @@ fn run_create(
 
 impl ScratchDb {
     /// Makes `<state>/scratch/<id>/` and the empty database in it with
-    /// `[build.scratch].create`. Earlier directories that no process holds are
+    /// `[build.scratch].create`, under whatever logical name the scratch
+    /// command gives it. Earlier directories that no process holds are
     /// removed first, and their names are in [`ScratchDb::stale`]. The
     /// directory is removed again when the value drops, and when this fails.
     pub fn create(workspace: &BuildWorkspace, cancel: &Cancel) -> Result<ScratchDb, ScratchError> {
+        ScratchDb::make(workspace, &[], cancel)
+    }
+
+    /// As [`ScratchDb::create`], with one empty database for each of the
+    /// logical names `databases`, in their order. `create` runs once for each.
+    pub fn create_named(
+        workspace: &BuildWorkspace,
+        databases: &[String],
+        cancel: &Cancel,
+    ) -> Result<ScratchDb, ScratchError> {
+        ScratchDb::make(workspace, databases, cancel)
+    }
+
+    /// No name makes the one database `db`.
+    fn make(
+        workspace: &BuildWorkspace,
+        databases: &[String],
+        cancel: &Cancel,
+    ) -> Result<ScratchDb, ScratchError> {
         if !cfg!(unix) {
             return Err(ScratchError::Unsupported);
         }
@@ -249,35 +271,56 @@ impl ScratchDb {
             }
         };
         drop(registry);
+        let path = |name: String| dir.join(name).to_string_lossy().into_owned();
+        let target = if databases.is_empty() {
+            ScratchTarget::One {
+                db: path("db".to_string()),
+            }
+        } else {
+            let named = databases.iter().enumerate();
+            ScratchTarget::Named(
+                named
+                    .map(|(index, ldb)| ScratchDatabase {
+                        ldb: ldb.clone(),
+                        db: path(format!("db{index}")),
+                    })
+                    .collect(),
+            )
+        };
         let mut made = ScratchDb {
-            target: ScratchTarget {
-                db: dir.join("db").to_string_lossy().into_owned(),
-            },
+            target,
             dir,
             command: scratch.command.clone(),
             stale,
             _lock: lock,
         };
-        made.make_database(workspace, cancel)?;
+        made.make_databases(workspace, cancel)?;
         Ok(made)
     }
 
-    fn make_database(
+    fn make_databases(
         &mut self,
         workspace: &BuildWorkspace,
         cancel: &Cancel,
     ) -> Result<(), ScratchError> {
-        let argv = command::expand_values(
-            &workspace.config.build.scratch.create,
-            &[("db", self.target.db.clone())],
-        )
-        .map_err(|message| {
-            ScratchError::NotConfigured(format!("[build.scratch].create {message}"))
-        })?;
-        run_create(&argv, workspace, &self.dir.join("create.log"), cancel)
+        let values: Vec<Vec<(&str, String)>> = match &self.target {
+            ScratchTarget::One { db } => vec![vec![("db", db.clone())]],
+            ScratchTarget::Named(databases) => databases
+                .iter()
+                .map(|database| vec![("db", database.db.clone()), ("ldb", database.ldb.clone())])
+                .collect(),
+        };
+        for values in values {
+            let argv = command::expand_values(&workspace.config.build.scratch.create, &values)
+                .map_err(|message| {
+                    ScratchError::NotConfigured(format!("[build.scratch].create {message}"))
+                })?;
+            run_create(&argv, workspace, &self.dir.join("create.log"), cancel)?;
+        }
+        Ok(())
     }
 
-    /// The database that a worker of this scratch database connects.
+    /// The databases that a worker of this scratch database connects.
     pub fn target(&self) -> &ScratchTarget {
         &self.target
     }

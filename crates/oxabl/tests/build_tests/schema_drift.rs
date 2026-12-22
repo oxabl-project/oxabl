@@ -525,6 +525,148 @@ fn drift_in_the_first_of_two_databases_with_a_table_of_one_name_is_not_hidden() 
     assert!(!outcome.out.contains("are the same"), "{}", outcome.out);
 }
 
+/// A command in a project whose files divide into databases.
+fn drift_by_database(workspace: &Workspace, args: &[&str]) -> Outcome {
+    let mut command = command(workspace, args);
+    command.env("OXABL_TEST_MULTI_DATABASE", "1");
+    let output = run(command);
+    Outcome {
+        code: output.status.code(),
+        out: stdout(&output),
+        err: stderr(&output),
+    }
+}
+
+/// `LEDGER` with another format of `customer.Id`, so a second database can
+/// hold a table of the same name that is not the same table.
+fn wide_ledger() -> String {
+    LEDGER.replace("FORMAT \"9\"", "FORMAT \"99\"")
+}
+
+#[test]
+fn each_database_is_compared_with_its_own_files_so_one_name_in_two_is_no_refusal() {
+    let wide = wide_ledger();
+    let workspace = workspace(
+        [LEDGER, &wide],
+        &[("ledger.df", LEDGER), ("stock.df", &wide)],
+    );
+
+    let outcome = drift_by_database(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.out.contains("are the same"), "{}", outcome.out);
+}
+
+#[test]
+fn a_difference_names_the_database_and_the_files_of_another_database_do_not_hide_it() {
+    // `ledger` has the field of the `stock` files: a union of the files would
+    // hold one `customer` and could call one side the same.
+    let wide = wide_ledger();
+    let workspace = workspace(
+        [&wide, &wide],
+        &[("ledger.df", LEDGER), ("stock.df", &wide)],
+    );
+
+    let outcome = drift_by_database(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .out
+            .contains("~ field ledger.customer.Id: FORMAT \"9\" -> \"99\"\n"),
+        "{}",
+        outcome.out
+    );
+    assert!(
+        outcome.out.contains("table ledger.customer: ledger"),
+        "{}",
+        outcome.out
+    );
+    assert!(!outcome.out.contains("stock.customer"), "{}", outcome.out);
+
+    let json = json_of(&drift_by_database(&workspace, &["--json"]));
+    assert_eq!(json["tables"][0]["name"], "ledger.customer", "{json}");
+    assert_eq!(
+        json["origin"],
+        json!({ "table ledger.customer": ["ledger"] }),
+        "{json}"
+    );
+    assert_eq!(
+        json["databases"],
+        json!(["database ledger", "database stock"]),
+        "{json}"
+    );
+}
+
+#[test]
+fn a_table_that_the_files_of_a_database_have_and_its_dump_lacks_is_drift_of_that_database() {
+    let workspace = workspace(
+        [LEDGER, STOCK],
+        &[
+            ("ledger.df", LEDGER),
+            ("stock.df", &format!("{STOCK}{LEDGER}")),
+        ],
+    );
+
+    let outcome = drift_by_database(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .out
+            .contains("table stock.customer: configured files only"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn a_database_with_no_file_is_not_compared_and_is_a_note() {
+    let workspace = Workspace::new(
+        "count = 1\nenv = { FAKE_AVM_REQUEST_LOG = \"requests.log\" }\n",
+        &["--env", "{root}/env.json"],
+    );
+    workspace.declare_databases(&["ledger", "stock", "audit"]);
+    workspace.env_file(
+        "env.json",
+        &json!({ "databases": [
+            { "ldb": "ledger", "df": LEDGER },
+            { "ldb": "stock", "df": STOCK },
+            { "ldb": "audit", "df": LEDGER },
+        ] }),
+    );
+    configure(&workspace, &[("ledger.df", LEDGER), ("stock.df", STOCK)]);
+
+    let outcome = drift_by_database(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .err
+            .contains("note: the database audit has no schema file and is not compared"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_database_with_files_that_the_worker_does_not_connect_is_exit_2() {
+    let workspace = workspace(
+        [LEDGER, STOCK],
+        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
+    );
+    workspace.env_file(
+        "env.json",
+        &json!({ "databases": [{ "ldb": "ledger", "df": LEDGER }] }),
+    );
+
+    let outcome = drift_by_database(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.err.contains("stock"), "{}", outcome.err);
+    assert!(outcome.out.is_empty(), "{}", outcome.out);
+}
+
 /// A field as the database dumps it: with the values that it fills in.
 fn dumped_code(initial: &str, position: u32) -> String {
     format!(

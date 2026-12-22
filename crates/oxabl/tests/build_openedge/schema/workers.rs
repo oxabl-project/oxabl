@@ -127,7 +127,7 @@ fn load_into_a_scratch_database_and_dump_it_back() {
     // command line gave.
     eprintln!(
         "EVIDENCE scratch worker connects {ldb} at {}",
-        scratch.target().db
+        scratch.target().paths()[0]
     );
 
     std::fs::write(dir.host_file("ab.df"), AB_DF).unwrap();

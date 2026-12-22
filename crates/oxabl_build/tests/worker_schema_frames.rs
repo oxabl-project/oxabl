@@ -18,9 +18,13 @@ fn the_requests_are_one_line_each_with_encoded_fields() {
     assert_eq!(
         line(&Request::Scratch {
             id: 5,
-            path: "/w/.oxabl/build/scratch/ab/db"
+            pairs: &[
+                ("ledger".into(), "/w/.oxabl/build/scratch/ab/db0".into()),
+                ("stock".into(), "/w/.oxabl/build/scratch/ab/db 1".into()),
+            ]
         }),
-        "OXW1\tSCRATCH\t5\t/w/.oxabl/build/scratch/ab/db\n"
+        "OXW1\tSCRATCH\t5\tledger\t/w/.oxabl/build/scratch/ab/db0\tstock\t\
+         /w/.oxabl/build/scratch/ab/db 1\n"
     );
     assert_eq!(
         line(&Request::DumpDf {

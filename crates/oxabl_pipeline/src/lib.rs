@@ -140,7 +140,8 @@ pub mod what_if;
 pub use builtin_source::{ClassSource, class_path as builtin_class_path};
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
-    configured_schema_files, resolve_from_config, resolve_from_config_deferred, set_schema_cache,
+    configured_schema_files, configured_schema_layout, resolve_from_config,
+    resolve_from_config_deferred, set_schema_cache,
 };
 pub use dotnet::DotnetTypes;
 pub use format::{FormatOutcome, FormatPipeline, NotFormatted, NotFormattedKind};
@@ -150,7 +151,7 @@ pub use hierarchy::{
 };
 pub use hints::{HintKinds, InlayHint, InlayKind};
 pub use includers::{IncluderPools, PoolVerdict};
-pub use layout::{MultiLayout, SchemaLayout};
+pub use layout::{MultiLayout, SchemaLayout, database_names};
 pub use lint::{
     Expansion, LintPipeline, LintResult, NotObserving, ObservedEdges, SharedRun,
     encrypted_root_diagnostics,

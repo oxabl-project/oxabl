@@ -4,14 +4,14 @@
 //!
 //! A load never reaches a database of the project. Two checks stand between a
 //! `LOADDF` and a database, and each one fails closed. The first is oxabl's:
-//! the handshake of a scratch worker must name exactly one database
-//! ([`scratch_refusal`]), and only then does oxabl send `SCRATCH`
+//! the handshake of a scratch worker must name the scratch databases and no
+//! other ([`scratch_pairs`]), and only then does oxabl send `SCRATCH`
 //! ([`name_scratch`]); [`load`] sends `LOADDF` only on a session that got it,
-//! and only for the database that the handshake named. The second is the
-//! worker's: it loads only when `NUM-DBS` is 1 and `PDBNAME(1)` is the path
-//! that `SCRATCH` gave, which is the database that oxabl made. The handshake
-//! does not name a physical path, so the second check is the one that tells a
-//! project database from the scratch one.
+//! and only for a database that the handshake named. The second is the
+//! worker's: it loads only when each connected database has the logical name
+//! and the `PDBNAME` of its pair of `SCRATCH`, which are the databases that
+//! oxabl made. The handshake does not name a physical path, so the second
+//! check is the one that tells a project database from a scratch one.
 //!
 //! What the OpenEdge 12.8.9 runs of the schema tracker showed
 //! (`docs/design/build-tool/worker-protocol.md`, "Dump and load"):
@@ -76,56 +76,99 @@ pub enum Load {
     Rejected(String),
 }
 
-/// The database that a scratch worker may load into.
+/// The databases that a scratch worker may load into. Each `db` is the path as
+/// `[build.scratch]` writes it, without `.db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScratchTarget {
-    /// The path of the database as `[build.scratch]` writes it with `{db}`,
-    /// without `.db`.
-    pub db: String,
+pub enum ScratchTarget {
+    /// One database, under whatever logical name the worker gives it.
+    One { db: String },
+    /// Databases by logical name, in the order in which the worker connects
+    /// them.
+    Named(Vec<ScratchDatabase>),
 }
 
-/// What `SCRATCH` named to a worker: the path of the database and the logical
-/// name under which the worker connected it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Named {
-    pub(super) path: String,
-    pub(super) ldb: String,
-}
-
-/// The logical name of the one database of a scratch worker, or why oxabl will
-/// not load into the worker whose handshake named `databases`: it connects
-/// none, or more than one. The name is whatever the worker's command gave it
-/// (`-ld`), so the command can make it the name that the project's code uses.
-pub fn scratch_refusal(databases: &[DatabaseInfo]) -> Result<&str, String> {
-    match databases {
-        [only] => Ok(&only.ldb),
-        [] => Err("it connects no database".to_string()),
-        many => Err(format!(
-            "it connects {}, and a scratch worker connects the scratch database alone",
-            many.iter()
-                .map(|database| database.ldb.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-        )),
+impl ScratchTarget {
+    /// The path of each database, in the order of connection.
+    pub fn paths(&self) -> Vec<&str> {
+        match self {
+            ScratchTarget::One { db } => vec![db],
+            ScratchTarget::Named(databases) => databases
+                .iter()
+                .map(|database| database.db.as_str())
+                .collect(),
+        }
     }
 }
 
-/// Names the scratch database to the worker: it loads only while it is set,
-/// and only into the one database it has connected, `ldb`.
+/// One database of [`ScratchTarget::Named`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScratchDatabase {
+    pub ldb: String,
+    pub db: String,
+}
+
+fn connected(databases: &[DatabaseInfo]) -> String {
+    databases
+        .iter()
+        .map(|database| database.ldb.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What `SCRATCH` names to a worker whose handshake named `databases`: the
+/// logical name and the path of each scratch database, or why oxabl will not
+/// load into this worker. With [`ScratchTarget::One`] the name is whatever the
+/// worker's command gave the database (`-ld`), so the command can make it the
+/// name that the project's code uses.
+pub fn scratch_pairs(
+    databases: &[DatabaseInfo],
+    target: &ScratchTarget,
+) -> Result<Vec<(String, String)>, String> {
+    match target {
+        ScratchTarget::One { db } => match databases {
+            [only] => Ok(vec![(only.ldb.clone(), db.clone())]),
+            [] => Err("it connects no database".to_string()),
+            many => Err(format!(
+                "it connects {}, and a scratch worker connects the scratch database alone",
+                connected(many),
+            )),
+        },
+        ScratchTarget::Named(wanted) => {
+            let same = databases.len() == wanted.len()
+                && databases
+                    .iter()
+                    .zip(wanted)
+                    .all(|(got, want)| got.ldb.eq_ignore_ascii_case(&want.ldb));
+            if !same {
+                let names: Vec<&str> = wanted.iter().map(|w| w.ldb.as_str()).collect();
+                return Err(format!(
+                    "it connects [{}], and the scratch databases are [{}]: connect each one \
+                     with its `{{db:<name>}}` and `-ld <name>`, in this order",
+                    connected(databases),
+                    names.join(", "),
+                ));
+            }
+            Ok(databases
+                .iter()
+                .zip(wanted)
+                .map(|(got, want)| (got.ldb.clone(), want.db.clone()))
+                .collect())
+        }
+    }
+}
+
+/// Names the scratch databases to the worker: it loads only while they are
+/// set, and only into the databases that it has connected.
 pub(super) fn name_scratch(
     session: &mut Session,
-    path: &str,
-    ldb: &str,
+    pairs: Vec<(String, String)>,
     deadline: Instant,
 ) -> Result<(), WorkerError> {
     let id = session.id();
-    session.send(&Request::Scratch { id, path })?;
+    session.send(&Request::Scratch { id, pairs: &pairs })?;
     match session.recv(deadline)? {
         Reply::Ok { id: got } if got == id.to_string() => {
-            session.scratch = Some(Named {
-                path: path.to_string(),
-                ldb: ldb.to_string(),
-            });
+            session.scratch = pairs.into_iter().map(|(ldb, _)| ldb).collect();
             Ok(())
         }
         other => Err(WorkerError::Protocol(format!(
@@ -184,23 +227,26 @@ pub fn dump(
 }
 
 /// Loads the worker-side `.df` file `file` into the scratch database `ldb`.
-/// Nothing is sent unless `SCRATCH` named a database to this worker, and `ldb`
-/// is the one it connected.
+/// Nothing is sent unless `SCRATCH` named databases to this worker, and `ldb`
+/// is one of them, with ASCII case ignored.
 pub fn load(
     session: &mut Session,
     ldb: &str,
     file: &str,
     deadline: Instant,
 ) -> Result<Load, DfError> {
-    match &session.scratch {
-        None => return Err(DfError::NotScratch),
-        Some(named) if named.ldb != ldb => {
-            return Err(DfError::Failed(format!(
-                "{ldb} is not the scratch database of this worker ({})",
-                named.ldb
-            )));
-        }
-        Some(_) => {}
+    if session.scratch.is_empty() {
+        return Err(DfError::NotScratch);
+    }
+    if !session
+        .scratch
+        .iter()
+        .any(|named| named.eq_ignore_ascii_case(ldb))
+    {
+        return Err(DfError::Failed(format!(
+            "{ldb} is not a scratch database of this worker ({})",
+            session.scratch.join(", ")
+        )));
     }
     let req = session.id();
     session.send(&Request::LoadDf { req, ldb, file })?;
@@ -287,14 +333,44 @@ mod tests {
 
     #[test]
     fn one_database_alone_is_a_scratch_worker_and_its_name_is_whatever_it_is() {
-        assert_eq!(scratch_refusal(&[database("s1")]), Ok("s1"));
-        assert_eq!(scratch_refusal(&[database("ledger")]), Ok("ledger"));
+        let target = ScratchTarget::One { db: "/s/db".into() };
+        for name in ["s1", "ledger"] {
+            assert_eq!(
+                scratch_pairs(&[database(name)], &target),
+                Ok(vec![(name.to_string(), "/s/db".to_string())])
+            );
+        }
         for connected in [
             vec![],
             vec![database("s1"), database("ledger")],
             vec![database("ledger"), database("s1")],
         ] {
-            assert!(scratch_refusal(&connected).is_err(), "{connected:?}");
+            assert!(scratch_pairs(&connected, &target).is_err(), "{connected:?}");
+        }
+    }
+
+    #[test]
+    fn named_databases_are_connected_each_once_and_in_their_order() {
+        let pair = |ldb: &str, db: &str| ScratchDatabase {
+            ldb: ldb.into(),
+            db: db.into(),
+        };
+        let target = ScratchTarget::Named(vec![pair("ledger", "/s/db0"), pair("stock", "/s/db1")]);
+        assert_eq!(
+            scratch_pairs(&[database("Ledger"), database("stock")], &target),
+            Ok(vec![
+                ("Ledger".to_string(), "/s/db0".to_string()),
+                ("stock".to_string(), "/s/db1".to_string()),
+            ])
+        );
+        for connected in [
+            vec![],
+            vec![database("ledger")],
+            vec![database("stock"), database("ledger")],
+            vec![database("ledger"), database("ledger")],
+            vec![database("ledger"), database("stock"), database("audit")],
+        ] {
+            assert!(scratch_pairs(&connected, &target).is_err(), "{connected:?}");
         }
     }
 

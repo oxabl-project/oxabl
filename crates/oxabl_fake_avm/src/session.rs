@@ -18,8 +18,9 @@ pub struct Session {
     pub compiler: Compiler,
     /// The `RAWDIGEST` requests this process answered.
     pub raw_requests: usize,
-    /// The path that `SCRATCH` named: the one database a load may reach.
-    pub scratch: Option<String>,
+    /// The logical name and path of each database that `SCRATCH` named: the
+    /// only ones a load may reach.
+    pub scratch: Vec<(String, String)>,
     /// The directory of the last `DUMPDF` file. A worker that quits logs
     /// whether the directory is still there (`FAKE_AVM_LOG`).
     pub dump_dir: Option<PathBuf>,
@@ -203,7 +204,7 @@ impl Session {
             token
         };
         self.noise(out)?;
-        emit(out, "HELLO", &[b"1", &echoed])?;
+        emit(out, "HELLO", &[b"2", &echoed])?;
         let mut count = 0;
         for name in ENV_FIELDS {
             if self.faults.noise {
