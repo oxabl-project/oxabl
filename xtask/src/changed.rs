@@ -36,8 +36,8 @@ fn is_advisory_input(path: &str) -> bool {
 
 /// The jobs of the lint tier: what `--lint-only` keeps.
 pub const LINT_JOBS: [&str; 3] = ["check", "fmt", "clippy"];
-/// Rust files that the VS Code client tests read: a change of one selects `vscode-client`.
-const CLIENT_READS_RUST: [&str; 1] = ["crates/oxabl_dap/src/args.rs"];
+/// Crate files that the VS Code client tests read: a change of one selects `vscode-client`.
+const CLIENT_READS_RUST: [&str; 2] = ["crates/oxabl/Cargo.toml", "crates/oxabl_dap/src/args.rs"];
 /// The ABL file extensions that the grammar corpus and fuzz tests tokenize.
 const CLIENT_ABL_EXTENSIONS: [&str; 6] = ["p", "w", "cls", "i", "v", "abl"];
 
@@ -898,6 +898,7 @@ impl Accumulator {
             self.umbrella_test(tests, "release_vsix_script");
         }
         if rest == "package.json" {
+            self.umbrella_test(tests, "release_vsix_script");
             self.umbrella_test(tests, "semantic_tokens_lsp");
             self.umbrella_test(tests, "vscode_lm_tools");
         }

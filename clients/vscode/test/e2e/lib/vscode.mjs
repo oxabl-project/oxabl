@@ -315,7 +315,7 @@ function requireLoopbackApi(url) {
  * or `.code-workspace` file VS Code opens (default: the profile's workspace folder). `devExtension` is
  * the folder of an extension that VS Code loads in development mode next to the installed ones.
  */
-export async function launch(exe, profile, { open = [], env = {}, named, untrusted = false, target = profile.workspace, devExtension } = {}) {
+export async function launch(exe, profile, { open = [], env = {}, named, untrusted = false, target = profile.workspace, devExtension, logLevel } = {}) {
   const launchEnv = cleanEnv({
     OXABL_INSTALL_DIR: path.join(profile.root, "bin"),
     XDG_DATA_HOME: path.join(profile.root, "data"),
@@ -333,6 +333,7 @@ export async function launch(exe, profile, { open = [], env = {}, named, untrust
       ...profileArgs(named),
       ...(untrusted ? [] : ["--disable-workspace-trust"]),
       ...(devExtension ? [`--extensionDevelopmentPath=${devExtension}`] : []),
+      ...(logLevel ? ["--log", logLevel] : []),
       "--skip-welcome",
       "--skip-release-notes",
       "--disable-gpu",

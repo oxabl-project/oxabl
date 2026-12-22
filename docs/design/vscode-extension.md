@@ -623,6 +623,18 @@ a word, or with `Ctrl+Space`, still has one. The end-to-end scenario
 `completion` fails when Enter after `display Customer.` writes a field. A
 person can set the value back in the settings.
 
+## Completion and validation of oxabl.toml
+
+The extension does not read `oxabl.toml` itself. `package.json` has a `contributes.tomlValidation` entry, which Even Better TOML (Taplo) reads from every installed extension: each `oxabl.toml` gets completion, hover and validation from the JSON Schema at the `url`. Without that extension, oxabl reports a bad key when it reads the file.
+
+Taplo takes the `url` as written, so it is an absolute `https` URL: the asset `oxabl.schema.json` of the release `oxabl-v<V>`, where `<V>` is the version in `crates/oxabl/Cargo.toml`. This is the release whose binary the platform VSIXs carry, so the schema does not run ahead of the bundled binary. A binary from another place can be older or newer than the schema.
+
+- The `binary` job of the release workflow writes the asset with `oxabl schema` of the binary that it uploads.
+- Release Please writes the version into the URL when it releases the `oxabl` crate (`extra-files` of `crates/oxabl` in `release-please-config.json`).
+- `release-vsix.sh` stops when the pinned release has no `oxabl.schema.json`, or when `package.json` names another release. `src/tomlValidation.test.ts` compares the URL with the crate version.
+
+The VSIX also carries `schemas/oxabl.schema.json`, but no entry points at it: the `url` of `tomlValidation` cannot be a path inside an extension.
+
 ## Releases
 
 - Release Please releases the extension as the component `oxabl_vscode`
@@ -1347,7 +1359,9 @@ watcher is there because agents, `git` and other tools edit files without a
 save. A save is also seen by the watcher. The extension keeps the modification
 time and size of each file at its last event, so the second event of one save
 is dropped: without that, the watcher event of a save arrives while the build
-of that save runs and cancels it.
+of that save runs and cancels it. The output channel names each dropped event
+at the level `debug`; the e2e scenario `build-save-keeps-its-build` waits for
+that line.
 
 #### Coalescing
 

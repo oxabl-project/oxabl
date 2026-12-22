@@ -175,6 +175,8 @@ Install oxabl from the Visual Studio Marketplace or Open VSX (VSCodium, Cursor a
 
 [The complete `oxabl.toml` reference can be found here.](https://docs.oxabl.org/toolchain/configure/oxabl-toml/)
 
+With the Even Better TOML extension installed, `oxabl.toml` has completion, hover and validation while you type.
+
 ## Known Issues
 
 Other ABL extensions also provide a grammar and language features for ABL files. When two grammars claim the same files, VS Code picks only one, so the colours can be wrong. Two language features at once also give duplicate completions, hovers and diagnostics. Disable the other ABL extensions in a workspace where you use oxabl.
