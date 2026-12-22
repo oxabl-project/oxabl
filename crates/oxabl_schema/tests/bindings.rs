@@ -1521,6 +1521,187 @@ fn mb65_a_for_header_through_an_alias_is_the_buffer_of_the_name() {
     }
 }
 
+// ----- "The statement kinds": each row and each cell -----
+
+/// The cells of one row of the design's table: the statement forms, their
+/// operand positions, and the cell in the main block, a procedure, a UI trigger
+/// and a method.
+type TableRow = (&'static [S], &'static [O], [Cell; 4]);
+
+fn statement_kinds() -> Vec<TableRow> {
+    use Cell::{Error as E, None as N, Open as P, Query as Q, Record as R, Taint as T};
+    const RECORD: &[O] = &[O::Record];
+    const FIELD: &[O] = &[O::Field];
+    const BOTH: &[O] = &[O::Record, O::Field];
+    let opening: &[S] = &[
+        S::Find,
+        S::ForEach,
+        S::DoPreselect,
+        S::RepeatPreselect,
+        S::Create,
+        S::Delete,
+        S::Release,
+        S::Validate,
+        S::DefineDataSource,
+        S::DefineQuery,
+        S::OpenQuery,
+        S::Insert,
+    ];
+    let frames: &[S] = &[
+        S::DefineFrame,
+        S::Form,
+        S::Enable,
+        S::Disable,
+        S::Color,
+        S::PromptFor,
+        S::Underline,
+    ];
+    let values: &[S] = &[
+        S::Display,
+        S::Message,
+        S::Put,
+        S::Update,
+        S::Set,
+        S::Assign,
+        S::Assignment,
+        S::If,
+        S::Export,
+    ];
+    vec![
+        (opening, RECORD, [P, P, P, P]),
+        (&[S::Find, S::ForEach], &[O::Of], [T, T, T, T]),
+        (&[S::DoFor], RECORD, [P, E, E, E]),
+        (&[S::RepeatFor], RECORD, [P, E, T, T]),
+        (&[S::BufferCopy], &[O::Source, O::Target], [P, P, P, P]),
+        (&[S::BufferCompare], &[O::Source], [P, P, P, P]),
+        (&[S::BufferCompare], &[O::Target], [P, P, T, T]),
+        (&[S::RawTransfer], &[O::Source, O::Target], [P, P, P, P]),
+        (&[S::Run], &[O::BufferArgument], [P, P, P, T]),
+        (&[S::Run], &[O::FieldArgument], [R, P, T, T]),
+        (&[S::DefineBuffer], RECORD, [N, N, T, N]),
+        (&[S::DefineParameter], BOTH, [N, N, T, T]),
+        (&[S::Variable], FIELD, [N, N, N, N]),
+        (&[S::DefineTempTable], BOTH, [N, E, E, E]),
+        (&[S::DefineDataset], BOTH, [E, E, E, E]),
+        (frames, FIELD, [N, P, P, P]),
+        (&[S::Choose], FIELD, [N, P, P, E]),
+        (values, BOTH, [R, P, P, P]),
+        (&[S::Hide, S::View, S::Accumulate], FIELD, [R, P, P, P]),
+        (&[S::Import], BOTH, [R, P, T, T]),
+        (&[S::Publish], BOTH, [R, T, T, T]),
+        (&[S::Find, S::ForEach], &[O::Where], [R, P, T, T]),
+        (&[S::Find], &[O::By], [T, P, T, T]),
+        (&[S::OpenQuery], &[O::Where, O::By], [T, P, T, T]),
+        (&[S::Get, S::Close, S::Reposition], BOTH, [Q, Q, Q, Q]),
+        (&[S::Close, S::Reposition], &[O::ForeignQuery], [T, T, T, T]),
+        (&[S::DefineWidget], &[O::Tail], [T, T, T, T]),
+        (&[S::Select], BOTH, [N, N, N, E]),
+        (&[S::SqlDml], BOTH, [N, T, T, T]),
+        (&[S::Unmodelled, S::Expression], BOTH, [T, T, T, T]),
+        (&[S::Expression], &[O::Tail, O::Phrase], [T, T, T, T]),
+        (
+            &[S::Expression],
+            &[
+                O::BufferAttribute,
+                O::Available,
+                O::MarkedFunction,
+                O::RecordFunction,
+            ],
+            [P, P, P, P],
+        ),
+        (&[S::Expression], &[O::BufferGroupFunction], [P, T, T, T]),
+        (&[S::Expression], &[O::CanFind], [N, N, N, N]),
+    ]
+}
+
+/// The cell of a function, a constructor, an accessor, a destructor or a
+/// table-event trigger, from the procedure's cell: a run covers few rows there.
+fn in_a_routine(form: S, operand: O, unit: UnitKind, procedure: Cell) -> Cell {
+    use UnitKind::{Constructor, Function, GetAccessor, TableTrigger};
+    let ran = match form {
+        S::Find | S::ForEach | S::DoPreselect | S::RepeatPreselect | S::Create => {
+            operand == O::Record
+        }
+        S::DefineQuery => unit == Function,
+        S::Enable => [Function, Constructor, GetAccessor, TableTrigger].contains(&unit),
+        S::Message => [Function, Constructor, GetAccessor].contains(&unit),
+        _ => false,
+    };
+    match form {
+        S::DoFor | S::DefineTempTable | S::DefineDataset => Cell::Error,
+        _ if ran => procedure,
+        _ => Cell::Taint,
+    }
+}
+
+/// Run one statement in a unit of kind `unit` and check what `acct` means.
+fn check_cell(schema: &Schema, form: S, operand: O, unit: UnitKind, expected: Cell) {
+    let at = format!("{form:?} {operand:?} {unit:?}");
+    assert_eq!(cell(form, operand, unit), expected, "{at}");
+    let mut script = Script::new(schema);
+    if unit != UnitKind::Main {
+        script.unit(unit);
+    }
+    script.stmt(form, operand, "dba.acct");
+    let meaning = match expected {
+        Cell::Open => "dba.acct",
+        Cell::Taint => "unknown",
+        Cell::None | Cell::Record | Cell::Query | Cell::Error => "425",
+    };
+    assert_eq!(script.means("acct"), meaning, "{at}");
+}
+
+#[test]
+fn each_cell_of_the_statement_kinds() {
+    use UnitKind as U;
+    let schema = pair(true);
+    let decided = [U::Main, U::Procedure, U::UiTrigger, U::Method];
+    let routines = [
+        U::Function,
+        U::Constructor,
+        U::GetAccessor,
+        U::SetAccessor,
+        U::Destructor,
+        U::TableTrigger,
+    ];
+    for (forms, operands, cells) in statement_kinds() {
+        for &form in forms {
+            for &operand in operands {
+                for (unit, expected) in decided.into_iter().zip(cells) {
+                    check_cell(&schema, form, operand, unit, expected);
+                }
+                check_cell(&schema, form, operand, U::WidgetTrigger, cells[2]);
+                for unit in routines {
+                    let expected = in_a_routine(form, operand, unit, cells[1]);
+                    check_cell(&schema, form, operand, unit, expected);
+                }
+                check_cell(&schema, form, operand, U::FieldTrigger, Cell::Taint);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_database_event_row_takes_nothing_away_after_the_statement() {
+    use TriggerEvent as E;
+    let schema = pair(true);
+    for event in [E::Write, E::Create, E::Delete, E::Find, E::Assign] {
+        for unit in [UnitKind::Main, UnitKind::Procedure] {
+            check_cell(&schema, S::On, O::Event(event), unit, Cell::None);
+        }
+    }
+    for event in [E::ReplicationCreate, E::Other] {
+        check_cell(&schema, S::On, O::Event(event), UnitKind::Main, Cell::None);
+        check_cell(
+            &schema,
+            S::On,
+            O::Event(event),
+            UnitKind::Procedure,
+            Cell::Taint,
+        );
+    }
+}
+
 // ----- MP05: each case that no run decided is a `taint` -----
 
 #[test]
