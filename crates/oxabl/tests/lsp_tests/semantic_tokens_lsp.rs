@@ -20,7 +20,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use session::{Session, file_uri};
+use session::{Launch, Session, file_uri};
 
 const CONFIG: &str = "[workspace]\nname = \"tokens\"\n\
     [workspace.sources]\ninclude_paths = [\".\", \"lib\"]\n\
@@ -854,6 +854,7 @@ const STANDARD: &[&str] = &[
     "interface",
     "event",
     "type",
+    "namespace",
 ];
 
 #[test]
@@ -1333,4 +1334,98 @@ fn a_panic_in_the_analysis_fails_one_request_only() {
     let kinds = ws.path("kinds.p");
     session.open(&kinds, KINDS);
     assert!(!full(&mut session, &kinds, KINDS).is_empty());
+}
+
+/// Two databases with a table `acct` each, and `dbb` with no other table of
+/// its name.
+const TWO_CONFIG: &str = "[workspace]\nname = \"tokens\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n\
+    [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+
+const ACCT: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"kb\" OF \"acct\" AS integer\n\n";
+
+/// Each place that writes `db.table`, and names that have a dot and no
+/// database qualifier.
+const QUALIFIED: &str = "DEFINE BUFFER bAcct FOR dbb.acct.\n\
+    DEFINE TEMP-TABLE ttAcct NO-UNDO LIKE dba.acct.\n\
+    FOR EACH dba.acct NO-LOCK:\n\
+    \x20   DISPLAY dba.acct.kb acct.kb.\n\
+    END.\n\
+    FIND FIRST dbb.acct NO-LOCK.\n\
+    DISPLAY dbb.acct.kb bAcct.kb.\n\
+    FIND FIRST dbb.nosuch NO-LOCK.\n\
+    FIND FIRST other.acct NO-LOCK.\n";
+
+fn two_databases(multi: bool) -> Vec<(u64, String, String, Vec<String>)> {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("oxabl.toml", TWO_CONFIG),
+        ("db/dba.df", ACCT),
+        ("db/dbb.df", ACCT),
+        ("two.p", QUALIFIED),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let env: &[(&str, &str)] = if multi {
+        &[("OXABL_TEST_MULTI_DATABASE", "1")]
+    } else {
+        &[]
+    };
+    let launch = Launch {
+        env,
+        ..Launch::default()
+    };
+    let params = json!({"capabilities": capabilities()});
+    let (mut session, _) =
+        Session::launch_with(dir.path(), params, launch, |_| {}).await_initialize();
+    let file = dir.path().join("two.p");
+    session.open(&file, QUALIFIED);
+    summary(&full(&mut session, &file, QUALIFIED))
+}
+
+#[test]
+fn a_database_qualifier_is_a_namespace() {
+    let got = two_databases(true);
+    let none = &[][..];
+    let qualifiers: Vec<_> = got.iter().filter(|t| t.2 == "namespace").collect();
+    let want = [
+        token(0, "dbb", "namespace", none),
+        token(1, "dba", "namespace", none),
+        token(2, "dba", "namespace", none),
+        token(3, "dba", "namespace", none),
+        token(5, "dbb", "namespace", none),
+        token(6, "dbb", "namespace", none),
+        token(7, "dbb", "namespace", none),
+    ];
+    assert_eq!(qualifiers, want.iter().collect::<Vec<_>>(), "{got:?}");
+
+    // The table part keeps its token, without the qualifier.
+    let tables: Vec<_> = got
+        .iter()
+        .filter(|t| t.2 == "table")
+        .map(|t| (t.0, t.1.as_str()))
+        .collect();
+    assert_eq!(
+        tables,
+        vec![
+            (0, "acct"),
+            (1, "acct"),
+            (2, "acct"),
+            (3, "acct"),
+            (3, "acct"),
+            (5, "acct"),
+            (6, "acct"),
+        ],
+        "{got:?}"
+    );
+}
+
+#[test]
+fn one_database_mode_has_no_namespace_token() {
+    let got = two_databases(false);
+    assert!(got.iter().all(|t| t.2 != "namespace"), "{got:?}");
 }

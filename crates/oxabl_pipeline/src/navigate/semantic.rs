@@ -10,9 +10,11 @@ use std::path::Path;
 
 use oxabl_common::VirtualSpan;
 use oxabl_index::search;
+use oxabl_schema::fold_atom;
 use oxabl_semantic::{Resolution, ScopeKind, SiteTarget, SymbolFlags, SymbolId, SymbolKind};
 
 use oxabl_ast::NodeId;
+use rustc_hash::FxHashMap;
 
 use super::{Navigation, Span};
 
@@ -46,11 +48,14 @@ pub enum SemanticKind {
     Index,
     /// A sequence of a database, in a `.df` file.
     Sequence,
+    /// The database that qualifies a table name, in a schema of two or more
+    /// databases.
+    Namespace,
 }
 
 impl SemanticKind {
     /// Every kind, in legend order.
-    pub const ALL: [SemanticKind; 16] = [
+    pub const ALL: [SemanticKind; 17] = [
         SemanticKind::Variable,
         SemanticKind::Parameter,
         SemanticKind::Property,
@@ -67,6 +72,7 @@ impl SemanticKind {
         SemanticKind::TempTableField,
         SemanticKind::Index,
         SemanticKind::Sequence,
+        SemanticKind::Namespace,
     ];
 
     /// The name of the kind in the legend. Standard LSP names where one fits.
@@ -88,6 +94,7 @@ impl SemanticKind {
             SemanticKind::TempTableField => "tempTableField",
             SemanticKind::Index => "index",
             SemanticKind::Sequence => "sequence",
+            SemanticKind::Namespace => "namespace",
         }
     }
 
@@ -226,6 +233,7 @@ impl Navigation<'_, '_> {
                 });
             }
         }
+        self.split_database_qualifiers(&mut found);
         let mut placer = Placer::new(self, &file);
         let mut tokens: Vec<SemanticToken> = innermost(found)
             .into_iter()
@@ -272,6 +280,42 @@ impl Navigation<'_, '_> {
                     - ends.partition_point(|&end| end <= at)
             }
         })
+    }
+
+    /// Give each `db.table` name of a schema of two or more databases two
+    /// parts: the `namespace` of the database, and the token of the table
+    /// after the dot. One database drops a qualifier, so it splits nothing.
+    fn split_database_qualifiers(&self, found: &mut Vec<Candidate>) {
+        let schema = &self.run.config().schema;
+        if !schema.is_multi() {
+            return;
+        }
+        let semantic = &self.model.semantic;
+        // A table that its database lacks has a lookup and no resolution.
+        let names = semantic
+            .table_resolutions
+            .keys()
+            .chain(semantic.unanswered_lookups.iter().map(|(span, _)| span));
+        // Each name that has a qualifier, with the length of the qualifier.
+        let qualified: FxHashMap<VirtualSpan, u32> = names
+            .filter_map(|span| {
+                let span = VirtualSpan::new(span.start, span.end);
+                let (database, _) = self.text(span)?.split_once('.')?;
+                schema.database_named(&fold_atom(database))?;
+                Some((span, u32::try_from(database.len()).ok()?))
+            })
+            .collect();
+        for candidate in found.iter_mut() {
+            if let Some(database) = qualified.get(&candidate.span) {
+                candidate.span =
+                    VirtualSpan::new(candidate.span.start + database + 1, candidate.span.end);
+            }
+        }
+        found.extend(qualified.iter().map(|(span, database)| Candidate {
+            span: VirtualSpan::new(span.start, span.start + database),
+            kind: SemanticKind::Namespace,
+            modifiers: SemanticModifiers::default(),
+        }));
     }
 
     /// Whether the expanded text at `span` is written as `name`, up to case.
