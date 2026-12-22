@@ -14,7 +14,7 @@ import { commandLine, notRunnable, visible, type Launch } from "./runModel";
 export type DebugConfig = Record<string, unknown>;
 
 /**
- * The program that `oxabl run` is asked for when the person starts a class. The adapter
+ * The program that `oxabl run` is asked for when the person starts a class or a method. The adapter
  * replaces the program word of the command with its wrapper, so the name is never run.
  */
 export const PLACEHOLDER_PROGRAM = "oxabl-debug.p";
@@ -54,8 +54,8 @@ export interface PasoeAgent {
   notes: string[];
 }
 
-/** What a launch configuration starts. */
-export type Target = { program: string } | { class: string };
+/** What a launch configuration starts; a `method` makes `program` the `.cls` file of the class that has it. */
+export type Target = { program: string; method?: string } | { class: string };
 
 const isString = (value: unknown): value is string => typeof value === "string";
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
@@ -65,7 +65,7 @@ const isStringMap = (value: unknown): value is Record<string, string> =>
 /** A file that cannot start a debug session, with the reason; `undefined` for any other. */
 export function notDebuggable(file: string): string | undefined {
   if (/\.cls$/i.test(file)) {
-    return "a class does not start on its own. Debug a procedure that creates it, or set `class` in a launch configuration.";
+    return "a class does not start on its own. Debug a procedure that creates it, or set `class`, or `program` with `method`, in a launch configuration.";
   }
   return notRunnable(file);
 }
@@ -214,15 +214,19 @@ export function parsePasoeAgent(text: string): PasoeAgent | undefined {
   return valid ? (agent as PasoeAgent) : undefined;
 }
 
-/** The program or the class that a launch configuration starts, or why it has none. */
+/** What a launch configuration starts, or why it has nothing to start. */
 export function targetOf(config: DebugConfig): Target | { error: string } {
   const program = isString(config.program) && config.program !== "" ? config.program : undefined;
   const klass = isString(config.class) && config.class !== "" ? config.class : undefined;
   if (program !== undefined && klass !== undefined) {
     return { error: 'a launch configuration names a "program" or a "class", not both.' };
   }
+  const method = isString(config.method) && config.method !== "" ? config.method : undefined;
+  if (method !== undefined && program === undefined) {
+    return { error: 'a "method" needs "program", the .cls file of its class.' };
+  }
   if (program !== undefined) {
-    return { program };
+    return method === undefined ? { program } : { program, method };
   }
   if (klass !== undefined) {
     return { class: klass };
@@ -291,14 +295,25 @@ export function derivedFields(
   const env = agentPropath ? withoutStartup : environment;
   // With an agent, the PROPATH is the agent's: the PROPATH of oxabl.toml is not part of the session.
   const fields: DebugConfig = agentPropath ? { command, cwd: launch.cwd, env } : { command, cwd: launch.cwd, env, propath: launch.propath };
+  Object.assign(fields, containerMap(launch));
   if ("class" in target) {
     fields.class = target.class;
+  } else if (target.method !== undefined) {
+    // `oxabl run` was asked for a placeholder: the adapter reads the class and runs the method.
+    fields.program = target.program;
+    fields.method = target.method;
   } else if (launch.program === null) {
     return { error: "oxabl run gave no program name." };
   } else {
     fields.program = launch.program;
   }
   return propathWordAt === undefined ? { fields, dropped } : { fields, propathWordAt, dropped };
+}
+
+/** The path map of a session whose AVM names the project directory as another one: none for a root that the adapter cannot map. */
+function containerMap({ cwd, workerRoot }: Launch): DebugConfig {
+  const absolute = workerRoot !== null && (path.posix.isAbsolute(workerRoot) || path.win32.isAbsolute(workerRoot));
+  return absolute && workerRoot !== cwd ? { root: workerRoot, pathMappings: [{ localRoot: cwd, remoteRoot: workerRoot }] } : {};
 }
 
 /** The words that open a connection and take a value or not, as the AVM reads them after `-db`. */
@@ -455,7 +470,10 @@ export function withoutConnections(command: string[]): { command: string[]; drop
 export function merge(config: DebugConfig, derived: DebugConfig): DebugConfig {
   const { program: _program, env, ...own } = config;
   const set = Object.fromEntries(Object.entries(own).filter(([, value]) => value !== undefined && value !== null));
-  return { ...derived, ...set, env: { ...(derived.env as Record<string, string> | undefined), ...(isStringMap(env) ? env : {}) } };
+  // A pair of the person is their whole map: a derived pair beside it could name another root for the same directory.
+  const { pathMappings, ...rest } = derived;
+  const base = "localRoot" in set || "remoteRoot" in set || pathMappings === undefined ? rest : derived;
+  return { ...base, ...set, env: { ...(derived.env as Record<string, string> | undefined), ...(isStringMap(env) ? env : {}) } };
 }
 
 /**
@@ -690,6 +708,7 @@ function commandPart(config: DebugConfig, source: CommandSource, exceptAt: numbe
     root: config.root,
     wrapperPath: config.wrapperPath,
     wrapperAvmPath: config.wrapperAvmPath,
+    method: config.method,
     terminateCommand: config.terminateCommand,
     host: config.host,
     pathMappings: config.pathMappings,
@@ -750,6 +769,7 @@ export function debugApprovalText(
     ...(config.localRoot !== undefined || config.remoteRoot !== undefined ? [`${visible(String(config.localRoot))} -> ${visible(String(config.remoteRoot))}`] : []),
   ];
   const lines = [
+    ...(isString(config.method) ? [`method (the method that the AVM runs, of the class in program): ${visible(config.method)}`] : []),
     `root (for {root}): ${visible(values.root)}`,
     `wrapperPath (where the debugger writes the wrapper program, on this machine): ${isString(config.wrapperPath) ? visible(config.wrapperPath) : TEMPORARY_WRAPPER}`,
     `wrapperAvmPath (the wrapper for {wrapper}, as the AVM sees it): ${visible(values.wrapper)}`,

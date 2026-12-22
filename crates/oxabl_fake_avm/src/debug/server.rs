@@ -540,17 +540,27 @@ impl Avm {
     fn set_breakpoints(&mut self, command: &str) {
         self.breakpoints.clear();
         for (path, line) in wire::parse_break(command) {
+            let path = present::inn(&path);
+            // The AVM drops a request for a line that it already holds a breakpoint on, and gives
+            // it no id (observed for a line that it listed for a stop in a nested include).
+            let held = self.breakpoints.iter().any(|bp| {
+                bp.elsewhere
+                    && wire::same_file(&bp.path, &path)
+                    && self.machine.is_listed_elsewhere(&bp.path, bp.line, line)
+            });
+            if held {
+                continue;
+            }
             let id = self.next_id;
             self.next_id += 1;
-            let path = present::inn(&path);
-            let Some((file, moved, tail)) = self.machine.place_breakpoint(&path, line) else {
+            let Some((file, moved, elsewhere)) = self.machine.place_breakpoint(&path, line) else {
                 continue;
             };
             self.breakpoints.push(Breakpoint {
                 id,
                 path: file,
                 line: moved,
-                tail,
+                elsewhere,
             });
         }
     }
@@ -601,10 +611,10 @@ impl Avm {
             (file.to_string(), line)
         };
         let source = self.machine.source(frame.source);
-        let on_breakpoint = self.breakpoints.iter().any(|bp| match bp.tail {
+        let on_breakpoint = self.breakpoints.iter().any(|bp| match bp.elsewhere {
             false => bp.line == line && wire::same_file(&bp.path, &file),
             true => source
-                .tail_places(&bp.path, bp.line)
+                .places_elsewhere(&bp.path, bp.line)
                 .iter()
                 .any(|&(_, stop)| stop == Some(frame.line)),
         });
@@ -625,7 +635,10 @@ impl Avm {
             true => wire::stopped_status(&self.machine),
             false => String::new(),
         };
-        let listing = wire::listing(&self.machine, &self.breakpoints);
+        // With no frame of the program, the stop is in the wrapper.
+        let newest = self.machine.depth().checked_sub(1);
+        let listing =
+            wire::listing_of_selected(&self.machine, newest, &self.wrapper, &self.breakpoints);
         self.send(&format!("{status}MSG_ENTER;\0{listing}"))?;
         Ok(true)
     }

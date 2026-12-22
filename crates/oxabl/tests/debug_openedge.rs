@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use common::dap::{Dap, copy_tree, frame};
 use common::include_cases as inc;
+use common::method_cases as methods;
 use common::openedge::avm_position;
 use common::path_text::{PathRule, same_file};
 use common::rule_cases as rules;
@@ -292,6 +293,109 @@ fn a_class_is_started_with_new_and_stops_in_its_constructor() {
     dap.event("terminated");
     assert!(dap.output("stdout").contains("app constructed"));
     dap.disconnect();
+}
+
+// ---- Class methods ----
+
+/// Launches `method` of the class in `file`. The relative `program` is read in `cwd` on this
+/// machine, whatever the AVM calls that directory.
+fn start_method(setup: &Setup, dap: &mut Dap, file: &str, method: &str, stop_on_entry: bool) {
+    let target = json!({"program": file, "method": method, "stopOnEntry": stop_on_entry});
+    setup.start(dap, target);
+}
+
+/// A launched session of `method`, run through a case of `common/method_cases.rs`.
+fn method_case(file: &str, method: &str, case: fn(&mut Dap, inc::Paths)) {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    start_method(&setup, &mut dap, file, method, false);
+    case(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_static_method_is_run_by_its_class() {
+    method_case(
+        methods::CALC,
+        "Stat",
+        methods::a_static_method_stops_in_it_and_runs_to_the_end,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_instance_method_is_run_on_a_new_object() {
+    method_case(
+        methods::CALC,
+        "Inst",
+        methods::an_instance_method_runs_on_a_new_object,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn of_two_overloads_the_one_with_no_parameters_is_run() {
+    method_case(
+        methods::CALC,
+        "over",
+        methods::the_overload_with_no_parameters_runs,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_method_of_a_base_class_is_run() {
+    method_case(
+        methods::CALC,
+        "BaseInst",
+        methods::an_inherited_instance_method_stops_in_its_base_class,
+    );
+    method_case(
+        methods::CALC,
+        "BaseStat",
+        methods::an_inherited_static_method_stops_in_its_base_class,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_static_method_of_an_abstract_class_is_run() {
+    method_case(
+        methods::SHAPE,
+        "Count",
+        methods::a_static_method_of_an_abstract_class_runs,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn steps_from_entry_reach_the_method() {
+    type Case = (&'static str, &'static str, fn(&mut Dap));
+    let steps: [Case; 3] = [
+        (
+            methods::SOLO,
+            "Work",
+            methods::stepping_goes_through_the_constructor_into_the_method,
+        ),
+        (
+            methods::BASE,
+            "BaseInst",
+            methods::stepping_into_an_object_with_no_constructor_reaches_the_method,
+        ),
+        (
+            methods::CALC,
+            "Stat",
+            methods::stepping_from_entry_goes_into_the_static_method,
+        ),
+    ];
+    let setup = Setup::new();
+    for (file, method, case) in steps {
+        let mut dap = Dap::spawn();
+        start_method(&setup, &mut dap, file, method, true);
+        case(&mut dap);
+        dap.disconnect();
+    }
 }
 
 #[test]
@@ -1007,6 +1111,33 @@ fn a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set() {
     include_case(
         inc::CLASS_INCLUDE,
         inc::a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_include_of_a_class_named_like_a_procedure_file_is_never_shown_as_set() {
+    include_case(
+        inc::CLASS_R_INCLUDE,
+        inc::a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_breakpoint_in_an_include_of_a_unit_with_another_extension_is_shown_as_set() {
+    include_case(
+        inc::OTHER_EXTENSION_UNIT,
+        inc::a_breakpoint_in_an_include_of_a_unit_with_another_extension_is_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_leading_comment_of_an_include_never_shows_another_line_as_set() {
+    include_case(
+        inc::LEADING_COMMENTS,
+        inc::a_leading_comment_of_an_include_never_shows_another_line_as_set,
     );
 }
 

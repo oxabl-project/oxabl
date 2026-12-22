@@ -21,6 +21,7 @@ use crate::book::Book;
 use crate::debuggee::{self, Debuggee, Ended};
 use crate::inbound::Inbound;
 use crate::message::{Output, Request, parse_request};
+use crate::method;
 use crate::pasoe;
 use crate::pathmap::PathMap;
 use crate::session::{
@@ -61,6 +62,7 @@ pub struct Starting {
     pub debuggee: Option<Debuggee>,
     pub wrapper: Option<String>,
     pub stop_on_entry: bool,
+    pub runs_method: bool,
     pub outputs_open: u8,
     pub sources: Sources,
 }
@@ -279,6 +281,7 @@ impl<W: Write> Adapter<W> {
         let timeout = timeout_of(arguments.start_timeout_seconds)?;
         let remote_cwd = arguments.root.clone().or_else(|| arguments.cwd.clone());
         let paths = PathMap::new(&arguments.path_pairs()?, remote_cwd.as_deref())?;
+        let program_given = arguments.program.clone();
         // A program named by its path in the editor runs as the AVM names it.
         if let Some(program) = arguments.program.as_mut() {
             if let Ok(remote) = paths.to_remote(program) {
@@ -286,6 +289,7 @@ impl<W: Write> Adapter<W> {
             }
         }
         let startup = self.apply_pasoe(&mut arguments)?;
+        check_method(&mut arguments, program_given.as_deref(), &paths)?;
         let mut plan = debuggee::plan_with(&arguments, &startup)?;
         match plan.claim_named_port() {
             Ok(Some(warning)) => self.out.output("console", &warning),
@@ -313,6 +317,7 @@ impl<W: Write> Adapter<W> {
             debuggee: Some(process),
             wrapper: Some(plan.wrapper_name),
             stop_on_entry: arguments.stop_on_entry,
+            runs_method: arguments.method_target.is_some(),
             outputs_open: 2,
             sources: Sources::new(paths, arguments.propath.clone()),
         })
@@ -372,6 +377,7 @@ impl<W: Write> Adapter<W> {
             debuggee: None,
             wrapper: None,
             stop_on_entry: arguments.stop_on_entry,
+            runs_method: false,
             outputs_open: 0,
             sources: Sources::new(paths, arguments.propath.clone()),
         })
@@ -454,6 +460,7 @@ impl<W: Write> Adapter<W> {
             stdin: started.stdin,
             wrapper: starting.wrapper,
             stop_on_entry: starting.stop_on_entry,
+            runs_method: starting.runs_method,
             book: Book::default(),
             ran_because: RanBecause::Continue,
             pause_requested: false,
@@ -825,6 +832,33 @@ fn pasoe_warnings(arguments: &LaunchArguments, agent: &pasoe::Agent) -> Vec<Stri
         warnings.push(UNREAD_PARAMETER_FILE.to_string());
     }
     warnings
+}
+
+// Sets the wrapper's target of a launch that names a `method`, after the check of the method. It
+// comes after the settings of a PASOE agent, whose PROPATH the class may need.
+fn check_method(
+    arguments: &mut LaunchArguments,
+    program_given: Option<&str>,
+    paths: &PathMap,
+) -> Result<(), String> {
+    let (Some(name), Some(program_avm), Some(program), None) = (
+        &arguments.method,
+        &arguments.program,
+        program_given,
+        &arguments.class,
+    ) else {
+        return Ok(());
+    };
+    let target = method::target(&method::Query {
+        program,
+        program_avm,
+        method: name,
+        cwd: arguments.cwd.as_deref(),
+        propath: &arguments.propath,
+        paths,
+    })?;
+    arguments.method_target = Some(target);
+    Ok(())
 }
 
 // What the editor is told about the agent that a launch read. A `-pf` file that this machine

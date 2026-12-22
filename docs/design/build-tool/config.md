@@ -362,8 +362,8 @@ that starts.
 [--print-command [--json]] [PROGRAM]` starts the session, and the session replaces the
 `oxabl` process: its terminal, signals and exit code are its own. `--print-command` starts
 nothing and prints the variables that it adds and the command, as one shell line, or with
-`--json` as `{"command", "env", "cwd", "mode", "program", "tool", "propath", "program_at",
-"parameter_files", "warnings"}`. `program_at` lists the places in `command` where the program
+`--json` as `{"command", "env", "cwd", "mode", "program", "tool", "propath", "worker_root",
+"program_at", "parameter_files", "warnings"}`. `worker_root` is `[build.workers].root`, or `null` when the project sets none. `program_at` lists the places in `command` where the program
 name is, as `oxabl run` put it there: the word after the `-p` that it adds, or a word of
 `[run].command` that is exactly `{program}` and comes right after a word that is exactly `-p`.
 Any other `{program}` (`sh -e {program}`, `sh -c 'exec "$0"' {program}`) may be a file that a

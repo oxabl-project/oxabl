@@ -60,16 +60,38 @@ pub struct Machine {
     propath: Vec<PathBuf>,
     // What `top` gives when the program has ended and the stack is empty.
     floor: Frame,
+    // The method that the wrapper has still to call.
+    invoke: Option<Invoke>,
+    // Set while the AVM is stopped at line 1 of the class of a method launch, before any of its
+    // statements: the frame of that line is the only one.
+    arriving: bool,
+}
+
+// A class method of the wrapper's `DYNAMIC-INVOKE`, and the object it runs on.
+struct Invoke {
+    class: String,
+    method: String,
+    this: Option<u32>,
 }
 
 impl Machine {
     /// A machine stopped before the first statement of `target`.
     pub fn start(target: &str, propath: Vec<PathBuf>) -> Result<Machine, String> {
-        let source = Source::load(target, &propath)
-            .ok_or_else(|| format!("{target} was not found. (293)"))?;
+        let invoke = target
+            .split_once(':')
+            .filter(|(kind, _)| matches!(*kind, "static-method" | "new-method"))
+            .and_then(|(kind, rest)| Some((kind == "new-method", rest.split_once(':')?)));
+        let file = match &invoke {
+            Some((_, (class, _))) => {
+                super::on_propath(&format!("{}.cls", class.replace('.', "/")), &propath)
+            }
+            None => target.to_string(),
+        };
+        let source =
+            Source::load(&file, &propath).ok_or_else(|| format!("{file} was not found. (293)"))?;
         let mut world = World::default();
         world.programs.insert(0, Machine::program_slots(&source));
-        Ok(Machine {
+        let mut machine = Machine {
             sources: vec![source],
             stack: vec![Frame::at(0, 0, 0)],
             world,
@@ -77,7 +99,66 @@ impl Machine {
             triggers: HashMap::new(),
             propath,
             floor: Frame::at(0, 0, 0),
-        })
+            invoke: None,
+            arriving: false,
+        };
+        if let Some((instance, (class, method))) = invoke {
+            machine.start_method(class, method, instance)?;
+        }
+        Ok(machine)
+    }
+
+    // What the wrapper does with a method target: `NEW` of the class for an instance method, and
+    // then the method. The first stop of a real AVM is at line 1 of the class, or of its topmost
+    // base class, before any statement.
+    fn start_method(&mut self, class: &str, method: &str, instance: bool) -> Result<(), String> {
+        let this = match instance {
+            true => Some(
+                self.create_object(class)
+                    .ok_or_else(|| format!("{class} cannot be created"))?,
+            ),
+            false => None,
+        };
+        let top = self.top_base_class(class);
+        self.stack = vec![Frame::at(top, 0, 1)];
+        self.arriving = true;
+        self.invoke = Some(Invoke {
+            class: class.to_string(),
+            method: method.to_string(),
+            this,
+        });
+        Ok(())
+    }
+
+    fn top_base_class(&mut self, class: &str) -> usize {
+        let mut next = self.class_source(class);
+        let mut top = 0;
+        // Bounded, so that a class that inherits itself ends the walk.
+        for _ in 0..16 {
+            let Some(at) = next else { break };
+            top = at;
+            next = match self.sources[at].base_class.clone() {
+                Some(base) => self.class_source(&base),
+                None => None,
+            };
+        }
+        top
+    }
+
+    // The class is loaded. A static method is called at once; an object is made first, and its
+    // constructor returns to the wrapper.
+    fn leave_class_line(&mut self) {
+        self.stack.clear();
+        match self
+            .invoke
+            .as_ref()
+            .and_then(|invoke| Some((invoke.class.clone(), invoke.this?)))
+        {
+            Some((class, this)) => {
+                self.call_constructor(&class, this, Vec::new());
+            }
+            None => self.run_invoke(),
+        }
     }
 
     #[must_use]
@@ -91,7 +172,10 @@ impl Machine {
         if let Some(at) = self.sources.iter().position(|source| source.path == path) {
             return Some(at);
         }
-        let source = Source::load(path, &self.propath)?;
+        // The AVM finds an include on the PROPATH, which has the directory it runs in.
+        let mut dirs = vec![self.sources[0].directory().to_path_buf()];
+        dirs.extend(self.propath.iter().cloned());
+        let source = Source::load(path, &dirs)?;
         let at = self.sources.len();
         self.world
             .programs
@@ -103,8 +187,8 @@ impl Machine {
     /// Where the AVM sets a breakpoint that is asked for in `path` at `line`: the file and the
     /// line in it, which moves to the next line that runs a statement. A file that is known by
     /// its name counts, whatever its directory. `None` when no file by that name has such a line.
-    /// The flag is set for a line of an include after its last statement: the AVM sets it in the
-    /// unit (`Source::tail_places`).
+    /// The flag is set for a line of an include that the AVM lists elsewhere
+    /// (`Source::places_elsewhere`): the line is then the one asked for.
     pub fn place_breakpoint(&mut self, path: &str, line: u32) -> Option<(String, u32, bool)> {
         let known = self.sources.iter().find_map(|source| {
             source
@@ -118,16 +202,14 @@ impl Machine {
                         .as_ref()
                         .is_some_and(|rcode| rcode.listing.is_none() && *file == source.path)
                 })
-                .find_map(|file| {
-                    match (
-                        source.first_exec_in(file, line),
-                        source.tail_places(file, line).is_empty(),
-                    ) {
-                        (Some(moved), _) => Some((file.to_string(), moved, false)),
-                        (None, false) => Some((file.to_string(), line, true)),
-                        (None, true) => None,
-                    }
-                })
+                .find_map(
+                    |file| match source.places_elsewhere(file, line).is_empty() {
+                        true => source
+                            .first_exec_in(file, line)
+                            .map(|moved| (file.to_string(), moved, false)),
+                        false => Some((file.to_string(), line, true)),
+                    },
+                )
         });
         if known.is_some() {
             return known;
@@ -148,6 +230,16 @@ impl Machine {
             source.first_exec_in(&source.path, line)?,
             false,
         ))
+    }
+
+    /// Whether a breakpoint asked for in `file` at `from` is listed as line `listed`.
+    pub fn is_listed_elsewhere(&self, file: &str, from: u32, listed: u32) -> bool {
+        self.sources.iter().any(|source| {
+            source
+                .places_elsewhere(file, from)
+                .iter()
+                .any(|&(line, _)| line == listed)
+        })
     }
 
     /// The source of a path as the AVM resolves it: as it is, or relative to the directory of the
@@ -171,9 +263,21 @@ impl Machine {
 
     /// Runs the statement the top frame is about to run.
     pub fn execute(&mut self) -> Outcome {
+        // In the wrapper: it calls the method.
+        if self.stack.is_empty() {
+            self.run_invoke();
+            return Outcome {
+                ended: self.stack.is_empty(),
+                ..Outcome::default()
+            };
+        }
         let top = self.top().clone();
         if top.line == 0 {
             return self.enter_main(top.source);
+        }
+        if std::mem::take(&mut self.arriving) {
+            self.leave_class_line();
+            return Outcome::default();
         }
         let effect = parse(self.sources[top.source].text(top.line));
         let mut outcome = Outcome::default();
@@ -200,8 +304,20 @@ impl Machine {
         if !called {
             self.advance();
         }
-        outcome.ended = self.stack.is_empty();
+        // With a method still to call, an empty stack is a stop in the wrapper.
+        outcome.ended = self.stack.is_empty() && self.invoke.is_none();
         outcome
+    }
+
+    fn run_invoke(&mut self) {
+        if let Some(Invoke {
+            class,
+            method,
+            this,
+        }) = self.invoke.take()
+        {
+            self.push_method(class, &method, this, Vec::new());
+        }
     }
 
     // The virtual step from "before the program" to its first statement.
@@ -378,7 +494,17 @@ impl Machine {
         let Some(class) = self.object_class(id).map(str::to_string) else {
             return false;
         };
-        // The method of the class, or the nearest one that a base class has.
+        self.push_method(class, name, Some(id), values)
+    }
+
+    // The method of the class, or the nearest one that a base class has.
+    fn push_method(
+        &mut self,
+        class: String,
+        name: &str,
+        this: Option<u32>,
+        values: Vec<Option<Val>>,
+    ) -> bool {
         let mut next = Some(class);
         for _ in 0..16 {
             let Some(class) = next.take() else {
@@ -387,8 +513,9 @@ impl Machine {
             let Some(at) = self.class_source(&class) else {
                 return false;
             };
-            if let Some(unit) = self.sources[at].find_unit(name, &[UnitKind::Method]) {
-                return self.push(at, unit, Some(id), values);
+            let source = &self.sources[at];
+            if let Some(unit) = source.find_overload(name, UnitKind::Method, values.len()) {
+                return self.push(at, unit, this, values);
             }
             next = self.sources[at].base_class.clone();
         }

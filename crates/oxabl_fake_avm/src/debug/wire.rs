@@ -10,9 +10,9 @@ pub struct Breakpoint {
     pub id: u32,
     pub path: String,
     pub line: u32,
-    /// A line of an include after its last statement: the AVM lists it in the coordinates of the
-    /// unit, once for each expansion, and stops at the next statement of the unit.
-    pub tail: bool,
+    /// A line of an include that the AVM does not list as a line of the include
+    /// (`Source::places_elsewhere`). `line` is then the line that was asked for.
+    pub elsewhere: bool,
 }
 
 /// `a` and `b` are the same file for a breakpoint when their names are the same with no regard
@@ -89,8 +89,8 @@ fn listing_of(machine: &Machine, frame: &Frame, breakpoints: &[Breakpoint]) -> S
         .collect();
     let mut entries: Vec<(u32, u32)> = Vec::new();
     for breakpoint in mine {
-        if breakpoint.tail {
-            for (listed, _) in source.tail_places(&breakpoint.path, breakpoint.line) {
+        if breakpoint.elsewhere {
+            for (listed, _) in source.places_elsewhere(&breakpoint.path, breakpoint.line) {
                 entries.push((listed, breakpoint.id));
             }
         } else {

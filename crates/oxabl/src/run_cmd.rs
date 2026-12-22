@@ -181,7 +181,7 @@ fn render_text(launch: &Launch, platform: Platform) -> String {
     format!("{}\n", words.join(" "))
 }
 
-fn render_json(launch: &Launch) -> String {
+fn render_json(launch: &Launch, worker_root: Option<&str>) -> String {
     let document = json!({
         "command": launch.command,
         "env": launch.env,
@@ -190,6 +190,7 @@ fn render_json(launch: &Launch) -> String {
         "program": launch.program,
         "tool": launch.tool.map(Tool::name),
         "propath": launch.propath,
+        "worker_root": worker_root.filter(|root| !root.is_empty()),
         "program_at": launch.program_at,
         "parameter_files": launch.parameter_files,
         "warnings": launch.warnings,
@@ -284,7 +285,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
         return start(&launch);
     }
     let text = match json {
-        true => render_json(&launch),
+        true => render_json(&launch, workspace.config.build.workers.root.as_deref()),
         false => render_text(&launch, Platform::HOST),
     };
     print!("{text}");

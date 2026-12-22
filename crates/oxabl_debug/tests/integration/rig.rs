@@ -125,6 +125,25 @@ pub fn listing_titled(
     text
 }
 
+/// The `STACK-IDE` reply of rows of unit, program and procedure, the selected one last.
+pub fn stack_of(rows: &[(&str, &str, &str)]) -> String {
+    let mut text = "STACK-IDE;\n".to_owned();
+    for (at, (unit, program, procedure)) in rows.iter().enumerate() {
+        let current = if at + 1 == rows.len() { "Y" } else { "N" };
+        text.push_str(&format!(
+            "{current};5;*LOCAL*;N;{unit};{program};{procedure};{unit};5;\n"
+        ));
+    }
+    text.push('\n');
+    text
+}
+
+/// The stack of a stop in the main block of `dbg1.p`, which `listing` names for an include.
+pub fn procedure_stack() -> String {
+    let unit = format!("{W}/dbg1.p");
+    stack_of(&[(&unit, &unit, "*NO_LABEL*")])
+}
+
 pub fn stopped_status(line: u32, location: &str) -> String {
     format!("MSG_STATUS;\nStopped at {line} in {location}. (3061)\n")
 }
