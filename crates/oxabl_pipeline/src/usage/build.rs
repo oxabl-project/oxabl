@@ -9,15 +9,17 @@ use oxabl_effects::{
     Access, Effect, EffectUnknown, FieldAccess, FieldList, FieldSet, FileEffects, IndexChoice,
 };
 use oxabl_index::search::normalize_lexically;
-use oxabl_schema::{Binding, NotKnownReason, Schema, TableId};
+use oxabl_schema::{
+    Binding, KeyScope, LookupKey, LookupKind, NotKnownReason, Schema, SequenceId, TableId,
+};
 use oxabl_scope::{Lock, Table};
-use oxabl_semantic::{Named, Semantic, SemanticLookup, TableResolution};
+use oxabl_semantic::{Named, Semantic, SemanticLookup, SequenceResolution, TableResolution};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    AccessRow, Doubt, DoubtRow, EffectRow, FieldListRow, FieldRow, FieldSetRow, FileUsage, GapKind,
-    JoinRow, MAX_FILES_PER_ROOT, MAX_ROWS_PER_FILE, NameHow, RecordRow, Spelling, TableNameRow,
-    UnitRow, UnknownRow, UsagePlace, row_id,
+    AccessRow, Answered, Doubt, DoubtRow, EffectRow, FieldListRow, FieldRow, FieldSetRow,
+    FileUsage, GapKind, JoinRow, LookupRow, MAX_FILES_PER_ROOT, MAX_ROWS_PER_FILE, NameHow,
+    RecordRow, SchemaName, Spelling, TableNameRow, UnitRow, UnknownRow, UsagePlace, row_id,
 };
 
 impl FileUsage {
@@ -52,6 +54,8 @@ impl FileUsage {
         if let Some(semantic) = semantic {
             builder.resolve_names(semantic);
         }
+        // The one-database pass fills none of the side tables.
+        let multi = semantic.filter(|_| schema.is_multi());
         // First, so that a gap takes the place of the first use in the source.
         builder.unanswered(effects);
         builder.units(effects);
@@ -60,6 +64,13 @@ impl FileUsage {
         builder.records(effects);
         builder.table_names(effects, lookups);
         builder.resolved_names(effects);
+        if let Some(semantic) = multi {
+            for at in 0..builder.names.len() {
+                let name = builder.names[at];
+                builder.table_lookups(effects, semantic, &name);
+            }
+            builder.other_lookups(effects, semantic);
+        }
         builder.skipped_names(effects, lookups);
         builder.out
     }
@@ -100,6 +111,7 @@ struct Name<'a> {
     /// The table part.
     part: Span,
     resolution: &'a TableResolution,
+    key: &'a LookupKey,
     how: NameHow,
 }
 
@@ -608,13 +620,7 @@ impl<'a> Builder<'a> {
             let mut seen = self.named_places();
             for lookup in lookups {
                 if lookup.named == Named::Table {
-                    let name = Name {
-                        span: lookup.span,
-                        part: lookup.span,
-                        resolution: &TableResolution::One(lookup.table),
-                        how: NameHow::Unqualified,
-                    };
-                    self.written_name(effects, &mut seen, lookup.table, &name);
+                    self.written_name(effects, &mut seen, lookup.table, lookup.span);
                 }
             }
         }
@@ -628,26 +634,156 @@ impl<'a> Builder<'a> {
             .table_resolutions
             .iter()
             .chain(&semantic.operand_resolutions);
-        for (&span, (resolution, _)) in resolutions {
-            let dot = self.text(span).rfind('.');
-            let part = Span {
-                start: span.start + dot.map_or(0, |at| u32::try_from(at + 1).unwrap_or(0)),
-                end: span.end,
-            };
+        for (&span, (resolution, key)) in resolutions {
+            let part = self.name_part(span, key);
+            let dot = self.text(span).contains('.');
             let how = match (semantic.table_bindings.get(&span), resolution) {
                 (Some(binding), TableResolution::One(id)) if binds(binding, *id) => NameHow::Bound,
-                _ if dot.is_some() => NameHow::Qualified,
+                _ if dot => NameHow::Qualified,
                 _ => NameHow::Unqualified,
             };
             self.names.push(Name {
                 span,
                 part,
                 resolution,
+                key,
                 how,
             });
         }
         self.names
             .sort_unstable_by_key(|name| (name.span.start, name.span.end));
+        // An operand that a node of the tree holds too has one row.
+        self.names
+            .dedup_by(|a, b| a.span == b.span && a.key == b.key);
+    }
+
+    /// The table or sequence part of the name at `span`: what follows the
+    /// last `.`, and the name inside the quotes of a run-time literal.
+    fn name_part(&self, span: Span, key: &LookupKey) -> Span {
+        let text = self.text(span);
+        if key.kind == LookupKind::Runtime {
+            let name: &str = &key.written;
+            if let Some(at) = text.to_ascii_lowercase().rfind(name) {
+                let start = span.start + u32::try_from(at).unwrap_or(0);
+                let end = start + u32::try_from(name.len()).unwrap_or(0);
+                return Span { start, end };
+            }
+        }
+        let dot = text.rfind('.');
+        Span {
+            start: span.start + dot.map_or(0, |at| u32::try_from(at + 1).unwrap_or(0)),
+            end: span.end,
+        }
+    }
+
+    /// One lookup row for `key` at `part`.
+    fn lookup_row(
+        &mut self,
+        effects: &FileEffects,
+        (span, part): (Span, Span),
+        key: &LookupKey,
+        (answered, binding): (Answered, Binding),
+    ) {
+        if !self.room() {
+            return;
+        }
+        let unit = unit_at(effects, span);
+        let Some(place) = self.place_or_gap(unit, part, GapKind::UnplacedName) else {
+            return;
+        };
+        let written = Box::from(self.text(part));
+        self.out.lookups.push(LookupRow {
+            unit,
+            place,
+            key: key.clone(),
+            answered,
+            binding,
+            written,
+        });
+    }
+
+    /// The lookup rows of a table name: its key, and that of the database a
+    /// later layout may add for a qualifier that names none.
+    fn table_lookups(&mut self, effects: &FileEffects, semantic: &Semantic, name: &Name<'_>) {
+        let answered = answered_table(name.resolution);
+        let binding = semantic.table_bindings.get(&name.span);
+        let binding = binding.cloned().unwrap_or(Binding::None);
+        let at = (name.span, name.part);
+        if let TableResolution::NotKnown {
+            qualifier_key: Some(qualifier_key),
+            ..
+        } = name.resolution
+        {
+            let answer = (answered.clone(), binding.clone());
+            self.lookup_row(effects, at, qualifier_key, answer);
+        }
+        self.lookup_row(effects, at, name.key, (answered, binding));
+    }
+
+    /// The lookup rows of the sequence names and of the names that nothing
+    /// answered, and the doubts of the sequence names.
+    fn other_lookups(&mut self, effects: &FileEffects, semantic: &Semantic) {
+        let mut sequences: Vec<_> = semantic.sequence_resolutions.iter().collect();
+        sequences.sort_unstable_by_key(|(span, _)| (span.start, span.end));
+        for (&span, (resolution, key)) in sequences {
+            let part = self.name_part(span, key);
+            let answered = answered_sequence(resolution);
+            self.lookup_row(effects, (span, part), key, (answered, Binding::None));
+            self.sequence_doubt(effects, (span, part), resolution);
+        }
+        let mut unanswered: Vec<_> = semantic.unanswered_lookups.iter().collect();
+        // One span can ask in two scopes.
+        unanswered.sort_unstable_by(|(a, x), (b, y)| {
+            (a.start, a.end, key_order(x)).cmp(&(b.start, b.end, key_order(y)))
+        });
+        for (span, key) in unanswered {
+            let part = self.name_part(*span, key);
+            self.lookup_row(effects, (*span, part), key, (Answered::None, Binding::None));
+        }
+    }
+
+    /// A sequence name that no database with a file can change is a use that
+    /// no list holds.
+    fn sequence_doubt(
+        &mut self,
+        effects: &FileEffects,
+        (span, part): (Span, Span),
+        resolution: &SequenceResolution,
+    ) {
+        let SequenceResolution::NotKnown {
+            candidates, reason, ..
+        } = resolution
+        else {
+            return;
+        };
+        let counted = match reason {
+            NotKnownReason::NoFileQualifier => true,
+            NotKnownReason::NoFile => candidates.is_empty(),
+            NotKnownReason::UnknownQualifier
+            | NotKnownReason::Binding
+            | NotKnownReason::Fragment
+            | NotKnownReason::UnreadBase
+            | NotKnownReason::MetaschemaAbbreviation
+            | NotKnownReason::TooManyCandidates
+            | NotKnownReason::FieldPositionAbbreviation
+            | NotKnownReason::UnknownSequenceDatabase => false,
+        };
+        if !counted || !self.room() {
+            return;
+        }
+        let unit = unit_at(effects, span);
+        let Some(place) = self.place(part) else {
+            return;
+        };
+        self.out.doubts.push(DoubtRow {
+            unit,
+            table: None,
+            place,
+            candidate: false,
+            doubt: Doubt::NoFile,
+            how: NameHow::Unqualified,
+            abbreviated: false,
+        });
     }
 
     /// How the statement whose effect is `at` names `table`: the name at
@@ -691,9 +827,11 @@ impl<'a> Builder<'a> {
             let name = self.names[at];
             let unit = unit_at(effects, name.span);
             match self.answer(name.part, name.resolution) {
-                Answer::Table(table) => {
-                    self.written_name(effects, &mut seen, table, &name);
+                // A literal is no place that a rename of the table edits.
+                Answer::Table(table) if name.key.kind != LookupKind::Runtime => {
+                    self.written_name(effects, &mut seen, table, name.part);
                 }
+                Answer::Table(_) => {}
                 Answer::Gap(kind) => self.table_gap(unit, name.part, kind),
                 Answer::Nothing => {}
             }
@@ -799,9 +937,8 @@ impl<'a> Builder<'a> {
         effects: &FileEffects,
         seen: &mut FxHashSet<(u32, u32)>,
         table: TableId,
-        name: &Name<'_>,
+        at: Span,
     ) {
-        let at = name.part;
         let schema = self.schema;
         let Some(row) = schema.get_by_id(table) else {
             return;
@@ -908,6 +1045,44 @@ fn binds(binding: &Binding, id: TableId) -> bool {
 /// Whether a database with no schema file could hold the name of `table`.
 fn no_file(table: &Table) -> bool {
     matches!(table, Table::Database { no_file: true, .. })
+}
+
+/// A total order of the keys of one span, for a stable order of the rows.
+fn key_order(key: &LookupKey) -> (&str, &str, u8) {
+    let scope = match &key.scope {
+        KeyScope::Any => "",
+        KeyScope::In(database) => database,
+        KeyScope::Runtime => ".",
+    };
+    (&key.written, scope, key.kind as u8)
+}
+
+/// What a table name meant, for its lookup row.
+fn answered_table(resolution: &TableResolution) -> Answered {
+    let tables = |ids: &[TableId]| ids.iter().map(|&id| SchemaName::Table(id)).collect();
+    match resolution {
+        TableResolution::One(id) => Answered::One(SchemaName::Table(*id)),
+        TableResolution::Uncertain { best, .. } => {
+            Answered::Unsure(tables(std::slice::from_ref(best)))
+        }
+        TableResolution::Ambiguous { candidates, .. } => Answered::Ambiguous(tables(candidates)),
+        TableResolution::NotKnown { candidates, .. } => Answered::Unsure(tables(candidates)),
+    }
+}
+
+/// What a sequence name meant, for its lookup row.
+fn answered_sequence(resolution: &SequenceResolution) -> Answered {
+    let sequences = |ids: &[SequenceId]| ids.iter().map(|&id| SchemaName::Sequence(id)).collect();
+    match resolution {
+        SequenceResolution::One(id) => Answered::One(SchemaName::Sequence(*id)),
+        SequenceResolution::Uncertain { best, .. } => {
+            Answered::Unsure(sequences(std::slice::from_ref(best)))
+        }
+        SequenceResolution::Ambiguous { candidates, .. } => {
+            Answered::Ambiguous(sequences(candidates))
+        }
+        SequenceResolution::NotKnown { candidates, .. } => Answered::Unsure(sequences(candidates)),
+    }
 }
 
 /// The innermost unit of `effects` that holds `span`, or the first one.

@@ -30,7 +30,7 @@ use oxabl_effects::{
     IndexReason, IndexUnknown, JoinKind, JoinOp, Op, RecordUseKind, Shape, TieBreak,
 };
 use oxabl_flow::UnitKind;
-use oxabl_schema::TableId;
+use oxabl_schema::{Binding, LookupKey, SequenceId, TableId};
 use oxabl_scope::ReadKind;
 use std::path::PathBuf;
 
@@ -166,6 +166,41 @@ pub struct DoubtRow {
     pub doubt: Doubt,
     pub how: NameHow,
     pub abbreviated: bool,
+}
+
+/// A table or a sequence of the schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaName {
+    Table(TableId),
+    Sequence(SequenceId),
+}
+
+/// What a name meant under the schema of the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answered {
+    One(SchemaName),
+    /// The name is not sure to mean any of these.
+    Unsure(Box<[SchemaName]>),
+    /// The compiler refuses the name (425, 3589).
+    Ambiguous(Box<[SchemaName]>),
+    /// Nothing held the name.
+    None,
+}
+
+/// One name that asks the schema, with two or more databases: what a schema
+/// change reaches a use by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookupRow {
+    pub unit: u32,
+    /// The table or sequence part of the name.
+    pub place: UsagePlace,
+    pub key: LookupKey,
+    pub answered: Answered,
+    /// What the bound default buffers gave the name, or
+    /// [`Binding::None`].
+    pub binding: Binding,
+    /// The part at `place`, as written.
+    pub written: Box<str>,
 }
 
 /// One effect of a statement on a database table.
@@ -349,6 +384,9 @@ pub struct FileUsage {
     pub unknowns: Vec<UnknownRow>,
     /// Empty with one database.
     pub doubts: Vec<DoubtRow>,
+    /// One row for each name and key, in the order of the source within each
+    /// kind of name. Empty with one database.
+    pub lookups: Vec<LookupRow>,
     /// The written text of the field rows and table rows whose bytes are not
     /// the schema's spelling, by `(kind, row)`: the rows are read back with
     /// the schema's spelling cut to `written_len` unless a row is here.
@@ -379,6 +417,7 @@ impl FileUsage {
             + self.joins.len()
             + self.unknowns.len()
             + self.doubts.len()
+            + self.lookups.len()
     }
 
     /// The bytes the rows hold, for the memory estimate of a pass.
@@ -396,6 +435,11 @@ impl FileUsage {
             + self.joins.len() * size_of::<JoinRow>()
             + self.unknowns.len() * size_of::<UnknownRow>()
             + self.doubts.len() * size_of::<DoubtRow>()
+            + self
+                .lookups
+                .iter()
+                .map(|row| row.written.len() + size_of::<LookupRow>())
+                .sum::<usize>()
             + self
                 .spellings
                 .iter()

@@ -10,10 +10,12 @@ use oxabl_effects::{Detail, EffectOptions};
 use oxabl_index::calls::FileCalls;
 use oxabl_lint::{SchemaObject, SchemaUses};
 use oxabl_pipeline::usage::{
-    Doubt, FileUsage, GapKind, NAMES_OPERATION, NameHow, UsageIndex, UsageUses, Window,
-    index_report, resolve_table_name, usage_line,
+    Answered, Doubt, FileUsage, GapKind, NAMES_OPERATION, NameHow, SchemaName, UsageIndex,
+    UsageUses, Window, index_report, resolve_table_name, usage_line,
 };
-use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader, TableId, fold_atom};
+use oxabl_schema::{
+    DatabaseFile, DatabaseFiles, KeyScope, Schema, SchemaLoader, TableId, fold_atom,
+};
 use oxabl_scope::{Inherited, InheritedKind, InheritedRecord, InheritedTable, ScopeOptions};
 use oxabl_semantic::{AnalysisContext, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
@@ -50,24 +52,30 @@ fn databases(no_file: &[&str]) -> Schema {
         ("dbb", &["fa"]),
     ]);
     let dbb = df(&[("acct", &["k", "kb"])]);
+    load(&[("dba", &dba), ("dbb", &dbb)], no_file)
+}
+
+/// The databases of `files`, each with the text of one `.df`, and each of
+/// `no_file` listed with no file.
+fn load(files: &[(&str, &str)], no_file: &[&str]) -> Schema {
     let mut fs = InMemoryFileSystem::new();
-    let mut files = Vec::new();
-    for (at, (name, text)) in [("dba", dba), ("dbb", dbb)].into_iter().enumerate() {
+    let mut databases = Vec::new();
+    for (at, (name, text)) in files.iter().enumerate() {
         let path = PathBuf::from(format!("/schema/{name}.df"));
-        fs.insert(path.clone(), text);
-        files.push(DatabaseFiles {
-            name: name.to_owned(),
+        fs.insert(path.clone(), (*text).to_owned());
+        databases.push(DatabaseFiles {
+            name: (*name).to_owned(),
             files: vec![DatabaseFile {
                 id: FileId::new(at as u32 + 1),
                 path,
             }],
         });
     }
-    files.extend(no_file.iter().map(|name| DatabaseFiles {
+    databases.extend(no_file.iter().map(|name| DatabaseFiles {
         name: (*name).to_owned(),
         files: Vec::new(),
     }));
-    let (schema, diagnostics) = SchemaLoader::load_databases(&files, &[], &fs);
+    let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &[], &fs);
     assert_eq!(diagnostics, [], "the fixture loads cleanly");
     schema
 }
@@ -540,4 +548,108 @@ fn a_row_says_how_the_statement_names_the_table() {
             (Some("unqualified"), true),
         ]
     );
+}
+
+/// Each lookup row: the written part, the scope of its key and its answer.
+fn lookups(schema: &Schema, usage: &FileUsage) -> Vec<String> {
+    let name = |object: &SchemaName| match object {
+        SchemaName::Table(id) => schema.qualified_name(*id).to_owned(),
+        SchemaName::Sequence(id) => schema.qualified_sequence_key(*id).to_string(),
+    };
+    let names = |found: &[SchemaName]| found.iter().map(name).collect::<Vec<_>>().join(",");
+    let rows = usage.lookups.iter().map(|row| {
+        let scope = match &row.key.scope {
+            KeyScope::Any => "*".to_owned(),
+            KeyScope::In(database) => database.to_string(),
+            KeyScope::Runtime => "run".to_owned(),
+        };
+        let answered = match &row.answered {
+            Answered::One(object) => name(object),
+            Answered::Unsure(found) => format!("unsure {}", names(found)),
+            Answered::Ambiguous(found) => format!("ambiguous {}", names(found)),
+            Answered::None => "none".to_owned(),
+        };
+        format!("{} {scope} {answered}", row.written)
+    });
+    let mut found: Vec<String> = rows.collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn each_name_that_asks_the_schema_is_a_lookup_row() {
+    let schema = databases(&[]);
+    for (source, expected) in [
+        ("IF AVAILABLE onlya THEN MESSAGE 1.", "onlya * dba.onlya"),
+        (
+            "IF CAN-FIND(FIRST onlya) THEN MESSAGE 1.",
+            "onlya * dba.onlya",
+        ),
+        ("DEFINE PARAMETER BUFFER b FOR onlya.", "onlya * dba.onlya"),
+        ("DEFINE DATA-SOURCE ds FOR onlya.", "onlya * dba.onlya"),
+        ("TRIGGER PROCEDURE FOR WRITE OF onlya.", "onlya * dba.onlya"),
+        ("ON WRITE OF onlya DO: END.", "onlya * dba.onlya"),
+        ("DO FOR onlya: END.", "onlya * dba.onlya"),
+        ("DEFINE VARIABLE v LIKE dba.onlya.x.", "onlya dba dba.onlya"),
+        ("FIND FIRST ACCT.", "ACCT * ambiguous dba.acct,dbb.acct"),
+        ("FIND FIRST zz.", "zz * none"),
+    ] {
+        let found = usage(&schema, source);
+        assert_eq!(lookups(&schema, &found), [expected], "{source}");
+    }
+}
+
+#[test]
+fn a_qualifier_that_names_no_database_has_a_row_for_each_key() {
+    let schema = databases(&[]);
+    let found = usage(&schema, "FIND FIRST xx.onlya.\n");
+    assert_eq!(
+        lookups(&schema, &found),
+        ["onlya * unsure dba.onlya", "onlya xx unsure dba.onlya"]
+    );
+}
+
+#[test]
+fn a_run_time_literal_is_a_lookup_row_and_no_record_row() {
+    let schema = databases(&[]);
+    for (literal, expected) in [
+        ("\"onlya\"", "onlya run dba.onlya"),
+        ("\"dba.OnlyA\"", "OnlyA dba dba.onlya"),
+        ("\"zz\"", "zz run none"),
+    ] {
+        let source =
+            format!("DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE BUFFER h FOR TABLE {literal}.\n");
+        let found = usage(&schema, &source);
+        assert_eq!(lookups(&schema, &found), [expected], "{literal}");
+        assert_eq!(found.records, [], "{literal}");
+        assert_eq!(found.tables, [], "a rename edits no literal");
+    }
+}
+
+#[test]
+fn a_sequence_name_is_a_lookup_row() {
+    let schema = load(&[("dba", "ADD SEQUENCE \"seqab\"\n\n")], &["audit"]);
+    let found = usage(
+        &schema,
+        "DEFINE VARIABLE i AS INTEGER NO-UNDO.\ni = NEXT-VALUE(seqab).\n",
+    );
+    assert_eq!(lookups(&schema, &found), ["seqab * unsure dba.seqab"]);
+    let found = usage(
+        &schema,
+        "DEFINE VARIABLE i AS INTEGER NO-UNDO.\ni = NEXT-VALUE(seqab, audit).\n",
+    );
+    assert_eq!(lookups(&schema, &found), ["seqab audit unsure "]);
+    assert_eq!(found.doubts.len(), 1, "a use of a database with no file");
+}
+
+#[test]
+fn a_schema_of_one_database_has_no_lookup_row() {
+    let mut fs = InMemoryFileSystem::new();
+    let path = PathBuf::from("/schema/dba.df");
+    fs.insert(path.clone(), df(&[("onlya", &["x"])]));
+    let (schema, _) = SchemaLoader::load_files(&[path], &fs);
+    assert!(!schema.is_multi());
+    let found = usage(&schema, "FIND FIRST onlya.\nDO FOR onlya: END.\n");
+    assert_eq!(found.lookups, []);
+    assert_eq!(found.doubts, []);
 }
