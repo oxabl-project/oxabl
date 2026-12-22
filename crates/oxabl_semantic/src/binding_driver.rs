@@ -8,12 +8,12 @@ use oxabl_ast::{
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_lexer::{Kind, Token};
 use oxabl_schema::{
-    Binding, Bindings, BlockKind, Buffer, Cell, LookupKey, LookupVia, NotKnownReason, Operand,
-    Qualifier, Schema, StatementForm, TableId, TaintAt, TriggerEvent, UnitKind, Written, cell,
-    fold_atom,
+    Binding, Bindings, BlockKind, Cell, LookupKey, LookupVia, NotKnownReason, Operand, Schema,
+    StatementForm, TableId, TaintAt, TriggerEvent, UnitKind, cell, fold_atom,
 };
 use smallvec::SmallVec;
 
+use crate::binding_log::{BindingLog, BufferName, NameStep, QualifierName, ScopeStep};
 use crate::database_names::{TableResolution, abbreviates};
 
 /// What the walk does with the table names that it looks up now.
@@ -47,6 +47,8 @@ pub(crate) enum Scoping {
 
 pub(crate) struct Driver {
     bindings: Bindings,
+    /// What gave `bindings` its state, for [`crate::Semantic::bindings_at`].
+    pub(crate) log: BindingLog,
     /// The tokens of the file, without comments.
     pub(crate) tokens: Vec<Token>,
     units: SmallVec<[UnitKind; 4]>,
@@ -60,18 +62,22 @@ impl Driver {
     pub(crate) fn new(source: &str, ranges: &[Span], main: UnitKind, opaque: bool) -> Box<Self> {
         let mut tokens = oxabl_lexer::tokenize(source);
         tokens.retain(|token| !matches!(token.kind, Kind::Comment | Kind::Eof));
-        let mut driver = Box::new(Driver {
-            bindings: Bindings::new(),
+        let (log, bindings) = BindingLog::start(main, opaque);
+        Box::new(Driver {
+            bindings,
+            log,
             tokens,
-            units: SmallVec::new(),
+            units: SmallVec::from_slice(&[main]),
             at: Position {
                 form: StatementForm::Expression,
                 place: Place::Operand(Operand::Field, TaintAt::Statement),
             },
             read: vec![false; ranges.len()],
-        });
-        driver.enter_unit(main, opaque);
-        driver
+        })
+    }
+
+    fn step(&mut self, at: u32, step: ScopeStep) {
+        self.log.scope(&mut self.bindings, at, step);
     }
 
     pub(crate) fn unit(&self) -> UnitKind {
@@ -90,13 +96,15 @@ impl Driver {
         )
     }
 
-    pub(crate) fn enter_unit(&mut self, kind: UnitKind, opaque: bool) {
+    /// Enter a unit whose text starts at byte `at`.
+    pub(crate) fn enter_unit(&mut self, kind: UnitKind, at: u32) {
         self.units.push(kind);
-        self.bindings.enter_unit(kind, opaque);
+        self.step(at, ScopeStep::EnterUnit(kind));
     }
 
-    pub(crate) fn leave_unit(&mut self) {
-        self.bindings.leave_unit();
+    /// Leave the unit that was entered last, whose text ends at byte `end`.
+    pub(crate) fn leave_unit(&mut self, end: u32) {
+        self.step(end, ScopeStep::LeaveUnit);
         self.units.pop();
     }
 
@@ -104,7 +112,8 @@ impl Driver {
     /// trigger and a property accessor are a part of their statement, so the
     /// walk enters those itself.
     pub(crate) fn enter(&mut self, stmt: &Statement, pools: &StmtPool) -> Scoping {
-        self.bindings.begin_statement();
+        let start = stmt.span.start;
+        self.step(start, ScopeStep::Statement);
         // A statement whose AST names are records, and nothing else.
         let operand = match &stmt.kind {
             StatementKind::Create { .. }
@@ -133,33 +142,34 @@ impl Driver {
                 UnitKind::ClassBody
             }
             StatementKind::PreprocIf(_) => {
-                self.bindings.enter_preproc_if();
+                self.step(start, ScopeStep::EnterPreprocIf);
                 return Scoping::PreprocIf;
             }
             other => {
                 let Some(block) = block_kind(other, pools) else {
                     return Scoping::None;
                 };
-                self.bindings.enter_block(block);
+                self.step(start, ScopeStep::EnterBlock(block));
                 return Scoping::Block;
             }
         };
-        self.enter_unit(unit, false);
+        self.enter_unit(unit, start);
         Scoping::Unit
     }
 
-    pub(crate) fn leave(&mut self, scoping: Scoping) {
+    /// Leave what [`Self::enter`] entered for a statement that ends at `end`.
+    pub(crate) fn leave(&mut self, scoping: Scoping, end: u32) {
         match scoping {
             Scoping::None => {}
-            Scoping::Unit => self.leave_unit(),
-            Scoping::Block => self.bindings.leave_block(),
-            Scoping::PreprocIf => self.bindings.leave_preproc_if(),
+            Scoping::Unit => self.leave_unit(end),
+            Scoping::Block => self.step(end, ScopeStep::LeaveBlock),
+            Scoping::PreprocIf => self.step(end, ScopeStep::LeavePreprocIf),
         }
     }
 
-    /// A statement names more tables than oxabl reads.
-    pub(crate) fn give_up(&mut self) {
-        self.bindings.give_up();
+    /// A statement names more tables than oxabl reads, from byte `at`.
+    pub(crate) fn give_up(&mut self, at: u32) {
+        self.step(at, ScopeStep::GiveUp);
     }
 
     /// The dropped ranges of `from..to` that no statement has read. `ranges`
@@ -199,27 +209,27 @@ impl Driver {
         (found.binding, row)
     }
 
-    /// The walk looked up `written` where it stands now and got `resolution`.
+    /// The walk looked up `written` at byte `at`, where it stands now, and got
+    /// `resolution`.
     pub(crate) fn refer(
         &mut self,
         schema: &Schema,
+        at: u32,
         written: &str,
-        resolution: &TableResolution,
-        key: &LookupKey,
+        (resolution, key): &(TableResolution, LookupKey),
     ) {
         let (qualifier, table) = match written.split_once('.') {
             Some((qualifier, table)) => (Some(qualifier), table),
             None => (None, written),
         };
-        let folded = qualifier.map(fold_atom);
-        let buffer = |id: TableId| Buffer {
+        let buffer = |id: TableId| BufferName {
             table: id,
-            written: table,
-            qualifier: match (&folded, key.via) {
-                (None, _) => Qualifier::None,
-                (Some(_), None) => Qualifier::Logical,
-                (Some(_), Some(LookupVia::DictDb)) => Qualifier::DictDb,
-                (Some(alias), Some(LookupVia::Alias)) => Qualifier::Alias(alias.as_str()),
+            written: fold_atom(table),
+            qualifier: match (qualifier, key.via) {
+                (None, _) => QualifierName::None,
+                (Some(_), None) => QualifierName::Logical,
+                (Some(_), Some(LookupVia::DictDb)) => QualifierName::DictDb,
+                (Some(alias), Some(LookupVia::Alias)) => QualifierName::Alias(fold_atom(alias)),
             },
         };
         // The table that the statement binds, or why oxabl does not know it.
@@ -236,35 +246,38 @@ impl Driver {
             // The compiler refuses the statement.
             TableResolution::Ambiguous { .. } => return,
         };
-        let unknown = |reason| Written {
-            table,
+        let unknown = |reason, taint_at| NameStep::TaintWritten {
+            table: fold_atom(table),
             qualified: qualifier.is_some(),
             reason,
+            at: taint_at,
         };
         let form = self.at.form;
-        match (self.at.place, bound) {
-            (Place::Unread, _) => {}
-            (Place::Operand(operand, _), Ok(id)) => {
-                self.bindings.reference(schema, form, operand, buffer(id));
-            }
-            (Place::Operand(operand, at), Err(reason)) => {
-                if matches!(cell(form, operand, self.unit()), Cell::Open | Cell::Taint) {
-                    self.bindings.taint_written(schema, unknown(reason), at);
+        let step = match (self.at.place, bound) {
+            (Place::Unread, _) => return,
+            (Place::Operand(operand, _), Ok(id)) => NameStep::Reference {
+                form,
+                operand,
+                buffer: buffer(id),
+            },
+            (Place::Operand(operand, taint_at), Err(reason)) => {
+                if !matches!(cell(form, operand, self.unit()), Cell::Open | Cell::Taint) {
+                    return;
                 }
+                unknown(reason, taint_at)
             }
-            (Place::Header(header), Ok(id)) => self.bindings.header(schema, header, buffer(id)),
-            (Place::Header(_), Err(reason)) => {
-                self.bindings
-                    .taint_written(schema, unknown(reason), TaintAt::Header);
-            }
-            (Place::Event(event), Ok(id)) => {
-                self.bindings.open_event_table(schema, event, buffer(id));
-            }
-            (Place::Event(_), Err(reason)) => {
-                self.bindings
-                    .taint_written(schema, unknown(reason), TaintAt::Statement);
-            }
-        }
+            (Place::Header(header), Ok(id)) => NameStep::Header {
+                form: header,
+                buffer: buffer(id),
+            },
+            (Place::Header(_), Err(reason)) => unknown(reason, TaintAt::Header),
+            (Place::Event(event), Ok(id)) => NameStep::EventTable {
+                event,
+                buffer: buffer(id),
+            },
+            (Place::Event(_), Err(reason)) => unknown(reason, TaintAt::Statement),
+        };
+        self.log.name(&mut self.bindings, schema, at, step);
     }
 }
 

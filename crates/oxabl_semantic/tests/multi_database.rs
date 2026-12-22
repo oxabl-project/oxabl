@@ -23,6 +23,8 @@ mod names;
 mod parity;
 #[path = "multi_database/programs.rs"]
 mod programs;
+#[path = "multi_database/replay.rs"]
+mod replay;
 
 /// A database, its sequences, and whether a schema file describes it.
 type Spec<'a> = (&'a str, Option<&'a [&'a str]>);

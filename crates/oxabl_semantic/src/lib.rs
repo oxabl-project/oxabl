@@ -22,6 +22,7 @@
 //! `misfit` for the opt-in rules `CL006` and `CL007`.
 
 mod binding_driver;
+mod binding_log;
 pub mod builtin;
 mod builtins;
 mod call_modes;
@@ -460,6 +461,7 @@ pub struct Semantic {
     /// The `db.name` of each id of the tables above and of the symbols. Empty
     /// with one database.
     pub qualified_keys: QualifiedKeys,
+    binding_log: binding_log::BindingLog,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -494,6 +496,18 @@ pub enum Named {
 }
 
 impl Semantic {
+    /// The bound default buffers at byte `offset` of the analyzed text, from
+    /// what the file writes before it. `schema` is the one of the analysis.
+    /// `None` with one database.
+    pub fn bindings_at(
+        &self,
+        schema: &oxabl_schema::Schema,
+        offset: u32,
+    ) -> Option<oxabl_schema::Bindings> {
+        debug_assert_eq!(schema.revision(), self.schema_revision);
+        self.binding_log.replay(schema, offset)
+    }
+
     /// The built-in types and member rows that the file uses, each sorted by id: what find
     /// references of a built-in name reads from each file of the workspace.
     pub fn builtin_uses(&self) -> &BuiltinUses {
@@ -556,6 +570,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         unanswered_lookups: records.unanswered_lookups,
         field_qualifiers: records.field_qualifiers,
         operands_truncated: records.operands_truncated,
+        binding_log: records.binding_log,
     }
 }
 

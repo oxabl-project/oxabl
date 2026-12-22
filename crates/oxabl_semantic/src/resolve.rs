@@ -4249,7 +4249,7 @@ impl<'a> ResolveWalker<'a> {
             self.read_operands(stmt, stmt.span.end, scope);
         }
         if let Some(driver) = self.driver() {
-            driver.leave(scoping);
+            driver.leave(scoping, stmt.span.end);
             driver.at = outer;
         }
     }
@@ -4452,10 +4452,14 @@ impl<'a> ResolveWalker<'a> {
                 if let Some(body) = get_body
                     && let Some(gs) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertyGet)
                 {
-                    self.in_unit(UnitKind::GetAccessor, |walker| walker.walk_block(*body, gs));
+                    let span = self.list_span(*body);
+                    self.in_unit(UnitKind::GetAccessor, span, |walker| {
+                        walker.walk_block(*body, gs);
+                    });
                 }
                 if let Some(ss) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertySet) {
-                    self.in_unit(UnitKind::SetAccessor, |walker| {
+                    let span = set_body.map_or(Span::DUMMY, |body| self.list_span(body));
+                    self.in_unit(UnitKind::SetAccessor, span, |walker| {
                         walker.walk_block(*set_parameters, ss);
                         if let Some(body) = set_body {
                             walker.walk_block(*body, ss);
@@ -4853,7 +4857,7 @@ impl<'a> ResolveWalker<'a> {
                 if let Some((unit, _)) = unit
                     && let Some(driver) = self.driver()
                 {
-                    driver.enter_unit(unit, false);
+                    driver.enter_unit(unit, stmt.span.start);
                 }
                 if let OnKind::DbEvent { event, target, .. } = kind {
                     let place = match unit {
@@ -4881,7 +4885,7 @@ impl<'a> ResolveWalker<'a> {
                                 walker.walk_statement(walker.ctx.pools.stmt(*body), ts);
                             });
                             if let Some(driver) = self.driver() {
-                                driver.leave_unit();
+                                driver.leave_unit(stmt.span.end);
                             }
                         }
                         OnAction::PersistentRun {
@@ -5442,7 +5446,8 @@ impl<'a> ResolveWalker<'a> {
                         for trigger in triggers {
                             match &trigger.action {
                                 OnAction::Block(body) => {
-                                    self.in_unit(UnitKind::WidgetTrigger, |walker| {
+                                    let span = self.ctx.pools.stmt(*body).span;
+                                    self.in_unit(UnitKind::WidgetTrigger, span, |walker| {
                                         walker.walk_statement(walker.ctx.pools.stmt(*body), ts);
                                     });
                                 }
@@ -9858,14 +9863,15 @@ impl<'a> ResolveWalker<'a> {
         key: LookupKey,
     ) {
         let schema = self.ctx.schema;
-        self.scope_bound_record(&resolution);
+        let found = (resolution, key);
+        self.scope_bound_record(&found.0);
         if let Some(driver) = self.driver() {
-            driver.refer(schema, written, &resolution, &key);
+            driver.refer(schema, span.start, written, &found);
         }
         self.records()
             .table_resolutions
             .entry(span)
-            .or_insert((resolution, key));
+            .or_insert(found);
     }
 
     /// What `written` at `span` means where the walk stands: a bound default
@@ -9922,11 +9928,12 @@ impl<'a> ResolveWalker<'a> {
                 self.doubt_unread(written, found)
             }
         };
-        self.scope_bound_record(&resolution);
+        let found = (resolution, key);
+        self.scope_bound_record(&found.0);
         if let Some(driver) = self.driver() {
-            driver.refer(schema, written, &resolution, &key);
+            driver.refer(schema, span.start, written, &found);
         }
-        Some((resolution, key))
+        Some(found)
     }
 
     /// Put the record of a use in scope for the bare fields after it, with two
@@ -10027,6 +10034,11 @@ impl<'a> ResolveWalker<'a> {
             ScopeId::ROOT,
         );
         debug_assert!(self.driver().is_none_or(|driver| driver.read_all()));
+        if let Some(lazy) = self.lazy.as_mut()
+            && let Some(driver) = lazy.driver.as_deref_mut()
+        {
+            lazy.records.binding_log = std::mem::take(&mut driver.log);
+        }
     }
 
     /// Walk with the names that `walk` looks up at `place`.
@@ -10046,13 +10058,26 @@ impl<'a> ResolveWalker<'a> {
     }
 
     /// Walk a unit that is a part of its statement.
-    fn in_unit(&mut self, unit: UnitKind, walk: impl FnOnce(&mut Self)) {
+    /// From the start of the first statement of `list` to the end of the last.
+    fn list_span(&self, list: StmtList) -> Span {
+        let mut statements = self.ctx.pools.stmt_iter(list);
+        let Some(first) = statements.next() else {
+            return Span::DUMMY;
+        };
+        let end = statements.fold(first.span.end, |_, statement| statement.span.end);
+        Span {
+            start: first.span.start,
+            end,
+        }
+    }
+
+    fn in_unit(&mut self, unit: UnitKind, span: Span, walk: impl FnOnce(&mut Self)) {
         if let Some(driver) = self.driver() {
-            driver.enter_unit(unit, false);
+            driver.enter_unit(unit, span.start);
         }
         self.in_record_routine(walk);
         if let Some(driver) = self.driver() {
-            driver.leave_unit();
+            driver.leave_unit(span.end);
         }
     }
 
@@ -10102,7 +10127,7 @@ impl<'a> ResolveWalker<'a> {
         let operands = statement_operands(stmt, &pools.stmts, &claimed, &driver.tokens, source);
         let truncated = operands.truncated;
         if truncated {
-            driver.give_up();
+            driver.give_up(stmt.span.start);
         }
         let (form, at) = match &stmt.kind {
             StatementKind::ForEach { .. } => (StatementForm::ForEach, TaintAt::Header),
@@ -10138,7 +10163,7 @@ impl<'a> ResolveWalker<'a> {
             let operands = range_operands(range, &driver.tokens, source);
             let truncated = operands.truncated;
             if truncated {
-                driver.give_up();
+                driver.give_up(range.start);
             }
             let form = driver.at.form;
             for operand in &operands.operands {

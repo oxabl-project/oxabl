@@ -18,6 +18,7 @@ pub(super) fn check(
     fragment: bool,
     semantic: &Semantic,
 ) {
+    replayed(source, schema, semantic);
     if !program.errors.is_empty() {
         return;
     }
@@ -91,6 +92,36 @@ pub(super) fn check(
                 .iter()
                 .any(|(_, found)| agree(found, table, of_trigger)),
             "{written:?} at {start}: semantic {readings:?}, scope {table:?} in {source:?}"
+        );
+    }
+}
+
+/// The bindings replayed to a record name give it what the pass gave it.
+fn replayed(source: &str, schema: &Schema, semantic: &Semantic) {
+    let names = semantic
+        .table_resolutions
+        .keys()
+        .chain(semantic.operand_resolutions.keys())
+        .chain(semantic.table_bindings.keys());
+    for span in names {
+        let written = &source[span.start as usize..span.end as usize];
+        if written.contains(['.', '"', '\'']) {
+            continue;
+        }
+        let bindings = semantic
+            .bindings_at(schema, span.start)
+            .expect("two or more databases");
+        let found = bindings.lookup(written, schema);
+        let row = match found.binding {
+            Binding::None => found.shadow,
+            binding => binding,
+        };
+        let kept = semantic.table_bindings.get(span);
+        assert_eq!(
+            &row,
+            kept.unwrap_or(&Binding::None),
+            "{written:?} at {} in {source:?}",
+            span.start
         );
     }
 }
