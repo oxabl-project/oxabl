@@ -830,6 +830,17 @@ pub struct SourcesConfig {
     /// file named on the command line is still read.
     #[serde(default)]
     pub exclude: Vec<String>,
+
+    /// Directories that hold delivered r-code: r-code with no source by
+    /// design. Relative to the directory holding `oxabl.toml`, with no globs;
+    /// `$DLC` and `$DLC/...` name directories under [`dlc`](Self::dlc).
+    /// Default empty.
+    ///
+    /// The lint rules of the group `rcode` judge no r-code below them, and
+    /// `oxabl clean` removes nothing below them. The directory of `dlc` is
+    /// always one.
+    #[serde(default)]
+    pub rcode_only: Vec<PathBuf>,
 }
 
 impl SourcesConfig {
@@ -931,6 +942,7 @@ impl Default for SourcesConfig {
             fallback_encoding: None,
             root_extensions: default_root_extensions(),
             exclude: Vec::new(),
+            rcode_only: Vec::new(),
         }
     }
 }

@@ -882,6 +882,7 @@
             "exclude": [],
             "fallback_encoding": null,
             "include_paths": [],
+            "rcode_only": [],
             "root_extensions": [
               "p",
               "w",
@@ -1570,6 +1571,14 @@
             "include_paths": {
               "default": [],
               "description": "Include search paths, searched in order (PROPATH equivalent).\n\nAn entry that starts with `$DLC/` (or is `$DLC`) names a directory under [`dlc`](Self::dlc). An entry `$LIB:<name>` names a procedure library of `[build.libraries]`; it holds r-code, so the analysis does not search it. `[workspace.libraries]` declares the class packages such a library holds.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rcode_only": {
+              "default": [],
+              "description": "Directories that hold delivered r-code: r-code with no source by design. Relative to the directory holding `oxabl.toml`, with no globs; `$DLC` and `$DLC/...` name directories under [`dlc`](Self::dlc). Default empty.\n\nThe lint rules of the group `rcode` judge no r-code below them, and `oxabl clean` removes nothing below them. The directory of `dlc` is always one.",
               "items": {
                 "type": "string"
               },

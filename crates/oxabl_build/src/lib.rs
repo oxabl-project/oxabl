@@ -21,6 +21,7 @@ pub mod error;
 pub mod events;
 pub mod files;
 pub mod graph;
+pub mod hygiene;
 pub mod key;
 pub mod kinds;
 pub mod launch;
