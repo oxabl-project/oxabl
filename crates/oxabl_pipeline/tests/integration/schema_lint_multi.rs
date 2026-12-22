@@ -1,11 +1,11 @@
-//! The `.df` rules that read the uses of the workspace, with two databases
-//! (`docs/design/multi-database.md`, "Which changes reach each kind of name").
+//! The `.df` rules with two databases (`docs/design/multi-database.md`, "What
+//! each existing consumer does" and "Which changes reach each kind of name").
 
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use oxabl_lint::{DF012, DF013, SchemaUses};
+use oxabl_lint::{DF011, DF012, DF013, SchemaUses};
 use oxabl_pipeline::schema_lint::{LintAids, lint_df_text_with};
 use oxabl_pipeline::usage::{UsageIndex, UsageUses};
 use oxabl_pipeline::{ConfigOverrides, PipelineConfig};
@@ -15,7 +15,8 @@ use crate::usage_multi_database::{TableDef, df, load, usage};
 
 /// The message of each finding of `code` on the delta `delta` of `database`,
 /// after `dba` and `dbb`, with the uses that `source` has under the schema
-/// before the delta.
+/// before the delta. The file of the delta is empty: the text is an edit that
+/// is not saved.
 fn findings(
     (dba, dbb): (&[TableDef<'_>], &[TableDef<'_>]),
     (database, delta): (&str, &str),
@@ -25,7 +26,7 @@ fn findings(
     let (dba, dbb) = (df(dba), df(dbb));
     let dir = tempfile::TempDir::new().unwrap();
     let root = dir.path();
-    for (name, text) in [("dba.df", &*dba), ("dbb.df", &*dbb), ("delta.df", delta)] {
+    for (name, text) in [("dba.df", &*dba), ("dbb.df", &*dbb), ("delta.df", "")] {
         fs::write(root.join(name), text).unwrap();
     }
     let listed: Vec<String> = ["dba", "dbb"]
@@ -171,4 +172,53 @@ fn a_drop_marks_an_exact_name_beside_a_database_with_no_file() {
     assert_eq!(places(table, &[]), "a.p:1, a.p:2");
     let field = "DROP FIELD \"custname\" OF \"customer\"\n";
     assert_eq!(places(field, &["audit"]), "a.p:2 (not certain)");
+}
+
+#[test]
+fn a_new_table_name_is_compared_with_the_tables_of_every_database() {
+    let tables: (&[TableDef<'_>], &[TableDef<'_>]) = (
+        &[("customer", &["k"]), ("cust", &["k"])],
+        &[("order", &["k"])],
+    );
+    let found = |database: &str, name: &str| {
+        let delta = format!("ADD TABLE \"{name}\"\n");
+        findings(tables, (database, &delta), ("", &[]), DF012)
+    };
+    let pairs = |database: &str, name: &str| -> Vec<String> {
+        let found = found(database, name);
+        let head = |message: &String| message.split(": ").next().unwrap_or_default().to_string();
+        found.iter().map(head).collect()
+    };
+    assert_eq!(
+        pairs("dbb", "custom"),
+        [
+            "the table `custom` begins with the name of the table `dba.cust`",
+            "the table `custom` is a prefix of the table `dba.customer`",
+        ]
+    );
+    // `dba` has `cust` too: the pairs of the new name are still found, and the
+    // pair of `dba.cust` with `dba.customer` is not of this file.
+    assert_eq!(
+        pairs("dbb", "cust"),
+        ["the table `cust` is a prefix of the table `dba.customer`"]
+    );
+    assert_eq!(pairs("dbb", "stock"), Vec::<String>::new());
+}
+
+#[test]
+fn a_valexp_may_name_a_table_of_any_database() {
+    let tables: (&[TableDef<'_>], &[TableDef<'_>]) =
+        (&[("customer", &["k"])], &[("order", &["k"])]);
+    let found = |name: &str| {
+        let delta = format!(
+            "ADD TABLE \"stock\"\n\n\
+             ADD FIELD \"n\" OF \"order\" AS integer\n  VALEXP \"AVAILABLE({name})\"\n"
+        );
+        findings(tables, ("dbb", &delta), ("", &[]), DF011).len()
+    };
+    assert_eq!(found("customer"), 0);
+    assert_eq!(found("order"), 0);
+    // A table that only the unsaved text adds.
+    assert_eq!(found("stock"), 0);
+    assert_eq!(found("nowhere"), 1);
 }

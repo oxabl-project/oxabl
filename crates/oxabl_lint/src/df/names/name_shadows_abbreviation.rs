@@ -35,6 +35,10 @@
 //! work is O(n log n) in the names of a table or a database plus the pairs, and
 //! at most 100 pairs are reported for each table and for the database.
 //!
+//! With two or more databases, a table name is also compared with the table
+//! names of the other databases, because a program reaches them all with an
+//! unqualified name. The other name is then written `db.table`.
+//!
 //! With the uses of the workspace (the editor gives them when a workspace pass
 //! has them), the message adds how many uses would break and where the first
 //! are. `oxabl check` has no workspace pass and gives the plain message.
@@ -62,7 +66,7 @@ use std::collections::{HashMap, HashSet};
 
 use oxabl_ast::Span;
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_schema::{ObjectKind, Table, Verb};
+use oxabl_schema::{ObjectKind, Table, Verb, fold_atom};
 
 use crate::df::{DfInput, SchemaObject, SchemaUses, directive_name};
 use crate::registry::{FnRule, RuleMeta, Stability, groups};
@@ -131,7 +135,7 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
         ));
     }
     if !tables.is_empty() {
-        let items: Vec<Item<'_>> = considered_tables(input)
+        let mut items: Vec<Item<'_>> = considered_tables(input)
             .into_iter()
             .map(|t| Item {
                 folded: t.display_name.to_ascii_lowercase(),
@@ -139,6 +143,7 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
                 touched: tables.get(&t.display_name.to_ascii_lowercase()).copied(),
             })
             .collect();
+        items.extend(other_database_tables(input, &items));
         out.extend(pairs_of(input, items, Kind::Table, "", &mut uses));
     }
     out.sort_by_key(|d| (d.span.span.start, d.span.span.end));
@@ -217,6 +222,28 @@ fn considered_tables<'a>(input: &DfInput<'a>) -> Vec<&'a Table> {
         }
     }
     tables
+}
+
+/// The tables of the other databases. A name that `own` has is not added: two
+/// equal names would end the scan of the names that start with them.
+fn other_database_tables<'a>(input: &DfInput<'a>, own: &[Item<'a>]) -> Vec<Item<'a>> {
+    let all = input.all_databases;
+    let database = input.database.map(fold_atom);
+    let Some(database) = database.and_then(|name| all.database_named(&name)) else {
+        return Vec::new();
+    };
+    let mut seen: HashSet<String> = own.iter().map(|item| item.folded.clone()).collect();
+    all.tables()
+        .filter(|(id, _)| all.database_of(*id) != database)
+        .filter_map(|(id, table)| {
+            let folded = table.display_name.to_ascii_lowercase();
+            seen.insert(folded.clone()).then(|| Item {
+                folded,
+                display: all.qualified_name(id),
+                touched: None,
+            })
+        })
+        .collect()
 }
 
 /// The pairs of one scope in which one name is a proper prefix of the other and

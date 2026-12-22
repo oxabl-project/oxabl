@@ -389,8 +389,15 @@ fn run_rules(
 ) -> Vec<Diagnostic> {
     let registry = Registry::builtin_shared();
     let severities = run.config.lint_severities.for_path(path);
+    // The fold has the database of the file as the document writes it, and the
+    // workspace schema has the other databases.
+    let all_databases = if database.is_some() && run.config.schema.is_multi() {
+        &run.config.schema
+    } else {
+        &file.folded
+    };
     let valexp = if valexp_wanted(registry, &severities) {
-        valexp_problems(tree, &file.folded)
+        valexp_problems(tree, &file.folded, all_databases)
     } else {
         Vec::new()
     };
@@ -411,6 +418,7 @@ fn run_rules(
         valexp: &valexp,
         uses: run.uses,
         database,
+        all_databases,
     };
     registry
         .run_df(&input, &severities)
@@ -425,8 +433,8 @@ fn valexp_wanted(registry: &Registry, severities: &LintSeverityMap) -> bool {
         .is_some_and(|rule| registry.severity_for(rule, severities).is_some())
 }
 
-fn valexp_problems(tree: &DfTree, schema: &Schema) -> Vec<DfProblem> {
-    check_tree_valexps(tree, schema)
+fn valexp_problems(tree: &DfTree, schema: &Schema, all_databases: &Schema) -> Vec<DfProblem> {
+    check_tree_valexps(tree, schema, all_databases)
         .into_iter()
         .map(|problem| DfProblem {
             span: problem.span,

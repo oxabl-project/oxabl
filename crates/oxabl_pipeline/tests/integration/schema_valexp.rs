@@ -28,7 +28,7 @@ fn load(df: &str) -> Schema {
 fn problems(df: &str) -> Vec<ValexpProblem> {
     let tree = parse_df_tree(df, FileId::new(1));
     let schema = load(df);
-    check_tree_valexps(&tree, &schema)
+    check_tree_valexps(&tree, &schema, &schema)
 }
 
 fn text_at<'a>(df: &'a str, problem: &ValexpProblem) -> &'a str {
@@ -56,7 +56,7 @@ fn every_valexp_of_sp2k_has_no_problem() {
         .filter(|attribute| attribute.name(&tree).eq_ignore_ascii_case("VALEXP"))
         .count();
     assert_eq!(count, 37, "the VALEXP attributes of sp2k");
-    let found = check_tree_valexps(&tree, &schema);
+    let found = check_tree_valexps(&tree, &schema, &schema);
     assert!(found.is_empty(), "{found:#?}");
 }
 

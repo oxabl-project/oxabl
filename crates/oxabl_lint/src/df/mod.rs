@@ -118,6 +118,9 @@ pub struct DfInput<'a> {
     pub uses: Option<&'a dyn SchemaUses>,
     /// The database that [`Self::schema`] is of. `None` with one database.
     pub database: Option<&'a str>,
+    /// Every database of the project, for a name that a program or a `VALEXP`
+    /// reaches in any of them. With one database, [`Self::schema`].
+    pub all_databases: &'a Schema,
 }
 
 /// The uses of the schema in the programs of the workspace, for a rule that
