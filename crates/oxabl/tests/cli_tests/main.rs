@@ -108,6 +108,7 @@ mod release_vsix_script;
 mod rename_cli;
 mod schema_cache;
 mod schema_check_cli;
+mod schema_check_multi_cli;
 mod schema_delta_cli;
 mod schema_diff_cli;
 mod schema_layout_cli;

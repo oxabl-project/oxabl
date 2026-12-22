@@ -776,3 +776,41 @@ fn the_index_report_names_each_table_with_its_database() {
     let report = two_database_json(dir.path(), one);
     assert_eq!(report["untouchedTables"], 1, "{report:#}");
 }
+
+#[test]
+fn a_name_that_two_databases_hold_names_its_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "oxabl.toml",
+        "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+         [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n",
+    );
+    let acct = "ADD TABLE \"acct\"\n\nADD FIELD \"k\" OF \"acct\" AS integer\n\n";
+    write("dba.df", acct);
+    write("dbb.df", acct);
+    write("a.p", "FIND FIRST dbb.acct.\n");
+    for report in ["--index-report", "--relations"] {
+        let asked = |table: &str| {
+            Command::new(env!("CARGO_BIN_EXE_oxabl"))
+                .current_dir(dir.path())
+                .args(["effects", report, "--table", table, "."])
+                .env(MULTI_DATABASE, "1")
+                .output()
+                .unwrap()
+        };
+        let plain = asked("acct");
+        assert_eq!(plain.status.code(), Some(2), "{report}: {plain:?}");
+        let said = String::from_utf8_lossy(&plain.stderr);
+        assert!(
+            said.contains("`acct` does not name one table; ask with one of: dba.acct, dbb.acct"),
+            "{report}: {said}"
+        );
+        let one = asked("dbb.acct");
+        assert_eq!(one.status.code(), Some(0), "{report}: {one:?}");
+        let missing = asked("nosuch");
+        let said = String::from_utf8_lossy(&missing.stderr);
+        assert!(said.contains("no table `nosuch`"), "{report}: {said}");
+    }
+}

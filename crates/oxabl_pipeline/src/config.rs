@@ -1380,6 +1380,17 @@ pub fn configured_schema_layout(
     (files, layout, warnings)
 }
 
+/// The layout of `files`, which the entries of `config` name, whether or not
+/// they are on disk.
+pub fn layout_of_files(
+    config: &WorkspaceConfig,
+    root: &Path,
+    overrides: &ConfigOverrides,
+    files: &[PathBuf],
+) -> SchemaLayout {
+    schema_layout(config, root, overrides, files).0
+}
+
 impl PipelineConfig {
     /// Load the schema of `config` into a configuration that
     /// [`resolve_from_config_deferred`] left without one, as

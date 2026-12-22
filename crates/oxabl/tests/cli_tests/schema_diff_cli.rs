@@ -772,3 +772,108 @@ fn an_object_that_a_side_adds_twice_is_exit_2_because_openedge_refuses_the_secon
         );
     }
 }
+
+fn folder(root: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir(&dir).unwrap();
+    for (file, text) in files {
+        write(&dir, file, text);
+    }
+    dir
+}
+
+fn databases_diff(a: &Path, b: &Path, more: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command.args(["db", "diff", "--databases"]).args(more);
+    command.arg(a).arg(b).output().unwrap()
+}
+
+#[test]
+fn databases_are_compared_by_the_stem_of_their_files_one_section_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    // `shop` and `stock` both have `t`: joined as one schema it would be added
+    // twice, and a change of one would pair with the other.
+    let a = folder(
+        tmp.path(),
+        "a",
+        &[("shop.df", TABLE), ("stock.df", TABLE), ("old.df", TABLE)],
+    );
+    let b = folder(
+        tmp.path(),
+        "b",
+        &[("Shop.df", CHANGED), ("stock.df", TABLE), ("new.df", TABLE)],
+    );
+    let output = databases_diff(&a, &b, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let text = out(&output);
+    assert_eq!(
+        text,
+        "database new (only in the second):\n+ table t\n\
+         database Shop:\n~ table t: LABEL \"first\" -> \"second\"\n\
+         database stock:\n\
+         database old (only in the first):\n- table t\n"
+    );
+}
+
+#[test]
+fn equal_databases_exit_0_and_the_json_has_one_object_for_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = folder(tmp.path(), "a", &[("shop.df", TABLE), ("stock.df", TABLE)]);
+    let b = folder(
+        tmp.path(),
+        "b",
+        &[("shop.df", TABLE), ("stock.df", CHANGED)],
+    );
+    let output = databases_diff(&a, &a, &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "database shop:\ndatabase stock:\n");
+    let output = databases_diff(&a, &b, &["--format", "json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let json: Value = serde_json::from_str(&out(&output)).unwrap();
+    let databases = json["databases"].as_array().unwrap();
+    assert_eq!(databases.len(), 2, "{json:#}");
+    assert_eq!(databases[0]["name"], "shop", "{json:#}");
+    assert_eq!(databases[0]["tables"], serde_json::json!([]), "{json:#}");
+    assert_eq!(databases[1]["name"], "stock", "{json:#}");
+    assert_eq!(databases[1]["inA"], true, "{json:#}");
+    assert_eq!(databases[1]["tables"][0]["name"], "t", "{json:#}");
+    assert_eq!(databases[1]["dataLoss"], serde_json::json!([]), "{json:#}");
+}
+
+#[test]
+fn a_rename_hint_that_one_database_holds_is_no_problem() {
+    let tmp = tempfile::tempdir().unwrap();
+    let renamed = "ADD TABLE \"u\"\n  LABEL \"first\"\nADD FIELD \"f\" OF \"u\" AS integer\n";
+    let other = "ADD TABLE \"v\"\n";
+    // The hint is for the second database: the first one cannot apply it.
+    let a = folder(tmp.path(), "a", &[("shop.df", other), ("stock.df", TABLE)]);
+    let b = folder(
+        tmp.path(),
+        "b",
+        &[("shop.df", other), ("stock.df", renamed)],
+    );
+    let renames = write(tmp.path(), "renames", "T,t,u\n");
+    let output = databases_diff(&a, &b, &["--renames", renames.to_str().unwrap()]);
+    assert!(out(&output).contains("> table t -> u"), "{}", out(&output));
+    assert_eq!(err(&output), "");
+    let renames = write(tmp.path(), "renames", "T,nothing,u\n");
+    let output = databases_diff(&a, &b, &["--renames", renames.to_str().unwrap()]);
+    assert!(
+        err(&output).contains("rename hint, line 1:"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn databases_take_two_folders_and_write_no_delta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = folder(tmp.path(), "a", &[("shop.df", TABLE)]);
+    let file = a.join("shop.df");
+    let output = databases_diff(&a, &file, &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(err(&output).contains("two folders"), "{}", err(&output));
+    let output = databases_diff(&a, &a, &["--format", "df"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(err(&output).contains("writes no delta"), "{}", err(&output));
+}

@@ -204,6 +204,36 @@ pub fn changed_names_of_databases(databases: &[DatabaseDiff]) -> ChangedNames {
     names
 }
 
+/// The tables and sequences that the change of each database removes or renames,
+/// as `database.name` of the older schema, folded, for
+/// [`UsageIndex::change_conflicts`](crate::usage::UsageIndex::change_conflicts).
+pub fn removed_names_of_databases<'a>(
+    databases: impl IntoIterator<Item = (&'a str, &'a SchemaDiff)>,
+) -> Vec<NewName> {
+    let mut out = Vec::new();
+    for (database, diff) in databases {
+        let mut push = |change: &ObjectChange, name: &str, sequence: bool| {
+            let old = match change {
+                ObjectChange::Removed => name,
+                ObjectChange::Renamed { from } => from,
+                _ => return,
+            };
+            out.push(NewName {
+                table: format!("{}.{}", fold(database), fold(old)),
+                field: None,
+                sequence,
+            });
+        };
+        for table in &diff.tables {
+            push(&table.change, &table.name, false);
+        }
+        for sequence in &diff.sequences {
+            push(&sequence.change, &sequence.name, true);
+        }
+    }
+    out
+}
+
 /// The roots to analyse again, and what the answer cannot say.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Affected {

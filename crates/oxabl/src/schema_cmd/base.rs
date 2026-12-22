@@ -5,13 +5,19 @@
 //! A revision is read with `git` as a process (no shell, no new dependency):
 //! the schema files that the `oxabl.toml` at the revision names, as they were
 //! at the revision.
+//!
+//! With two or more databases the base has a layout too: that of the
+//! `oxabl.toml` at the revision, or, for a base with none or with one database,
+//! the databases of the workspace applied to the files of the base.
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_pipeline::PipelineConfig;
+use oxabl_pipeline::{
+    ConfigOverrides, PipelineConfig, SchemaLayout, layout_of_base_files, layout_of_files,
+};
 use oxabl_schema::{SCHEMA0020, Schema, SchemaLoader, df_files_in_dir};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem, WorkspaceConfig};
 
@@ -29,20 +35,58 @@ pub struct Base {
     /// The schema, loaded as the workspace loads its own (with the built-in
     /// tables), so that the usage of the code resolves against it.
     pub schema: Schema,
+    /// The layout that the files of the base were loaded under.
+    pub layout: SchemaLayout,
+    /// The folder that the paths of the files of the base are below.
+    pub root: PathBuf,
+    /// Each database alone, in connection order. Empty with one database.
+    pub databases: Vec<(String, Schema)>,
+    /// One side has one database and the other has two or more.
+    pub mode_changed: bool,
+    /// How the base was read, when that is not what its own files say.
+    pub note: Option<&'static str>,
 }
 
-/// Load the base that `spec` names for the workspace of `config`, at `root`.
+/// The workspace that the base is compared with.
+pub struct Head<'a> {
+    pub config: &'a PipelineConfig,
+    pub root: &'a Path,
+    pub overrides: &'a ConfigOverrides,
+}
+
+/// The files of a base, before they are loaded.
+struct Source {
+    label: String,
+    files: Vec<PathBuf>,
+    fs: Box<dyn FileSystem>,
+    /// The configuration and the root of a revision. A file or a folder has
+    /// none.
+    revision: Option<(WorkspaceConfig, PathBuf)>,
+}
+
+/// How the files of a base divide into databases.
+struct Division {
+    layout: SchemaLayout,
+    root: PathBuf,
+    mode_changed: bool,
+    note: Option<&'static str>,
+}
+
+/// Load the base that `spec` names for the workspace of `head`.
 ///
 /// # Errors
 ///
 /// The reason, when the base cannot be read, or when it did not load whole:
 /// a load error, or a directive that the loader does not apply, can hide a
-/// difference, so no check of it is true.
-pub fn load(spec: &str, root: &Path, config: &PipelineConfig) -> Result<Base, String> {
-    let mut base = read(spec, root, config)?;
+/// difference, so no check of it is true. Also when a file of the base maps to
+/// no database of a workspace of two or more.
+pub fn load(spec: &str, head: &Head<'_>) -> Result<Base, String> {
+    let source = read(spec, head)?;
+    let division = divide(&source, head)?;
+    let mut base = from_files(source, division)?;
     // The base files may have other names than the configured ones, and the
     // databases of the code are those of the project.
-    let preprocessor = &config.preprocessor;
+    let preprocessor = &head.config.preprocessor;
     if let Some(names) = preprocessor
         .databases
         .as_ref()
@@ -53,41 +97,135 @@ pub fn load(spec: &str, root: &Path, config: &PipelineConfig) -> Result<Base, St
     Ok(base)
 }
 
-fn read(spec: &str, root: &Path, config: &PipelineConfig) -> Result<Base, String> {
+fn read(spec: &str, head: &Head<'_>) -> Result<Source, String> {
     let path = Path::new(spec);
-    if path.is_dir() {
+    let files = if path.is_dir() {
         let files = df_files_in_dir(path)
             .map_err(|e| format!("cannot read the folder {}: {e}", path.display()))?;
         if files.is_empty() {
             return Err(format!("the folder {} holds no .df file", path.display()));
         }
-        return from_files(spec.to_string(), &files, &config.file_system());
-    }
-    if path.is_file() {
-        return from_files(
-            spec.to_string(),
-            &[path.to_path_buf()],
-            &config.file_system(),
-        );
-    }
-    let (overlay, files) = read_revision(spec, root)?;
-    from_files(format!("revision {spec}"), &files, &overlay)
+        files
+    } else if path.is_file() {
+        vec![path.to_path_buf()]
+    } else {
+        let (overlay, files, config, root) = read_revision(spec, head.root)?;
+        return Ok(Source {
+            label: format!("revision {spec}"),
+            files,
+            fs: Box::new(overlay),
+            revision: Some((config, root)),
+        });
+    };
+    Ok(Source {
+        label: spec.to_string(),
+        files,
+        fs: Box::new(head.config.file_system()),
+        revision: None,
+    })
 }
 
-fn from_files(label: String, files: &[PathBuf], fs: &dyn FileSystem) -> Result<Base, String> {
-    let (schema, diagnostics) = SchemaLoader::load_files(files, fs);
+fn divide(source: &Source, head: &Head<'_>) -> Result<Division, String> {
+    let own = source.revision.as_ref().map(|(config, root)| {
+        let layout = layout_of_files(config, root, head.overrides, &source.files);
+        (layout, root)
+    });
+    let own_is_multi = matches!(own, Some((SchemaLayout::Multi(_), _)));
+    if !matches!(head.config.schema_layout, SchemaLayout::Multi(_)) {
+        return Ok(Division {
+            layout: SchemaLayout::Single,
+            root: head.root.to_path_buf(),
+            mode_changed: own_is_multi,
+            note: own_is_multi.then_some(
+                "the base has two or more databases and the new schema has one: the files of \
+                 the base are read as one database",
+            ),
+        });
+    }
+    if let Some((layout @ SchemaLayout::Multi(_), root)) = own {
+        return Ok(Division {
+            layout,
+            root: root.clone(),
+            mode_changed: false,
+            note: None,
+        });
+    }
+    let root = match &source.revision {
+        Some((_, root)) => root.clone(),
+        None => head.root.to_path_buf(),
+    };
+    let config = head_config(head.root)?;
+    let layout = layout_of_base_files(&config, &root, &source.files, head.overrides).map_err(
+        |unmapped| {
+            let names: Vec<String> = unmapped
+                .iter()
+                .map(|file| {
+                    let file = file.strip_prefix(&root).unwrap_or(file);
+                    file.display().to_string()
+                })
+                .collect();
+            format!(
+                "the base {} has files that map to no database of [workspace.preprocessor] \
+                 databases ({}), so no check is made",
+                source.label,
+                names.join(", ")
+            )
+        },
+    )?;
+    Ok(Division {
+        layout,
+        root,
+        mode_changed: source.revision.is_some(),
+        note: Some(match source.revision {
+            Some(_) => {
+                "the base has one database and the new schema has two or more: the databases of \
+                 oxabl.toml are applied to the files of the base"
+            }
+            None => {
+                "the base has no oxabl.toml: the databases of oxabl.toml are applied to its files"
+            }
+        }),
+    })
+}
+
+/// The `oxabl.toml` of the workspace, as written.
+fn head_config(root: &Path) -> Result<WorkspaceConfig, String> {
+    let path = root.join("oxabl.toml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    WorkspaceConfig::from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn from_files(source: Source, division: Division) -> Result<Base, String> {
+    let fs = &*source.fs;
+    let (schema, diagnostics) = match &division.layout {
+        SchemaLayout::Single => SchemaLoader::load_files(&source.files, fs),
+        SchemaLayout::Multi(multi) => {
+            SchemaLoader::load_databases(&multi.databases, &multi.aliases, fs)
+        }
+    };
     let mut failed = false;
     for diagnostic in &diagnostics {
         failed |= is_blocking(diagnostic);
-        eprintln!("{}", describe(diagnostic, files));
+        eprintln!("{}", describe(diagnostic, &source.files));
     }
     if failed {
         return Err(format!(
-            "the base {label} did not load whole (an error, or a directive that the loader does \
-             not apply, can hide a difference), so no check is made"
+            "the base {} did not load whole (an error, or a directive that the loader does not \
+             apply, can hide a difference), so no check is made",
+            source.label
         ));
     }
-    Ok(Base { label, schema })
+    let databases = division.layout.database_schemas(fs);
+    Ok(Base {
+        label: source.label,
+        schema,
+        layout: division.layout,
+        root: division.root,
+        databases,
+        mode_changed: division.mode_changed,
+        note: division.note,
+    })
 }
 
 /// Whether a load diagnostic makes the schema untrue to its files.
@@ -116,7 +254,10 @@ pub fn describe(diagnostic: &Diagnostic, files: &[PathBuf]) -> String {
 /// the revision, at their paths below `root`. The files of the base are the
 /// configured schema of the base, so a delta file that the change adds is not
 /// in it.
-fn read_revision(rev: &str, root: &Path) -> Result<(InMemoryFileSystem, Vec<PathBuf>), String> {
+fn read_revision(
+    rev: &str,
+    root: &Path,
+) -> Result<(InMemoryFileSystem, Vec<PathBuf>, WorkspaceConfig, PathBuf), String> {
     let inside = git(root, &["rev-parse", "--is-inside-work-tree"])
         .map_err(|_| format!("{} is not in a git work tree", root.display()))?;
     if inside.trim() != "true" {
@@ -167,7 +308,7 @@ fn read_revision(rev: &str, root: &Path) -> Result<(InMemoryFileSystem, Vec<Path
             .text;
         overlay.insert(file.clone(), text);
     }
-    Ok((overlay, files))
+    Ok((overlay, files, config, root))
 }
 
 /// One commit of the work tree whose top is `top`.

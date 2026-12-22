@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use oxabl_pipeline::relations::{Relations, read_overrides};
-use oxabl_pipeline::usage::{PlaceLines, UsageIndex, index_report};
+use oxabl_pipeline::usage::{PlaceLines, UsageIndex, index_report, table_candidates};
 use oxabl_pipeline::{ConfigInputs, ConfigOverrides, PipelineConfig};
+use oxabl_schema::Schema;
 use oxabl_workspace::{FileSystem, RealFileSystem, discover_path_in_excluding};
 
 use crate::usage_walk::build_index;
@@ -102,11 +103,7 @@ pub fn run(options: &EffectsArgs) -> ExitCode {
         return relations_report(options, &config, &index);
     }
     let Some(mut report) = index_report(&index, &config.schema, options.table.as_deref()) else {
-        eprintln!(
-            "error: the schema has no table `{}`",
-            options.table.as_deref().unwrap_or_default()
-        );
-        return ExitCode::from(2);
+        return no_table(&config.schema, options.table.as_deref());
     };
     report.partial = reads_part_of_workspace(&options.path);
     if options.json {
@@ -123,6 +120,22 @@ pub fn run(options: &EffectsArgs) -> ExitCode {
         print!("{}", report.render_text(&PlaceLines::new(&read)));
     }
     ExitCode::SUCCESS
+}
+
+/// The exit of a `--table` that does not name one table.
+fn no_table(schema: &Schema, table: Option<&str>) -> ExitCode {
+    let name = table.unwrap_or_default();
+    let (candidates, cut) = table_candidates(schema, name);
+    if candidates.is_empty() {
+        eprintln!("error: the schema has no table `{name}`");
+    } else {
+        let more = if cut { " and more" } else { "" };
+        eprintln!(
+            "error: `{name}` does not name one table; ask with one of: {}{more}",
+            candidates.join(", ")
+        );
+    }
+    ExitCode::from(2)
 }
 
 /// Whether `path` is a folder or a file inside the workspace, not its root: the
@@ -154,11 +167,7 @@ fn relations_report(
     let relations =
         Relations::infer(&config.schema, index.join_evidence(), &overrides).with_warnings(warnings);
     let Some(view) = relations.view(&config.schema, options.table.as_deref()) else {
-        eprintln!(
-            "error: the schema has no table `{}`",
-            options.table.as_deref().unwrap_or_default()
-        );
-        return ExitCode::from(2);
+        return no_table(&config.schema, options.table.as_deref());
     };
     if options.json {
         match serde_json::to_string_pretty(&view.to_json()) {

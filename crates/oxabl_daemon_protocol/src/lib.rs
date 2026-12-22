@@ -1074,6 +1074,9 @@ pub enum ToolCall {
         a: String,
         b: String,
         renames: Option<String>,
+        /// Compare two folders database by database (`db diff --databases`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        databases: Option<bool>,
     },
     /// What changes in the findings of the code if the schema changes this way
     /// (`oxabl/whatIf`): the text of a delta `.df`, and the new texts of
@@ -1081,6 +1084,13 @@ pub enum ToolCall {
     WhatIf {
         delta: Option<String>,
         files: Option<Vec<ProposedFile>>,
+        /// The databases that `delta` changes, with two or more databases.
+        #[serde(
+            default,
+            rename = "deltaDatabases",
+            skip_serializing_if = "Option::is_none"
+        )]
+        delta_databases: Option<Vec<String>>,
     },
 }
 

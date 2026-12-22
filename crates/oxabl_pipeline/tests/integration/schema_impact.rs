@@ -385,6 +385,7 @@ fn a_proposal_loads_the_given_texts_then_the_delta() {
         &real,
         &[(schema_df.clone(), df(&[CUSTOMER]))],
         None,
+        &[],
     )
     .expect("a configured file");
     assert!(replaced.problems.is_empty(), "{:?}", replaced.problems);
@@ -393,7 +394,7 @@ fn a_proposal_loads_the_given_texts_then_the_delta() {
 
     // A delta after the configured files.
     let delta = "DROP FIELD \"CustName\" OF \"customer\"\n";
-    let with_delta = proposed_schema(&ws.config, &real, &[], Some(delta)).expect("a delta");
+    let with_delta = proposed_schema(&ws.config, &real, &[], Some(delta), &[]).expect("a delta");
     assert!(with_delta.problems.is_empty(), "{:?}", with_delta.problems);
     let table = with_delta.schema.table_id(&fold_atom("customer")).unwrap();
     let customer = with_delta.schema.get_by_id(table).unwrap();
@@ -407,7 +408,14 @@ fn a_proposal_loads_the_given_texts_then_the_delta() {
     // A path that is no configured schema file.
     let other = ws.root.join("other.df");
     assert_eq!(
-        proposed_schema(&ws.config, &real, &[(other.clone(), String::new())], None).unwrap_err(),
+        proposed_schema(
+            &ws.config,
+            &real,
+            &[(other.clone(), String::new())],
+            None,
+            &[]
+        )
+        .unwrap_err(),
         ProposedError::NotConfigured(other)
     );
 }
@@ -429,6 +437,7 @@ fn a_proposed_file_under_another_spelling_of_the_root_is_the_configured_file() {
         &real,
         &[(link.join("schema.df"), df(&[CUSTOMER]))],
         None,
+        &[],
     )
     .expect("the same file through a link");
     assert!(proposed.problems.is_empty(), "{:?}", proposed.problems);
@@ -438,7 +447,14 @@ fn a_proposed_file_under_another_spelling_of_the_root_is_the_configured_file() {
     // A file of the linked directory that is not configured stays refused.
     let other = link.join("other.df");
     assert_eq!(
-        proposed_schema(&ws.config, &real, &[(other.clone(), String::new())], None).unwrap_err(),
+        proposed_schema(
+            &ws.config,
+            &real,
+            &[(other.clone(), String::new())],
+            None,
+            &[]
+        )
+        .unwrap_err(),
         ProposedError::NotConfigured(other)
     );
 }
@@ -744,4 +760,25 @@ fn a_dropped_table_reaches_a_name_that_it_can_make_ambiguous() {
     let answer = affected(&graph, &changed, None);
     assert_eq!(file_names(&answer.roots), ["wz.p"]);
     assert_eq!(answer.by_name, [("dba.wzb".to_string(), 1)]);
+}
+
+#[test]
+fn a_new_table_of_a_second_database_reaches_the_unqualified_uses_of_its_name() {
+    let dba = table("acct", &["k"]);
+    let before: &Layout = &[
+        ("dba", Some(dba.clone())),
+        ("dbb", Some(table("q", &["c"]))),
+    ];
+    let after: &Layout = &[
+        ("dba", Some(dba)),
+        ("dbb", Some(table("q", &["c"]) + &table("acct", &["k"]))),
+    ];
+    let graph = multi_graph(
+        before,
+        &[
+            ("any.p", "FIND FIRST acct.\n"),
+            ("dba.p", "FIND FIRST dba.acct.\n"),
+        ],
+    );
+    assert_eq!(roots(&graph, &changes(before, after)), ["any.p"]);
 }

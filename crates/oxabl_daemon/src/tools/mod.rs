@@ -167,13 +167,26 @@ fn run(
             limit,
         } => usage::field_usage(&unit, &table, &field, limit),
         ToolCall::IndexUsage { table } => usage::index_usage(&unit, &table),
-        ToolCall::SchemaDiff { a, b, renames } => {
-            schema_diff::schema_diff(&unit, &a, &b, renames.as_deref())
-        }
-        ToolCall::WhatIf { delta, files } => what_if::what_if(
+        ToolCall::SchemaDiff {
+            a,
+            b,
+            renames,
+            databases,
+        } => schema_diff::schema_diff(
+            &unit,
+            (&a, &b),
+            renames.as_deref(),
+            databases.unwrap_or(false),
+        ),
+        ToolCall::WhatIf {
+            delta,
+            files,
+            delta_databases,
+        } => what_if::what_if(
             &unit,
             delta.as_deref(),
             files.as_deref().unwrap_or_default(),
+            delta_databases.unwrap_or_default(),
         ),
     }
 }
@@ -417,7 +430,11 @@ fn effects_tool() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "table": {"type": "string", "description": "Table name. Case is ignored."},
+                "table": {
+                    "type": "string",
+                    "description": "Table name. Case is ignored. With two or more databases, \
+                        `db.table` names the database."
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -435,7 +452,7 @@ fn table_property() -> Value {
     json!({
         "type": "string",
         "description": "Table name, as the schema spells it or a unique prefix of it. Case is \
-            ignored."
+            ignored. With two or more databases, `db.table` names the database."
     })
 }
 
@@ -530,6 +547,11 @@ fn schema_diff_tool() -> Value {
                     "type": "string",
                     "description": "A rename file in the form of `prodict/dump_inc.p`: \
                         `T,old,new`, `F,table,old,new`, `I,table,old,new`, one for each line."
+                },
+                "databases": {
+                    "type": "boolean",
+                    "description": "Compare two folders database by database: the stem of each \
+                        `.df` file names its database."
                 }
             },
             "required": ["a", "b"],
@@ -555,6 +577,12 @@ fn what_if_tool() -> Value {
                     "type": "string",
                     "description": "The text of a `.df` of changes, read after every configured \
                         schema file."
+                },
+                "deltaDatabases": {
+                    "type": "array",
+                    "description": "The databases that `delta` changes. Needed with two or more \
+                        databases.",
+                    "items": {"type": "string"}
                 },
                 "files": {
                     "type": "array",

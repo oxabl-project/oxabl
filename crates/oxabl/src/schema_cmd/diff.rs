@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_schema::{
-    DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, SCHEMA0010, SCHEMA0011,
-    SCHEMA0020, Schema, SchemaDiff, SchemaLoader, df_files_in_dir, diff, read_rename_hints,
+    DatabaseDiff, DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, SCHEMA0010,
+    SCHEMA0011, SCHEMA0020, Schema, SchemaDiff, SchemaLoader, database_hint_problems,
+    df_files_by_database, df_files_in_dir, diff, diff_databases_with_hints, read_rename_hints,
     trailer, trailer_count_of_len, write_delta_with,
 };
 use oxabl_workspace::{FileSystem, SourceDecoding, SourceEncoding};
@@ -54,6 +55,11 @@ pub struct DiffArgs {
     /// only, as `build --schema-drift` compares them.
     #[arg(long)]
     physical: bool,
+    /// Compare two folders database by database: the stem of each `.df` file
+    /// names its database (`sports.df` is `sports`), without case. Each
+    /// database gets a section. There is no delta for more than one database.
+    #[arg(long)]
+    databases: bool,
 }
 
 pub fn run(args: &DiffArgs) -> ExitCode {
@@ -75,12 +81,12 @@ fn make(args: &DiffArgs) -> Result<ExitCode, String> {
         )),
         None => None,
     };
+    if args.databases {
+        return make_databases(args);
+    }
     let (mut a_paths, mut a) = load_side(&args.a)?;
     let (mut b_paths, mut b) = load_side(&args.b)?;
-    let (mut hints, mut problems) = match &args.renames {
-        Some(path) => read_rename_hints(&read_renames(path)?),
-        None => (RenameHints::default(), Vec::new()),
-    };
+    let (mut hints, mut problems) = rename_hints(args)?;
     if args.reverse {
         std::mem::swap(&mut a, &mut b);
         std::mem::swap(&mut a_paths, &mut b_paths);
@@ -112,6 +118,134 @@ fn make(args: &DiffArgs) -> Result<ExitCode, String> {
         }
     }
     Ok(exit_code(&result))
+}
+
+fn rename_hints(args: &DiffArgs) -> Result<(RenameHints, Vec<String>), String> {
+    Ok(match &args.renames {
+        Some(path) => read_rename_hints(&read_renames(path)?),
+        None => (RenameHints::default(), Vec::new()),
+    })
+}
+
+/// One side of `--databases`: each database with its files and its schema.
+#[derive(Default)]
+struct Side {
+    files: Vec<Vec<String>>,
+    databases: Vec<(String, Schema)>,
+}
+
+impl Side {
+    fn load(folder: &Path) -> Result<Side, String> {
+        if !folder.is_dir() {
+            return Err(format!(
+                "--databases compares two folders: {} is not one",
+                folder.display()
+            ));
+        }
+        let mut side = Side::default();
+        for (name, files) in df_files_by_database(side_files(folder)?) {
+            let (paths, schema) = load_files(folder, &files)?;
+            side.files.push(paths);
+            side.databases.push((name, schema));
+        }
+        Ok(side)
+    }
+
+    /// The files and the schema of `database`, if this side has it.
+    fn database(&self, database: &str) -> Option<(&[String], &Schema)> {
+        let at = self
+            .databases
+            .iter()
+            .position(|(name, _)| name.eq_ignore_ascii_case(database))?;
+        Some((&self.files[at], &self.databases[at].1))
+    }
+}
+
+fn make_databases(args: &DiffArgs) -> Result<ExitCode, String> {
+    if matches!(args.format, Format::Df) {
+        return Err(
+            "--databases writes no delta: run `db diff --format df` on the two files of one \
+             database"
+                .to_string(),
+        );
+    }
+    let mut a = Side::load(&args.a)?;
+    let mut b = Side::load(&args.b)?;
+    let (mut hints, mut problems) = rename_hints(args)?;
+    if args.reverse {
+        std::mem::swap(&mut a, &mut b);
+        hints = hints.reversed();
+    }
+    let diffs = diff_databases_with_hints(&a.databases, &b.databases, &hints);
+    problems.extend(database_hint_problems(&diffs));
+    for problem in &problems {
+        eprintln!("warning: rename hint, {problem}");
+    }
+    match args.format {
+        Format::Json => println!(
+            "{}",
+            databases_json(&diffs, (&a, &b), &problems, args.physical)
+        ),
+        Format::Text | Format::Df => {
+            for database in &diffs {
+                let side = match (database.in_old, database.in_new) {
+                    (false, _) => " (only in the second)",
+                    (_, false) => " (only in the first)",
+                    _ => "",
+                };
+                print!(
+                    "database {}{side}:\n{}",
+                    database.name,
+                    database.diff.to_text()
+                );
+            }
+        }
+    }
+    let same = diffs
+        .iter()
+        .all(|d| d.in_old && d.in_new && d.diff.is_empty());
+    Ok(if same {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+/// `{"version":1,"databases":[...],"hintProblems":[...]}`: each database is
+/// the object of a diff with its `name`, `inA` and `inB`.
+fn databases_json(
+    diffs: &[DatabaseDiff],
+    (a, b): (&Side, &Side),
+    problems: &[String],
+    physical: bool,
+) -> String {
+    let empty = Schema::empty();
+    let sections: Vec<String> = diffs
+        .iter()
+        .map(|database| {
+            let (a_paths, a) = a.database(&database.name).unwrap_or((&[], &empty));
+            let (b_paths, b) = b.database(&database.name).unwrap_or((&[], &empty));
+            let pair = Pair {
+                result: &database.diff,
+                a,
+                b,
+            };
+            let object = json(&pair, (a_paths, b_paths), physical);
+            // The object of one diff, with the members of the database first.
+            let members = object.strip_prefix('{').unwrap_or(&object);
+            format!(
+                "{{\"name\":{},\"inA\":{},\"inB\":{},{members}",
+                serde_json::Value::from(database.name.as_str()),
+                database.in_old,
+                database.in_new
+            )
+        })
+        .collect();
+    format!(
+        "{{\"version\":1,\"databases\":[{}],\"hintProblems\":{}}}",
+        sections.join(","),
+        serde_json::Value::from(problems)
+    )
 }
 
 fn exit_code(result: &SchemaDiff) -> ExitCode {
@@ -248,33 +382,41 @@ fn trailer_code_page(bytes: &[u8]) -> Option<SourceEncoding> {
     SourceEncoding::from_code_page(std::str::from_utf8(line).ok()?)
 }
 
-/// The files of one side as strings, and the schema they make. A load error,
-/// and a directive that the loader read and did not apply, make a schema that
-/// is not what the files say: no diff of it is true, so the side is refused.
-fn load_side(path: &Path) -> Result<(Vec<String>, Schema), String> {
-    let files = if path.is_dir() {
+/// The `.df` files of one side: the file, or those of the folder.
+fn side_files(path: &Path) -> Result<Vec<PathBuf>, String> {
+    if path.is_dir() {
         let files = df_files_in_dir(path)
             .map_err(|e| format!("cannot read the folder {}: {e}", path.display()))?;
         if files.is_empty() {
             return Err(format!("the folder {} holds no .df file", path.display()));
         }
-        files
+        Ok(files)
     } else if path.is_file() {
-        vec![path.to_path_buf()]
+        Ok(vec![path.to_path_buf()])
     } else {
-        return Err(format!("{} is not a file or a folder", path.display()));
-    };
-    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(&files, &DfFiles);
+        Err(format!("{} is not a file or a folder", path.display()))
+    }
+}
+
+fn load_side(path: &Path) -> Result<(Vec<String>, Schema), String> {
+    load_files(path, &side_files(path)?)
+}
+
+/// The files of one side as strings, and the schema they make. A load error,
+/// and a directive that the loader read and did not apply, make a schema that
+/// is not what the files say: no diff of it is true, so the side is refused.
+fn load_files(side: &Path, files: &[PathBuf]) -> Result<(Vec<String>, Schema), String> {
+    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(files, &DfFiles);
     let mut failed = false;
     for diagnostic in &diagnostics {
         failed |= diagnostic.severity == Severity::Error
             || [SCHEMA0010, SCHEMA0011, SCHEMA0020].contains(&diagnostic.code.0);
-        eprintln!("{}", describe(diagnostic, &files));
+        eprintln!("{}", describe(diagnostic, files));
     }
     if failed {
         return Err(format!(
             "{} did not load whole (an error, a directive that the loader does not apply, or an object that is added twice, which OpenEdge refuses, can hide a difference), so no diff is made",
-            path.display()
+            side.display()
         ));
     }
     Ok((

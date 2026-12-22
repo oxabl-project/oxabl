@@ -63,7 +63,7 @@ pub use layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey};
 pub use like::{EffectiveIndex, EffectiveTable, of_join_fields};
 pub use loader::{
     FileSchema, LOAD_FIELD_CAP, LOAD_TABLE_CAP, SchemaCache, SchemaLoader, SchemaSource,
-    df_files_in_dir,
+    df_files_by_database, df_files_in_dir,
 };
 pub use metaschema::{METASCHEMA_DF, metaschema};
 pub use parser::{ParseOutcome, SkippedDirective, parse_df};
@@ -83,8 +83,9 @@ pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schem
 mod diff;
 pub use diff::{
     AttrChange, AttrClass, DatabaseDiff, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff,
-    MAX_HINT_LINES, NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
-    diff_databases, read_rename_hints, write_delta, write_delta_with,
+    MAX_HINT_LINES, NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff,
+    database_hint_problems, diff, diff_databases, diff_databases_with_hints, read_rename_hints,
+    write_delta, write_delta_with,
 };
 
 mod display_format;

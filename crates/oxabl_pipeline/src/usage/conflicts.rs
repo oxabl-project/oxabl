@@ -22,10 +22,11 @@
 //! [`Rebinds`]: ConflictKind::Rebinds
 //! [`Unsure`]: ConflictKind::Unsure
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use oxabl_schema::{Schema, TableId};
-use rustc_hash::FxHashMap;
+use oxabl_schema::{KeyScope, LookupKind, Schema, TableId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::UsageIndex;
 use super::index::{PlaceUsage, RowRef, count_row};
@@ -72,6 +73,33 @@ pub struct Conflict {
 
 /// The uses that the removal of names moves, with two or more databases.
 impl UsageIndex {
+    /// The uses that a change of names moves: one row for each new name that
+    /// reaches a use, then one for each use that only a removed table or
+    /// sequence moves.
+    pub fn change_conflicts(
+        &self,
+        old: &Schema,
+        new: &Schema,
+        added: &[NewName],
+        removed: &[NewName],
+    ) -> Vec<Conflict> {
+        let at = |conflict: &Conflict| {
+            let place = &conflict.place;
+            let field = conflict.name.field.is_some();
+            (
+                conflict.root.clone(),
+                place.path.clone(),
+                place.start,
+                field,
+            )
+        };
+        let mut out = self.abbreviation_conflicts(old, added);
+        let mut listed: FxHashSet<_> = out.iter().map(at).collect();
+        let removal = self.removal_conflicts(old, new, removed);
+        out.extend(removal.into_iter().filter(|c| listed.insert(at(c))));
+        out
+    }
+
     /// The uses that the change from `old` to `new`, which removes the tables
     /// and sequences of `removed`, moves: a use of a removed name, and a use
     /// that a removal frees for another object or makes ambiguous. One probe of
@@ -88,6 +116,39 @@ impl UsageIndex {
             self.judged(old, new, removed, &mut out);
         }
         out
+    }
+}
+
+/// What a change of the layout of the databases can move.
+impl UsageIndex {
+    /// For each root, how many names a change of layout can move: every lookup
+    /// row but one written with a logical name that `kept` holds, which moves
+    /// only when the tables of that database change. A root whose rows were cut
+    /// is listed, because a name of it can be among the cut ones.
+    pub fn names_a_layout_moves(&self, kept: impl Fn(&str) -> bool) -> Vec<(PathBuf, usize)> {
+        let mut found: BTreeMap<&Path, BTreeSet<(u32, u16, u32)>> = BTreeMap::new();
+        for part in &self.parts {
+            let Some(root) = part.root() else { continue };
+            if part.truncated {
+                found.entry(root).or_default();
+            }
+            for row in &part.lookups {
+                count_row();
+                let key = &row.key;
+                let stays = key.via.is_none()
+                    && key.kind != LookupKind::Runtime
+                    && !key.written.as_str().starts_with('_')
+                    && matches!(&key.scope, KeyScope::In(database) if kept(database.as_str()));
+                if !stays {
+                    let at = (row.unit, row.place.file, row.place.start);
+                    found.entry(root).or_default().insert(at);
+                }
+            }
+        }
+        found
+            .into_iter()
+            .map(|(root, names)| (root.to_path_buf(), names.len()))
+            .collect()
     }
 }
 
