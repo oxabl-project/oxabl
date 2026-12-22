@@ -1,4 +1,5 @@
-//! What the local variables of a routine hold on every path to a statement.
+//! What the local variables of a routine hold on every path to a statement,
+//! and where its output streams go.
 //!
 //! A rule names a source with a number from 1, and says which source an
 //! expression holds. A variable holds a source only when every path gives it
@@ -34,6 +35,12 @@ const UNREACHED: SourceId = SourceId::MAX;
 const LOCALS_PER_UNIT_MAX: usize = 1024;
 /// The work of one solve: the facts it may copy.
 const SOLVE_WORK_MAX: usize = 1 << 22;
+/// The named streams of one file that are followed.
+const STREAMS_MAX: usize = 64;
+
+// Where a stream goes. [`NOTHING`] when the routine does not show it.
+const TO_FILE: SourceId = 1;
+const TO_TERMINAL: SourceId = 2;
 
 /// The source that an expression holds, where `local` gives the source of a
 /// variable by its name.
@@ -59,11 +66,17 @@ enum Shape {
     ScreenAssign,
     /// It reads the variables it names, other than these.
     Reads(Vec<String>),
-    /// `OUTPUT TO` or `OUTPUT CLOSE` of the unnamed stream: whether the output
-    /// then goes to a file or a program.
-    Redirect(bool),
-    /// `RUN` or a call, which may close the output of its caller.
+    /// `OUTPUT TO` or `OUTPUT CLOSE`: where the stream of `slot` then goes.
+    /// Slot 0 is the unnamed stream, and slot n the n-th of
+    /// [`Collect::streams`].
+    Redirect {
+        slot: usize,
+        to: SourceId,
+    },
+    /// `RUN` or a call, which may redirect or close any stream.
     Call,
+    /// `APPLY`, `PUBLISH` or `WAIT-FOR`: handlers may run.
+    Event,
     Other,
 }
 
@@ -79,6 +92,8 @@ struct Collect {
     starts: Vec<u32>,
     /// The variables and parameters that can be followed.
     declared: Vec<Declared>,
+    /// The named streams that an `OUTPUT` statement names, folded.
+    streams: Vec<String>,
 }
 
 struct Declared {
@@ -116,6 +131,31 @@ impl Walk<'_, '_> {
                 at: stmt.span,
                 parameter: false,
             });
+        }
+    }
+
+    /// The effect of an `OUTPUT` statement on `stream`.
+    fn redirect(&mut self, stream: Option<&str>, operation: &StreamOperation) -> Shape {
+        let to = match operation {
+            StreamOperation::To { target, .. } if is_terminal(self.ctx, target) => TO_TERMINAL,
+            StreamOperation::To { .. } | StreamOperation::Through(_) => TO_FILE,
+            StreamOperation::Close | StreamOperation::From(_) => NOTHING,
+        };
+        let Some(name) = stream else {
+            return Shape::Redirect { slot: 0, to };
+        };
+        let streams = &mut self.out.streams;
+        let found = streams.iter().position(|s| s.eq_ignore_ascii_case(name));
+        match found {
+            Some(at) => Shape::Redirect { slot: at + 1, to },
+            None if streams.len() < STREAMS_MAX => {
+                streams.push(name.to_ascii_lowercase());
+                Shape::Redirect {
+                    slot: streams.len(),
+                    to,
+                }
+            }
+            None => Shape::Other,
         }
     }
 
@@ -194,16 +234,18 @@ impl Visitor for Walk<'_, '_> {
                 Shape::Reads(loop_var.iter().map(|v| name(v.name)).collect())
             }
             StatementKind::StreamIo {
-                direction: StreamDirection::Output,
-                stream_name: None,
+                direction: StreamDirection::Output | StreamDirection::InputOutput,
+                stream_name,
                 operation,
                 ..
-            } => Shape::Redirect(match operation {
-                StreamOperation::To { target, .. } => !is_terminal(self.ctx, target),
-                StreamOperation::Through(_) => true,
-                StreamOperation::Close | StreamOperation::From(_) => false,
-            }),
+            } => {
+                let stream = stream_name.map(|s| pools.name(s.name));
+                self.redirect(stream, operation)
+            }
             StatementKind::Run { .. } | StatementKind::ExpressionStatement(_) => Shape::Call,
+            StatementKind::Apply { .. }
+            | StatementKind::Publish { .. }
+            | StatementKind::WaitFor { .. } => Shape::Event,
             StatementKind::Put { .. }
             | StatementKind::Export { .. }
             | StatementKind::Display { .. }
@@ -295,8 +337,8 @@ impl<'a, 'c> Locals<'a, 'c> {
                 }
             })
             .collect();
-        // The output goes to the terminal at the start.
-        start.push(NOTHING);
+        // A caller can have redirected any stream.
+        start.resize(start.len() + 1 + self.collect.streams.len(), NOTHING);
         let problem = Problem {
             locals: self,
             value_of,
@@ -391,7 +433,7 @@ fn followed(
     out
 }
 
-/// One slot for each followed variable, then one for the output redirection.
+/// One slot for each followed variable, then one for each stream.
 struct Problem<'s, 'a, 'c> {
     locals: &'s Locals<'a, 'c>,
     value_of: &'s ValueOf<'s>,
@@ -415,7 +457,26 @@ impl Solved<'_, '_, '_> {
     /// Whether the unnamed output goes to a file or a program just before
     /// `node`, on every path.
     pub(super) fn redirected(&self, node: NodeIx) -> bool {
-        self.solution.before(node).last() == Some(&1)
+        self.goes_to(node, 0, TO_FILE)
+    }
+
+    /// Whether `stream` (`None` for the unnamed one) goes to the terminal
+    /// just before `node`, on every path.
+    pub(super) fn on_terminal(&self, node: NodeIx, stream: Option<&str>) -> bool {
+        let streams = &self.problem.locals.collect.streams;
+        let slot = match stream {
+            None => Some(0),
+            Some(name) => streams
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(name))
+                .map(|at| at + 1),
+        };
+        slot.is_some_and(|slot| self.goes_to(node, slot, TO_TERMINAL))
+    }
+
+    fn goes_to(&self, node: NodeIx, slot: usize, to: SourceId) -> bool {
+        let at = self.problem.index.len() + slot;
+        self.solution.before(node).get(at) == Some(&to)
     }
 }
 
@@ -479,7 +540,7 @@ impl Problem<'_, '_, '_> {
             return;
         }
         let head = self.locals.head(stmt.span);
-        let output = fact.len() - 1;
+        let streams = self.index.len();
         match &stmt.shape {
             Shape::Assign(pairs) => {
                 // The `WHEN` of a pair is not in the tree.
@@ -510,8 +571,12 @@ impl Problem<'_, '_, '_> {
                     }
                 }
             }
-            Shape::Redirect(on) => fact[output] = SourceId::from(*on),
-            Shape::Call => fact[output] = NOTHING,
+            Shape::Redirect { slot, to } => fact[streams + slot] = *to,
+            Shape::Call => fact[streams..].fill(NOTHING),
+            Shape::Event => {
+                self.end_named(head, fact);
+                fact[streams..].fill(NOTHING);
+            }
             Shape::Other => self.end_named(head, fact),
         }
         // An `OUTPUT` argument of any call writes the variable.
@@ -533,7 +598,7 @@ impl Analysis for Problem<'_, '_, '_> {
     }
 
     fn initial(&self, _cfg: &Cfg) -> Self::Fact {
-        vec![UNREACHED; self.index.len() + 1]
+        vec![UNREACHED; self.start.len()]
     }
 
     fn boundary(&self, _cfg: &Cfg) -> Self::Fact {
@@ -541,8 +606,15 @@ impl Analysis for Problem<'_, '_, '_> {
     }
 
     fn join(&self, acc: &mut Self::Fact, other: &Self::Fact) {
-        for (a, &b) in acc.iter_mut().zip(other) {
-            *a = (*a).min(b);
+        let locals = self.index.len();
+        for (at, (a, &b)) in acc.iter_mut().zip(other).enumerate() {
+            // Two sources are both sources, but a stream that goes two ways
+            // goes to neither.
+            if at < locals || *a == UNREACHED || b == UNREACHED {
+                *a = (*a).min(b);
+            } else if *a != b {
+                *a = NOTHING;
+            }
         }
     }
 

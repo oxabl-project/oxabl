@@ -134,6 +134,8 @@ It reports a statement that writes a classified field to a log, a message or a f
 
 The sinks are `MESSAGE`, `PUT`, `EXPORT`, `LOG-MANAGER:WRITE-MESSAGE`, and a `DISPLAY` that names a stream or follows an `OUTPUT TO` or `OUTPUT THROUGH` on every path of its routine. `OUTPUT TO` itself takes a destination, not data, so it only opens the sink. `PUT SCREEN` and `PUT CURSOR` write the terminal.
 
+`PUT` and `EXPORT` are reported when no `OUTPUT TO` is in sight, because the redirect is often in another routine. A `PUT`, `EXPORT` or `DISPLAY` is silent when its stream, named or unnamed, is proven to be the terminal: `OUTPUT [STREAM s] TO TERMINAL` is on every path of the routine to the statement, and no `RUN`, method call, `APPLY`, `PUBLISH` or `WAIT-FOR` comes after it. `OUTPUT CLOSE` proves nothing, because the stream returns to what the caller had. A user-defined function that redirects a stream inside an expression is not seen.
+
 What is written is judged by form:
 
 | The value | Reported |
@@ -141,11 +143,13 @@ What is written is judged by form:
 | The field, a field of a temp-table that is `LIKE` the table or the field, a whole record at `EXPORT` or `DISPLAY` | Yes |
 | What a built-in function gives of the value: a part (`SUBSTRING`, `ENTRY`), another form (`STRING`, `TRIM`, `CAPS`, `BASE64-ENCODE`), or a concatenation. `ENCODE` and a message digest give no part of the value | Yes, and not for a digest |
 | A comparison, `LENGTH`, `INDEX`, or a call of a routine of the project | No: the result is not the value, and the routine can be the one that masks it |
-| A local variable that holds the field on every path to the sink | Yes, and the message names the variable |
+| A local variable that every path to the sink gives the field, or a value made of it as above | Yes, and the message names the variable |
+
+"Every path" is about the statements of the routine, not about an expression: after `v = IF x THEN cust.email ELSE "n/a"` the variable holds the field, because the value does leave the program on that path.
 
 A variable is followed only when the flow facts show what it holds: it is `NO-UNDO`, has no extent, is not shared, and one routine alone names it. A statement that can change it in a way the analysis does not read (an `OUTPUT` argument, `UPDATE`, `IMPORT`, a partial assignment) ends what it holds. A statement that can raise an error gives the value from before it too.
 
-A `RUN` or a call may close an output, so after one a `DISPLAY` with no stream is not reported. A value that leaves the routine first (a parameter, a shared variable, a field of a record) is not followed: that is taint analysis, which #942 plans.
+A `RUN`, a call, `APPLY`, `PUBLISH` or `WAIT-FOR` may close an output, so after one a `DISPLAY` with no stream is not reported. A value that leaves the routine first (a parameter, a shared variable, a field of a record) is not followed: that is taint analysis, which #942 plans.
 
 `PUT` options and the items after them are not in the syntax tree, so every classified field that the statement names after its first values is taken as written.
 

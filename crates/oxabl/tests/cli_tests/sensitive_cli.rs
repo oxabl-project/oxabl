@@ -181,6 +181,45 @@ fn what_does_not_leave_the_program_is_not_reported() {
 }
 
 #[test]
+fn a_stream_that_the_routine_sends_to_the_terminal_is_not_a_sink() {
+    let found = program(
+        LOGGED,
+        "DEFINE STREAM s.\n\
+         DEFINE STREAM other.\n\
+         OUTPUT TO TERMINAL.\n\
+         OUTPUT STREAM s TO TERMINAL.\n\
+         PUT person.ssn.\n\
+         EXPORT person.ssn.\n\
+         PUT STREAM s person.ssn.\n\
+         EXPORT STREAM s person.ssn.\n\
+         DISPLAY STREAM s person.ssn.\n\
+         DISPLAY STREAM other person.ssn.\n\
+         RUN away.p.\n\
+         PUT person.ssn.\n\
+         EXPORT STREAM s person.ssn.\n\
+         OUTPUT TO TERMINAL.\n\
+         OUTPUT STREAM s TO TERMINAL.\n\
+         PUBLISH \"changed\".\n\
+         PUT STREAM s person.ssn.\n\
+         OUTPUT TO TERMINAL.\n\
+         OUTPUT CLOSE.\n\
+         EXPORT person.ssn.\n\
+         IF person.city = \"\" THEN OUTPUT TO TERMINAL. ELSE OUTPUT TO VALUE(\"f\").\n\
+         PUT person.ssn.\n\
+         DISPLAY person.ssn.\n\
+         OUTPUT TO TERMINAL.\n\
+         FOR EACH person NO-LOCK:\n\
+           PUT person.ssn.\n\
+         END.\n",
+    );
+    let lines: Vec<&str> = found.iter().map(|f| f.split_once(' ').unwrap().0).collect();
+    assert_eq!(
+        lines,
+        ["a.p:11", "a.p:13", "a.p:14", "a.p:18", "a.p:21", "a.p:23"]
+    );
+}
+
+#[test]
 fn a_variable_brings_a_field_only_when_every_path_gives_it_one() {
     let found = program(
         LOGGED,

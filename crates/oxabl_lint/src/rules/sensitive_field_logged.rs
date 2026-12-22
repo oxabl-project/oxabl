@@ -18,11 +18,15 @@
 //! The sinks are `MESSAGE`, `PUT`, `EXPORT`, `LOG-MANAGER:WRITE-MESSAGE`, and
 //! `DISPLAY` with a stream or after an `OUTPUT TO` of the same routine. The
 //! value is the field, a part or another form of it that a built-in function
-//! gives, or a local variable that holds it on every path.
+//! gives, or a local variable that every path gives such a value: after
+//! `v = IF x THEN field ELSE "n/a"` the variable holds the field, which
+//! leaves the program on one path of the `IF`.
 //!
 //! Not reported:
 //!
 //! - a `DISPLAY` to the screen;
+//! - a `PUT`, `EXPORT` or `DISPLAY` whose stream the routine sends to
+//!   `TERMINAL` on every path, with no call after that;
 //! - what a comparison, `LENGTH` or a routine of the project returns;
 //! - a variable that another routine names, or that may hold something else;
 //! - a value that leaves the routine first: a parameter, a shared variable.
@@ -30,7 +34,9 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use oxabl_ast::{ExprId, ExpressionKind, NodeId, Span, Statement, StatementKind, StmtList};
+use oxabl_ast::{
+    ExprId, ExpressionKind, Identifier, NodeId, Span, Statement, StatementKind, StmtList,
+};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_effects::{FileEffects, RecordUseKind};
 use oxabl_flow::NodeIx;
@@ -81,6 +87,9 @@ struct Site {
     span: Span,
     sink: Sink,
     items: Vec<ExprId>,
+    /// The stream that the statement writes to, `Some(None)` for the unnamed
+    /// one; `None` when it writes to no stream.
+    output: Option<Option<String>>,
 }
 
 struct Sites<'a, 'c> {
@@ -92,12 +101,25 @@ struct Sites<'a, 'c> {
 impl Visitor for Sites<'_, '_> {
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.ctx.pools;
-        let (sink, items) = match &stmt.kind {
-            StatementKind::Message { items, .. } => (Sink::Message, pools.exprs(*items).to_vec()),
-            StatementKind::Put { items, .. } if !self.writes_the_screen(stmt.span) => {
-                (Sink::Put, pools.exprs(*items).to_vec())
+        let stream = |name: &Option<Identifier>| {
+            Some(name.map(|n| pools.name(n.name).to_ascii_lowercase()))
+        };
+        let (sink, items, output) = match &stmt.kind {
+            StatementKind::Message { items, .. } => {
+                (Sink::Message, pools.exprs(*items).to_vec(), None)
             }
-            StatementKind::Export { items, .. } => (Sink::Export, pools.exprs(*items).to_vec()),
+            StatementKind::Put {
+                stream_name, items, ..
+            } if !self.writes_the_screen(stmt.span) => {
+                (Sink::Put, pools.exprs(*items).to_vec(), stream(stream_name))
+            }
+            StatementKind::Export {
+                stream_name, items, ..
+            } => (
+                Sink::Export,
+                pools.exprs(*items).to_vec(),
+                stream(stream_name),
+            ),
             StatementKind::Display {
                 stream_name, items, ..
             } => (
@@ -107,9 +129,10 @@ impl Visitor for Sites<'_, '_> {
                     Sink::Display
                 },
                 items.iter().map(|i| i.expression).collect(),
+                stream(stream_name),
             ),
             StatementKind::ExpressionStatement(e) => match self.logged(*e) {
-                Some(message) => (Sink::Log, vec![message]),
+                Some(message) => (Sink::Log, vec![message], None),
                 None => return true,
             },
             _ => return true,
@@ -119,6 +142,7 @@ impl Visitor for Sites<'_, '_> {
             span: stmt.span,
             sink,
             items,
+            output,
         });
         true
     }
@@ -216,7 +240,7 @@ pub fn check_shared(
 }
 
 /// The classified values that one statement writes, or `None` when it writes
-/// the screen. `nodes` are the statement in the graph that `facts` solved.
+/// the screen or the terminal. `nodes` are the statement in the graph that `facts` solved.
 fn written(
     ctx: &AnalysisContext,
     data: &Classified,
@@ -224,9 +248,15 @@ fn written(
     facts: Option<&Solved>,
     nodes: &[NodeIx],
 ) -> Option<BTreeMap<SourceId, Option<String>>> {
-    if site.sink == Sink::Display
-        && !facts.is_some_and(|f| !nodes.is_empty() && nodes.iter().all(|&n| f.redirected(n)))
+    let proven = |holds: &dyn Fn(&Solved, NodeIx) -> bool| {
+        facts.is_some_and(|f| !nodes.is_empty() && nodes.iter().all(|&n| holds(f, n)))
+    };
+    if let Some(stream) = &site.output
+        && proven(&|f, n| f.on_terminal(n, stream.as_deref()))
     {
+        return None;
+    }
+    if site.sink == Sink::Display && !proven(&|f, n| f.redirected(n)) {
         return None;
     }
     // Every node of the statement must give the same source.
