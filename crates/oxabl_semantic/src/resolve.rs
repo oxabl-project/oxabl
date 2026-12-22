@@ -7900,16 +7900,15 @@ impl<'a> ResolveWalker<'a> {
         }
         let records = self.ctx.pools.stmts.join_records(joins);
         for name in std::iter::once(buffer).chain(records.iter().map(|join| &join.name)) {
-            let text = self.ctx.pools.ident(*name);
             let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
-            let table = match self.lookup_name(text, block, &namespaces) {
+            let table = match self.lookup_statement_ident(name, block, &namespaces) {
                 // The buffer that a `FOR` declared for the table itself.
                 Some(sym) => {
                     let symbol = self.symbols.get(sym);
                     let own = symbol.flags.contains(SymbolFlags::DEFAULT_RECORD);
                     symbol.table_id.filter(|_| own)
                 }
-                None => self.scoped_table(text),
+                None => self.scoped_table(self.ctx.pools.ident(*name)),
             };
             if let Some(table) = table {
                 self.records_in_scope().open(table);
