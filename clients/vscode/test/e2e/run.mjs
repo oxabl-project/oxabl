@@ -46,6 +46,7 @@ import {
   multiRootRouting,
 } from "./scenarios/multi-root.mjs";
 import { definition } from "./scenarios/definition.mjs";
+import { newerBuild } from "./scenarios/newer-build.mjs";
 import { references } from "./scenarios/references.mjs";
 import { hierarchy } from "./scenarios/hierarchy.mjs";
 import { referenceLenses } from "./scenarios/reference-lenses.mjs";
@@ -84,6 +85,7 @@ const SCENARIOS = [
   ["debug-untrusted", debugUntrusted],
   ["inactive-regions", inactiveRegions],
   ["definition", definition],
+  ["newer-build", newerBuild],
   ["multi-root-routing", multiRootRouting],
   ["multi-root-removal", multiRootRemoval],
   ["multi-root-order-restart", multiRootOrderRestart],
