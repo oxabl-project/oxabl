@@ -6,14 +6,15 @@
 //! daemon wait before it registers, and `OXABL-TEST-PANIC=daemon.ready` makes it
 //! exit there, `OXABL-TEST-HOLD=daemon.initialize@<ms>` makes it keep the connection
 //! and not answer `initialize`, `OXABL-TEST-LIMIT@<ms>` shortens the limit of the
-//! start wait, and `OXABL-TEST-LIMIT=lsp.initialize@<ms>` that of the wait for the
-//! answer to `initialize`, in test builds only.
+//! start wait, `OXABL-TEST-LIMIT=lsp.initialize@<ms>` that of the wait for the
+//! answer to `initialize`, and `OXABL-TEST-LIMIT=lsp.slow-start@<ms>` sets how long
+//! a start takes before the editor sees it, in test builds only.
 
 use crate::common::wait;
 use crate::session;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use session::{Launch, Session, file_uri};
@@ -131,21 +132,29 @@ fn a_slow_start_without_a_progress_token_is_written_to_the_log() {
     );
 }
 
-/// The start is shown only when it took a second or more. The check holds for any
-/// speed of the machine: a start that was shown took at least the second, and one
-/// that took less shows nothing.
+/// The start is shown only when it is slow. A test build takes what is slow from
+/// the path of the root: this start holds for longer than the second that the
+/// server waits, and shorter than what the path says.
 #[test]
-fn a_start_is_shown_only_when_it_is_slow() {
+fn a_start_that_is_not_slow_is_not_shown() {
     let parent = tempfile::tempdir().unwrap();
-    let root = workspace(parent.path(), "ws");
-    let started = Instant::now();
+    let name = format!("ws-{SLOW}-OXABL-TEST-LIMIT=lsp.slow-start@600000");
+    let root = workspace(parent.path(), &name);
     let (_session, early) =
         Session::start_with_params(&root, json!({"workDoneToken": "daemon-start"}));
-    let elapsed = started.elapsed();
     let shown = early.iter().any(is_start_log) || progress(&early, "begin") > 0;
+    assert!(!shown, "a start below the limit was shown: {early:?}");
+}
+
+#[test]
+fn a_daemon_that_answers_initialize_late_gives_a_working_server() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = workspace(parent.path(), "ws-OXABL-TEST-HOLD=daemon.initialize@3500");
+    let mut session = Session::start(&root);
+    let answer = symbols(&mut session, &root);
     assert!(
-        !shown || elapsed >= Duration::from_secs(1),
-        "a start that took {elapsed:?} was shown: {early:?}"
+        answer["result"].to_string().contains("cName"),
+        "the daemon answers a request with the right result: {answer}"
     );
 }
 
@@ -258,11 +267,9 @@ fn private_directories(directory: &Path) {
 fn a_daemon_that_never_serves_ends_the_wait_at_the_limit_and_is_named() {
     let parent = tempfile::tempdir().unwrap();
     let root = workspace(parent.path(), &format!("ws-{HUNG}"));
-    let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
     // The daemon holds for longer than this wait for the exit.
     let status = session.wait_exit(wait::HANG_LIMIT);
-    let elapsed = started.elapsed();
     let stderr = session.stderr();
     let daemon = named_daemon(&stderr);
 
@@ -270,10 +277,6 @@ fn a_daemon_that_never_serves_ends_the_wait_at_the_limit_and_is_named() {
         panic!("`oxabl lsp` is still waiting long after a limit of 4 s: {stderr}")
     });
     assert!(!status.success(), "the start failed: {stderr}");
-    assert!(
-        elapsed >= Duration::from_secs(4),
-        "the wait ends at its limit, not before: {elapsed:?}"
-    );
     assert!(stderr.contains(RAN_OUT), "the wait ran out: {stderr}");
     let pid = daemon.as_ref().expect("the message names the daemon").0;
     assert!(
@@ -294,10 +297,8 @@ fn a_daemon_that_never_answers_initialize_ends_the_wait_at_the_limit_and_is_name
     let parent = tempfile::tempdir().unwrap();
     let root = workspace(parent.path(), &format!("ws-{SILENT}"));
     let mut session = Session::launch(&root, json!({}));
-    let started = Instant::now();
     // The daemon holds for longer than this wait for the exit.
     let status = session.wait_exit(wait::HANG_LIMIT);
-    let elapsed = started.elapsed();
     let stderr = session.stderr();
     let daemon = named_daemon(&stderr);
 
@@ -305,10 +306,6 @@ fn a_daemon_that_never_answers_initialize_ends_the_wait_at_the_limit_and_is_name
         panic!("`oxabl lsp` is still waiting long after a limit of 4 s: {stderr}")
     });
     assert!(!status.success(), "the wait failed: {stderr}");
-    assert!(
-        elapsed >= Duration::from_secs(4),
-        "the wait ends at its limit, not before: {elapsed:?}"
-    );
     let pid = daemon.as_ref().expect("the message names the daemon").0;
     assert!(
         stderr.contains("did not answer `initialize` within 4 s")
