@@ -8,6 +8,12 @@ In `oxabl_daemon`, `oxabl_formatter`, `oxabl_lint`, `oxabl_lsp` and `oxabl_pipel
 
 The umbrella crate `oxabl` has three such binaries, one for each area of `xtask/src/changed.rs`: `tests/cli_tests/main.rs`, `tests/lsp_tests/main.rs` and `tests/build_tests/main.rs`. A new test file of an area goes in its directory as a `mod` of its `main.rs`. Run one module with `cargo test -p oxabl --test lsp_tests <module>::`. The files that stay at the top of `crates/oxabl/tests/` need a feature, a process of their own, or run in the `windows-binary` job. The shared helpers stay in `tests/lsp/`, `tests/common/` and `tests/class_members_ws/`, and each `main.rs` includes them with `#[path]`. The Windows job `windows-lsp` runs `lsp_tests`, and `windows-build` runs `build_tests` and the `debug_*` modules of `cli_tests`: a module that is not ported to Windows has `#[cfg(unix)]` on its `mod` line in `main.rs`.
 
+## Waits and time
+
+A test checks behaviour and never time (`docs/TIGER_STYLE.md`, "Behaviour, never time"). The wait helper of `oxabl` is `crates/oxabl/tests/common/wait.rs`: `until` and `poll` wait for a condition, `output` for a child process, and `HANG_LIMIT` is their one deadline. To show that something does not wait, make what it must not wait for last far longer than `HANG_LIMIT`, or hold it, and expect the answer.
+
+`cargo xtask ci clippy` compares the clock reads in test code with `test-timing-ratchet.txt` (`xtask/src/test_timing.rs`): a higher count fails, and `cargo xtask test-timing --update` writes a lower one. A `helper` line of that file names a wait helper, which the scan does not count. `cargo xtask ci --changed` does not run this check for a change of TypeScript alone, so run `cargo xtask test-timing` after one.
+
 ## Suites, fuzzing and soak tests
 
 - `fuzz/` holds `cargo-fuzz` targets (lex, preprocess and parse, lint, format, `.df` format, outline, navigate, reply, dap, catalog) in a crate outside the workspace; see `fuzz/README.md`. The CI job `Fuzz targets` formats and lints it on stable; running a target needs nightly and `cargo-fuzz`. `.github/workflows/fuzz.yml` runs every target and the grammar fuzz each night and fails on any finding.

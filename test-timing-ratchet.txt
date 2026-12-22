@@ -1,0 +1,18 @@
+# Clock reads in test code (see docs/TIGER_STYLE.md, "Behaviour, never time").
+# A `helper` line names the wait helper of a test tree, which the scan does not count.
+# Regenerate after lowering counts with: cargo xtask test-timing --update
+helper crates/oxabl/tests/common/wait.rs
+clients/vscode clock 66
+oxabl clock 338
+oxabl_build clock 14
+oxabl_common clock 2
+oxabl_daemon clock 64
+oxabl_formatter clock 2
+oxabl_handles clock 2
+oxabl_lint clock 2
+oxabl_lsp clock 46
+oxabl_nulls clock 6
+oxabl_pipeline clock 4
+oxabl_preprocessor clock 2
+oxabl_semantic clock 2
+oxabl_sys clock 2

@@ -234,6 +234,7 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
                 )
                 .needing(CLIPPY),
                 check("tigerstyle ratchet", crate::tigerstyle::check_ratchet).needing(CLIPPY),
+                check("test timing ratchet", crate::test_timing::check_ratchet),
             ],
         ),
         fuzz_targets(),
