@@ -46,7 +46,7 @@ use oxabl_semantic::ClassFile;
 
 use crate::dotnet::DotnetTypes;
 use crate::layout::{LayoutInput, SchemaLayout, declared_databases};
-use oxabl_schema::{DatabaseId, Schema, SchemaCache, SchemaLoader};
+use oxabl_schema::{DatabaseId, MULTI_DATABASE_BUILD, Schema, SchemaCache, SchemaLoader};
 use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
@@ -1163,10 +1163,10 @@ fn load_schema(
     let fs = EncodedFileSystem::new(decoding);
     let cache = SCHEMA_CACHE.get().map(|cache| &**cache);
     let (mut schema, diags) = match &layout {
-        SchemaLayout::Single => SchemaLoader::load_files_cached(&files, &fs, cache),
-        SchemaLayout::Multi(multi) => {
+        SchemaLayout::Multi(multi) if MULTI_DATABASE_BUILD => {
             SchemaLoader::load_databases_cached(&multi.databases, &multi.aliases, &fs, cache)
         }
+        _ => SchemaLoader::load_files_cached(&files, &fs, cache),
     };
     if let Some(stated) = &preprocessor.databases {
         schema.state_databases(stated);

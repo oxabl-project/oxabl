@@ -15,8 +15,8 @@ use super::{PrefixMatch, Schema, Sequence, SequenceId, Table, TableId, position}
 use crate::atom::fold_atom;
 use crate::database::{
     CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,
-    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, NotKnownReason,
-    SequenceAnswer, TableAnswer,
+    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, MULTI_DATABASE_BUILD,
+    NotKnownReason, SequenceAnswer, TableAnswer,
 };
 use crate::metaschema::metaschema;
 
@@ -552,7 +552,7 @@ impl Schema {
 
     /// Whether the schema has two or more databases.
     pub fn is_multi(&self) -> bool {
-        self.multi.is_some()
+        MULTI_DATABASE_BUILD && self.multi.is_some()
     }
 
     /// The databases in connection order.

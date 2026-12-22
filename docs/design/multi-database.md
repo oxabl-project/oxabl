@@ -223,7 +223,7 @@ The mode comes from the configuration alone. No flag, variable or build feature 
 - **The schema view takes the same overrides.** `schema_sources`, `schema_view`, `schema_view_until` and `schema_view_table` take a `&ConfigOverrides`, and the daemon passes the overrides of its session, so the schema tree reads the layout of the analysis of the same process, and `--schema` reaches it too.
 - **The in-process daemon tests** (`crates/oxabl_daemon/tests/integration`) give their overrides to `SessionHost::with_overrides`.
 
-`ConfigOverrides::single_schema: bool` is for a client with one name space only: with `true`, `SchemaLayout::resolve` gives `Single` from `files` and computes no layout warning. `oxabl_wasm` sets it (see the `oxabl_wasm` row).
+`ConfigOverrides::single_schema: bool` is for a client with one name space only: with `true`, `SchemaLayout::resolve` gives `Single` from `files` and computes no layout warning. `oxabl_wasm` sets it (see the `oxabl_wasm` row). The `wasm32-unknown-unknown` build also has `oxabl_schema::MULTI_DATABASE_BUILD` `false`, so the module does not carry the code of two databases (about 300 KB).
 
 The names of `databases` and the keys and values of `aliases` are checked when the configuration is read, in every mode:
 

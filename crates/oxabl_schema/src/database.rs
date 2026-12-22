@@ -10,6 +10,10 @@ use crate::schema::{SequenceId, TableId};
 /// The databases that OpenEdge connects to one session.
 pub const DATABASES_MAX: usize = 240;
 
+/// `false` in the browser build, which has one name space: it leaves out the code of two or more
+/// databases.
+pub const MULTI_DATABASE_BUILD: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
 /// The most candidates that one answer lists. An answer past it says so.
 pub const CANDIDATES_MAX: usize = 16;
 

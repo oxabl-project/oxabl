@@ -9,8 +9,8 @@ use oxabl_ast::Span;
 use oxabl_common::{Diagnostic, FileId, FileSpan, path_starts_with_windows_str, windows_path_key};
 use oxabl_index::search::normalize_lexically;
 use oxabl_schema::{
-    DATABASES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, SCHEMA0040, SCHEMA0041, SCHEMA0042,
-    SCHEMA0043, SCHEMA0044, SCHEMA0045, Schema, SchemaLoader,
+    DATABASES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, MULTI_DATABASE_BUILD, SCHEMA0040,
+    SCHEMA0041, SCHEMA0042, SCHEMA0043, SCHEMA0044, SCHEMA0045, Schema, SchemaLoader,
 };
 use oxabl_workspace::{FileSystem, PreprocessorConfig, WorkspaceConfig, is_logical_name};
 
@@ -461,7 +461,7 @@ fn divide(input: &LayoutInput<'_>, diagnostics: &mut Vec<Diagnostic>) -> SchemaL
     let Some(first) = named.next() else {
         return SchemaLayout::Single;
     };
-    if named.all(|database| database == first) {
+    if !MULTI_DATABASE_BUILD || named.all(|database| database == first) {
         return SchemaLayout::Single;
     }
     let unmapped: Vec<&PathBuf> = input

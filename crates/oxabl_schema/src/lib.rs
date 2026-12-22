@@ -51,8 +51,8 @@ pub use bindings::{
 };
 pub use database::{
     CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,
-    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, NotKnownReason,
-    SequenceAnswer, SequenceLookup, TableAnswer, TableLookup,
+    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, MULTI_DATABASE_BUILD,
+    NotKnownReason, SequenceAnswer, SequenceLookup, TableAnswer, TableLookup,
 };
 pub use diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
