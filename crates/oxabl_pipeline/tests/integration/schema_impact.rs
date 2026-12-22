@@ -6,13 +6,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use oxabl_pipeline::schema_impact::{Affected, ChangedNames, affected, changed_names};
+use oxabl_common::FileId;
+use oxabl_pipeline::schema_impact::{
+    Affected, ChangedNames, affected, changed_names, changed_names_of_databases,
+};
 use oxabl_pipeline::usage::{FileUsage, UsageIndex};
 use oxabl_pipeline::what_if::{FileOutcome, ProposedError, WhatIfInput, compare, proposed_schema};
-use oxabl_pipeline::{ConfigOverrides, LintPipeline, PipelineConfig, ReverseGraph};
+use oxabl_pipeline::{ConfigOverrides, LintPipeline, PipelineConfig, ReverseGraph, Subject};
 use oxabl_schema::test_support::schema_from_df;
-use oxabl_schema::{RenameHints, Schema, diff, fold_atom};
-use oxabl_workspace::{FileSystem, RealFileSystem};
+use oxabl_schema::{
+    CANDIDATES_MAX, DatabaseFile, DatabaseFiles, OPERANDS_MAX, RenameHints, Schema, SchemaLoader,
+    diff, diff_databases, fold_atom,
+};
+use oxabl_workspace::{FileSystem, InMemoryFileSystem, RealFileSystem};
 
 const SEQUENCES: &str = "ADD SEQUENCE \"Cust-Seq\"\n  INITIAL 1\n  INCREMENT 1\n\n\
     ADD SEQUENCE \"Order-Seq\"\n  INITIAL 1\n  INCREMENT 1\n\n";
@@ -442,4 +448,300 @@ fn a_changed_name_list_is_empty_for_equal_schemas() {
     let same = schema(&[CUSTOMER, ORDHEAD, SEQUENCES]);
     let changed: ChangedNames = changed_names(&diff(&same, &same, &RenameHints::default()));
     assert!(changed.is_empty());
+}
+
+// ----- Two or more databases -----
+
+/// A layout: each database with the text of its schema file. `None` is a
+/// database listed with no file.
+type Layout = [(&'static str, Option<String>)];
+
+fn table(name: &str, fields: &[&str]) -> String {
+    let fields: String = fields
+        .iter()
+        .map(|field| format!("ADD FIELD \"{field}\" OF \"{name}\" AS integer\n\n"))
+        .collect();
+    format!("ADD TABLE \"{name}\"\n\n{fields}")
+}
+
+fn sequence(name: &str) -> String {
+    format!("ADD SEQUENCE \"{name}\"\n\n")
+}
+
+fn joined_schema(layout: &Layout) -> Schema {
+    let mut fs = InMemoryFileSystem::new();
+    let databases: Vec<DatabaseFiles> = layout
+        .iter()
+        .zip(1u32..)
+        .map(|((name, text), id)| {
+            let path = PathBuf::from(format!("/schema/{name}.df"));
+            let files = text.iter().map(|text| {
+                fs.insert(path.clone(), text.clone());
+                DatabaseFile {
+                    id: FileId::new(id),
+                    path: path.clone(),
+                }
+            });
+            DatabaseFiles {
+                name: (*name).to_string(),
+                files: files.collect(),
+            }
+        })
+        .collect();
+    let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &[], &fs);
+    assert_eq!(diagnostics, []);
+    schema
+}
+
+/// What `after` changes of `before`, database by database.
+fn changes(before: &Layout, after: &Layout) -> ChangedNames {
+    let alone = |layout: &Layout| -> Vec<(String, Schema)> {
+        layout
+            .iter()
+            .filter_map(|(name, text)| Some(((*name).to_string(), schema_from_df(text.as_ref()?))))
+            .collect()
+    };
+    changed_names_of_databases(&diff_databases(&alone(before), &alone(after)))
+}
+
+fn multi_graph(layout: &Layout, programs: &[(&str, &str)]) -> ReverseGraph {
+    let mut fs = InMemoryFileSystem::new();
+    let files: Vec<PathBuf> = programs
+        .iter()
+        .map(|(name, text)| {
+            let path = PathBuf::from(format!("/proj/{name}"));
+            fs.insert(path.clone(), *text);
+            path
+        })
+        .collect();
+    let config = PipelineConfig {
+        schema: joined_schema(layout),
+        schema_loaded: true,
+        include_paths: vec![PathBuf::from("/proj")],
+        ..PipelineConfig::default()
+    };
+    let pipeline = LintPipeline::new(&config, &fs).with_known_files(&files);
+    ReverseGraph::build(&pipeline, &files)
+}
+
+fn file_names(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The roots of the change, with no usage index.
+fn roots(graph: &ReverseGraph, changed: &ChangedNames) -> Vec<String> {
+    file_names(&affected(graph, changed, None).roots)
+}
+
+#[test]
+fn the_changes_of_one_database_have_its_name_in_every_key() {
+    let dba = table("acct", &["k"]) + &sequence("seqa");
+    let before: &Layout = &[
+        ("dba", Some(dba.clone())),
+        (
+            "DBB",
+            Some(table("acct", &["k"]) + &table("Gone", &["x"]) + &sequence("Old")),
+        ),
+    ];
+    let after: &Layout = &[
+        ("dba", Some(dba)),
+        (
+            "DBB",
+            Some(table("acct", &["k", "Added"]) + &table("Fab", &["f"]) + &sequence("Fresh")),
+        ),
+    ];
+    let changed = changes(before, after);
+    assert_eq!(
+        changed.tables.iter().collect::<Vec<_>>(),
+        ["dbb.acct", "dbb.gone"]
+    );
+    assert_eq!(changed.new_tables, ["dbb.fab"]);
+    assert_eq!(
+        changed.new_fields,
+        [("dbb.acct".to_string(), "Added".to_string())]
+    );
+    assert_eq!(changed.sequences.iter().collect::<Vec<_>>(), ["dbb.old"]);
+    assert_eq!(changed.new_sequences, ["dbb.fresh"]);
+    assert!(changes(before, before).is_empty());
+}
+
+#[test]
+fn a_new_sequence_reaches_the_reads_that_it_can_make_ambiguous() {
+    let before: &Layout = &[
+        ("dba", Some(sequence("seqab"))),
+        ("dbb", Some(table("acct", &["k"]))),
+    ];
+    let after: &Layout = &[
+        ("dba", Some(sequence("seqab"))),
+        ("dbb", Some(table("acct", &["k"]) + &sequence("seqab"))),
+    ];
+    let changed = changes(before, after);
+    assert_eq!(changed.new_sequences, ["dbb.seqab"]);
+    assert!(!changed.is_empty());
+    let graph = multi_graph(
+        before,
+        &[
+            ("any.p", "MESSAGE NEXT-VALUE(seqab).\n"),
+            ("dba.p", "MESSAGE NEXT-VALUE(seqab, dba).\n"),
+        ],
+    );
+    assert_eq!(roots(&graph, &changed), ["any.p"]);
+}
+
+// MN18: `dbb.fa` is the field `fa` of the table `dbb` until the database `dbb`
+// has a table that `fa` abbreviates.
+#[test]
+fn a_new_table_reaches_a_field_position_that_it_turns_into_a_record() {
+    let dba = table("dbb", &["fa"]);
+    let before: &Layout = &[
+        ("dba", Some(dba.clone())),
+        ("dbb", Some(table("acct", &["k"]))),
+    ];
+    let after: &Layout = &[
+        ("dba", Some(dba)),
+        ("dbb", Some(table("acct", &["k"]) + &table("fab", &["f"]))),
+    ];
+    let graph = multi_graph(
+        before,
+        &[
+            ("field.p", "FIND FIRST dbb.\nDISPLAY dbb.fa.\n"),
+            ("other.p", "FIND FIRST dbb.acct.\n"),
+        ],
+    );
+    assert_eq!(roots(&graph, &changes(before, after)), ["field.p"]);
+}
+
+#[test]
+fn a_new_table_reaches_a_name_that_a_database_with_no_file_may_hold() {
+    let before: &Layout = &[("dba", Some(table("acct", &["k"]))), ("audit", None)];
+    let after: &Layout = &[
+        (
+            "dba",
+            Some(table("acct", &["k"]) + &table("audtab", &["a"])),
+        ),
+        ("audit", None),
+    ];
+    let graph = multi_graph(before, &[("aud.p", "FIND FIRST audtab.\n")]);
+    assert_eq!(roots(&graph, &changes(before, after)), ["aud.p"]);
+}
+
+/// Without `dropped`, and with the table `untouched` changed when asked.
+fn dbb_without(dropped: &str, extra: &[&str]) -> String {
+    let tables = [("acct", &["k"][..]), ("q", &["c"]), ("untouched", extra)];
+    tables
+        .iter()
+        .filter(|(name, _)| *name != dropped)
+        .map(|(name, fields)| table(name, fields))
+        .collect()
+}
+
+#[test]
+fn a_list_of_names_that_was_cut_is_a_root_of_every_table_change() {
+    let many: String = (0..=CANDIDATES_MAX)
+        .map(|at| table(&format!("zz{at:02}"), &["k"]))
+        .collect::<String>()
+        + &table("p", &["c"]);
+    let before: &Layout = &[
+        ("dba", Some(many.clone())),
+        ("dbb", Some(dbb_without("", &["u"]))),
+    ];
+    let after: &Layout = &[
+        ("dba", Some(many)),
+        ("dbb", Some(dbb_without("", &["u", "v"]))),
+    ];
+    let graph = multi_graph(before, &[("cut.p", "FIND FIRST xx.zz.\n")]);
+    assert_eq!(roots(&graph, &changes(before, after)), ["cut.p"]);
+    let impact = graph.dependents(&Subject::table("dbb.acct"));
+    assert_eq!(impact.files(), [Path::new("/proj/cut.p")]);
+}
+
+#[test]
+fn a_statement_cut_at_the_operand_cap_is_never_safe() {
+    let dba = table("p", &["c"]) + &table("onlya", &["x"]);
+    let before: &Layout = &[
+        ("dba", Some(dba.clone())),
+        ("dbb", Some(dbb_without("", &["u"]))),
+    ];
+    let after: &Layout = &[
+        ("dba", Some(dba)),
+        ("dbb", Some(dbb_without("acct", &["u"]))),
+    ];
+    let program = |columns: usize| {
+        let columns = "dba.onlya.x ".repeat(columns);
+        format!("DISPLAY 1 WITH FRAME f {columns}dbb.acct.k.\n")
+    };
+    let changed = changes(before, after);
+
+    let over = multi_graph(before, &[("over.p", &program(OPERANDS_MAX))]);
+    let answer = affected(&over, &changed, None);
+    assert_eq!(file_names(&answer.roots), ["over.p"]);
+    let reasons: Vec<&str> = answer.unanalysed.iter().map(|(_, r)| r.as_str()).collect();
+    assert_eq!(reasons, ["its edges are incomplete: too_many_operands"]);
+    let impact = over.dependents(&Subject::table("dbb.acct"));
+    assert_eq!(impact.files(), [Path::new("/proj/over.p")]);
+
+    let under = multi_graph(before, &[("under.p", &program(1))]);
+    let answer = affected(&under, &changed, None);
+    assert_eq!(file_names(&answer.roots), ["under.p"]);
+    assert_eq!(answer.unanalysed, []);
+    let other = under.dependents(&Subject::table("dbb.untouched"));
+    assert_eq!(other.files(), Vec::<&Path>::new());
+}
+
+// Each program names the dropped table only in an operand that the AST holds as
+// no record.
+#[test]
+fn a_dropped_table_reaches_the_operand_that_is_its_only_use() {
+    let acct = table("acct", &["k"]) + "ADD FIELD \"arr\" OF \"acct\" AS integer\n  EXTENT 3\n\n";
+    let q = table("q", &["c"]);
+    let dbb = acct.clone() + &q;
+    let dba = table("p", &["c"]);
+    let before: &Layout = &[("dba", Some(dba.clone())), ("dbb", Some(dbb))];
+    let graph = multi_graph(
+        before,
+        &[
+            (
+                "extent.p",
+                "PROCEDURE p:\n  REPEAT i = 1 TO EXTENT(dbb.acct.arr):\n    LEAVE.\n  END.\n\
+                 END PROCEDURE.\n",
+            ),
+            (
+                "of.p",
+                "PROCEDURE pr:\n  IF CAN-FIND(FIRST dba.p OF dbb.q) THEN MESSAGE 1.\n\
+                 END PROCEDURE.\n",
+            ),
+            (
+                "editing.p",
+                "PROCEDURE pr:\n  IF CAN-FIND(FIRST dba.p OF dbb.q) THEN UPDATE v WITH FRAME f \
+                 EDITING: READKEY. APPLY LASTKEY. END.\nEND PROCEDURE.\n",
+            ),
+        ],
+    );
+    let dropped = |left: &str| {
+        let after: &Layout = &[("dba", Some(dba.clone())), ("dbb", Some(left.to_string()))];
+        roots(&graph, &changes(before, after))
+    };
+    assert_eq!(dropped(&q), ["extent.p"]);
+    assert_eq!(dropped(&acct), ["editing.p", "of.p"]);
+}
+
+// MN25: `wz` means `dbb.wzc` because `dba` has two tables that it abbreviates.
+#[test]
+fn a_dropped_table_reaches_a_name_that_it_can_make_ambiguous() {
+    let before: &Layout = &[
+        ("dba", Some(table("wza", &["k"]) + &table("wzb", &["k"]))),
+        ("dbb", Some(table("wzc", &["k"]))),
+    ];
+    let after: &Layout = &[
+        ("dba", Some(table("wza", &["k"]))),
+        ("dbb", Some(table("wzc", &["k"]))),
+    ];
+    let graph = multi_graph(before, &[("wz.p", "FIND FIRST wz.\n")]);
+    let changed = changes(before, after);
+    let answer = affected(&graph, &changed, None);
+    assert_eq!(file_names(&answer.roots), ["wz.p"]);
+    assert_eq!(answer.by_name, [("dba.wzb".to_string(), 1)]);
 }

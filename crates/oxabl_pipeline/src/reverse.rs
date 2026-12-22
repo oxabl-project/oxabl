@@ -1575,6 +1575,12 @@ impl ReverseGraph {
         }
     }
 
+    /// Whether the graph is of a schema of two or more databases, whose tables
+    /// and sequences a [`Subject`] names `database.name`.
+    pub(crate) fn is_multi(&self) -> bool {
+        self.exact_tables.is_some()
+    }
+
     /// The folded names of the tables that at least one file depends on, in no
     /// order.
     pub fn table_names(&self) -> impl Iterator<Item = &str> {
