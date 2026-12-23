@@ -323,6 +323,27 @@ PROCEDURE startup:
     plOk = TRUE.
 END PROCEDURE.
 
+/* The format of the compiler's own binary, from its header: OPSYS is UNIX on
+   every Unix. Empty for anything but a 64-bit x86-64 ELF file. */
+PROCEDURE binaryFormat:
+    DEFINE INPUT  PARAMETER pcDlc    AS CHARACTER NO-UNDO.
+    DEFINE OUTPUT PARAMETER pcFormat AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE mHead AS MEMPTR NO-UNDO.
+
+    pcFormat = "".
+    FILE-INFO:FILE-NAME = pcDlc + "/bin/_progres".
+    IF pcDlc = "" OR FILE-INFO:FULL-PATHNAME = ? THEN RETURN.
+    COPY-LOB FROM FILE FILE-INFO:FULL-PATHNAME FOR 20 TO mHead NO-CONVERT NO-ERROR.
+    IF NOT ERROR-STATUS:ERROR AND GET-SIZE(mHead) = 20 THEN
+        IF GET-BYTE(mHead, 1) = 127 AND GET-BYTE(mHead, 2) = 69
+           AND GET-BYTE(mHead, 3) = 76 AND GET-BYTE(mHead, 4) = 70
+           AND GET-BYTE(mHead, 5) = 2 AND GET-BYTE(mHead, 6) = 1
+           AND GET-BYTE(mHead, 19) = 62 AND GET-BYTE(mHead, 20) = 0
+        THEN pcFormat = "elf64-x86-64".
+    SET-SIZE(mHead) = 0.
+END PROCEDURE.
+
 PROCEDURE hello:
     DEFINE INPUT PARAMETER pcToken   AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER pcStartup AS CHARACTER NO-UNDO.
@@ -332,6 +353,7 @@ PROCEDURE hello:
     DEFINE VARIABLE cDlc     AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cVersion AS CHARACTER NO-UNDO INITIAL "".
     DEFINE VARIABLE cReal    AS CHARACTER NO-UNDO INITIAL "".
+    DEFINE VARIABLE cFormat  AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cAliases AS CHARACTER NO-UNDO.
     DEFINE VARIABLE i        AS INTEGER   NO-UNDO.
     DEFINE VARIABLE j        AS INTEGER   NO-UNDO.
@@ -368,6 +390,8 @@ PROCEDURE hello:
     RUN putEnv("window_system", SESSION:WINDOW-SYSTEM).
     RUN putEnv("batch_mode", STRING(SESSION:BATCH-MODE, "yes/no")).
     RUN putEnv("process_architecture", intText(PROCESS-ARCHITECTURE)).
+    RUN binaryFormat(cDlc, OUTPUT cFormat).
+    RUN putEnv("binary_format", cFormat).
     RUN putEnv("cpinternal", SESSION:CPINTERNAL).
     RUN putEnv("cpstream", SESSION:CPSTREAM).
     RUN putEnv("cpcoll", SESSION:CPCOLL).

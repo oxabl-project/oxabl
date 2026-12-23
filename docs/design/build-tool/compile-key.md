@@ -1156,7 +1156,7 @@ Material, in this order:
 
 ```text
 section("openedge")    str(dlc_version) str(proversion)
-section("platform")    str(opsys) str(window_system) str(batch_mode) str(process_architecture)
+section("platform")    str(opsys) str(window_system) str(batch_mode) str(process_architecture) str(binary_format)
 section("session")     str(cpinternal) str(cpstream) str(cpcoll) str(cpcase)
                        str(date_format) str(year_offset)
                        str(numeric_decimal_point) str(numeric_separator)
@@ -1173,6 +1173,7 @@ section("databases")   list(database, databases)      database = str(logical_nam
 | `opsys`, `window_system` | `OPSYS`, `SESSION:WINDOW-SYSTEM` | As reported. |
 | `batch_mode` | `SESSION:BATCH-MODE` | `yes` or `no`. |
 | `process_architecture` | `PROCESS-ARCHITECTURE` | Decimal. |
+| `binary_format` | The header of `$DLC/bin/_progres` | `elf64-x86-64` or empty. |
 | `cpinternal` ... `cpcase` | `SESSION:CPINTERNAL`, `CPSTREAM`, `CPCOLL`, `CPCASE` | As reported. |
 | `date_format`, `year_offset` | `SESSION:DATE-FORMAT`, `SESSION:YEAR-OFFSET` | As reported; offset in decimal. |
 | `numeric_decimal_point`, `numeric_separator` | `SESSION:NUMERIC-DECIMAL-POINT`, `SESSION:NUMERIC-SEPARATOR` | As reported. |

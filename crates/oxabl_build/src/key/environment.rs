@@ -8,7 +8,7 @@ use super::parameters::Parameter;
 use super::schema_image::SchemaImage;
 
 /// The `ENV` field names, in the order of the protocol document.
-pub const FIELD_NAMES: [&str; 20] = [
+pub const FIELD_NAMES: [&str; 21] = [
     "program",
     "dlc",
     "dlc_version",
@@ -18,6 +18,7 @@ pub const FIELD_NAMES: [&str; 20] = [
     "window_system",
     "batch_mode",
     "process_architecture",
+    "binary_format",
     "cpinternal",
     "cpstream",
     "cpcoll",
@@ -293,7 +294,8 @@ impl Environment {
             .str(facts.get("opsys"))
             .str(facts.get("window_system"))
             .str(facts.get("batch_mode"))
-            .str(facts.get("process_architecture"));
+            .str(facts.get("process_architecture"))
+            .str(facts.get("binary_format"));
         e.section("session");
         for name in [
             "cpinternal",

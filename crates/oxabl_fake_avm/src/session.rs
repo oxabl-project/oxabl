@@ -36,6 +36,7 @@ const ENV_FIELDS: &[&str] = &[
     "window_system",
     "batch_mode",
     "process_architecture",
+    "binary_format",
     "cpinternal",
     "cpstream",
     "cpcoll",

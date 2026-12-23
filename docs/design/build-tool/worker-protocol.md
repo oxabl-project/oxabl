@@ -210,6 +210,7 @@ The whole handshake must end within `[build.workers].start_timeout` (default 60 
 | `window_system` | `SESSION:WINDOW-SYSTEM` |
 | `batch_mode` | `STRING(SESSION:BATCH-MODE, "yes/no")` |
 | `process_architecture` | `STRING(PROCESS-ARCHITECTURE)` |
+| `binary_format` | `elf64-x86-64` when the header of `$DLC/bin/_progres` is that of a 64-bit x86-64 ELF file, else empty. `OPSYS` is `UNIX` on every Unix and does not name the CPU. |
 | `cpinternal`, `cpstream`, `cpcoll`, `cpcase` | `SESSION:CPINTERNAL` and the others |
 | `date_format`, `year_offset` | `SESSION:DATE-FORMAT`, `STRING(SESSION:YEAR-OFFSET)` |
 | `numeric_decimal_point`, `numeric_separator` | `SESSION:NUMERIC-DECIMAL-POINT`, `SESSION:NUMERIC-SEPARATOR` |

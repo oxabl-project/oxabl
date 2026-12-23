@@ -64,6 +64,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("window_system", "TTY"),
     ("batch_mode", "yes"),
     ("process_architecture", "64"),
+    ("binary_format", "elf64-x86-64"),
     ("cpinternal", "UTF-8"),
     ("cpstream", "UTF-8"),
     ("cpcoll", "BASIC"),
