@@ -7,6 +7,7 @@ use oxabl_pipeline::PipelineConfig;
 use oxabl_workspace::EncodedFileSystem;
 
 use crate::display_path::normalize;
+use crate::project::search_start;
 
 /// The filesystem of a command that was given `path` and resolved `config`
 /// from it: a read that is not UTF-8 says which `oxabl.toml` applied.
@@ -16,14 +17,9 @@ pub(crate) fn file_system(config: &PipelineConfig, path: &Path) -> EncodedFileSy
 
 fn note(config: &PipelineConfig, path: &Path) -> Arc<str> {
     let Some(root) = &config.config_root else {
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let start = match absolute.parent() {
-            Some(parent) if !absolute.is_dir() => parent,
-            _ => &absolute,
-        };
         return format!(
             "no oxabl.toml was found at or above `{}`, so UTF-8 was used",
-            normalize(start).display()
+            search_start(path).display()
         )
         .into();
     };

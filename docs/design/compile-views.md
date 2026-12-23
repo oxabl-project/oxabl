@@ -58,7 +58,7 @@ The worker writes the output files in its `-cpstream`, the stream code page of t
 
 A view uses the PROPATH of the build and the compile name of the build: the path of the file below the first PROPATH entry that holds it (`oxabl_build::paths::propath::place`). The PROPATH has `$OUT` (the directory for r-code, when the build has one), the root-relative entries, the include paths and the library entries of the worker.
 
-A file that no entry holds, or that another file shadows, is not a unit of a build. A view compiles it by its path with `.` (the root) as the last entry of the PROPATH, and the answer has a note that says why. A file outside the workspace root is a usage error.
+A file that no entry holds, or that another file shadows, is not a unit of a build. A view compiles it by its path with `.` (the root) as the last entry of the PROPATH, and the answer has a note that says why. A file outside the workspace root is a usage error. On the command line the workspace is `--root`, else the one of the nearest `oxabl.toml` at or above the file, else the one of the current directory; the language server and `oxabl mcp` give their own root.
 
 ## The unsaved buffer
 

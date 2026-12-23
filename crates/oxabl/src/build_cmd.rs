@@ -14,7 +14,7 @@ use oxabl_build::run::Listing;
 use oxabl_build::verify::policy::Policy;
 use oxabl_workspace::dlc_sources_from_environment;
 
-use crate::{build_probe, build_run, build_view, check_delta, schema_drift};
+use crate::{build_probe, build_run, build_view, check_delta, project, schema_drift};
 
 /// How many reads the watch of standard input makes before it gives up. A
 /// parent that holds the pipe writes nothing, so a stream that sends data is
@@ -187,7 +187,26 @@ pub fn run(options: Options<'_>) -> ExitCode {
     if stop_on_stdin_eof_requested {
         stop_on_stdin_eof();
     }
-    let overlay = overlay_file(config_overlay);
+    // `check` and `format` read no overlay, so their configuration has none.
+    let for_check = print_config && file.is_some();
+    if for_check && config_overlay.is_some() {
+        return fail(&BuildError::Usage(
+            "`check` and `format` read no overlay: give --print-config a path or \
+             --config-overlay, not both"
+                .to_string(),
+        ));
+    }
+    let overlay = (!for_check).then(|| overlay_file(config_overlay)).flatten();
+    // With no `oxabl.toml` above the file of a view, the current directory
+    // names the workspace, and the view says that the file is outside it.
+    let near = file.filter(|_| root.is_none()).and_then(project::root_of);
+    if let Some(path) = file.filter(|_| for_check && root.is_none() && near.is_none()) {
+        return fail(&BuildError::Usage(format!(
+            "no oxabl.toml was found at or above `{}`, so `check` and `format` use the defaults",
+            project::search_start(path).display()
+        )));
+    }
+    let root = root.or(near.as_deref());
     let dlc_sources = dlc_sources_from_environment();
     let workspace = match BuildWorkspace::open_with(root, overlay.as_ref(), dlc_sources.as_deref())
     {

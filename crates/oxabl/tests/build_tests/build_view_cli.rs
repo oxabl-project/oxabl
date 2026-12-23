@@ -649,3 +649,71 @@ fn a_running_view_keeps_its_log_directory_until_its_process_is_gone() {
     assert!(kept, "newer views removed the logs of a running view");
     assert!(removed, "the logs of a killed view stayed");
 }
+
+/// A workspace with a second one in `app`, which alone finds `inc.i`.
+fn nested_workspace() -> Built {
+    let workspace = Built::new();
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write("app/oxabl.toml", &config);
+    workspace.write("app/env.json", "{}");
+    workspace.write("app/src/a.p", MAIN);
+    workspace.write("app/src/inc.i", INCLUDE);
+    workspace
+}
+
+#[test]
+fn a_view_takes_the_oxabl_toml_nearest_to_its_file() {
+    let workspace = nested_workspace();
+
+    let run = workspace.build_with(&["--check-syntax", "app/src/a.p"]);
+    run.succeeded();
+    assert!(run.stdout.contains("0 errors"), "{}", run.stdout);
+    let run = workspace.build_with(&["--view", "preprocess", "app/src/a.p"]);
+    run.succeeded();
+    assert!(run.stdout.contains("DEFINE VARIABLE y"), "{}", run.stdout);
+
+    // `--root` has priority: the include path of the outer workspace has no
+    // `inc.i`.
+    let run = workspace.build_with(&["--check-syntax", "--root", ".", "app/src/a.p"]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn print_config_of_a_path_shows_what_check_reads() {
+    let workspace = nested_workspace();
+    let nested = format!(
+        "# oxabl.toml: {}",
+        workspace.path("app").join("oxabl.toml").display()
+    );
+
+    for path in ["app/src/a.p", "app", "app/src/missing.p"] {
+        let run = workspace.build_with(&["--print-config", path]);
+        run.succeeded();
+        assert!(run.stdout.contains(&nested), "{path}: {}", run.stdout);
+    }
+    let run = workspace.build_with(&["--print-config"]);
+    run.succeeded();
+    assert!(!run.stdout.contains(&nested), "{}", run.stdout);
+
+    // `check` reads no overlay, so neither does the answer about a path.
+    let mut command = workspace.command(&["--print-config", "app/src/a.p"]);
+    command.env("OXABL_BUILD_OVERLAY", "no-such-overlay.toml");
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let run = workspace.build_with(&["--print-config", "--config-overlay", "o.toml", "app"]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("read no overlay"), "{}", run.stderr);
+}
+
+#[test]
+fn print_config_of_a_path_with_no_oxabl_toml_above_it_is_a_usage_error() {
+    let workspace = workspace();
+    let outside = tempfile::TempDir::new().unwrap();
+    let file = outside.path().join("a.p");
+    fs::write(&file, "MESSAGE 1.\n").unwrap();
+
+    let run = workspace.build_with(&["--print-config", file.to_str().unwrap()]);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("use the defaults"), "{}", run.stderr);
+}

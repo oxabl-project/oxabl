@@ -32,6 +32,7 @@ mod index_store;
 mod init_cmd;
 mod mcp;
 mod paths;
+mod project;
 mod rename_cmd;
 mod run_cmd;
 mod schema_cache;
@@ -102,8 +103,10 @@ enum Cli {
     /// `oxabl format --check` remains the format pipeline's granular dry-run —
     /// the *same* pipeline this command calls, so the two cannot diverge.
     Check {
-        /// Path to a directory or single file to check
-        path: PathBuf,
+        /// Path to a directory or single file to check. With none, the whole
+        /// project of the current directory: the nearest `oxabl.toml` at or
+        /// above it. `--fix` writes files, so it needs a path.
+        path: Option<PathBuf>,
 
         /// Output results as JSON
         #[arg(long)]
@@ -436,8 +439,10 @@ enum Cli {
     /// that switch too.
     Format {
         /// Path to a single ABL file or a directory to format
-        /// (`.p`/`.w`/`.cls`/`.v` under a directory).
-        path: PathBuf,
+        /// (`.p`/`.w`/`.cls`/`.v` under a directory). Only `--check` takes
+        /// none: it then checks the whole project of the current directory,
+        /// which is the nearest `oxabl.toml` at or above it.
+        path: Option<PathBuf>,
 
         /// CI mode: exit non-zero if any file would change; write nothing.
         #[arg(long, conflicts_with = "stdout")]
@@ -445,7 +450,7 @@ enum Cli {
 
         /// Print the formatted result to stdout; leave the file on disk
         /// unchanged. Single file only.
-        #[arg(long)]
+        #[arg(long, requires = "path")]
         stdout: bool,
 
         /// Style to format with: a named preset (`oestandards`,
@@ -957,6 +962,7 @@ enum Cli {
     /// store, the workspace or the workers could not be used, `130` when the
     /// command is cancelled.
     #[command(group = clap::ArgGroup::new("view_choice").args(["view", "check_syntax"]))]
+    #[command(group = clap::ArgGroup::new("path_choice").args(["view", "check_syntax", "print_config"]))]
     Build {
         /// Print the plan and compile nothing.
         #[arg(long)]
@@ -996,8 +1002,9 @@ enum Cli {
         #[arg(long)]
         json: bool,
 
-        /// The workspace root. Defaults to the nearest ancestor of the current
-        /// directory that holds an `oxabl.toml`.
+        /// The workspace root. Defaults to the directory of the nearest
+        /// `oxabl.toml` at or above PATH, or above the current directory with
+        /// no PATH.
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
 
@@ -1011,7 +1018,9 @@ enum Cli {
 
         /// Print the effective configuration, each value with the flag,
         /// environment variable, overlay, `oxabl.toml` or default it came from,
-        /// and stop. With `--json`, print it as a JSON document.
+        /// and stop. With `--json`, print it as a JSON document. With PATH,
+        /// print the configuration that `check PATH` and `format PATH` use,
+        /// which reads no overlay.
         #[arg(
             long,
             conflicts_with_all = ["plan", "probe", "all", "quiet", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
@@ -1101,9 +1110,9 @@ enum Cli {
         #[arg(long, value_name = "LDB", requires = "check_delta")]
         database: Option<String>,
 
-        /// The file to compile for `--view` or `--check-syntax`, below the
-        /// workspace root.
-        #[arg(value_name = "FILE", requires = "view_choice")]
+        /// The file to compile for `--view` or `--check-syntax`, or the file or
+        /// directory whose configuration `--print-config` prints.
+        #[arg(value_name = "PATH", requires = "path_choice")]
         file: Option<PathBuf>,
     },
 }
@@ -1452,6 +1461,14 @@ fn dispatch(cli: Cli) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            let write_command = (!matches!(fix, FixPhase::Off)).then_some("oxabl check --fix .");
+            let path = match project::path_or_current(path, write_command) {
+                Ok(path) => path,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::from(2);
+                }
+            };
             if watch {
                 return watch::run(&watch::Options {
                     path: &path,
@@ -1533,7 +1550,13 @@ fn dispatch(cli: Cli) -> ExitCode {
             stdout,
             style,
             jobs,
-        } => run_format(&path, check, stdout, style.as_deref(), job_count(jobs)),
+        } => match project::path_or_current(path, (!check).then_some("oxabl format .")) {
+            Ok(path) => run_format(&path, check, stdout, style.as_deref(), job_count(jobs)),
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::from(2)
+            }
+        },
         Cli::Fix {
             path,
             keyword_case,

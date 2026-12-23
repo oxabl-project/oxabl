@@ -24,7 +24,7 @@ After the edit, run `check` again and fix the findings your change added. Stop w
 oxabl format src/orders/post.p
 ```
 
-- `format` and `check` take **one** path: a file or a directory. Run them once per changed file. Do not pass a directory the task did not touch: `format` rewrites every `.p/.w/.cls/.v` under it.
+- `format` and `check` take **one** path: a file or a directory (with none, `check` and `format --check` take the whole project). Run them once per changed file. Do not pass a directory the task did not touch: `format` rewrites every `.p/.w/.cls/.v` under it.
 - `format` only fixes layout (indentation, blank-line runs, comment placement, keyword case when the style asks). It never wraps long lines or moves code.
 - A file that does not parse is left unchanged and `format` still exits 0 (`file has parse errors; left unchanged`). Always run `check` after it.
 - `check` exits `0` clean, `1` on any finding (even `hint`), on format drift or a file it could not analyse, `2` on a usage or `oxabl.toml` error.
@@ -96,7 +96,7 @@ Exit codes: `0` compiled (or plan printed), `1` a unit failed to compile, `2` us
 
 ## Configuration
 
-- `check`, `format` and `explain` use the nearest `oxabl.toml` at or above the path you pass; `build` the nearest above the current directory (or `--root`). Relative paths in it are relative to its directory.
+- `check`, `format`, `explain` and `build --view`/`--check-syntax`/`--print-config` use the nearest `oxabl.toml` at or above the path you pass. With no path, `check`, `format --check` and `build` use the nearest one above the current directory (`--root` has priority for `build`). `oxabl build --print-config <path>` shows what `check <path>` reads. Relative paths in it are relative to its directory.
 - With no `oxabl.toml`, defaults apply: no include paths, no schema.
 - A new `oxabl.toml` needs `[workspace]` with `name = "..."`; without it every command exits 2 (`missing field name`).
 - No `oxabl.toml` yet: `oxabl init` writes one. It imports an `openedge-project.json` or a `.propath` when the project has one, and else scans the directory. Read its stderr: it lists what it did not import. It never overwrites a file without `--force`.

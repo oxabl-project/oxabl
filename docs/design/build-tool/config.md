@@ -461,9 +461,9 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | `--json` | JSON plan, or JSON summary at the end of a build. |
 | `--events` | JSON lines on stdout while the build runs; human output goes to stderr. |
 | `--report <file>` | Per-unit results as JSON. |
-| `--root <dir>` | Workspace root (default: the nearest ancestor with `oxabl.toml`). |
+| `--root <dir>` | Workspace root (default: the nearest `oxabl.toml` at or above the file of `--view` or `--check-syntax`, or the path of `--print-config`; else at or above the current directory). |
 | `--config-overlay <file>` | Overlay file. |
-| `--print-config` | Print the effective configuration, with the source of each value, and stop ([below](#the-effective-configuration)). |
+| `--print-config [<path>]` | Print the effective configuration, with the source of each value, and stop ([below](#the-effective-configuration)). |
 | `--workers <n>` | Overrides `[build.workers].count`. |
 | `--schema-drift` | Compare the databases that a worker connects with the `.df` files of `[workspace.schema]` ([below](#schema-drift)). |
 | `--physical` | With `--schema-drift`, compare the physical attributes too. |
@@ -638,6 +638,12 @@ same values and sources. `[workspace.lint]` and `[workspace.style]` are not show
 build does not read them. It stops before any lock, worker or store write, and it cannot be
 combined with `--plan`, `--probe`, `--all`, `--files`, `--since`, `--events`, `--report`,
 `--fail-fast` or `--wait-lock` (exit code 2).
+
+With a path (`--print-config <path>`), it prints the configuration that `oxabl check <path>`
+and `oxabl format <path>` use: the workspace is the one of the nearest `oxabl.toml` at or
+above the path, and no overlay is read (`OXABL_BUILD_OVERLAY` is ignored, and
+`--config-overlay` is a usage error). With no `oxabl.toml` at or above the path it exits 2 and
+says that the two commands use the defaults.
 
 ## Event stream
 

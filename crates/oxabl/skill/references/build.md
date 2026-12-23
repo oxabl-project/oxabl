@@ -4,7 +4,7 @@ Read this when you must compile ABL, read a build's results, or set up `[build]`
 
 ## What it needs
 
-- An `oxabl.toml` at the workspace root (the nearest one above the current directory, or `--root DIR`).
+- An `oxabl.toml` at the workspace root: `--root DIR`, else for `--view` and `--check-syntax` the nearest one above the file, else the nearest one above the current directory.
 - `[build.workers].command`: the command that starts one batch OpenEdge session. oxabl fills in `{root}` and `{program}`.
 - `[build].output = "DIR"` for r-code, or `[build].rcode = "beside-source"`. Not both.
 - OpenEdge (an AVM) the command can start: on the host or in a container.
@@ -66,7 +66,7 @@ oxabl build --view listing src/orders/post.p
 oxabl build --view xref --json src/orders/post.p
 ```
 
-- `--print-config`: the effective settings, each with where it came from (flag, environment, overlay, `oxabl.toml`, default). Run it first when a setting looks wrong.
+- `--print-config`: the effective settings, each with where it came from (flag, environment, overlay, `oxabl.toml`, default). Run it first when a setting looks wrong. `--print-config PATH` shows what `check PATH` and `format PATH` read, without an overlay.
 - `--plan`: list the units a change reaches, and why. Compiles nothing, starts no worker. A plan lists each unit that no build compiled as `new` and, after a build, what changed since. Name a change with `--files PATH...` or `--since REV` (needs git; committed, staged, unstaged and untracked files): each unit that the change reaches has a `named` reason, also while it is `new`. `--all` adds the up-to-date units.
 - `--probe`: start the workers and print the environment and database schema identity. Use it to test a new `[build.workers].command`.
 - `build` alone compiles every unit that changed since its last recorded result (it refreshes the graph from the working tree). `--since` works only with `--plan`; `--files` treats files as changed in a plan and in a build. Failed units are retried once.
