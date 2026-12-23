@@ -15,6 +15,8 @@ impl Repo {
         repo.git(&["config", "user.email", "t@example.com"]);
         repo.git(&["config", "user.name", "t"]);
         repo.git(&["config", "commit.gpgsign", "false"]);
+        // A person's own setting: the diff then names `x`, not `a/x` and `b/x`.
+        repo.git(&["config", "diff.noprefix", "true"]);
         repo
     }
 
