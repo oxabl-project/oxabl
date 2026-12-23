@@ -209,7 +209,9 @@ END.
 
 #[test]
 fn a_database_table_is_judged_by_the_indexes_of_the_schema() {
-    // `Customer` has the indexes CustNum (unique, primary) and Region.
+    // `Customer` has the indexes CustNum (unique, primary) and Region. A
+    // database table with a primary index on `a` and one on `b` gave the same
+    // records as the temp-table rows of the module docs.
     let src = "\
 FOR FIRST Customer NO-LOCK BY Customer.Name:
 END.

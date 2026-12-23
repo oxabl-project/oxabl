@@ -46,6 +46,11 @@
 //! records where `f` is unknown; the message says so, and `f = NO OR f = ?`
 //! keeps them.
 //!
+//! A database table gave the same XREF rows. With the indexes `ia` on `a` and
+//! `ixf` on `f`: `NOT f` and `f <> YES` gave `ia WHOLE-INDEX` (also in a
+//! `FIND`), `f = NO` gave `ixf`, `NOT f AND a = 2` gave `ia`, and `f = NO AND
+//! a = 2` gave `ia` and `ixf`.
+//!
 //! # What is and is not reported
 //!
 //! One finding for each such term that is a conjunct of the `WHERE` (a term of

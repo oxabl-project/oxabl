@@ -6,11 +6,14 @@
 //! # Why
 //!
 //! `REPEAT PRESELECT EACH t: FIND NEXT t. ... END.` ends when the list runs
-//! out: the `FIND NEXT` raises an error at the end of the list. With `NO-ERROR`
-//! it raises nothing, finds no record, and the loop starts again. OpenEdge
-//! 12.8.9 ran such a loop 51 times over two records, until a counter stopped
-//! it, and printed no message; without `NO-ERROR` it ran twice. The same holds
-//! for a `REPEAT` inside a `DO PRESELECT`.
+//! out: the `FIND NEXT` raises ENDKEY at the end of the list, and a `REPEAT`
+//! block leaves on ENDKEY. It is not the error condition: a `CATCH` of
+//! `Progress.Lang.Error` did not see it, `ON ERROR UNDO, RETRY` ended the loop
+//! after the two records, and `ON ENDKEY UNDO, RETRY` retried without end. With
+//! `NO-ERROR` the `FIND NEXT` raises nothing, finds no record, and the loop
+//! starts again. OpenEdge 12.8.9 ran such a loop 51 times over two records,
+//! until a counter stopped it, and printed no message; without `NO-ERROR` it
+//! ran twice. The same holds for a `REPEAT` inside a `DO PRESELECT`.
 //!
 //! ```abl
 //! DEFINE TEMP-TABLE ttLine NO-UNDO
@@ -52,7 +55,8 @@
 //! | `... FIND NEXT t NO-ERROR. IF NOT AVAILABLE t THEN LEAVE.` | 2 |
 //! | `... FIND NEXT t NO-ERROR. IF ERROR-STATUS:ERROR THEN LEAVE.` | past 50 |
 //!
-//! The last row shows that a test of `ERROR-STATUS` does not end the loop. The
+//! The last row shows that a test of `ERROR-STATUS` does not end the loop: the
+//! end of the list is ENDKEY, which `ERROR-STATUS:ERROR` does not report. The
 //! rule stays silent for it all the same, as for any loop that holds a way out
 //! it cannot judge. Not reported:
 //!

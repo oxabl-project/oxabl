@@ -82,7 +82,11 @@
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
-//! The rows of a database table were not run: no database was connected.
+//! A database table gave the same. With the indexes `ia` on `a` and `ib` on `b`
+//! and the five records (a, b) = (1, 20), (2, 40), (3, 10), (4, 30), (1, 50),
+//! `FOR EACH Rec EXCLUSIVE-LOCK USE-INDEX ib: Rec.b = Rec.b + 100.` ran past 60
+//! passes, a walk of the index on `a` that assigns `b` ran 5, and `WHERE Rec.b
+//! = 20` with `Rec.b = 25` ran 1.
 
 use oxabl_ast::{
     AstPools, ExprId, Expression, ExpressionKind, Literal, NodeId, Statement, StatementKind,

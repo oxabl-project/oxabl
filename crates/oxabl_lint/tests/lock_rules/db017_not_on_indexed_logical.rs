@@ -197,7 +197,9 @@ fn a_term_of_an_or_a_parenthesis_and_the_unknown_value_are_silent() {
 
 #[test]
 fn a_negation_that_no_index_of_the_field_helps_is_left_to_whole_index_scan() {
-    // `Account.Active` has an index, `Customer.Name` has none. The negation of
+    // The XREF of a database table gave `WHOLE-INDEX` for `NOT f` and `f <> YES`
+    // and the index of `f` for `f = NO`. `Account.Active` has an index,
+    // `Customer.Name` has none. The negation of
     // `Active` is DB017's, whole-index-scan leaves it out; the equality of an
     // unindexed field is whole-index-scan's.
     let src = "\

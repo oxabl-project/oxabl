@@ -108,7 +108,9 @@ fn a_later_phrase_runs_for_each_match_and_is_silent() {
 
 #[test]
 fn a_database_table_is_judged_by_the_indexes_of_the_schema() {
-    // `Customer` has the unique primary index CustNum and the index Region;
+    // On a database table, `FOR Rec WHERE Rec.a = 1` with a non-unique index
+    // on `a` and two matches ran once. `Customer` has the unique primary index
+    // CustNum and the index Region;
     // `OrderLine` the unique primary index (OrderNum, LineNum).
     let src = "\
 FOR Customer WHERE Customer.Region = \"East\" NO-LOCK:

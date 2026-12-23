@@ -82,8 +82,13 @@
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
-//! The rows of a database table were not run: no database was connected. The
-//! compiler reads the same index rules for both.
+//! A database table gave the same answers. With the index `ia` (primary, not
+//! unique) on `a`, the index `ib` on `b`, and the records (a, b, c) = (1, 20,
+//! 20), (2, 40, 40), (3, 10, 10), (4, 30, 30), (1, 50, 50): `FOR FIRST Rec BY
+//! Rec.c` gave a = 1 (sorted: a = 3), `FOR LAST Rec BY Rec.c` gave a = 4
+//! (sorted: a = 1, b = 50), `FOR FIRST Rec BY Rec.b` gave a = 3, the sorted
+//! answer, and `FOR FIRST Rec BY Rec.b DESCENDING` gave a = 3 (sorted: a = 1,
+//! b = 50).
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Label, Severity};

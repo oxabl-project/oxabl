@@ -64,7 +64,9 @@
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
-//! The rows of a database table were not run: no database was connected.
+//! A database table gave the same: with a non-unique index on `a` and two
+//! records with `a` = 1, `FOR Rec WHERE Rec.a = 1` ran once, for the first by
+//! the index, and `FOR EACH` ran twice.
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};

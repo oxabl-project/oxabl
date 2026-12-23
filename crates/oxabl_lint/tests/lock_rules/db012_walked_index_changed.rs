@@ -273,7 +273,9 @@ END.";
 
 #[test]
 fn a_database_table_is_judged_by_the_indexes_of_the_schema() {
-    // `Customer` has the indexes CustNum (unique, primary) and Region.
+    // `Customer` has the indexes CustNum (unique, primary) and Region. On a
+    // database table, a walk of an index on `b` with `b = b + 100` ran past 60
+    // passes, and a walk of the index on `a` ran 5.
     let src = "\
 FOR EACH Customer WHERE Customer.CustNum > 0 EXCLUSIVE-LOCK:
   Customer.CustNum = Customer.CustNum + 1.
