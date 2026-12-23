@@ -8,8 +8,13 @@
 //! The compiler takes the text after the argument list as compile-time
 //! arguments, so `RUN abc("x"))).` compiles. On OpenEdge 12.8.9 the run of an
 //! internal procedure then stops with error 5534, "Compile time arguments may
-//! not be passed to an internal procedure", and nothing after it runs. An
-//! external program runs and gets the `)` as a compile-time argument.
+//! not be passed to an internal procedure", and nothing after it runs.
+//!
+//! An external program runs while its source is there, because compile-time
+//! arguments make the session compile the source. With the r-code and no source,
+//! as on a deployed system, the same `RUN` stops with error 14427, "Compile
+//! arguments provided to the RUN statement, but could not find procedure"; the
+//! `RUN` with balanced parentheses runs the r-code.
 //!
 //! ```abl
 //! PROCEDURE greet:
