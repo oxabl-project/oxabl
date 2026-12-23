@@ -36,6 +36,7 @@ use crate::rules::{
     unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
     whole_index_scan,
 };
+use crate::rules::{PF001, assign_when_order};
 use crate::shared::RunShared;
 
 /// Names of the built-in rule groups.
@@ -61,6 +62,8 @@ pub mod groups {
     pub const SCHEMA: &str = "schema";
     /// Records that break mandatory fields, unique keys and validation (`IG`).
     pub const STRICT_INTEGRITY: &str = "strict.integrity";
+    /// Statements that compile and do not do what they show (`PF`).
+    pub const STRICT_PITFALLS: &str = "strict.pitfalls";
     /// How database names are written (`ST`).
     pub const STYLE: &str = "style";
     /// What a program may do to the database and its sensitive data (`ABLSEC`).
@@ -625,6 +628,10 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
     RuleGroup::opt_in(
         groups::STRICT_INTEGRITY,
         "Records that break mandatory fields, unique keys and validation.",
+    ),
+    RuleGroup::opt_in(
+        groups::STRICT_PITFALLS,
+        "Statements that compile and do not do what they show.",
     ),
     RuleGroup::opt_in(groups::SCHEMA, "Design rules for .df schema files."),
     RuleGroup::opt_in(groups::STYLE, "How database names are written."),
@@ -1315,6 +1322,14 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .reported_at_use_site(),
         body: Body::FieldShared(credential_stored_plain::check_shared),
     },
+    strict_rule(
+        PF001,
+        assign_when_order::NAME,
+        assign_when_order::GROUP,
+        assign_when_order::DESCRIPTION,
+        assign_when_order::DEFAULT_SEVERITY,
+        assign_when_order::run,
+    ),
 ];
 
 /// A syntactic strict rule: context-free, and in preview until its

@@ -98,6 +98,7 @@
 //! | IG001 | [`create_misses_mandatory`] | `strict.integrity`    | a `CREATE` that leaves a mandatory field at its unknown initial value (error 110) |
 //! | IG002 | [`create_misses_unique_key`] | `strict.integrity`   | a `CREATE` that leaves every field of a unique index at its initial value (error 132 at the second record) |
 //! | IG003 | [`valexp_bypassed`]         | `strict.integrity`    | an assignment, `BUFFER-COPY` or `IMPORT` of a field with a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
+//! | PF001 | [`assign_when_order`]       | `strict.pitfalls`     | a `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets |
 //! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
 //! | ABLSEC017 | [`triggers_disabled`]   | `security`            | `DISABLE TRIGGERS` for a table that has a schema trigger which the statement switches off |
 //! | ABLSEC018 | [`metaschema_write`]    | `security`            | a create, update or delete of a record of `_User` or another metaschema table |
@@ -170,6 +171,7 @@ pub use rules::{
     unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
     whole_index_scan,
 };
+pub use rules::{PF001, assign_when_order};
 pub use shared::{CalleeSummaries, RunShared};
 
 /// Run every built-in rule that `ctx.lint_severities` enables over `program`

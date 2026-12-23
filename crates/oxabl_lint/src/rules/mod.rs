@@ -4,6 +4,7 @@
 //! registers and runs them.
 
 pub mod abbreviated_schema_name;
+pub mod assign_when_order;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
@@ -39,6 +40,7 @@ pub mod missing_widget_pool;
 pub mod nullable_db_field;
 pub mod output_overwritten;
 pub mod persistent_procedure_leak;
+pub(crate) mod pitfall_support;
 pub mod procedure_wide_transaction;
 pub mod run_value;
 pub mod scope_widened;
@@ -237,3 +239,6 @@ pub const ABLSEC022: &str = "ABLSEC022";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";
+
+/// Diagnostic code for `assign-when-order` (PF001).
+pub const PF001: &str = "PF001";

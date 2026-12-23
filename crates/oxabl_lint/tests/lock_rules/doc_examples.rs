@@ -55,7 +55,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         "{name}: the bad example gives no finding\n{}",
         blocks[0]
     );
-    let rules: [(&str, RuleFn); 20] = [
+    let rules: [(&str, RuleFn); 21] = [
         ("LK001", default_lock::run),
         ("LK002", lock_outlives_transaction::run),
         ("LK003", lock_upgrade_in_loop::run),
@@ -76,6 +76,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         ("NL003", field_after_failed_find::run),
         ("NL004", oxabl_lint::nullable_db_field::run),
         ("NL005", oxabl_lint::missing_return::run),
+        ("PF001", oxabl_lint::assign_when_order::run),
     ];
     for (other, f) in rules {
         let fixed = run(f, &blocks[1]);
@@ -271,5 +272,14 @@ fn db010_examples() {
         oxabl_lint::condition_false::run,
         Some(ACCESS_SCHEMA),
         include_str!("../../src/rules/condition_false.rs"),
+    );
+}
+
+#[test]
+fn pf001_examples() {
+    examples(
+        "PF001",
+        oxabl_lint::assign_when_order::run,
+        include_str!("../../src/rules/assign_when_order.rs"),
     );
 }

@@ -68,6 +68,7 @@ fn problems(markdown: &str) -> Vec<String> {
     for title in [
         "Core rules",
         "Strict rules",
+        "Pitfall rules",
         "Security rules",
         "Schema rules",
         "Project rules",
@@ -86,7 +87,7 @@ fn problems(markdown: &str) -> Vec<String> {
                     severity: cells[2].clone(),
                     security: None,
                 }
-            } else if title == "Schema rules" {
+            } else if title == "Schema rules" || title == "Pitfall rules" {
                 // | Code | Name | Group | Default | Reports |
                 Stated {
                     name,

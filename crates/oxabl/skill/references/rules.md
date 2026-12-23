@@ -101,6 +101,14 @@ These rules compare the fields that a statement reads and writes with the schema
 | IG003 | `valexp-bypassed` | `strict.integrity` | warning | An assignment (`t.f = x`, `ASSIGN`), a `BUFFER-COPY` or `RAW-TRANSFER` into the record, or an `IMPORT` of a field or of a whole record, that writes a field that has a `VALEXP` in the schema. OpenEdge runs a field `VALEXP` only for `UPDATE`, `SET` and `PROMPT-FOR`; the other statements store any value with no message. A later `VALIDATE` does not run it, so it does not silence the finding. Silent for `UPDATE`, `SET` and `PROMPT-FOR`, for the screen form `ASSIGN t.f.` (no `=`; pending OpenEdge confirmation), for the `VALEXP` of a table (the validation of a `DELETE`), and for a temp-table. The finding sits on the field, or on the buffer of a `BUFFER-COPY`, a `RAW-TRANSFER` or an `IMPORT` of a record. |
 | ST001 | `abbreviated-schema-name` | `style` | warning | A database table or field name written as a proper prefix of its schema name (`customer.CustNa` for `CustName`, `FIND FIRST cust` for `customer`). The compiler accepts it while one name has the prefix, and a new field or table with the same prefix makes it ambiguous. Has a preferred fix, `Write CustName`, so `--fix` writes the full name. With two or more databases, a table name written with no qualifier gets one (`Write ledger.customer`) where the plain full name would give another table or none. No fix for a name in an include file or in text that a preprocessor value wrote. Silent for a temp-table and its fields, for a table name when the file declares a temp-table, work-table or buffer with the full name of the table, for a name that the scope analysis does not resolve to one field or table, and for a bare word that is only a prefix of a field. |
 
+## Pitfall rules (group `strict.pitfalls`, opt-in, preview)
+
+Statements that compile and do not do what they show. Each row came from a program that OpenEdge 12.8.9 ran. `enable = ["strict.pitfalls"]` turns the group on, and so does `enable = ["strict"]`.
+
+| Code | Name | Group | Default | Reports |
+|---|---|---|---|---|
+| PF001 | `assign-when-order` | `strict.pitfalls` | warning | A `WHEN` of an `ASSIGN` that reads a variable, field, array element with a constant subscript or member (`o:Prop`) which an earlier pair of the same `ASSIGN` assigns. The statement evaluates every `WHEN` before it assigns, so the `WHEN` sees the old value. Write the dependent assignment as a separate statement. |
+
 ## Security rules (opt-in, preview, default warning)
 
 `enable = ["security"]` turns the group on; `enable = ["strict"]` does not. `security-severity` is the SARIF property: 9.5 critical, 8.0 high, 5.5 medium, 3.0 review.
