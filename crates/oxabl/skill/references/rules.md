@@ -111,6 +111,7 @@ Statements that compile and do not do what they show. Each row came from a progr
 | PF003 | `empty-then` | `strict.pitfalls` | warning | An `IF` with a `THEN` or `ELSE` that no statement follows before `END`. The `END` closes the enclosing block, and the statements meant for the branch are outside it. An empty statement (`THEN .`) or `DO: END.` is silent. |
 | PF004 | `run-surplus-parenthesis` | `strict.pitfalls` | error | A `RUN` whose argument list is followed by text that starts with `)`. The compiler reads it as a compile-time argument: an internal procedure then stops with error 5534 and nothing after the `RUN` runs; an external program runs. Real compile-time arguments (`RUN x.p ("a") arg1`) are silent. |
 | PF002 | `json-write-output` | `strict.pitfalls` | warning | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct` (static type) with a `LONGCHAR`. For a document of about 100,000 characters it fails with error 9324 and leaves the `LONGCHAR` empty. `Write(lc)` and `Write(INPUT-OUTPUT lc)` write all of it. `WriteFile` and `WriteStream` are silent. |
+| PF005 | `app-error-without-number` | `strict.pitfalls` | info | `NEW Progress.Lang.AppError("msg")` with one `CHARACTER` argument: it sets `ReturnValue` and no message, so a handler that reads `GetMessage(1)` or `NumMessages` sees nothing (also in `RETURN ERROR NEW` and `THROW NEW`). Silent when the file reads `:ReturnValue`. A subclass is not judged. |
 
 ## Security rules (opt-in, preview, default warning)
 

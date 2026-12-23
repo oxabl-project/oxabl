@@ -55,7 +55,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         "{name}: the bad example gives no finding\n{}",
         blocks[0]
     );
-    let rules: [(&str, RuleFn); 24] = [
+    let rules: [(&str, RuleFn); 25] = [
         ("LK001", default_lock::run),
         ("LK002", lock_outlives_transaction::run),
         ("LK003", lock_upgrade_in_loop::run),
@@ -80,6 +80,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         ("PF003", oxabl_lint::empty_then::run),
         ("PF004", oxabl_lint::run_surplus_parenthesis::run),
         ("PF002", oxabl_lint::json_write_output::run),
+        ("PF005", oxabl_lint::app_error_without_number::run),
     ];
     for (other, f) in rules {
         let fixed = run(f, &blocks[1]);
@@ -311,5 +312,14 @@ fn pf002_examples() {
         "PF002",
         oxabl_lint::json_write_output::run,
         include_str!("../../src/rules/json_write_output.rs"),
+    );
+}
+
+#[test]
+fn pf005_examples() {
+    examples(
+        "PF005",
+        oxabl_lint::app_error_without_number::run,
+        include_str!("../../src/rules/app_error_without_number.rs"),
     );
 }

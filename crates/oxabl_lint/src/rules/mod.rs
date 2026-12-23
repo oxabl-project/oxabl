@@ -4,6 +4,7 @@
 //! registers and runs them.
 
 pub mod abbreviated_schema_name;
+pub mod app_error_without_number;
 pub mod assign_when_order;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
@@ -254,3 +255,6 @@ pub const PF004: &str = "PF004";
 
 /// Diagnostic code for `json-write-output` (PF002).
 pub const PF002: &str = "PF002";
+
+/// Diagnostic code for `app-error-without-number` (PF005).
+pub const PF005: &str = "PF005";

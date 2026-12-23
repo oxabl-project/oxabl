@@ -158,6 +158,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - empty-then
     - run-surplus-parenthesis
     - json-write-output
+    - app-error-without-number
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)

@@ -33,6 +33,7 @@ mod pf001_assign_when_order;
 mod pf002_json_write_output;
 mod pf003_empty_then;
 mod pf004_run_surplus_parenthesis;
+mod pf005_app_error_without_number;
 mod registry_run;
 mod tx001_implicit_transaction;
 mod tx002_procedure_wide_transaction;

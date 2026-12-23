@@ -533,6 +533,7 @@ Lint rules are in groups. The `LINT` rules are in the `default` group, which is 
 | PF003 | `empty-then` | `strict.pitfalls` | an `IF` with a `THEN` or `ELSE` that no statement follows before `END`: the compiler takes the `END` as the end of the enclosing block |
 | PF004 | `run-surplus-parenthesis` | `strict.pitfalls` | a `RUN` whose argument list is followed by text that starts with `)`: the compiler reads it as a compile-time argument, and an internal procedure fails at run time with error 5534 |
 | PF002 | `json-write-output` | `strict.pitfalls` | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct` with a `LONGCHAR`: for a long document it fails with error 9324 |
+| PF005 | `app-error-without-number` | `strict.pitfalls` | `NEW Progress.Lang.AppError("msg")` with one `CHARACTER` argument: it sets `ReturnValue` and no message, so `GetMessage(1)` is empty and `NumMessages` is 0 |
 | ST001 | `abbreviated-schema-name` | `style` | a database table or field name written as a proper prefix of its schema name, which a new field or table can make ambiguous (it has a fix that writes the full name) |
 | ABLSEC017 | `triggers-disabled` | `security` | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, outside the paths that `[workspace.lint.security] disable-triggers` allows |
 | ABLSEC018 | `metaschema-write` | `security` | a create, update or delete of a record of `_User` or another metaschema table |

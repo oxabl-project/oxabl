@@ -81,6 +81,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
         .collect();
     let error = Severity::Error;
     let warning = Severity::Warning;
+    let info = Severity::Info;
     assert_eq!(
         rules,
         [
@@ -207,6 +208,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("PF003", "empty-then", "strict.pitfalls", warning),
             ("PF004", "run-surplus-parenthesis", "strict.pitfalls", error),
             ("PF002", "json-write-output", "strict.pitfalls", warning),
+            ("PF005", "app-error-without-number", "strict.pitfalls", info),
         ]
     );
     for rule in registry

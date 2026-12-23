@@ -37,8 +37,8 @@ use crate::rules::{
     whole_index_scan,
 };
 use crate::rules::{
-    PF001, PF002, PF003, PF004, assign_when_order, empty_then, json_write_output,
-    run_surplus_parenthesis,
+    PF001, PF002, PF003, PF004, PF005, app_error_without_number, assign_when_order, empty_then,
+    json_write_output, run_surplus_parenthesis,
 };
 use crate::shared::RunShared;
 
@@ -1354,6 +1354,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         json_write_output::DESCRIPTION,
         json_write_output::DEFAULT_SEVERITY,
         json_write_output::run,
+    ),    strict_rule(
+        PF005,
+        app_error_without_number::NAME,
+        app_error_without_number::GROUP,
+        app_error_without_number::DESCRIPTION,
+        app_error_without_number::DEFAULT_SEVERITY,
+        app_error_without_number::run,
     ),];
 
 /// A syntactic strict rule: context-free, and in preview until its
