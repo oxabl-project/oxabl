@@ -315,9 +315,9 @@ impl Visitor for Used<'_> {
         match expr.kind {
             ExpressionKind::FunctionCall { name, arguments } => {
                 let fname = pools.ident(name);
-                let reads_memory = fname.len() > 4
-                    && (fname[..4].eq_ignore_ascii_case("GET-")
-                        || fname[..4].eq_ignore_ascii_case("PUT-"));
+                let reads_memory = fname.get(..4).is_some_and(|prefix| {
+                    prefix.eq_ignore_ascii_case("GET-") || prefix.eq_ignore_ascii_case("PUT-")
+                });
                 if reads_memory && let Some(&first) = pools.exprs(arguments).first() {
                     self.neutral.insert(pools.expr(first).id);
                 }
@@ -525,9 +525,11 @@ fn original_name(source: &str, span: Span, folded: &str) -> String {
     let Some(text) = source_of(source, span) else {
         return folded.to_string();
     };
-    let lower = text.to_ascii_lowercase();
+    // The argument follows the parenthesis: `SET-SIZE` can hold the same letters.
+    let argument = text.split_once('(').map_or("", |(_, rest)| rest);
+    let lower = argument.to_ascii_lowercase();
     match lower.find(folded) {
-        Some(at) => text[at..at + folded.len()].to_string(),
+        Some(at) => argument[at..at + folded.len()].to_string(),
         None => folded.to_string(),
     }
 }

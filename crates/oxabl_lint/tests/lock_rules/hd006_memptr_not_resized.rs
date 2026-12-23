@@ -138,6 +138,19 @@ fn a_variable_that_leaves_the_routine_is_silent() {
     assert_eq!(lines(control, &check(run, control)), [6]);
 }
 
+/// The message names the argument, not the same letters in `SET-SIZE`.
+#[test]
+fn a_name_that_is_part_of_set_size_is_shown_as_written() {
+    let source =
+        "DEFINE VARIABLE Ize AS MEMPTR NO-UNDO.\nSET-SIZE(Ize) = 10.\nset-size(Ize) = 20.\n";
+    let diags = check(run, source);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(
+        diags[0].message,
+        "`Ize` already has a size, so this SET-SIZE does nothing"
+    );
+}
+
 #[test]
 fn text_that_did_not_arrive_is_silent() {
     let source = program("SET-SIZE(m) = 10.\n@SET-SIZE(m) = 20.");
