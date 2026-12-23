@@ -11,8 +11,9 @@ use crate::verify::oracle::Verdict;
 use crate::verify::sample::{choose, compare};
 use crate::worker::{Definitions, Job, Pool, Restart, Worker, WorkerError};
 
-/// The compiles by new processes that a unit gets before it counts as
-/// different: two do not always show that an address of the compiler varies.
+/// The compiles of each form by new processes that a unit gets before it
+/// counts as different: two do not always show that an address of the
+/// compiler varies.
 const CONFIRMATIONS: usize = 8;
 
 /// What one compile of a unit gave.
@@ -78,8 +79,15 @@ pub fn check(ctx: &Ctx<'_>, pool: &mut Pool, sample: &Sample<'_>) -> End {
     let mut again = Vec::new();
     for (&unit, compiles) in chosen.iter().zip(&compiles) {
         let mut verdict = judge(ctx, unit, compiles, &stamps);
-        if matches!(verdict, Verdict::Different(_)) {
-            let Some(confirmed) = confirm(ctx, &mut workers, &restart, unit, &stamps) else {
+        if verdict != Verdict::Equal {
+            let mut confirmation = Confirmation {
+                ctx,
+                workers: &mut workers,
+                restart: &restart,
+                unit,
+                stamps: &stamps,
+            };
+            let Some(confirmed) = confirmation.verdict() else {
                 return End::Cancelled;
             };
             verdict = confirmed;
@@ -154,27 +162,90 @@ fn compile_twice(
     Ok((stamps, both.map(|(a, b)| [a, b]).collect()))
 }
 
-/// Judges `unit` again from compiles by new processes alone, because r-code
-/// can depend on what its process compiled before. Each compile that is added
-/// can show another address slot, so the unit is different only when all of
-/// them leave it so. `None`: the build was cancelled.
-fn confirm(
-    ctx: &Ctx<'_>,
-    workers: &mut [&mut Worker],
-    restart: &Restart,
+/// What a process compiled before the compile that counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Nothing.
+    Cold,
+    /// The unit itself, so the process met every built-in type it names.
+    Warm,
+}
+
+/// One unit that the check compiles again, each time in a new process.
+struct Confirmation<'a, 'w> {
+    ctx: &'a Ctx<'a>,
+    workers: &'a mut [&'w mut Worker],
+    restart: &'a Restart,
     unit: u32,
-    stamps: &[i32],
-) -> Option<Verdict> {
-    let mut compiles = vec![alone(ctx, workers, restart, unit)];
-    loop {
-        compiles.push(alone(ctx, workers, restart, unit));
-        if ctx.cancel.is_cancelled() {
-            return None;
-        }
-        let verdict = judge(ctx, unit, &compiles, stamps);
-        if !matches!(verdict, Verdict::Different(_)) || compiles.len() == CONFIRMATIONS {
+    stamps: &'a [i32],
+}
+
+impl Confirmation<'_, '_> {
+    /// Judges the unit again, because r-code depends on what its process
+    /// compiled before: a built-in generic type that the process did not meet
+    /// makes it longer. The kept r-code can have either form. One that has
+    /// neither, of a unit whose forms differ, can come from a process that met
+    /// some of the types, so it is not comparable. `None`: the build was
+    /// cancelled.
+    fn verdict(&mut self) -> Option<Verdict> {
+        let (cold, verdict) = self.judge_form(Form::Cold)?;
+        if !matches!(verdict, Verdict::Different(_)) {
             return Some(verdict);
         }
+        let (warm, warmed) = self.judge_form(Form::Warm)?;
+        Some(match warmed {
+            Verdict::Different(_) if same_form(&cold, &warm, self.stamps) => verdict,
+            Verdict::Different(_) => Verdict::NotComparable(
+                "its r-code depends on what the compiler process compiled before".to_string(),
+            ),
+            warmed => warmed,
+        })
+    }
+
+    /// Compiles of one `form` until the kept r-code is one of them or enough
+    /// of them leave it different.
+    fn judge_form(&mut self, form: Form) -> Option<(Vec<Compile>, Verdict)> {
+        let mut compiles = vec![self.alone(form)];
+        loop {
+            compiles.push(self.alone(form));
+            if self.ctx.cancel.is_cancelled() {
+                return None;
+            }
+            let verdict = judge(self.ctx, self.unit, &compiles, self.stamps);
+            if !matches!(verdict, Verdict::Different(_)) || compiles.len() == CONFIRMATIONS {
+                return Some((compiles, verdict));
+            }
+        }
+    }
+
+    /// Compiles the unit in a new process, which is brought to `form` first.
+    fn alone(&mut self, form: Form) -> Compile {
+        let Some(worker) = self.workers.first_mut() else {
+            return Compile::Lost("no worker is left".to_string());
+        };
+        if let Err(why) = worker.replace(self.restart) {
+            return Compile::Lost(why);
+        }
+        if form == Form::Warm {
+            compile(self.ctx, worker, self.restart, self.unit);
+        }
+        compile(self.ctx, worker, self.restart, self.unit)
+    }
+}
+
+/// Whether the first compile of `warm` is one of the `cold` ones. A unit that
+/// does not compile has one form.
+fn same_form(cold: &[Compile], warm: &[Compile], stamps: &[i32]) -> bool {
+    let rcodes: Vec<&[u8]> = cold
+        .iter()
+        .filter_map(|compile| match compile {
+            Compile::Rcode(rcode) => Some(rcode.as_slice()),
+            Compile::Fails | Compile::Lost(_) => None,
+        })
+        .collect();
+    match warm.first() {
+        Some(Compile::Rcode(rcode)) => compare(&rcodes, rcode, stamps) == Verdict::Equal,
+        _ => true,
     }
 }
 
@@ -244,17 +315,6 @@ fn round(
         compiles[at] = compile;
     }
     compiles
-}
-
-/// Compiles `unit` in a process that compiled nothing before.
-fn alone(ctx: &Ctx<'_>, workers: &mut [&mut Worker], restart: &Restart, unit: u32) -> Compile {
-    let Some(worker) = workers.first_mut() else {
-        return Compile::Lost("no worker is left".to_string());
-    };
-    match worker.replace(restart) {
-        Ok(()) => compile(ctx, worker, restart, unit),
-        Err(why) => Compile::Lost(why),
-    }
 }
 
 /// Compiles `unit` into the stage of `worker` and takes its r-code from

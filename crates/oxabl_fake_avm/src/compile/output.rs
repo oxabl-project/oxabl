@@ -1,5 +1,6 @@
 //! The files a compile writes into the stage.
 
+use std::cell::Cell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -49,7 +50,12 @@ pub fn rcode(name: &str, out: &Outcome) -> String {
 /// text, what it says and uses, the files it bound and `environment`. A
 /// class that the unit only names does not change it, as a class signature
 /// promises.
-fn binary_rcode(name: &str, out: &Outcome, environment: &[u8]) -> io::Result<Vec<u8>> {
+fn binary_rcode(
+    name: &str,
+    out: &Outcome,
+    environment: &[u8],
+    warmed: &Cell<bool>,
+) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0x09, 0xd3, 0xce, 0x56];
     let time = nanoseconds();
     // The low four bytes, as in the compile time of real r-code.
@@ -64,6 +70,10 @@ fn binary_rcode(name: &str, out: &Outcome, environment: &[u8]) -> io::Result<Vec
         bytes.push(0);
     }
     bytes.extend_from_slice(environment);
+    // As a generic type, which only the first compile that meets it writes.
+    if out.source.contains("FAKE-RCODE-HISTORY") && !warmed.replace(true) {
+        bytes.extend_from_slice(b"first in this process\0");
+    }
     if out.source.contains("FAKE-RCODE-VARIES") {
         bytes.extend_from_slice(format!("{time:040}").as_bytes());
     }
@@ -159,7 +169,7 @@ pub fn write(ctx: &Context<'_>, name: &str, out: &Outcome) -> io::Result<()> {
     put(
         &ctx.stage.join("r").join(format!("{}.r", stem(name))),
         match ctx.binary {
-            Some(environment) => binary_rcode(name, out, environment)?,
+            Some(environment) => binary_rcode(name, out, environment, ctx.warmed)?,
             None => rcode(name, out).into_bytes(),
         },
     )?;

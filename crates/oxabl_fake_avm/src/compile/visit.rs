@@ -32,6 +32,8 @@ pub struct Context<'a> {
     pub latin1: bool,
     /// Writes binary r-code, with these bytes of the environment in it.
     pub binary: Option<&'a [u8]>,
+    /// The process holds what a `FAKE-RCODE-HISTORY` unit loads.
+    pub warmed: &'a std::cell::Cell<bool>,
 }
 
 /// A class a session has bound: the file, its hash then, and what the

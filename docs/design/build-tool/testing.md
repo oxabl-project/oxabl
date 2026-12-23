@@ -131,6 +131,7 @@ the protocol says; the fake implements that on its own.
 | `FAKE-FAIL-SILENT` in a source | `DONE fail` with no `MSG` line; tests that a failed unit still carries a reason. |
 | `"rcode": "binary"` in the environment file | R-code with the header that the r-code oracle reads, in place of text: the unit, its text, its `FAKE-SAY` texts, the classes it uses, the hashes of its `FAKE-READ` files, `rcode_salt` and the `stamps` of each database (which `STAMPS` answers). Tests of the sample check use it (`build_sample_check.rs`). `rcode_salt` stands for what no key holds. |
 | `FAKE-RCODE-VARIES` in a source | No two compiles give the same binary r-code, so the unit is not comparable. |
+| `FAKE-RCODE-HISTORY` in a source | The first compile of a marked unit in a process gives longer binary r-code than the later ones, as a built-in generic type does on a real AVM. |
 | `FAKE-NO-OUTPUT` in a source | `DONE ok` but no `.r` in the stage; tests the `no output` failure. |
 | `FAKE-WARN` in a source | `MSG` warning, `DONE ok`. |
 | `FAKE-WARN-NOPOS` in a source | `MSG` warning 214 with an empty file and row and column 0, `DONE ok`; tests a warning that has no position. |

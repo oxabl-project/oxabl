@@ -1892,13 +1892,14 @@ The check runs after the compiles of the build:
 1. A candidate whose closure holds a class that failed is left out: a compile would bind it. A later build checks it.
 2. Each sampled unit is compiled twice, in two AVM processes (with one worker, a new process for the second), into the stage. Nothing is installed.
 3. The two compiles and the installed r-code go to the r-code oracle (`oxabl_build::verify::oracle`, which the tests of the real AVM use too). R-code holds the time stamp of each table it reads, which a schema that was loaded again changes and no key holds. The worker reports the stamps of each database (`STAMPS`), and each place where the first compile holds one is blanked in all three files.
-4. A unit that differs is compiled again, each time in a new process, because r-code can depend on what its process compiled before. These compiles alone are the baseline, from 2 and up to 8 of them: two compiles do not always show that an address of the compiler varies. The unit differs only when 8 leave it different.
+4. A unit that is not equal is compiled again, each time in a new process, because r-code can depend on what its process compiled before. These cold compiles are the baseline, from 2 and up to 8 of them: two compiles do not always show that an address of the compiler varies.
+5. A unit that the cold compiles leave different is compiled in up to 8 more new processes, each twice; the second compile counts (the warm form). On 12.8.9 the first compile in a process that meets a built-in generic type (`Progress.Collections.IList<...>`) writes entries that a later one does not, so a full build keeps both forms. A unit that equals a warm compile is equal. A unit that equals neither form, and whose two forms differ from each other, is not comparable: a process that met some of its types can give r-code between the two. A unit with one form that stays different is different.
 
 The result for each sampled unit is one of three.
 
 - **Equal.** The unit stays as it is.
 - **Different** (a unit that does not compile is different too). The signature missed something, so no candidate can be trusted: the build removes the r-code of every candidate, compiles each, installs the new r-code and prints `error[class-signature-mismatch]` with the unit, the classes and a request to report it. No set of these units reaches a cache, and none is taken from one. A `ci` build then exits 1; another build exits as its compiles say. The check ends at the first difference.
-- **Not comparable** (the two compiles differ outside the parts that always differ, the r-code has another format, a worker was lost). The unit compiles, and the report says so (`warning: <unit>: the sample check cannot compare its r-code`). It is no pass and no failure.
+- **Not comparable** (the compiles differ outside the parts that always differ, the r-code has another format, a worker was lost, or step 5). The unit compiles, and the report says so (`warning: <unit>: the sample check cannot compare its r-code`). It is no pass and no failure.
 
 A build that is cancelled, or ends before the check, does not record the candidates as current, so the next build has them as candidates again. The report has one line (`sample check: 1 of 3 kept units compared, none differs`) and `sample` in the JSON (`candidates`, `compared`, `different`, `not_comparable`).
 

@@ -192,11 +192,14 @@ fn a_difference_compiles_every_kept_unit_and_fails_a_ci_build() {
             let unit = common::built::unit(&report, path);
             assert_eq!(unit["source"], "compiled", "{mode}: {report}");
         }
-        // Two processes, then eight new ones, then the compile that installs.
+        // Two processes, then eight new ones, then eight that compile twice,
+        // then the compile that installs.
         let name = sampled.strip_prefix("src/").unwrap();
         let processes = compilers(&workspace, name);
-        assert_eq!(processes.len(), 11, "{mode}: {:?}", workspace.compiled());
+        assert_eq!(processes.len(), 27, "{mode}: {:?}", workspace.compiled());
         assert_ne!(processes[2], processes[3], "{mode}");
+        assert_eq!(processes[10], processes[11], "{mode}");
+        assert_ne!(processes[11], processes[12], "{mode}");
         if mode == "developer" {
             // The class alone reaches the cache.
             assert_eq!(report["cache"]["offered"], 1, "{report}");
@@ -245,6 +248,58 @@ fn an_address_that_two_compiles_do_not_show_to_vary_is_not_a_difference() {
     assert_eq!(rcode(&workspace, "src/a.p"), before);
 }
 
+/// On a real AVM, r-code that names a built-in generic type is longer from a
+/// process that did not meet the type before. A full build keeps both forms.
+#[test]
+fn r_code_that_depends_on_the_compiles_before_it_is_not_a_difference() {
+    let workspace = built(
+        "[build.verify]\nsample = 1.0",
+        &["src/a.p", "src/b.p"],
+        "/* FAKE-RCODE-HISTORY */\n",
+    );
+    workspace.workers("count = 1");
+    workspace.build().succeeded();
+    let forms = [rcode(&workspace, "src/a.p"), rcode(&workspace, "src/b.p")];
+    assert_ne!(
+        holds(&forms[0], "first in this process"),
+        holds(&forms[1], "first in this process"),
+        "the build keeps one of each form"
+    );
+    workspace.write(CLASS, &foo("MESSAGE \"two\"."));
+
+    let (code, report, stderr) = build(&workspace);
+
+    assert_eq!(code, 0, "{report}{stderr}");
+    assert_eq!(report["sample"]["compared"], 2, "{report}{stderr}");
+    assert_eq!(
+        report["sample"]["different"],
+        Value::Null,
+        "{report}{stderr}"
+    );
+    assert_eq!(rcode(&workspace, "src/a.p"), forms[0]);
+    assert_eq!(rcode(&workspace, "src/b.p"), forms[1]);
+}
+
+/// A process that met some of the types gives a form between the two, which
+/// no compile of the check reproduces.
+#[test]
+fn a_history_dependent_unit_that_matches_no_form_is_not_comparable() {
+    let salted = |salt: &str| json!({ "rcode": "binary", "rcode_salt": salt });
+    let workspace = built("", &["src/a.p"], "/* FAKE-RCODE-HISTORY */\n");
+    workspace.set_environment(&salted("another history"));
+    workspace.write(CLASS, &foo("MESSAGE \"two\"."));
+
+    let (code, report, stderr) = build(&workspace);
+
+    assert_eq!(code, 0, "{report}{stderr}");
+    let sample = &report["sample"];
+    assert_eq!(sample["different"], Value::Null, "{report}{stderr}");
+    assert_eq!(sample["not_comparable"][0]["path"], "src/a.p", "{report}");
+    let why = sample["not_comparable"][0]["why"].as_str().unwrap();
+    assert!(why.contains("compiled before"), "{why}");
+    assert!(holds(&rcode(&workspace, "src/a.p"), "another history"));
+}
+
 #[test]
 fn a_unit_that_cannot_be_compared_is_compiled_and_said() {
     for (rcode, more) in [("binary", "/* FAKE-RCODE-VARIES */\n"), ("text", "")] {
@@ -267,7 +322,8 @@ fn a_unit_that_cannot_be_compared_is_compiled_and_said() {
             stderr.contains("warning: src/a.p: the sample check cannot compare its r-code"),
             "{rcode}: {stderr}"
         );
-        assert_eq!(compilers(&workspace, "a.p").len(), 3, "{rcode}");
+        // Two processes, two new ones, then the compile that installs.
+        assert_eq!(compilers(&workspace, "a.p").len(), 5, "{rcode}");
         let unit = common::built::unit(&report, "src/a.p");
         assert_eq!(unit["source"], "compiled", "{rcode}: {report}");
         assert_eq!(report["summary"]["up_to_date"], 0, "{rcode}: {report}");
