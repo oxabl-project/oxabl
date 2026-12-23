@@ -575,7 +575,7 @@ impl<'a> Lexer<'a> {
 
     fn read_operator_kind(&mut self, first: u8) -> Kind {
         match first {
-            b'+' => self.match_equals(Kind::PlusEquals, Kind::Add),
+            b'+' => self.match_equals(Kind::PlusEquals, Kind::Plus),
             b'-' => self.match_equals(Kind::MinusEquals, Kind::Minus),
             b'*' => self.match_equals(Kind::StarEquals, Kind::Star),
             b'/' => match self.peek_byte() {
@@ -1467,7 +1467,7 @@ mod tests {
         let source = "+";
         let tokens = collect_tokens(source);
         assert_eq!(tokens.len(), 2); // + and Eof
-        assert_token(&tokens[0], Kind::Add, 0..1, TokenValue::None, source);
+        assert_token(&tokens[0], Kind::Plus, 0..1, TokenValue::None, source);
         assert_token(&tokens[1], Kind::Eof, 1..1, TokenValue::None, source);
     }
 
@@ -2727,7 +2727,7 @@ end."#;
                 Kind::PreprocScopedDefine,
                 Kind::Identifier,     // EXPR
                 Kind::IntegerLiteral, // 1
-                Kind::Add,            // +
+                Kind::Plus,           // +
                 Kind::IntegerLiteral, // 2
                 Kind::PreprocEnd,
                 Kind::End,
@@ -3218,9 +3218,9 @@ mod string_escape_tests {
                 Kind::Identifier,
                 Kind::Equals,
                 Kind::StringLiteral,
-                Kind::Add,
+                Kind::Plus,
                 Kind::StringLiteral,
-                Kind::Add,
+                Kind::Plus,
                 Kind::StringLiteral,
                 Kind::Period,
                 Kind::Eof,
@@ -3243,9 +3243,9 @@ mod string_escape_tests {
                 Kind::Identifier,
                 Kind::Equals,
                 Kind::StringLiteral,
-                Kind::Add,
+                Kind::Plus,
                 Kind::Identifier,
-                Kind::Add,
+                Kind::Plus,
                 Kind::StringLiteral,
                 Kind::Period,
                 Kind::Eof,

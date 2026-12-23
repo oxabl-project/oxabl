@@ -1193,3 +1193,33 @@ fn a_use_in_code_prepares_and_renames_the_table_of_its_database() {
         "{files:?}"
     );
 }
+
+// The workspace pass reads the files of the workspace. A buffer that was never
+// saved is none of them, so it gets no edit.
+#[test]
+fn a_rename_refuses_for_a_buffer_that_is_not_on_disk_and_reads_the_object() {
+    let ws = Workspace::new(&[]);
+    let mut session = start(&ws);
+    // Both names in short, as ABL takes them.
+    let fresh = "FOR EACH custom NO-LOCK:\n    DISPLAY CustNa.\nEND.\n";
+    session.open(&ws.path("fresh.p"), fresh);
+    let reads = ws.path("reads.p");
+    session.open(&reads, READS);
+    for (line, character, new_name) in [(0, 13, "client"), (1, 19, "FullName")] {
+        let answer = session.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": file_uri(&reads)},
+                "position": {"line": line, "character": character},
+                "newName": new_name,
+            }),
+        );
+        let message = answer["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{new_name} was not refused: {answer}"));
+        assert!(
+            message.contains("fresh.p is open in the editor and is not on disk"),
+            "{message}"
+        );
+    }
+}

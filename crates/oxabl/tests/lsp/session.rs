@@ -161,7 +161,8 @@ impl Session {
         } else {
             Stdio::from(std::fs::File::create(&stderr).unwrap())
         };
-        let mut command = oxabl_command("lsp");
+        let program = launch.program.unwrap_or(Path::new(OXABL_BIN));
+        let mut command = command_of(program, "lsp");
         match launch.schema_cache {
             // `CI` (set on CI runners) or `OXABL_CACHE_MODE` turns the cache off.
             Some(directory) => command
@@ -176,6 +177,8 @@ impl Session {
         // The shell of the person who runs the tests must not choose the folder of the
         // class sources; a test that needs one sets it in `launch.env`.
         command.env_remove("OXABL_DLC_SOURCES");
+        // Nor a directory for the store of the workspace index, which a test build writes to.
+        command.env_remove("OXABL_INDEX_STORE_DIR");
         for (name, value) in launch.env {
             command.env(name, value);
         }
@@ -432,21 +435,25 @@ impl Drop for Session {
 /// limit to zero first, so a daemon that crashes leaves no core dump: it inherits
 /// the limit. Windows has no core files, and `main` of a test build suppresses the
 /// crash dialogs.
-#[cfg(unix)]
 pub fn oxabl_command(subcommand: &str) -> Command {
+    command_of(Path::new(OXABL_BIN), subcommand)
+}
+
+#[cfg(unix)]
+fn command_of(program: &Path, subcommand: &str) -> Command {
     let mut command = Command::new("sh");
     command
         .arg("-c")
         .arg(r#"ulimit -c 0 && exec "$@""#)
         .arg("sh")
-        .arg(OXABL_BIN)
+        .arg(program)
         .arg(subcommand);
     command
 }
 
 #[cfg(windows)]
-pub fn oxabl_command(subcommand: &str) -> Command {
-    let mut command = Command::new(OXABL_BIN);
+fn command_of(program: &Path, subcommand: &str) -> Command {
+    let mut command = Command::new(program);
     command.arg(subcommand);
     command
 }
@@ -604,6 +611,9 @@ pub struct Launch<'a> {
     /// cache is on also on a CI runner. By default the session has none, and a
     /// test build keeps the cache off.
     pub schema_cache: Option<&'a Path>,
+    /// Another `oxabl` binary. The session does not stop its daemon, so such a
+    /// launch sets a short idle timeout in `env`.
+    pub program: Option<&'a Path>,
     /// Environment variables for `oxabl lsp`, and so for the daemon it starts.
     pub env: &'a [(&'a str, &'a str)],
 }

@@ -181,7 +181,10 @@ pub use references::{
     OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, SearchMemo,
     UNKNOWN_FILE_SHORT, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps, includers_of,
 };
-pub use rename::{RenameSubject, check_new_name};
+pub use rename::{
+    ClassNames, ClassSubject, ClassText, ProgramText, RenameSubject, check_new_name, class_text,
+    holds_word, in_definition, in_name,
+};
 pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,
     SchemaTable, SchemaTrigger, SchemaView, TextPosition, TextRange, schema_database, schema_table,
@@ -196,9 +199,9 @@ pub use position::{
     Position, ResolvedSpan, resolve_diagnostic, resolve_file_span, resolve_offset, resolve_offsets,
 };
 pub use reverse::{
-    AnalysedPart, BlockingFile, Degraded, Dependent, Dependents, FileEdge, FilePart, GraphFileId,
-    MAX_SHOWN_BLOCKERS, ReverseGraph, Subject, Unanalysed, UnnameableEdge, UnresolvedRow,
-    dependency_section, format_blocking_files,
+    AnalysedPart, BlockingFile, Degraded, Dependent, Dependents, FileEdge, FilePart, FilePartData,
+    FilePartView, GraphFileId, MAX_SHOWN_BLOCKERS, ReverseGraph, Subject, Unanalysed,
+    UnnameableEdge, UnresolvedRow, dependency_section, format_blocking_files,
 };
 pub use syntax::{DocumentSyntax, Fold, FoldKind, document_syntax, document_syntax_of};
 pub use transactions::{TransactionView, ViewBlock, ViewKind, ViewPlace, ViewUnknownScope};

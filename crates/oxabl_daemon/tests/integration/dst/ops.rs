@@ -86,12 +86,23 @@ pub enum SimOp {
         kind: CancelKind,
     },
     Reindex,
+    /// The daemon ends and a new one starts from the store of the workspace
+    /// index. It hears of no change that was made before it started.
+    Restart {
+        /// The editor opens its buffers again.
+        keep_buffers: bool,
+    },
 }
 
 const SYMBOL_NEEDLES: [&str; 6] = ["", "Run", "Base", "Sub", "alpha", "Do"];
 
 /// Draw one valid operation given the current `world` state.
 pub fn generate_op(rng: &mut SimRng, world: &SimWorld) -> SimOp {
+    if rng.gen_bool(1, 16) {
+        return SimOp::Restart {
+            keep_buffers: rng.gen_bool(1, 2),
+        };
+    }
     let roll = rng.gen_range(100);
     if roll < 14 {
         return gen_open_buffer(rng, world);

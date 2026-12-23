@@ -302,7 +302,7 @@ fn read_env_var(name: &str) -> Option<OsString> {
 }
 
 /// Whether this binary was built with the `oxabl_common/test-panics` test
-/// hooks (same check as `schema_cache.rs`).
+/// hooks (same check as `cache_dir.rs`).
 fn test_build() -> bool {
     oxabl_common::schema_files_parsed().is_some()
 }

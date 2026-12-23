@@ -9,7 +9,8 @@
 use std::sync::{Arc, OnceLock};
 
 use oxabl_dotnet::{
-    DotnetCatalog, DotnetMember, DotnetMemberKind, DotnetParam, DotnetType, DotnetTypeKind,
+    CatalogError, DotnetCatalog, DotnetMember, DotnetMemberKind, DotnetParam, DotnetType,
+    DotnetTypeKind,
 };
 use oxabl_semantic::{ClassKind, ClassListing};
 
@@ -19,6 +20,8 @@ use oxabl_semantic::{ClassKind, ClassListing};
 pub struct DotnetTypes {
     catalog: DotnetCatalog,
     listing: OnceLock<Arc<[ClassListing]>>,
+    /// The hash of the text the catalog came from.
+    content: OnceLock<blake3::Hash>,
 }
 
 impl DotnetTypes {
@@ -26,7 +29,27 @@ impl DotnetTypes {
         DotnetTypes {
             catalog,
             listing: OnceLock::new(),
+            content: OnceLock::new(),
         }
+    }
+
+    /// The catalog of the JSON text of a catalog file.
+    pub fn from_json(text: &str) -> Result<Self, CatalogError> {
+        let types = DotnetTypes::new(DotnetCatalog::from_json(text)?);
+        types.content.get_or_init(|| blake3::hash(text.as_bytes()));
+        Ok(types)
+    }
+
+    /// A hash that changes when the catalog does, for a cache of what an
+    /// analysis made with it. It is the hash of the file for a catalog of a
+    /// file, so two processes that read the same file have the same hash.
+    pub fn content_hash(&self) -> blake3::Hash {
+        *self.content.get_or_init(|| {
+            let mut hasher = blake3::Hasher::new();
+            let written = serde_json::to_writer(&mut hasher, &self.catalog);
+            assert!(written.is_ok(), "a catalog is always JSON");
+            hasher.finalize()
+        })
     }
 
     pub fn catalog(&self) -> &DotnetCatalog {

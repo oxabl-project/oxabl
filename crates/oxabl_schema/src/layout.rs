@@ -15,7 +15,7 @@ pub(crate) fn sort_aliases(aliases: &mut [(String, DatabaseId)]) {
 }
 
 /// One schema file of a database.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DatabaseFile {
     /// The position of the file in the list of all the schema files of the
     /// workspace, plus one. A file of two databases has one id.
@@ -25,7 +25,7 @@ pub struct DatabaseFile {
 
 /// One database and its schema files, in load order. A database with no file is
 /// connected and its content is not known.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct DatabaseFiles {
     /// The logical name, as the configuration writes it.
     pub name: String,

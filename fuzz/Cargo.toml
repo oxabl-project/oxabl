@@ -13,6 +13,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 oxabl_common = { path = "../crates/oxabl_common" }
+oxabl_daemon = { path = "../crates/oxabl_daemon" }
 oxabl_lexer = { path = "../crates/oxabl_lexer" }
 oxabl_parser = { path = "../crates/oxabl_parser" }
 oxabl_preprocessor = { path = "../crates/oxabl_preprocessor" }
@@ -109,6 +110,13 @@ bench = false
 [[bin]]
 name = "slowest"
 path = "src/slowest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "index_store"
+path = "fuzz_targets/index_store.rs"
 test = false
 doc = false
 bench = false

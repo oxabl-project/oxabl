@@ -17,6 +17,10 @@ use std::sync::atomic::AtomicBool;
 
 use oxabl_pipeline::{HANDLE_GAP, OutlineKind, Span, check_new_name};
 
+mod class;
+mod files;
+mod program;
+mod run_time;
 mod schema;
 
 pub use schema::rename_schema_object;
@@ -45,9 +49,45 @@ pub struct RenameEdits {
     /// For a database table or field: the edit of the `.df` files, and what the
     /// rename does not change.
     pub schema: Option<SchemaChange>,
+    /// For a class or an interface: its file, and the name the file gets once
+    /// the texts are changed.
+    pub moved: Option<(PathBuf, PathBuf)>,
+    /// The first places that can name the renamed thing at run time and that
+    /// the rename does not change: a call with a computed name, or a string.
+    pub run_time: Vec<DynamicUse>,
+    pub run_time_calls: usize,
+    pub run_time_strings: usize,
 }
 
 impl RenameEdits {
+    /// The warning of the places of `run_time`: how many there are, and each
+    /// of the first of them on a line of its own.
+    pub fn run_time_warning(&self) -> Option<String> {
+        let calls = format!("{} call(s) with a computed name", self.run_time_calls);
+        let strings = format!("{} string(s)", self.run_time_strings);
+        let what = match (self.run_time_calls, self.run_time_strings) {
+            (0, 0) => return None,
+            (0, _) => strings,
+            (_, 0) => calls,
+            _ => format!("{calls} and {strings}"),
+        };
+        let mut warning = format!(
+            "{what} can reach `{}` at run time and are not changed:",
+            self.old_name
+        );
+        for place in &self.run_time {
+            let line = place.line.map_or(String::new(), |line| format!(":{line}"));
+            let path = place.path.display();
+            warning.push_str(&format!("\n  {path}{line}: {}", place.what));
+        }
+        let total = self.run_time_calls + self.run_time_strings;
+        if total > self.run_time.len() {
+            let more = total - self.run_time.len();
+            warning.push_str(&format!("\n  and {more} more"));
+        }
+        Some(warning)
+    }
+
     /// Every edit of the rename, by file: the places of `files` take `new_name`
     /// (an abbreviated use gets the whole name), and a `.df` file takes its
     /// own text.
@@ -225,6 +265,12 @@ impl RenameRefusal {
     }
 }
 
+/// The file that a rename moves, and where to.
+type Move = (PathBuf, PathBuf);
+
+/// The session that a rename reads, and its workspace.
+type Held<'a> = (&'a SessionHost, &'a Path);
+
 /// The result of a rename request: the edits, or every reason for a refusal.
 pub type Outcome = Result<RenameEdits, RenameRefusal>;
 
@@ -261,11 +307,11 @@ pub fn rename_at(
         return rename_schema_object(host, session_root, &object, ask, cancel);
     }
     let member = answer.refusal.is_none()
-        && answer.member
-        && matches!(
-            answer.rename_kind,
-            Some(OutlineKind::Method | OutlineKind::Property | OutlineKind::Event)
-        );
+        && match answer.rename_kind {
+            Some(OutlineKind::Method | OutlineKind::Property | OutlineKind::Event) => answer.member,
+            Some(OutlineKind::Variable) => answer.data_member,
+            _ => false,
+        };
     if member {
         // The member and the members it overrides, implements or is overridden
         // by are one name: renaming part of them breaks the rest.
@@ -279,7 +325,112 @@ pub fn rename_at(
             Err(reasons) => return Ok(Err(RenameRefusal::only(reasons))),
         }
     }
-    Ok(judge(&answer))
+    let held = (host, session_root);
+    let resolved = answer.refusal.is_none();
+    let (moved, renamed) = check_subject(held, &mut answer, (member, new_name), cancel)?;
+    let run_time = match new_name {
+        Some(new_name) => run_time::places(held, &mut answer, renamed, new_name, cancel)?,
+        None => run_time::Places::default(),
+    };
+    if resolved && new_name.is_some() {
+        check_places(held, &mut answer, moved.as_ref());
+    }
+    Ok(judge(&answer).map(|edits| RenameEdits {
+        moved,
+        run_time: run_time.first,
+        run_time_calls: run_time.calls,
+        run_time_strings: run_time.strings,
+        ..edits
+    }))
+}
+
+/// The reasons that the kind of the renamed thing adds, the file that the
+/// rename moves, and what a computed call can reach.
+fn check_subject(
+    held: Held<'_>,
+    answer: &mut ReferenceAnswer,
+    (member, new_name): (bool, Option<&str>),
+    cancel: &AtomicBool,
+) -> Result<(Option<Move>, Option<run_time::Renamed>), ReferenceError> {
+    use run_time::Renamed;
+    let resolved = answer.refusal.is_none();
+    if let Some(class) = answer.class.clone().filter(|_| resolved) {
+        let (moved, statics) = class::check(held, answer, &class, new_name, cancel)?;
+        return Ok((moved, Some(Renamed::Class { statics })));
+    }
+    if let Some(program) = answer.program.clone().filter(|_| resolved) {
+        let moved = program::check(held, answer, &program, new_name, cancel)?;
+        return Ok((moved, Some(Renamed::Program)));
+    }
+    let renamed = match answer.rename_kind {
+        _ if member => Some(Renamed::Member),
+        Some(OutlineKind::Procedure) if resolved => Some(Renamed::Procedure),
+        Some(OutlineKind::Function) if resolved => Some(Renamed::Function),
+        _ => None,
+    };
+    Ok((None, renamed))
+}
+
+/// The reasons that the places of a rename and the file that it moves give.
+fn check_places(held: Held<'_>, answer: &mut ReferenceAnswer, moved: Option<&Move>) {
+    let (host, session_root) = held;
+    let listed: Vec<&Path> = answer
+        .locations
+        .iter()
+        .map(|at| at.path.as_path())
+        .collect();
+    let name = answer.name.as_str();
+    let unsaved = never_saved(host, session_root, (name, name.len()), &listed);
+    answer.hidden.extend(unsaved);
+    let written = answer
+        .locations
+        .iter()
+        .chain(&answer.declarations)
+        .map(|at| at.path.clone())
+        .collect();
+    let linked = files::linked_names(held, answer, &written);
+    answer.hidden.extend(linked);
+    let link = moved.and_then(|(from, _)| files::link_that_moves(from));
+    answer.hidden.extend(link);
+}
+
+/// Why a buffer that no file holds stops a rename: the search reads the files
+/// of the workspace, so it does not list the places of such a buffer. `shortest`
+/// is the length of the shortest abbreviation of `name` that counts.
+fn never_saved(
+    host: &SessionHost,
+    session_root: &Path,
+    (name, shortest): (&str, usize),
+    listed: &[&Path],
+) -> Vec<String> {
+    let overlay = host
+        .with(|sessions| {
+            sessions
+                .get(session_root)
+                .map(|session| session.buffer_overlay())
+        })
+        .unwrap_or_default();
+    let breaks = |c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let writes = |word: &str| {
+        word.len() >= shortest
+            && name
+                .get(..word.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(word))
+    };
+    let mut reasons: Vec<String> = overlay
+        .iter()
+        .filter(|(path, text)| {
+            !path.exists() && !listed.contains(&path.as_path()) && text.split(breaks).any(writes)
+        })
+        .map(|(path, _)| {
+            format!(
+                "{} is open in the editor and is not on disk, and writes `{name}`: save it first",
+                path.display()
+            )
+        })
+        .collect();
+    reasons.sort();
+    reasons
 }
 
 /// What `prepareRename` of a database table or field needs: the name at the
@@ -373,6 +524,7 @@ fn absorb(into: &mut ReferenceAnswer, other: ReferenceAnswer) {
     into.bound_here.extend(other.bound_here);
     into.blocking_files.extend(other.blocking_files);
     into.skipped_files.extend(other.skipped_files);
+    into.dynamic.extend(other.dynamic);
     for (path, text) in other.texts {
         into.texts.entry(path).or_insert(text);
     }
@@ -447,6 +599,10 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         old_name: answer.name.clone(),
         skipped: unique(&answer.skipped_files),
         schema: None,
+        moved: None,
+        run_time: Vec::new(),
+        run_time_calls: 0,
+        run_time_strings: 0,
     })
 }
 
@@ -517,6 +673,10 @@ fn judge_schema(answer: &ReferenceAnswer) -> Outcome {
         old_name: answer.name.clone(),
         skipped: unique(&answer.skipped_files),
         schema: None,
+        moved: None,
+        run_time: Vec::new(),
+        run_time_calls: 0,
+        run_time_strings: 0,
     })
 }
 

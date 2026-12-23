@@ -20,24 +20,40 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'#' | b'$' | b'%' | b'&' | b'-' | b'_')
 }
 
-/// The line of the first preprocessor directive in `text` whose text holds
-/// `name`: a definition body (also over continued lines), an `&UNDEFINE`, an
+/// Each line of `text`, with whether it is a part of a preprocessor directive:
+/// a definition body (also over continued lines), an `&UNDEFINE`, an
 /// AppBuilder block. The conditions of `&IF` are not definitions.
-fn definition_holding(text: &str, name: &str) -> Option<usize> {
+fn directive_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let mut continued = false;
-    for (at, line) in text.lines().enumerate() {
+    text.split_inclusive('\n').map(move |line| {
         let trimmed = line.trim_start();
         let lower = trimmed.get(..7).unwrap_or(trimmed).to_ascii_lowercase();
         let condition = ["&if", "&elseif", "&else", "&endif", "&then"]
             .iter()
             .any(|word| lower.starts_with(word));
         let directive = continued || (trimmed.starts_with('&') && !condition);
-        if directive && holds_word(line, name) {
-            return Some(at + 1);
-        }
         continued = directive && line.trim_end().ends_with('~');
-    }
-    None
+        (line, directive)
+    })
+}
+
+/// The line of the first preprocessor directive in `text` whose text holds
+/// `name`.
+fn definition_holding(text: &str, name: &str) -> Option<usize> {
+    directive_lines(text)
+        .position(|(line, directive)| directive && holds_word(line, name))
+        .map(|at| at + 1)
+}
+
+/// Whether byte `offset` of `text` is in a preprocessor directive.
+pub fn in_definition(text: &str, offset: u32) -> bool {
+    let mut end = 0;
+    directive_lines(text)
+        .find(|(line, _)| {
+            end += line.len();
+            (offset as usize) < end
+        })
+        .is_some_and(|(_, directive)| directive)
 }
 
 /// Whether the name that follows `LIKE` in `rest` has `name` as a part:

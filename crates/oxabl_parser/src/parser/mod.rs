@@ -739,10 +739,17 @@ impl<'a> Parser<'a> {
         if let Some(range) = self.token_span(lo, hi) {
             self.dropped_ranges.push(range);
         }
-        match self.dropped.last_mut() {
-            Some(last) if last.1 >= lo => last.1 = last.1.max(hi),
-            _ => self.dropped.push((lo, hi)),
+        // A skipped clause can hold expressions that were dropped one by one,
+        // so the new range can begin before the ranges it overlaps.
+        let (mut lo, mut hi) = (lo, hi);
+        while let Some(&(last_lo, last_hi)) = self.dropped.last()
+            && last_hi >= lo
+        {
+            lo = lo.min(last_lo);
+            hi = hi.max(last_hi);
+            self.dropped.pop();
         }
+        self.dropped.push((lo, hi));
     }
 
     /// [`parse_expression`](Self::parse_expression) for an expression the
@@ -1849,6 +1856,15 @@ impl<'a> Parser<'a> {
     /// ranges.  This helper consumes the first part unconditionally, then
     /// continues consuming adjacent parts of the same kind.
     pub(crate) fn consume_widget_name(&mut self) {
+        let lo = self.current;
+        self.skip_widget_name();
+        // The tree holds no widget name here.
+        self.note_dropped(lo);
+    }
+
+    /// [`consume_widget_name`](Self::consume_widget_name) without the note
+    /// that the words were dropped.
+    pub(crate) fn skip_widget_name(&mut self) {
         if self.at_end() {
             return;
         }

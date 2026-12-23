@@ -762,6 +762,7 @@ dependencies = [
  "lsp-types",
  "oxabl_codegen",
  "oxabl_common",
+ "oxabl_daemon",
  "oxabl_dap",
  "oxabl_debug",
  "oxabl_formatter",
@@ -809,9 +810,12 @@ version = "0.13.0"
 dependencies = [
  "blake3",
  "encoding_rs",
+ "oxabl_ast",
  "oxabl_common",
  "oxabl_effects",
  "oxabl_index",
+ "oxabl_lexer",
+ "oxabl_parser",
  "oxabl_pipeline",
  "oxabl_semantic",
  "oxabl_sys",
@@ -886,8 +890,12 @@ dependencies = [
 name = "oxabl_dap"
 version = "0.3.0"
 dependencies = [
+ "oxabl_ast",
  "oxabl_debug",
+ "oxabl_index",
+ "oxabl_semantic",
  "oxabl_sys",
+ "oxabl_workspace",
  "rustix",
  "serde",
  "serde_json",
@@ -945,6 +953,7 @@ name = "oxabl_handles"
 version = "0.5.4"
 dependencies = [
  "oxabl_ast",
+ "oxabl_common",
  "oxabl_flow",
  "oxabl_lexer",
  "rustc-hash",
@@ -1089,6 +1098,7 @@ dependencies = [
  "oxabl_lexer",
  "oxabl_workspace",
  "rustc-hash",
+ "smallvec",
 ]
 
 [[package]]

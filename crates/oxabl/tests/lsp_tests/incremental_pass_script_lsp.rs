@@ -39,6 +39,10 @@ enum Step {
     /// A write on disk, of a new file or an old one.
     Write(&'static str, &'static str),
     Remove(&'static str),
+    /// A write on disk that the editor reports as a change.
+    Saved(&'static str, &'static str),
+    /// A removal from disk that the editor reports.
+    Deleted(&'static str),
     /// Open a buffer of a file that is not on disk.
     OpenNew(&'static str, &'static str),
     Close(&'static str),
@@ -80,8 +84,37 @@ fn start(root: &Path) -> Session {
         .0
 }
 
+/// A session of a client that watches the files, so that a pass after an edit
+/// keeps its list of files and stamps only those that can have changed.
+fn start_watching(root: &Path) -> Session {
+    let launch = Launch {
+        env: &[("OXABL_TEST_PASS_COUNTS", "1")],
+        ..Launch::default()
+    };
+    let params = json!({"capabilities": {
+        "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}
+    }});
+    let (mut session, early) =
+        Session::launch_with(root, params, launch, |_| {}).await_initialize();
+    let registration = json!("client/registerCapability");
+    let request = early
+        .into_iter()
+        .find(|message| message["method"] == registration)
+        .unwrap_or_else(|| session.wait_for(|message| message["method"] == registration));
+    session.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": null}));
+    session
+}
+
 impl Run {
     fn new(script: &Script) -> Run {
+        Run::with_client(script, start)
+    }
+
+    fn watching(script: &Script) -> Run {
+        Run::with_client(script, start_watching)
+    }
+
+    fn with_client(script: &Script, start: fn(&Path) -> Session) -> Run {
         let dir = tempfile::tempdir().unwrap();
         let root = oxabl_common::canonical_path(dir.path()).unwrap();
         write(&root, "oxabl.toml", script.config);
@@ -142,6 +175,22 @@ impl Run {
                 std::fs::remove_file(self.root.join(name)).unwrap();
                 self.disk.remove(name);
                 wait_for_the_walk();
+            }
+            Step::Saved(name, text) => {
+                write(&self.root, name, text);
+                self.disk.insert(name, text.to_string());
+                self.session.send(json!({
+                    "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+                    "params": {"changes": [{"uri": file_uri(&self.root.join(name)), "type": 2}]}
+                }));
+            }
+            Step::Deleted(name) => {
+                std::fs::remove_file(self.root.join(name)).unwrap();
+                self.disk.remove(name);
+                self.session.send(json!({
+                    "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+                    "params": {"changes": [{"uri": file_uri(&self.root.join(name)), "type": 3}]}
+                }));
             }
             Step::OpenNew(name, text) => {
                 self.session.open(&self.root.join(name), text);
@@ -270,6 +319,22 @@ impl Run {
             "the first pass of a new daemon analyses every file: {runs:?}"
         );
         found
+    }
+
+    /// Move a buffer, so that the next request runs a pass, and check the
+    /// symbols against a new daemon. The symbols are asked first: a request
+    /// for references stamps every file and would mend what the pass missed.
+    #[track_caller]
+    fn symbols_after_an_edit(&mut self, what: &str) -> Vec<String> {
+        let moved = format!("{}\n", self.text("q.p"));
+        self.apply(Step::Edit("q.p", Box::leak(moved.into_boxed_str())));
+        let got = self.symbols();
+        let want = self.fresh_answers().remove("workspace symbols").unwrap();
+        assert_eq!(
+            got, want,
+            "after {what}, the symbols differ from a new daemon"
+        );
+        got
     }
 
     /// Apply `step`, and check the answers against a new daemon.
@@ -788,5 +853,187 @@ fn edits_of_the_comments_and_the_white_space_of_an_include_keep_its_includers() 
         4,
         "{:?}",
         passes(&run.session)
+    );
+}
+
+/// Two texts of an include, and the program that declares the procedure `two`
+/// only with the second one. The symbol then says which text a pass read.
+const ONE: &str = "&GLOBAL-DEFINE one 1\n";
+const TWO: &str = "&GLOBAL-DEFINE two 1\n";
+const A_X_I: &str = "{x.i}\n&IF DEFINED(two) &THEN\nPROCEDURE two:\nEND PROCEDURE.\n&ENDIF\n";
+
+fn names_two(symbols: &[String]) -> bool {
+    symbols.iter().any(|row| row.contains("\"two\""))
+}
+
+#[test]
+fn a_change_that_the_editor_reports_reaches_the_pass_after_an_edit() {
+    let mut run = Run::watching(&script(&[("a.p", A_X_I), ("x.i", ONE)], &["q.p"]));
+    run.answers();
+    run.apply(Step::Saved("x.i", TWO));
+    let symbols = run.symbols_after_an_edit("x.i changed on disk");
+    assert!(names_two(&symbols), "{symbols:?}");
+}
+
+/// The watch of the editor names no file with this extension.
+#[test]
+fn an_include_that_no_watch_names_is_stamped_by_the_pass_after_an_edit() {
+    let mut run = Run::watching(&script(
+        &[
+            (
+                "a.p",
+                "{x.inc}\n&IF DEFINED(two) &THEN\nPROCEDURE two:\nEND PROCEDURE.\n&ENDIF\n",
+            ),
+            ("x.inc", ONE),
+        ],
+        &["q.p"],
+    ));
+    run.answers();
+    run.apply(Step::Write("x.inc", TWO));
+    let symbols = run.symbols_after_an_edit("x.inc changed on disk");
+    assert!(names_two(&symbols), "{symbols:?}");
+}
+
+/// A buffer is opened, saved and closed with no pass in between and no event:
+/// the pass must not trust the stamp of the read before.
+#[test]
+fn a_file_saved_by_a_buffer_that_is_gone_again_is_stamped() {
+    let mut run = Run::watching(&script(&[("a.p", A_X_I), ("x.i", ONE)], &["q.p"]));
+    run.answers();
+    run.apply(Step::OpenNew("x.i", ONE));
+    run.apply(Step::Edit("x.i", TWO));
+    run.apply(Step::Write("x.i", TWO));
+    run.apply(Step::Close("x.i"));
+    let symbols = run.symbols_after_an_edit("x.i was saved and closed");
+    assert!(names_two(&symbols), "{symbols:?}");
+}
+
+/// A symbolic link below the root can lead to a file that no watch reaches.
+/// The walk does not look into an excluded directory, so it does not meet one
+/// there.
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_symbolic_link_is_stamped_by_the_pass_after_an_edit() {
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("x.i");
+    std::fs::write(&target, ONE).unwrap();
+    let mut run = Run::watching(&Script {
+        config: "[workspace]\nname = \"script\"\n\
+            [workspace.sources]\ninclude_paths = [\".\"]\nexclude = [\"vendor\"]\n",
+        ..script(
+            &[(
+                "a.p",
+                "{vendor/x.i}\n&IF DEFINED(two) &THEN\nPROCEDURE two:\nEND PROCEDURE.\n&ENDIF\n",
+            )],
+            &["q.p"],
+        )
+    });
+    std::fs::create_dir(run.root.join("vendor")).unwrap();
+    std::os::unix::fs::symlink(&target, run.root.join("vendor/x.i")).unwrap();
+    run.answers();
+    std::fs::write(&target, TWO).unwrap();
+    let symbols = run.symbols_after_an_edit("the target of vendor/x.i changed");
+    assert!(names_two(&symbols), "{symbols:?}");
+}
+
+/// A watch can lose an event. The pass after an edit then trusts the file, but
+/// keeps the stamp of its read, so the next request for references finds the
+/// change.
+#[test]
+fn a_change_that_no_event_names_is_found_by_the_next_references() {
+    let mut run = Run::watching(&script(
+        &[("a.p", "{x.i}\nMESSAGE 1.\n"), ("x.i", "RUN b.p.\n")],
+        &["q.p"],
+    ));
+    run.answers();
+    run.apply(Step::Write("x.i", "RUN c.p.\n"));
+    // The buffer that moves does not include x.i.
+    let moved = run.step("x.i changed", Step::Edit("q.p", "RUN b.p.\nRUN c.p.\n\n"));
+    assert!(has(&moved, "q.p:c.p", "x.i@0:4"), "{moved:?}");
+}
+
+/// An editor can leave a directory out of its watch, and then no event says
+/// that a file came or went there.
+#[test]
+fn a_file_that_comes_or_goes_with_no_event_moves_the_stamp_of_its_directory() {
+    let mut run = Run::watching(&script(&[("a.p", A_X_I)], &["q.p"]));
+    run.answers();
+    run.apply(Step::Write("x.i", TWO));
+    let symbols = run.symbols_after_an_edit("x.i was made");
+    assert!(names_two(&symbols), "{symbols:?}");
+    run.apply(Step::Remove("x.i"));
+    let symbols = run.symbols_after_an_edit("x.i was removed");
+    assert!(!names_two(&symbols), "{symbols:?}");
+}
+
+/// The pass keeps a map from each path to the files that read it.
+#[test]
+fn a_file_that_reads_an_include_since_an_edit_is_checked_when_it_changes() {
+    let mut run = Run::watching(&script(
+        &[
+            ("a.p", "MESSAGE 1.\n"),
+            ("b.p", "{x.i}\nMESSAGE 1.\n"),
+            ("x.i", ONE),
+        ],
+        &["q.p", "a.p"],
+    ));
+    run.answers();
+    run.symbols_after_an_edit("the first edit");
+    run.apply(Step::Edit("a.p", A_X_I));
+    run.symbols_after_an_edit("a.p includes x.i");
+    run.apply(Step::Saved("x.i", TWO));
+    let symbols = run.symbols_after_an_edit("x.i changed on disk");
+    assert!(names_two(&symbols), "{symbols:?}");
+}
+
+/// c.p runs a.p, so the path of a.p stays in the table of the pass, and the
+/// files after a.p move up in the list. The pass keeps the list when no event
+/// reports the removal, and walks again when one does.
+fn a_file_is_checked_after_one_before_it_is_gone(removal: Step) {
+    let mut run = Run::watching(&script(
+        &[
+            ("a.p", "MESSAGE 1.\n"),
+            ("b.p", A_X_I),
+            ("c.p", "RUN a.p.\n"),
+            ("x.i", ONE),
+        ],
+        &["q.p"],
+    ));
+    run.answers();
+    run.symbols_after_an_edit("the first edit");
+    run.apply(removal);
+    run.symbols_after_an_edit("a.p was removed");
+    run.apply(Step::Saved("x.i", TWO));
+    let symbols = run.symbols_after_an_edit("x.i changed on disk");
+    assert!(names_two(&symbols), "{symbols:?}");
+}
+
+#[test]
+fn a_file_is_checked_after_one_before_it_is_gone_with_no_event() {
+    a_file_is_checked_after_one_before_it_is_gone(Step::Remove("a.p"));
+}
+
+#[test]
+fn a_file_is_checked_after_one_before_it_is_gone_with_an_event() {
+    a_file_is_checked_after_one_before_it_is_gone(Step::Deleted("a.p"));
+}
+
+/// The range of a symbol comes from the part of its file that the pass keeps.
+#[test]
+fn an_edit_of_the_white_space_reaches_the_pass_that_keeps_its_list() {
+    let mut run = Run::watching(&script(
+        &[("a.p", "PROCEDURE two:\nEND PROCEDURE.\n")],
+        &["q.p", "a.p"],
+    ));
+    run.answers();
+    run.symbols_after_an_edit("the first edit");
+    run.apply(Step::Edit("a.p", "PROCEDURE    two:\nEND PROCEDURE.\n"));
+    let answer = run
+        .session
+        .request("workspace/symbol", json!({"query": "two"}));
+    assert_eq!(
+        answer["result"][0]["location"]["range"]["start"]["character"],
+        json!(13),
+        "{answer}"
     );
 }

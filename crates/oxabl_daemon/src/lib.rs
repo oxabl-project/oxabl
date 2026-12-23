@@ -85,6 +85,7 @@ pub mod tools;
 pub mod transaction_blocks;
 pub mod transport;
 pub mod usage;
+mod watched;
 pub mod what_if;
 
 pub use dispatch::{ClientContext, Dispatch, MethodError, MethodResult};
@@ -92,6 +93,7 @@ pub use handshake::{default_dispatch, register_handshake};
 pub use idle::{Activity, Busy, DEFAULT_IDLE_TIMEOUT, IDLE_TIMEOUT_VARIABLE, parse_idle_timeout};
 pub use listener::{Listener, Stopper, connection_over, forwarding_connection_over};
 pub use methods::register_methods;
+pub use pass::store::{IndexStore, flush_index_store, set_index_store};
 pub use registry::{
     DaemonState, Discovery, daemon_state, discover, process_is_alive, register,
     registration_path_for, socket_path_for, stop_daemon, unregister,
@@ -286,4 +288,12 @@ mod process_tests {
         std::fs::remove_file(&file).unwrap();
         assert!(super::path_is_missing(&file));
     }
+}
+
+/// For the fuzz target `index_store`: decode `bytes` as the facts of the workspace index store
+/// and encode what they give. The outer `None` says that they do not decode, the inner one that
+/// the facts cannot be written again.
+#[doc(hidden)]
+pub fn reencode_index_store(bytes: &[u8]) -> Option<Option<Vec<u8>>> {
+    pass::codec::reencode(bytes)
 }

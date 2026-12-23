@@ -32,7 +32,7 @@ An event is a member as a method is, at the name in its declaration: go to super
 method and go to implementation read it, and the text below that says "method"
 holds for it too. A class has one event of a name, so two events of one name
 match without a look at their parameters, and an event matches no method. A use
-of an event does not resolve yet, so only the declaration answers.
+of an event (`E:Publish`, `obj:E:Subscribe`) answers as its declaration does.
 
 A call of an overloaded method means each overload, as go to definition lists
 them. A method that an `{include}` of its class declares is not read: the answer

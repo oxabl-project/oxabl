@@ -17,7 +17,7 @@ use oxabl_workspace::{FileSystem, PreprocessorConfig, WorkspaceConfig, is_logica
 use crate::config::ConfigOverrides;
 
 /// How the schema files of a workspace divide into databases.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum SchemaLayout {
     /// One name space over all of `schema_files`, in their order.
     #[default]
@@ -27,7 +27,7 @@ pub enum SchemaLayout {
 }
 
 /// The databases of a workspace in multi-database mode.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct MultiLayout {
     /// Every declared database, in connection order.
     pub databases: Vec<DatabaseFiles>,

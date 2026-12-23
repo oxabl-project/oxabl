@@ -153,7 +153,7 @@ follow. A bare number would let a user delete a procedure, a program or a class
 that such a call still reaches. So a count is marked when a call of the
 workspace can reach that kind of declaration.
 
-A call can reach an internal procedure or a function with no static trace in the caller: a `RUN` through a handle, a super procedure (`SESSION:ADD-SUPER-PROCEDURE`, then a plain `RUN name`), `PUBLISH` and `SUBSCRIBE`, a persistent trigger, a callback, a CALL object, `RUN VALUE`, `DYNAMIC-FUNCTION`. So a routine lens is marked when a call of the workspace can reach its name, and has an exact count otherwise. The rule is the one that makes a rename of the routine refuse (`docs/design/rename.md`): `Referent::search` builds one list of reasons for both.
+A call can reach an internal procedure or a function with no static trace in the caller: a `RUN` through a handle, a super procedure (`SESSION:ADD-SUPER-PROCEDURE`, then a plain `RUN name`), `PUBLISH` and `SUBSCRIBE`, a persistent trigger, a callback, a CALL object, `RUN VALUE`, `DYNAMIC-FUNCTION`. So a routine lens is marked when a call of the workspace can reach its name, and has an exact count otherwise. `Referent::search` builds one list of reasons for the lens and for a rename of the routine (`docs/design/rename.md`). A rename refuses on the same reasons, except a call with a computed name, which it only warns of.
 
 A declaration is marked only when the calls index shows a call that
 can reach it. Each workspace pass reads the calls of every file
@@ -329,7 +329,7 @@ change of a file on disk with and with no watcher event, and a change that
 comes while a search runs, run a new one; an answer that a later request can
 change is not kept); the counts for each kind of call that a search cannot
 follow (for routines, each row of the table above with a routine that it
-reaches and one that it cannot, and a rename of both that agrees with the lens; `RUN VALUE`, a computed persistent trigger and `CREATE CALL` for
+reaches and one that it cannot, and a rename of both that agrees with the lens (a computed name marks the lens and lets the rename through); `RUN VALUE`, a computed persistent trigger and `CREATE CALL` for
 programs; an override, an implementation and a property of a derived class;
 text that the preprocessor cannot decide; the dynamic and
 reflection calls for classes and members; a file that oxabl cannot read), and

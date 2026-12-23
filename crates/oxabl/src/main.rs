@@ -17,6 +17,7 @@ mod build_cmd;
 mod build_probe;
 mod build_run;
 mod build_view;
+mod cache_dir;
 mod check_delta;
 mod check_fix;
 mod check_hygiene;
@@ -27,6 +28,7 @@ mod dotnet_cmd;
 mod effects_cmd;
 mod explain;
 mod fix_cmd;
+mod index_store;
 mod init_cmd;
 mod mcp;
 mod paths;
@@ -579,7 +581,11 @@ enum Cli {
     /// is encrypted or that no include path holds) is skipped and named on
     /// stderr. When a use may hide in a file that oxabl reads, the new name is
     /// not a name or is a keyword, or it clashes with a declared name, nothing is
-    /// written and each reason is printed. The command writes every
+    /// written and each reason is printed. A call with a computed name (`RUN
+    /// VALUE`, `DYNAMIC-INVOKE`, `DYNAMIC-NEW` and the like) and a string that
+    /// can name the renamed thing do not stop the rename: the command prints
+    /// one warning on stderr, with how many there are and the first of their
+    /// places. The command writes every
     /// new file next to its old one first and then renames them one after
     /// another. A write that fails puts the files already renamed back. A crash
     /// during the renames can leave some files renamed, and a crash before them
@@ -1331,6 +1337,7 @@ fn main() -> ExitCode {
     // low `ulimit -s` limits (see `deep_nesting.rs`).
     let cli = oxabl_common::stack::run(Cli::parse);
     schema_cache::install();
+    index_store::install();
     // The server runs for hours: its check starts first. A command that ends
     // soon schedules its check after it has done its work.
     let after = matches!(
@@ -1347,6 +1354,7 @@ fn main() -> ExitCode {
     }
     // Every command may parse ABL: give it a stack of known size, not `ulimit -s`.
     let code = oxabl_common::stack::run(|| dispatch(cli));
+    oxabl_daemon::flush_index_store();
     // Test builds only: a test reads how many line tables the command built, and
     // how many programs it parsed.
     if std::env::var_os("OXABL_TEST_SOURCE_MAPS").is_some()

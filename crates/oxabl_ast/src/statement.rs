@@ -1739,6 +1739,9 @@ pub struct CreateAssignment {
 /// The body is a deferred trigger, not inline control flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WidgetTrigger {
+    /// Keys the reference entry of a `PERSISTENT RUN` name: one statement can
+    /// hold several triggers.
+    pub id: NodeId,
     pub events: Vec<Identifier>,
     pub action: OnAction,
 }

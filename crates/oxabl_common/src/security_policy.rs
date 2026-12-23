@@ -8,7 +8,7 @@ use crate::lint_severity::{MATCH_OPTIONS, compile_patterns, selects_parts};
 ///
 /// Every list of files is a list of globs relative to the directory that holds
 /// `oxabl.toml`, with the syntax of `[[workspace.lint.overrides]]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct SecurityPolicy {
     root: PathBuf,
     disable_triggers: Vec<glob::Pattern>,
@@ -16,7 +16,7 @@ pub struct SecurityPolicy {
 }
 
 /// One entry of `[workspace.lint.security.writers]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Writers {
     /// The table name or table pattern as written.
     key: String,

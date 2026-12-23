@@ -56,7 +56,7 @@ use crate::{FieldClasses, SecurityPolicy, Severity};
 /// (`unused-variable`), compared case-insensitively. Group selectors name a
 /// group (`strict.calls`) or a dotted prefix of one (`strict` selects every
 /// `strict.*` group).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct LintLayer {
     /// Lower-cased selector → `None` for *off*, `Some(sev)` for on at `sev`.
     rules: Vec<(String, Option<Severity>)>,
@@ -114,7 +114,7 @@ fn selects_group(selector: &str, group: &str) -> bool {
 }
 
 /// A [`LintLayer`] that applies only to files matching its patterns.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct LintScope {
     root: PathBuf,
     patterns: Vec<glob::Pattern>,
@@ -193,7 +193,7 @@ pub struct LintRuleRef<'a> {
 /// An empty map means every rule runs as its registry entry says by default.
 /// The map is *not* tied to a rule registry: selectors are plain strings, so a
 /// consumer-registered rule is configured the same way as a built-in one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct LintSeverityMap {
     base: LintLayer,
     /// Scopes not yet tested against a path.

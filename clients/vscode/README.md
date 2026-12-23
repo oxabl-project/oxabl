@@ -116,7 +116,7 @@ See all of oxabl's major features with screenshots at [oxabl.org/vscode](https:/
     - Go to definition
     - Go to implementation
     - Find all references
-    - Rename symbol
+    - Rename symbol, also classes, class members and programs. A rename of a class or a program renames its file (press Ctrl+Enter in the rename box to see the changes first)
     - Call hierarchy
     - Go to symbol in workspace
     - Outline

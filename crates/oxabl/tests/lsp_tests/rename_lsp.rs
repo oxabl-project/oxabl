@@ -405,106 +405,125 @@ fn a_function_and_its_calls_are_renamed() {
 }
 
 #[test]
-fn a_dynamic_call_that_can_reach_the_name_makes_the_rename_refuse() {
+fn a_dynamic_call_that_can_reach_the_name_warns_the_rename() {
     // `lib.p` runs persistently in `main.p`, so a `RUN VALUE(...) IN h` of
     // any unit can reach `doWork`.
-    let ws = Workspace::new(&[
-        ("lib.p", LIB),
-        ("main.p", MAIN),
-        ("dynamic-in.p", DYNAMIC_IN),
-    ]);
-    let main = ws.path("main.p");
+    let edited = warned_in(
+        &[
+            ("lib.p", LIB),
+            ("main.p", MAIN),
+            ("dynamic-in.p", DYNAMIC_IN),
+        ],
+        "main.p",
+        ("doWork IN", 0),
+        "doTask",
+        &["1 call(s)", "`doWork`", "dynamic-in.p:3"],
+    );
+    assert!(
+        edited
+            .values()
+            .any(|text| text.contains("PROCEDURE doTask:")),
+        "{edited:?}"
+    );
+    // A program that computes its own function names. A `RUN` calls no
+    // function, so a `RUN VALUE` is no warning of a function rename.
+    let f = format!(
+        "{FUNCTIONS}DEFINE VARIABLE cF AS CHARACTER NO-UNDO.\nMESSAGE DYNAMIC-FUNCTION(cF).\n"
+    );
+    warned_in(
+        &[("f.p", &f)],
+        "f.p",
+        ("fnTwice(3)", 0),
+        "fnDouble",
+        &["1 call(s)", "f.p:7"],
+    );
+    let f = format!("{FUNCTIONS}DEFINE VARIABLE cN AS CHARACTER NO-UNDO.\nRUN VALUE(cN).\n");
+    let ws = Workspace::new(&[("f.p", &f)]);
+    let path = ws.path("f.p");
     let mut session = Session::start(&ws.root);
-    session.open(&main, MAIN);
-    let message = refused(&mut session, &main, MAIN, "doWork IN", 0, "doTask");
-    assert!(message.contains("RUN VALUE"), "{message}");
-    assert!(!message.contains("; "), "{message}");
-    // The routine of a program that computes its own call names is out of
-    // reach of nobody: its own `RUN VALUE` and `DYNAMIC-FUNCTION` can run it.
-    for (what, own) in [
-        (
-            "RUN VALUE",
-            "DEFINE VARIABLE cN AS CHARACTER NO-UNDO.\nRUN VALUE(cN).\n",
-        ),
-        (
-            "DYNAMIC-FUNCTION",
-            "DEFINE VARIABLE cF AS CHARACTER NO-UNDO.\nMESSAGE DYNAMIC-FUNCTION(cF).\n",
-        ),
-    ] {
-        let f = format!("{FUNCTIONS}{own}");
-        let message = refused_in(&[("f.p", &f)], "f.p", "fnTwice(3)", 0, "fnDouble");
-        assert!(message.contains(what), "{what}: {message}");
-        assert!(!message.contains("; "), "{what}: {message}");
-    }
-    // A local name is out of reach of a dynamic call in another unit.
-    let files = renamed(&mut session, &main, MAIN, "hLib AS", 0, "hLibrary");
-    assert!(files[&main].contains("RUN doWork IN hLibrary."));
+    session.open(&path, &f);
+    let (answer, _, shown) =
+        rename_with_messages(&mut session, &path, &f, "fnTwice(3)", 0, "fnDouble");
+    apply(&answer, &mut BTreeMap::new());
+    assert_eq!(run_time_warning(&shown), None);
 }
 
 #[test]
-fn a_computed_call_anywhere_in_the_workspace_makes_the_rename_of_a_routine_refuse() {
+fn a_computed_call_anywhere_in_the_workspace_warns_the_rename_of_a_routine() {
     // `dynamic.p` runs a program by a computed name and calls a function by a
-    // computed name. A routine rename needs a workspace with no such call, so
-    // each routine of each other unit is refused, run persistently or not.
-    let ws = Workspace::new(&[
+    // computed name. Each routine rename goes through and names the call that
+    // can reach it.
+    let files = [
         ("lib.p", LIB),
         ("main.p", MAIN),
         ("dynamic.p", DYNAMIC),
         ("f.p", FUNCTIONS),
-    ]);
-    let mut session = Session::start(&ws.root);
-    let f = ws.path("f.p");
-    session.open(&f, FUNCTIONS);
-    let message = refused(&mut session, &f, FUNCTIONS, "fnTwice(3)", 0, "fnDouble");
-    assert!(message.contains("DYNAMIC-FUNCTION"), "{message}");
-    let lib = ws.path("lib.p");
-    session.open(&lib, LIB);
-    for needle in ["helper.", "doWork:"] {
-        let message = refused(&mut session, &lib, LIB, needle, 0, "assist");
-        assert!(message.contains("RUN VALUE"), "{needle}: {message}");
-    }
-    // A name that is not a routine is renamed.
-    let main = ws.path("main.p");
-    session.open(&main, MAIN);
-    let files = renamed(&mut session, &main, MAIN, "hLib AS", 0, "hLibrary");
-    assert!(
-        files[&main].contains("RUN doWork IN hLibrary."),
-        "{files:?}"
+    ];
+    warned_in(
+        &files,
+        "f.p",
+        ("fnTwice(3)", 0),
+        "fnDouble",
+        &["1 call(s)", "dynamic.p:3"],
     );
+    for needle in ["helper.", "doWork:"] {
+        warned_in(
+            &files,
+            "lib.p",
+            (needle, 0),
+            "assist",
+            &["1 call(s)", "dynamic.p:2"],
+        );
+    }
+    // A name that is not a routine has no warning.
+    let ws = Workspace::new(&files);
+    let main = ws.path("main.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&main, MAIN);
+    let (answer, _, shown) =
+        rename_with_messages(&mut session, &main, MAIN, "hLib AS", 0, "hLibrary");
+    let mut edited = BTreeMap::new();
+    apply(&answer, &mut edited);
+    assert!(
+        edited[&main].contains("RUN doWork IN hLibrary."),
+        "{edited:?}"
+    );
+    assert_eq!(run_time_warning(&shown), None);
 }
 
 #[test]
-fn a_program_that_hands_out_its_handle_or_is_a_super_procedure_makes_the_rename_refuse() {
+fn a_program_that_hands_out_its_handle_or_is_a_super_procedure_warns_the_rename() {
     // `THIS-PROCEDURE` given to another program.
     let lib = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN user.p (INPUT THIS-PROCEDURE).\n";
-    let message = refused_in(
+    warned_in(
         &[("lib.p", lib), ("dynamic-in.p", DYNAMIC_IN)],
         "lib.p",
-        "doWork:",
-        0,
+        ("doWork:", 0),
         "doTask",
+        &["dynamic-in.p:3"],
     );
-    assert!(message.contains("RUN VALUE"), "{message}");
     // A super procedure: any `RUN VALUE` of the workspace can reach it.
     let lib = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\n";
     let main = "DEFINE VARIABLE hLib AS HANDLE NO-UNDO.\n\
         RUN lib.p PERSISTENT SET hLib.\n\
         SESSION:ADD-SUPER-PROCEDURE(hLib).\n";
-    let message = refused_in(
+    warned_in(
         &[("lib.p", lib), ("main.p", main), ("dynamic.p", DYNAMIC)],
         "lib.p",
-        "doWork:",
-        0,
+        ("doWork:", 0),
         "doTask",
+        &["dynamic.p:2"],
     );
-    assert!(message.contains("RUN VALUE"), "{message}");
-    // Without a `RUN VALUE` or a `DYNAMIC-FUNCTION` anywhere, it is renamed.
+    // Without a computed call anywhere, there is no warning.
     let ws = Workspace::new(&[("lib.p", lib), ("main.p", main)]);
     let path = ws.path("lib.p");
     let mut session = Session::start(&ws.root);
     session.open(&path, lib);
-    let files = renamed(&mut session, &path, lib, "doWork:", 0, "doTask");
+    let (answer, _, shown) = rename_with_messages(&mut session, &path, lib, "doWork:", 0, "doTask");
+    let mut files = BTreeMap::new();
+    apply(&answer, &mut files);
     assert!(files[&path].contains("PROCEDURE doTask:"), "{files:?}");
+    assert_eq!(run_time_warning(&shown), None);
 }
 
 #[test]
@@ -546,23 +565,98 @@ fn a_run_of_r_code_that_sets_a_handle_makes_the_rename_of_its_routines_refuse() 
     assert!(files[&other].contains("PROCEDURE doThat:"), "{files:?}");
 }
 
-const STRINGS: &str = "DEFINE TEMP-TABLE ttEmp NO-UNDO\n\
-    \x20   FIELD empName AS CHARACTER.\n\
-    DEFINE VARIABLE hBuf AS HANDLE NO-UNDO.\n\
-    hBuf = BUFFER ttEmp:HANDLE.\n\
-    MESSAGE hBuf:BUFFER-FIELD(\"empName\"):BUFFER-VALUE.\n";
+#[test]
+fn a_string_that_holds_the_name_of_data_or_of_a_function_warns_the_rename() {
+    let table = "DEFINE TEMP-TABLE ttEmp NO-UNDO\n\
+        \x20   FIELD empName AS CHARACTER.\n\
+        DEFINE BUFFER bEmp FOR ttEmp.\n\
+        MESSAGE \"FOR EACH bEmp BY ttEmp.empName\".\n";
+    let function = "FUNCTION isOpen RETURNS LOGICAL ():\n    RETURN TRUE.\n\
+        END FUNCTION.\nMESSAGE \"WHERE isOpen() = TRUE\".\n";
+    for (file, text, needle, new_name, place) in [
+        (
+            "t.p",
+            table,
+            "ttEmp NO",
+            "ttStaff",
+            "t.p:4: a string holds `ttEmp`",
+        ),
+        (
+            "t.p",
+            table,
+            "empName AS",
+            "fullName",
+            "t.p:4: a string holds `empName`",
+        ),
+        (
+            "t.p",
+            table,
+            "bEmp FOR",
+            "bStaff",
+            "t.p:4: a string holds `bEmp`",
+        ),
+        (
+            "f.p",
+            function,
+            "isOpen",
+            "isShut",
+            "f.p:4: a string holds `isOpen`",
+        ),
+    ] {
+        let edited = warned_in(&[(file, text)], file, (needle, 0), new_name, &[place]);
+        let edited = edited.values().next().expect("an edited file");
+        // The declaration changes and the string keeps the old name.
+        assert!(edited.contains(new_name), "{edited}");
+        assert!(edited.contains(text.lines().last().unwrap()), "{edited}");
+    }
+}
 
 #[test]
-fn a_name_in_a_string_makes_the_rename_refuse() {
-    let ws = Workspace::new(&[("s.p", STRINGS)]);
-    let file = ws.path("s.p");
+fn a_string_that_is_the_name_of_a_local_procedure_warns_its_rename() {
+    let text = "PROCEDURE doWork:\nEND PROCEDURE.\n\
+        RUN VALUE(\"doWork\").\nMESSAGE \"doWork is done\".\n";
+    let ws = Workspace::new(&[("a.p", text)]);
+    let file = ws.path("a.p");
     let mut session = Session::start(&ws.root);
-    session.open(&file, STRINGS);
-    let message = refused(&mut session, &file, STRINGS, "empName AS", 0, "fullName");
-    assert!(message.contains("string"), "{message}");
-    // The variable is not named in any string.
-    let files = renamed(&mut session, &file, STRINGS, "hBuf AS", 0, "hBuffer");
-    assert!(files[&file].contains("hBuffer = BUFFER"));
+    session.open(&file, text);
+    let (answer, _, shown) =
+        rename_with_messages(&mut session, &file, text, "doWork:", 0, "doTask");
+    apply(&answer, &mut BTreeMap::new());
+    let warning = run_time_warning(&shown).expect("a warning");
+    assert!(
+        warning.contains("1 string(s) can reach `doWork`"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("a.p:3: a string holds `doWork`"),
+        "{warning}"
+    );
+}
+
+/// Nothing reads the name of a variable, a parameter, a stream or a frame from
+/// a string.
+#[test]
+fn a_string_that_holds_the_name_of_a_variable_or_a_frame_gives_no_warning() {
+    let text = "DEFINE INPUT PARAMETER cMode AS CHARACTER NO-UNDO.\n\
+        DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n\
+        DEFINE STREAM sOut.\n\
+        DEFINE FRAME fMain cName.\n\
+        cName = cMode.\n\
+        MESSAGE \"cName is empty\" \"cName\" \"cMode\" \"sOut\" \"fMain\".\n";
+    let ws = Workspace::new(&[("v.p", text)]);
+    let file = ws.path("v.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    for (needle, new_name) in [
+        ("cMode AS", "cKind"),
+        ("sOut.", "sLog"),
+        ("fMain cName", "fTop"),
+    ] {
+        let (answer, _, shown) =
+            rename_with_messages(&mut session, &file, text, needle, 0, new_name);
+        apply(&answer, &mut BTreeMap::new());
+        assert_eq!(run_time_warning(&shown), None, "{needle}");
+    }
 }
 
 const PREPROCESSED: &str = "&SCOPED-DEFINE sfx Name\n\
@@ -584,31 +678,6 @@ fn a_name_that_the_preprocessor_builds_makes_the_rename_refuse() {
     );
     let files = renamed(&mut session, &file, PREPROCESSED, "iPlain =", 0, "iSingle");
     assert_eq!(files[&file].matches("iSingle").count(), 2);
-}
-
-#[test]
-fn a_program_and_a_class_are_not_renamed() {
-    let class = "CLASS app.Calc:\n\
-        \x20   METHOD PUBLIC INTEGER Add():\n\
-        \x20       RETURN 1.\n\
-        \x20   END METHOD.\n\
-        END CLASS.\n";
-    let user = "DEFINE VARIABLE oCalc AS CLASS app.Calc NO-UNDO.\n\
-        oCalc = NEW app.Calc().\n\
-        RUN lib.p.\n";
-    let ws = Workspace::new(&[("app/Calc.cls", class), ("lib.p", LIB), ("u.p", user)]);
-    let file = ws.path("u.p");
-    let mut session = Session::start(&ws.root);
-    session.open(&file, user);
-    let message = refused(&mut session, &file, user, "lib.p", 0, "other");
-    assert!(message.contains("is a program"), "{message}");
-    let message = refused(&mut session, &file, user, "Calc()", 0, "Other");
-    assert!(message.contains("is a class"), "{message}");
-    // From the header of the class itself.
-    let class_file = ws.path("app/Calc.cls");
-    session.open(&class_file, class);
-    let message = refused(&mut session, &class_file, class, "Calc:", 0, "Other");
-    assert!(message.contains("is a class"), "{message}");
 }
 
 #[test]
@@ -757,7 +826,7 @@ fn prepare_rename_gives_the_range_and_the_name_or_says_why_not() {
         ("a.p", LOCALS),
         ("lib.p", LIB),
         ("main.p", MAIN),
-        ("dynamic-in.p", DYNAMIC_IN),
+        ("by-handle.p", BY_HANDLE),
     ]);
     let file = ws.path("a.p");
     let mut session = Session::start(&ws.root);
@@ -788,7 +857,7 @@ fn prepare_rename_gives_the_range_and_the_name_or_says_why_not() {
         answer["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("RUN VALUE"),
+            .contains("cannot follow"),
         "{answer}"
     );
 }
@@ -998,7 +1067,7 @@ fn an_unreadable_class_file_is_skipped_by_a_public_method_rename_and_is_named() 
 /// A member rename in a workspace that calls `unsubscribe` and reflects on
 /// classes, with the last line of `dyn.p` as given: the answer and the
 /// workspace, which the edit reads.
-fn member_rename_beside(last: &str) -> (Value, Workspace) {
+fn member_rename_beside(last: &str) -> (Value, Vec<String>, Workspace) {
     let dynamic = format!(
         "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n\
          DEFINE VARIABLE oCls AS Progress.Lang.Class NO-UNDO.\n\
@@ -1011,26 +1080,39 @@ fn member_rename_beside(last: &str) -> (Value, Workspace) {
     let caller = ws.path("caller.p");
     let mut session = Session::start(&ws.root);
     session.open(&caller, CALLER);
-    (rename(&mut session, &caller, CALLER, "Run()", 0, "Go"), ws)
+    let (answer, _, shown) = rename_with_messages(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    (answer, shown, ws)
 }
 
 #[test]
-fn a_method_of_another_class_named_unsubscribe_and_a_get_class_do_not_stop_a_member_rename() {
+fn a_computed_call_that_can_reach_a_member_warns_its_rename() {
     // A class event's Unsubscribe takes one or two arguments, and GetClass
     // gives a class, not a member.
-    let (answer, _ws) = member_rename_beside("oDot:Unsubscribe(cName, cName, cName).");
+    let (answer, shown, _ws) = member_rename_beside("oDot:Unsubscribe(cName, cName, cName).");
     apply(&answer, &mut BTreeMap::new());
-    // The same call with two arguments can be a class event's.
-    let message = refusal(&member_rename_beside("oDot:Unsubscribe(cName, cName).").0);
+    assert_eq!(run_time_warning(&shown), None);
+    // The same call with two arguments can be a class event's, a reflection
+    // call reaches a member by a name, and so does `DYNAMIC-INVOKE`.
+    for call in [
+        "oDot:Unsubscribe(cName, cName).",
+        "oCls:GetMethod(cName).",
+        "DYNAMIC-INVOKE(oDot, cName).",
+    ] {
+        let (answer, shown, _ws) = member_rename_beside(call);
+        apply(&answer, &mut BTreeMap::new());
+        let warning = run_time_warning(&shown).unwrap_or_else(|| panic!("{call}: {shown:?}"));
+        assert!(
+            warning.contains("1 call(s)") && warning.contains("dyn.p:5"),
+            "{call}: {warning}"
+        );
+    }
+    // A string that is the name is a spelling that the rename does not edit.
+    let (answer, shown, _ws) = member_rename_beside("DYNAMIC-INVOKE(oDot, \"Run\").");
+    apply(&answer, &mut BTreeMap::new());
+    let warning = run_time_warning(&shown).unwrap_or_else(|| panic!("{shown:?}"));
     assert!(
-        message.contains("a class event Subscribe can call it"),
-        "{message}"
-    );
-    // A reflection call that reaches a member by a name.
-    let message = refusal(&member_rename_beside("oCls:GetMethod(cName).").0);
-    assert!(
-        message.contains("a class reflection call can reach it"),
-        "{message}"
+        warning.contains("1 string(s)") && warning.contains("dyn.p:5: a string holds `Run`"),
+        "{warning}"
     );
 }
 
@@ -1666,7 +1748,7 @@ fn a_super_procedure_in_the_workspace_makes_the_rename_of_a_routine_refuse() {
 }
 
 #[test]
-fn an_event_name_in_another_file_makes_the_rename_of_a_routine_refuse() {
+fn an_event_name_in_another_file_warns_the_rename_of_a_routine() {
     let a = "PROCEDURE onSaved:\n    MESSAGE \"saved\".\nEND PROCEDURE.\n";
     let subscribe = "SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\n";
     let head = "DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\n";
@@ -1689,16 +1771,16 @@ fn an_event_name_in_another_file_makes_the_rename_of_a_routine_refuse() {
         ),
     ] {
         let b = format!("{head}{body}");
-        refused_for(
-            what,
+        let edited = warned_in(
             &[("a.p", a), ("b.p", &b)],
             "a.p",
             ("onSaved:", 0),
             "onStored",
-            "a string of the workspace is the name `onSaved`",
+            &["b.p:", "a string holds `onSaved`"],
         );
+        assert_eq!(edited.len(), 1, "{what}: {edited:?}");
     }
-    // Another event name does not stop the rename.
+    // Another event name gives no warning.
     let b = "PUBLISH \"somethingElse\".\n";
     let ws = Workspace::new(&[("a.p", a), ("b.p", b)]);
     let path = ws.path("a.p");
@@ -1709,7 +1791,7 @@ fn an_event_name_in_another_file_makes_the_rename_of_a_routine_refuse() {
 }
 
 #[test]
-fn an_event_statement_with_a_computed_name_makes_the_rename_of_a_routine_refuse() {
+fn an_event_statement_with_a_computed_name_warns_the_rename_of_a_routine() {
     // `RUN-PROCEDURE cProc` names the routine with an expression, which is no
     // name: any routine of a program whose handle another program holds.
     let a = "PROCEDURE onSaved:\n    MESSAGE \"saved\".\nEND PROCEDURE.\n\
@@ -1739,13 +1821,16 @@ fn an_event_statement_with_a_computed_name_makes_the_rename_of_a_routine_refuse(
         ),
     ] {
         let b = format!("{head}{body}");
-        refused_for(
-            what,
+        let edited = warned_in(
             &[("a.p", a), ("b.p", &b)],
             "a.p",
             ("onSaved:", 0),
             "onStored",
-            "computed name",
+            &["b.p:"],
+        );
+        assert!(
+            edited.values().any(|text| text.contains("PROCEDURE onStored:")),
+            "{what}: {edited:?}"
         );
     }
     // A subscription with no computed name is renamed.
@@ -1760,7 +1845,7 @@ fn an_event_statement_with_a_computed_name_makes_the_rename_of_a_routine_refuse(
 }
 
 #[test]
-fn a_string_that_names_the_routine_in_another_file_makes_the_rename_refuse() {
+fn a_string_that_names_the_routine_in_another_file_warns_its_rename() {
     let a = "PROCEDURE onEnd:\n    MESSAGE \"end\".\nEND PROCEDURE.\n";
     for (what, b) in [
         (
@@ -1792,32 +1877,31 @@ fn a_string_that_names_the_routine_in_another_file_makes_the_rename_refuse() {
             "DEFINE INPUT PARAMETER hA AS HANDLE NO-UNDO.\n\
              DEFINE VARIABLE hQ AS HANDLE NO-UNDO.\nDEFINE VARIABLE hS AS HANDLE NO-UNDO.\n{b}"
         );
-        refused_for(
-            what,
+        let edited = warned_in(
             &[("a.p", a), ("b.p", &b)],
             "a.p",
             ("onEnd:", 0),
             "onStop",
-            "a string of the workspace is the name `onEnd`",
+            &["b.p:4: a string holds `onEnd`"],
         );
+        assert_eq!(edited.len(), 1, "{what}: {edited:?}");
     }
 }
 
 #[test]
-fn a_new_routine_name_that_a_string_of_the_workspace_has_is_refused() {
+fn a_new_routine_name_that_a_string_of_the_workspace_has_is_warned_of() {
     // A later `PUBLISH "helper"` would run the renamed routine.
     let a = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN doWork.\n";
     for b in [
         "SUBSCRIBE TO \"helper\" ANYWHERE.\n",
         "hQ:SET-CALLBACK(\"OFF-END\", \"helper\", hA).\n",
     ] {
-        refused_for(
-            b,
+        warned_in(
             &[("a.p", a), ("b.p", b)],
             "a.p",
             ("doWork:", 0),
             "helper",
-            "a string of the workspace is the name `helper`",
+            &["b.p:1: a string holds the new name `helper`"],
         );
     }
 }
@@ -2186,28 +2270,26 @@ fn a_fan_out_over_many_units_is_one_reason_with_a_count() {
 }
 
 #[test]
-fn a_run_value_of_an_external_program_in_another_unit_makes_the_rename_of_a_procedure_refuse() {
+fn a_run_value_of_an_external_program_in_another_unit_warns_the_rename_of_a_procedure() {
     let a = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN doWork.\n";
     let other =
         "DEFINE VARIABLE cProg AS CHARACTER NO-UNDO.\ncProg = \"x.p\".\nRUN VALUE(cProg).\n";
-    let message = refused_in(
+    warned_in(
         &[("a.p", a), ("other.p", other)],
         "a.p",
-        "doWork:",
-        0,
+        ("doWork:", 0),
         "doStuff",
+        &["other.p:3"],
     );
-    assert!(message.contains("RUN VALUE"), "{message}");
     // A computed `DYNAMIC-FUNCTION` calls a function only.
     let other = "DEFINE VARIABLE cF AS CHARACTER NO-UNDO.\nMESSAGE DYNAMIC-FUNCTION(cF).\n";
-    let message = refused_in(
+    warned_in(
         &[("f.p", FUNCTIONS), ("other.p", other)],
         "f.p",
-        "fnTwice(3)",
-        0,
+        ("fnTwice(3)", 0),
         "fnDouble",
+        &["other.p:2"],
     );
-    assert!(message.contains("DYNAMIC-FUNCTION"), "{message}");
 }
 
 #[test]
@@ -2250,80 +2332,70 @@ fn refused_with(
 }
 
 #[test]
-fn a_callee_that_computes_a_call_through_a_handle_it_is_given_makes_the_rename_refuse() {
+fn a_callee_that_computes_a_call_through_a_handle_it_is_given_warns_the_rename() {
     let head = "DEFINE VARIABLE cProc AS CHARACTER NO-UNDO.\ncProc = \"on\" + \"Saved\".\n";
     let a = "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\nRUN b.p.\n";
     let handle = "DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\n";
     let cases = [
         (
-            "SOURCE-PROCEDURE",
             a.to_string(),
             format!("{head}RUN VALUE(cProc) IN SOURCE-PROCEDURE.\n"),
             "onSaved:",
-            "RUN VALUE",
         ),
         (
-            "DYNAMIC-FUNCTION in SOURCE-PROCEDURE",
             "FUNCTION getIt RETURNS INTEGER ():\n  RETURN 1.\nEND FUNCTION.\nRUN b.p.\n"
                 .to_string(),
             format!(
                 "{head}DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = DYNAMIC-FUNCTION(cProc IN SOURCE-PROCEDURE).\n"
             ),
             "getIt RETURNS",
-            "DYNAMIC-FUNCTION",
         ),
         (
-            "a subscriber that calls the publisher back",
             "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\nPUBLISH \"evt\".\n".to_string(),
             format!(
                 "{head}PROCEDURE evt:\n  RUN VALUE(cProc) IN SOURCE-PROCEDURE.\nEND PROCEDURE.\n"
             ),
             "onSaved:",
-            "RUN VALUE",
         ),
         (
-            "THIS-PROCEDURE:HANDLE",
             "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\n\
              DEFINE VARIABLE hMe AS HANDLE NO-UNDO.\nhMe = THIS-PROCEDURE:HANDLE.\nRUN b.p (hMe).\n"
                 .to_string(),
             format!("{handle}{head}RUN VALUE(cProc) IN h.\n"),
             "onSaved:",
-            "RUN VALUE",
         ),
     ];
-    for (what, a, b, needle, reason) in &cases {
-        refused_with(
-            what,
+    for (a, b, needle) in &cases {
+        warned_in(
             &[("a.p", a), ("b.p", b)],
             "a.p",
             (needle, 0),
             "onStored",
-            reason,
+            &["b.p:"],
         );
     }
 }
 
 #[test]
-fn a_single_run_or_singleton_handle_with_a_computed_call_makes_the_rename_refuse() {
+fn a_single_run_or_singleton_handle_with_a_computed_call_warns_the_rename() {
     let a = "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\n";
     for option in ["SINGLETON", "SINGLE-RUN"] {
         let b = format!(
             "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nDEFINE VARIABLE cProc AS CHARACTER NO-UNDO.\n\
              RUN a.p {option} SET h.\ncProc = \"on\" + \"Saved\".\nRUN VALUE(cProc) IN h.\n"
         );
-        refused_with(
-            option,
+        warned_in(
             &[("a.p", a), ("b.p", &b)],
             "a.p",
             ("onSaved:", 0),
             "onStored",
-            "RUN VALUE",
+            &["b.p:5"],
         );
     }
 }
 
 #[test]
-fn a_callback_with_a_computed_name_makes_the_rename_of_a_routine_refuse() {
+fn a_callback_with_a_computed_name_warns_the_rename_of_a_routine() {
     let head = "DEFINE INPUT PARAMETER hA AS HANDLE NO-UNDO.\n\
         DEFINE VARIABLE cProc AS CHARACTER NO-UNDO.\nDEFINE VARIABLE hQ AS HANDLE NO-UNDO.\n\
         cProc = \"on\" + \"Saved\".\nCREATE QUERY hQ.\n";
@@ -2340,13 +2412,18 @@ fn a_callback_with_a_computed_name_makes_the_rename_of_a_routine_refuse() {
     ] {
         let a = "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\n";
         let b = format!("{head}{call}");
-        refused_for(
-            what,
+        let edited = warned_in(
             &[("a.p", a), ("b.p", &b)],
             "a.p",
             ("onSaved:", 0),
             "onStored",
-            "computed name",
+            &["b.p:6"],
+        );
+        assert!(
+            edited
+                .values()
+                .any(|text| text.contains("PROCEDURE onStored:")),
+            "{what}: {edited:?}"
         );
     }
     // A callback that names its routine with a string is no computed name.
@@ -2562,9 +2639,47 @@ fn rename_with_logs(
     }
 }
 
+/// The one warning, among the messages that a rename showed, of what can name
+/// the renamed thing at run time and is not changed, if there is one.
+#[track_caller]
+pub(crate) fn run_time_warning(shown: &[String]) -> Option<&String> {
+    let mut warnings = shown
+        .iter()
+        .filter(|text| text.contains("at run time and are not changed:"));
+    let first = warnings.next();
+    assert!(warnings.next().is_none(), "two warnings: {shown:?}");
+    first
+}
+
+/// The rename of `needle` of `main` goes through, and its warning of what can
+/// name it at run time holds each of `places`. The new texts.
+#[track_caller]
+fn warned_in(
+    files: &[(&str, &str)],
+    main: &str,
+    (needle, occurrence): (&str, usize),
+    new_name: &str,
+    places: &[&str],
+) -> BTreeMap<PathBuf, String> {
+    let ws = Workspace::new(files);
+    let file = ws.path(main);
+    let text = files.iter().find(|(name, _)| *name == main).unwrap().1;
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    let (answer, _, shown) =
+        rename_with_messages(&mut session, &file, text, needle, occurrence, new_name);
+    let mut edited = BTreeMap::new();
+    apply(&answer, &mut edited);
+    let warning = run_time_warning(&shown).unwrap_or_else(|| panic!("no warning: {shown:?}"));
+    for place in places {
+        assert!(warning.contains(place), "`{place}` is not in: {warning}");
+    }
+    edited
+}
+
 /// The answer to `textDocument/rename`, the `window/logMessage` texts and the
 /// `window/showMessage` texts that arrived before it.
-fn rename_with_messages(
+pub(crate) fn rename_with_messages(
     session: &mut Session,
     file: &Path,
     text: &str,
@@ -2843,6 +2958,302 @@ fn a_workspace_method_named_like_a_built_in_member_is_renamed_and_the_built_in_c
     assert!(files[&file].contains("oErr:GetMessage(1)"), "{files:?}");
 }
 
+// Members of a class: docs/design/rename.md, "Members of a class".
+
+/// Rename occurrence 0 of `needle` in `main`, and each file of `files` after it.
+#[track_caller]
+fn edited(
+    files: &[(&str, &str)],
+    main: &str,
+    needle: &str,
+    new_name: &str,
+) -> BTreeMap<String, String> {
+    let ws = Workspace::new(files);
+    let file = ws.path(main);
+    let text = files.iter().find(|(name, _)| *name == main).unwrap().1;
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    let changed = renamed(&mut session, &file, text, needle, 0, new_name);
+    files
+        .iter()
+        .map(|(name, before)| {
+            let after = changed.get(&ws.path(name)).map_or(*before, String::as_str);
+            (name.to_string(), after.to_string())
+        })
+        .collect()
+}
+
+#[track_caller]
+fn assert_replaced(files: &[(&str, &str)], after: &BTreeMap<String, String>, old: &str, new: &str) {
+    for (name, before) in files {
+        assert_eq!(after[*name], before.replace(old, new), "{name}");
+    }
+}
+
+const BASE_FOO: &str = "CLASS Base:\n    METHOD PUBLIC VOID Foo():\n    END METHOD.\nEND CLASS.\n";
+const IFOO: &str = "INTERFACE IFoo:\n    METHOD PUBLIC VOID Foo().\nEND INTERFACE.\n";
+const SUB_IMPLEMENTS: &str = "CLASS Sub INHERITS Base IMPLEMENTS IFoo:\nEND CLASS.\n";
+const SIBLING: &str = "CLASS Other IMPLEMENTS IFoo:\n    METHOD PUBLIC VOID Foo():\n    \
+    END METHOD.\nEND CLASS.\n";
+const CALLS_FOO: &str = "DEFINE VARIABLE i AS CLASS IFoo NO-UNDO.\ni = NEW Sub().\ni:Foo().\n";
+
+#[test]
+fn a_method_that_a_subclass_inherits_to_implement_an_interface_is_renamed_with_it() {
+    let files = [
+        ("Base.cls", BASE_FOO),
+        ("IFoo.cls", IFOO),
+        ("Sub.cls", SUB_IMPLEMENTS),
+        ("Other.cls", SIBLING),
+        ("use.p", CALLS_FOO),
+    ];
+    for main in ["Base.cls", "IFoo.cls", "Other.cls"] {
+        let after = edited(&files, main, "Foo()", "Bar");
+        assert_replaced(&files, &after, "Foo()", "Bar()");
+    }
+}
+
+#[test]
+fn a_property_that_a_subclass_inherits_to_implement_an_interface_is_renamed_with_it() {
+    let property = "DEFINE PUBLIC PROPERTY Total AS INTEGER NO-UNDO GET. SET.\n";
+    let base = format!("CLASS Base:\n    {property}END CLASS.\n");
+    let iface = format!("INTERFACE IFoo:\n    {property}END INTERFACE.\n");
+    let files = [
+        ("Base.cls", base.as_str()),
+        ("IFoo.cls", iface.as_str()),
+        ("Sub.cls", SUB_IMPLEMENTS),
+    ];
+    for main in ["Base.cls", "IFoo.cls"] {
+        let after = edited(&files, main, "Total AS", "Amount");
+        assert_replaced(&files, &after, "Total", "Amount");
+    }
+}
+
+#[test]
+fn a_subclass_that_only_inherits_and_implements_a_known_built_in_does_not_stop_a_member_rename() {
+    let files = [
+        ("Base.cls", BASE_FOO),
+        (
+            "Sub.cls",
+            "CLASS Sub INHERITS Base IMPLEMENTS Progress.Collections.IIterator:\n\
+             END CLASS.\n",
+        ),
+    ];
+    let after = edited(&files, "Base.cls", "Foo()", "Bar");
+    assert_replaced(&files, &after, "Foo()", "Bar()");
+}
+
+#[test]
+fn a_private_member_of_another_class_of_the_hierarchy_is_not_renamed() {
+    let base = "CLASS Base:\n    DEFINE PRIVATE VARIABLE total AS INTEGER NO-UNDO.\n    \
+        METHOD PRIVATE VOID Reset():\n        total = 0.\n    END METHOD.\n    \
+        METHOD PUBLIC VOID Go():\n        Reset().\n    END METHOD.\nEND CLASS.\n";
+    let sub = "CLASS Sub INHERITS Base:\n    DEFINE PUBLIC VARIABLE total AS INTEGER NO-UNDO.\n    \
+        METHOD PUBLIC VOID Reset():\n    END METHOD.\nEND CLASS.\n";
+    let user = "DEFINE VARIABLE s AS CLASS Sub NO-UNDO.\ns = NEW Sub().\ns:total = 1.\n\
+        s:Reset().\n";
+    let files = [("Base.cls", base), ("Sub.cls", sub), ("use.p", user)];
+    for (needle, old, new) in [
+        ("total AS", "total", "amount"),
+        ("Reset()", "Reset", "Zeroize"),
+    ] {
+        let after = edited(&files, "Sub.cls", needle, new);
+        assert_eq!(after["Base.cls"], base, "{needle}");
+        assert_eq!(after["Sub.cls"], sub.replace(old, new), "{needle}");
+        assert_eq!(after["use.p"], user.replace(old, new), "{needle}");
+    }
+}
+
+#[test]
+fn a_private_member_renamed_to_a_name_that_a_superclass_has_is_refused() {
+    let base = "CLASS Base:\n    DEFINE PUBLIC VARIABLE amount AS INTEGER NO-UNDO.\n    \
+        METHOD PUBLIC VOID Bar():\n    END METHOD.\nEND CLASS.\n";
+    let sub = "CLASS Sub INHERITS Base:\n    DEFINE PRIVATE VARIABLE total AS INTEGER NO-UNDO.\n    \
+        METHOD PRIVATE VOID Foo():\n    END METHOD.\nEND CLASS.\n";
+    let files = [("Base.cls", base), ("Sub.cls", sub)];
+    for (needle, new) in [("total AS", "amount"), ("Foo()", "Bar")] {
+        refused_for(
+            needle,
+            &files,
+            "Sub.cls",
+            (needle, 0),
+            new,
+            "already a member",
+        );
+    }
+    // A protected member is not the private one of the superclass.
+    let protected = base
+        .replace("PUBLIC VARIABLE", "PROTECTED VARIABLE")
+        .replace("PUBLIC VOID", "PROTECTED VOID");
+    let files = [("Base.cls", protected.as_str()), ("Sub.cls", sub)];
+    for (needle, new) in [("total AS", "amount"), ("Foo()", "Bar")] {
+        refused_for(
+            needle,
+            &files,
+            "Sub.cls",
+            (needle, 0),
+            new,
+            "already a member",
+        );
+    }
+}
+
+#[test]
+fn a_member_renamed_to_a_method_of_progress_lang_object_is_refused() {
+    refused_for(
+        "ToString",
+        &[("Base.cls", BASE_FOO)],
+        "Base.cls",
+        ("Foo()", 0),
+        "ToString",
+        "Progress.Lang.Object",
+    );
+}
+
+#[test]
+fn a_data_member_below_a_superclass_that_does_not_resolve_is_refused() {
+    let sub = "CLASS Sub INHERITS Lib.Missing:\n    \
+        DEFINE PUBLIC VARIABLE total AS INTEGER NO-UNDO.\nEND CLASS.\n";
+    let message = refused_in(&[("Sub.cls", sub)], "Sub.cls", "total AS", 0, "amount");
+    assert!(message.contains("can declare `amount`"), "{message}");
+}
+
+#[test]
+fn a_data_member_of_a_serializable_class_is_refused() {
+    let members = "    DEFINE PUBLIC VARIABLE total AS INTEGER NO-UNDO.\n    \
+        DEFINE PUBLIC PROPERTY Label AS CHARACTER NO-UNDO GET. SET.\n    \
+        METHOD PUBLIC VOID Go():\n    END METHOD.\n";
+    let base = format!("CLASS Base SERIALIZABLE:\n{members}END CLASS.\n");
+    for needle in ["total AS", "Label AS"] {
+        refused_for(
+            needle,
+            &[("Base.cls", &base)],
+            "Base.cls",
+            (needle, 0),
+            "Amount",
+            "SERIALIZABLE",
+        );
+    }
+    // A subclass that is serializable has the member too.
+    let plain = format!("CLASS Base:\n{members}END CLASS.\n");
+    refused_for(
+        "serializable subclass",
+        &[
+            ("Base.cls", &plain),
+            (
+                "Sub.cls",
+                "CLASS Sub INHERITS Base SERIALIZABLE:\nEND CLASS.\n",
+            ),
+        ],
+        "Base.cls",
+        ("Label AS", 0),
+        "Amount",
+        "SERIALIZABLE",
+    );
+    // A method is not part of the serialized form, and a class that is not serializable has none.
+    let after = edited(&[("Base.cls", &base)], "Base.cls", "Go()", "Run2");
+    assert!(after["Base.cls"].contains("VOID Run2()"), "{after:?}");
+    let after = edited(&[("Base.cls", &plain)], "Base.cls", "Label AS", "Caption");
+    assert!(
+        after["Base.cls"].contains("PROPERTY Caption AS"),
+        "{after:?}"
+    );
+}
+
+// Events: an event is named only before `:Publish`, `:Subscribe` and `:Unsubscribe`.
+
+const PUBLISHER: &str = "CLASS Pub:\n    DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\n    \
+    METHOD PUBLIC VOID Fire():\n        Changed:Publish().\n        \
+    THIS-OBJECT:Changed:Publish().\n    END METHOD.\nEND CLASS.\n";
+const LISTENER: &str = "CLASS Sub:\n    METHOD PUBLIC VOID Handle():\n    END METHOD.\n\
+    END CLASS.\n";
+const SUBSCRIBES: &str = "DEFINE VARIABLE p AS CLASS Pub NO-UNDO.\n\
+    DEFINE VARIABLE s AS CLASS Sub NO-UNDO.\np = NEW Pub().\ns = NEW Sub().\n\
+    p:Changed:Subscribe(s:Handle).\np:Changed:Unsubscribe(s:Handle).\np:Fire().\n";
+
+#[test]
+fn a_class_event_is_renamed_with_each_publish_and_subscribe() {
+    let files = [
+        ("Pub.cls", PUBLISHER),
+        ("Sub.cls", LISTENER),
+        ("use.p", SUBSCRIBES),
+    ];
+    for (main, needle) in [("Pub.cls", "Changed SIGNATURE"), ("use.p", "Changed:")] {
+        let after = edited(&files, main, needle, "Moved");
+        assert_replaced(&files, &after, "Changed", "Moved");
+    }
+}
+
+#[test]
+fn an_inherited_event_and_a_static_event_are_renamed_through_the_subclass() {
+    let base = "CLASS Base:\n    DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\n    \
+        DEFINE PUBLIC STATIC EVENT Reset SIGNATURE VOID ().\nEND CLASS.\n";
+    let sub = "CLASS Sub INHERITS Base:\n    METHOD PUBLIC VOID Handle():\n    END METHOD.\n    \
+        METHOD PUBLIC VOID Wire():\n        THIS-OBJECT:Changed:Subscribe(Handle).\n        \
+        Changed:Unsubscribe(Handle).\n        Base:Reset:Subscribe(Handle).\n    \
+        END METHOD.\nEND CLASS.\n";
+    let user = "DEFINE VARIABLE s AS CLASS Sub NO-UNDO.\ns = NEW Sub().\n\
+        s:Changed:Subscribe(s:Handle).\nSub:Reset:Subscribe(s:Handle).\n";
+    let files = [("Base.cls", base), ("Sub.cls", sub), ("use.p", user)];
+    for (needle, old, new) in [
+        ("Changed SIGNATURE", "Changed", "Moved"),
+        ("Reset SIGNATURE", "Reset", "Cleared"),
+    ] {
+        let after = edited(&files, "Base.cls", needle, new);
+        assert_replaced(&files, &after, old, new);
+    }
+}
+
+#[test]
+fn an_interface_event_and_an_abstract_event_are_renamed_with_their_implementations() {
+    let iface = "INTERFACE INotify:\n    DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\n\
+        END INTERFACE.\n";
+    let base = "CLASS Base ABSTRACT IMPLEMENTS INotify:\n    \
+        DEFINE PUBLIC ABSTRACT EVENT Closed SIGNATURE VOID ().\n    \
+        DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\nEND CLASS.\n";
+    let user = "DEFINE VARIABLE n AS CLASS INotify NO-UNDO.\n\
+        DEFINE VARIABLE b AS CLASS Base NO-UNDO.\nn = b.\n\
+        n:Changed:Subscribe(THIS-PROCEDURE, \"onIt\").\n\
+        b:Closed:Subscribe(THIS-PROCEDURE, \"onIt\").\nPROCEDURE onIt:\nEND PROCEDURE.\n";
+    let files = [("INotify.cls", iface), ("Base.cls", base), ("use.p", user)];
+    for (main, needle, old, new) in [
+        ("INotify.cls", "Changed SIGNATURE", "Changed", "Moved"),
+        ("Base.cls", "Changed SIGNATURE", "Changed", "Moved"),
+        ("Base.cls", "Closed SIGNATURE", "Closed", "Shut"),
+        ("use.p", "Closed:Subscribe", "Closed", "Shut"),
+    ] {
+        let after = edited(&files, main, needle, new);
+        assert_replaced(&files, &after, old, new);
+    }
+}
+
+#[test]
+fn a_variable_that_has_the_name_of_an_event_is_not_renamed_with_it() {
+    let publisher = "CLASS Pub:\n    DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\n    \
+        METHOD PUBLIC VOID Fire():\n        THIS-OBJECT:Changed:Publish().\n    END METHOD.\n    \
+        METHOD PUBLIC VOID Other():\n        DEFINE VARIABLE Changed AS CLASS Sub NO-UNDO.\n        \
+        Changed:Publish().\n    END METHOD.\nEND CLASS.\n";
+    let sub = "CLASS Sub:\n    METHOD PUBLIC VOID Publish():\n    END METHOD.\nEND CLASS.\n";
+    let files = [("Pub.cls", publisher), ("Sub.cls", sub)];
+    let after = edited(&files, "Pub.cls", "Changed SIGNATURE", "Moved");
+    let expected = publisher
+        .replace("EVENT Changed", "EVENT Moved")
+        .replace("THIS-OBJECT:Changed", "THIS-OBJECT:Moved");
+    assert_eq!(after["Pub.cls"], expected);
+}
+
+#[test]
+fn an_event_that_reflection_can_name_is_warned_of() {
+    let user = "DEFINE VARIABLE p AS CLASS Pub NO-UNDO.\np = NEW Pub().\n\
+        MESSAGE p:GetClass():GetEvent(\"Changed\").\n";
+    warned_in(
+        &[("Pub.cls", PUBLISHER), ("use.p", user)],
+        "Pub.cls",
+        ("Changed SIGNATURE", 0),
+        "Moved",
+        &["use.p:3: a string holds `Changed`"],
+    );
+}
+
 const EVENT_BASE: &str = "CLASS app.EventBase ABSTRACT:\n\
     \x20   DEFINE PUBLIC ABSTRACT EVENT Changed SIGNATURE VOID (INPUT i AS INTEGER).\n\
     END CLASS.\n";
@@ -2883,4 +3294,80 @@ fn an_event_is_renamed_with_the_event_that_overrides_or_implements_it() {
             assert!(new_text.contains("EVENT Renamed "), "{file}: {new_text}");
         }
     }
+}
+
+// What OpenEdge 12.8.9 compiles decides which new names are refused.
+
+#[test]
+fn a_private_member_may_take_the_name_of_a_private_member_of_a_superclass() {
+    let base = "CLASS Base:\n    DEFINE PRIVATE VARIABLE amount AS INTEGER NO-UNDO.\n    \
+        METHOD PRIVATE VOID Bar():\n    END METHOD.\nEND CLASS.\n";
+    let sub = "CLASS Sub INHERITS Base:\n    DEFINE PRIVATE VARIABLE total AS INTEGER NO-UNDO.\n    \
+        METHOD PRIVATE VOID Foo():\n    END METHOD.\nEND CLASS.\n";
+    let files = [("Base.cls", base), ("Sub.cls", sub)];
+    for (needle, old, new) in [("total AS", "total", "amount"), ("Foo()", "Foo", "Bar")] {
+        let after = edited(&files, "Sub.cls", needle, new);
+        assert_eq!(after["Base.cls"], base, "{needle}");
+        assert_eq!(after["Sub.cls"], sub.replace(old, new), "{needle}");
+    }
+}
+
+#[test]
+fn a_data_member_may_take_the_name_of_a_method_of_its_hierarchy() {
+    let base = "CLASS Base:\n    METHOD PUBLIC VOID Bar():\n    END METHOD.\nEND CLASS.\n";
+    let sub = "CLASS Sub INHERITS Base:\n    DEFINE PUBLIC VARIABLE total AS INTEGER NO-UNDO.\n\
+        END CLASS.\n";
+    let files = [("Base.cls", base), ("Sub.cls", sub)];
+    let after = edited(&files, "Sub.cls", "total AS", "Bar");
+    assert_eq!(after["Base.cls"], base);
+    assert_eq!(after["Sub.cls"], sub.replace("total", "Bar"));
+}
+
+#[test]
+fn a_data_member_a_property_and_an_event_may_take_a_name_of_progress_lang_object() {
+    let class = "CLASS Base:\n    DEFINE PUBLIC VARIABLE amount AS INTEGER NO-UNDO.\n    \
+        DEFINE PUBLIC PROPERTY Caption AS CHARACTER NO-UNDO GET. SET.\n    \
+        DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\nEND CLASS.\n";
+    let user = "DEFINE VARIABLE b AS CLASS Base NO-UNDO.\nb = NEW Base().\n\
+        MESSAGE b:amount b:Caption.\n";
+    let other = "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\nMESSAGE o:ToString().\n";
+    let files = [("Base.cls", class), ("use.p", user), ("other.p", other)];
+    for (needle, old) in [
+        ("amount AS", "amount"),
+        ("Caption AS", "Caption"),
+        ("Changed SIGNATURE", "Changed"),
+    ] {
+        for new in ["ToString", "Clone"] {
+            let after = edited(&files, "Base.cls", needle, new);
+            assert_eq!(after["Base.cls"], class.replace(old, new), "{needle} {new}");
+            assert_eq!(after["use.p"], user.replace(old, new), "{needle} {new}");
+            // And back: the old name is one of `Progress.Lang.Object` now.
+            let renamed = [
+                ("Base.cls", after["Base.cls"].as_str()),
+                ("use.p", after["use.p"].as_str()),
+                ("other.p", other),
+            ];
+            let needle = needle.replace(old, new);
+            let back = edited(&renamed, "Base.cls", &needle, old);
+            assert_eq!(back["Base.cls"], class, "{needle}");
+            assert_eq!(back["use.p"], user, "{needle}");
+            assert_eq!(back["other.p"], other, "{needle}");
+        }
+    }
+}
+
+// `add` is a keyword and `+` is an operator: a call of a method `Add` is a
+// call, with and without a qualifier.
+#[test]
+fn a_method_named_add_is_renamed_at_a_call_without_a_qualifier() {
+    let class = "CLASS Cart:\n    DEFINE PUBLIC VARIABLE amount AS INTEGER NO-UNDO.\n    \
+        METHOD PUBLIC VOID Add(n AS INTEGER):\n    END METHOD.\n    \
+        METHOD PUBLIC VOID Fill():\n        Add(1).\n        add (+ amount).\n        \
+        THIS-OBJECT:Add(amount + 1).\n    END METHOD.\nEND CLASS.\n";
+    let user = "DEFINE VARIABLE c AS CLASS Cart NO-UNDO.\nc = NEW Cart().\nc:Add(+1).\n";
+    let files = [("Cart.cls", class), ("use.p", user)];
+    let after = edited(&files, "Cart.cls", "Add(n", "Put2");
+    let expected = |text: &str| text.replace("Add(", "Put2(").replace("add (", "Put2 (");
+    assert_eq!(after["Cart.cls"], expected(class));
+    assert_eq!(after["use.p"], expected(user));
 }

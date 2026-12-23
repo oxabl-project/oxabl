@@ -7,6 +7,7 @@
 //! `OXABL_TEST_PASS_COUNTS` is set: `oxabl-test: workspace pass analysed <n>
 //! of <m> files, kept <bytes> bytes, file list <kept|walked>`.
 
+use crate::daemon_cli_smoke::daemon_impacts;
 use crate::session;
 
 use std::collections::BTreeMap;
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use session::{Launch, Session, file_uri};
 
-const CONFIG: &str = "[workspace]\nname = \"incremental\"\n\
+pub(crate) const CONFIG: &str = "[workspace]\nname = \"incremental\"\n\
     [workspace.sources]\ninclude_paths = [\".\"]\n";
 
 const DEFS: &str = "PROCEDURE fromInclude:\n\
@@ -28,7 +29,7 @@ const MAIN: &str = "{defs.i}\n\
     oCalc = NEW app.Calc().\n\
     oCalc:Add(1).\n";
 
-const UTIL: &str = "PROCEDURE doWork:\n\
+pub(crate) const UTIL: &str = "PROCEDURE doWork:\n\
     \x20   RUN helper.\n\
     END PROCEDURE.\n\
     PROCEDURE helper:\n\
@@ -65,15 +66,15 @@ const FILLERS: usize = 40;
 /// and the files that read it.
 const BOUND: usize = 4;
 
-struct Workspace {
+pub(crate) struct Workspace {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// The text of each file, as the open buffers hold it.
-    texts: BTreeMap<&'static str, String>,
+    pub(crate) texts: BTreeMap<&'static str, String>,
 }
 
 impl Workspace {
-    fn new() -> Workspace {
+    pub(crate) fn new() -> Workspace {
         let dir = tempfile::tempdir().unwrap();
         let root = oxabl_common::canonical_path(dir.path()).unwrap();
         let mut texts = BTreeMap::new();
@@ -111,12 +112,12 @@ impl Workspace {
         }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }
 
     /// How many files a pass analyses: every file but the include file.
-    fn files(&self) -> usize {
+    pub(crate) fn files(&self) -> usize {
         self.texts
             .keys()
             .filter(|name| !name.ends_with(".i"))
@@ -199,7 +200,7 @@ fn open_all(ws: &Workspace) -> Session {
 }
 
 /// `(analysed, files)` of each pass the daemon of `session` ran so far.
-fn passes(session: &Session) -> Vec<(usize, usize)> {
+pub(crate) fn passes(session: &Session) -> Vec<(usize, usize)> {
     session
         .stderr()
         .lines()
@@ -248,7 +249,11 @@ fn answers(session: &mut Session, ws: &Workspace) -> BTreeMap<String, Value> {
 }
 
 /// The answers of [`answers`] at the open files `open`.
-fn answers_in(session: &mut Session, ws: &Workspace, open: &[&str]) -> BTreeMap<String, Value> {
+pub(crate) fn answers_in(
+    session: &mut Session,
+    ws: &Workspace,
+    open: &[&str],
+) -> BTreeMap<String, Value> {
     let mut found = BTreeMap::new();
     let references = [
         ("main.p", "Add("),
@@ -344,7 +349,7 @@ fn fresh_answers(ws: &Workspace) -> BTreeMap<String, Value> {
 }
 
 /// [`fresh_answers`] at the files `open`.
-fn fresh_answers_in(ws: &Workspace, open: &[&str]) -> BTreeMap<String, Value> {
+pub(crate) fn fresh_answers_in(ws: &Workspace, open: &[&str]) -> BTreeMap<String, Value> {
     let mut fresh = open_all(ws);
     let found = answers_in(&mut fresh, ws, open);
     let runs = passes(&fresh);
@@ -356,7 +361,11 @@ fn fresh_answers_in(ws: &Workspace, open: &[&str]) -> BTreeMap<String, Value> {
 }
 
 #[track_caller]
-fn assert_same(edited: &BTreeMap<String, Value>, fresh: &BTreeMap<String, Value>, what: &str) {
+pub(crate) fn assert_same(
+    edited: &BTreeMap<String, Value>,
+    fresh: &BTreeMap<String, Value>,
+    what: &str,
+) {
     for (key, value) in fresh {
         assert_eq!(
             edited.get(key),
@@ -812,5 +821,74 @@ fn a_pass_after_a_change_of_the_configuration_is_full() {
             .iter()
             .any(|&(analysed, files)| analysed == files),
         "the pass after a change of the configuration analysed every file: {runs:?}"
+    );
+}
+
+/// A catalog of .NET types with one class of the qualified name `name`.
+pub(crate) fn catalog(name: &str) -> String {
+    json!({"version": 1, "assemblies": ["A"], "types": [
+        {"name": name, "kind": "class", "assembly": "A"}
+    ]})
+    .to_string()
+}
+
+/// The kept part of a file says which class names it did not find, and a name in
+/// a namespace of the .NET catalog is not one of them. So a pass after a change
+/// of the catalog keeps no part of the pass before.
+#[test]
+fn a_changed_dotnet_catalog_analyses_the_files_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    let config = format!("{CONFIG}[dotnet]\ncatalog = \"catalog.json\"\n");
+    let text = "DEFINE VARIABLE oWidget AS CLASS Acme.Widget NO-UNDO.\n\
+        DEFINE VARIABLE oThing AS CLASS Other.Thing NO-UNDO.\n";
+    std::fs::write(root.join("oxabl.toml"), config).unwrap();
+    std::fs::write(root.join("catalog.json"), catalog("Other.Thing")).unwrap();
+    std::fs::write(root.join("use.p"), text).unwrap();
+    std::fs::write(root.join("other.p"), THIRD).unwrap();
+    let launch = Launch {
+        env: &[("OXABL_TEST_PASS_COUNTS", "1")],
+        ..Launch::default()
+    };
+    let mut session = Session::launch_with(&root, json!({"capabilities": {}}), launch, |_| {})
+        .await_initialize()
+        .0;
+    session.open(&root.join("other.p"), THIRD);
+    let subjects = ["Acme/Widget.cls", "Other/Thing.cls"]
+        .map(|file| json!({"kind": "file", "path": root.join(file)}));
+    let unresolved = |session: &Session| {
+        let answers = daemon_impacts(session, &root, &subjects);
+        let names = answers.iter().flat_map(|answer| {
+            let rows = answer["result"]["value"]["unresolved"].as_array();
+            rows.unwrap_or_else(|| panic!("impact gave {answer}"))
+        });
+        names
+            .map(|row| row["name"].as_str().unwrap().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unresolved(&session), ["acme.widget"]);
+
+    std::fs::write(root.join("catalog.json"), catalog("Acme.Widget")).unwrap();
+    // The client watches no `.json` file, so an edit of another file starts the pass.
+    let edited = format!("{THIRD}MESSAGE \"more\".\n");
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {
+            "textDocument": {"uri": file_uri(&root.join("other.p")), "version": 2},
+            "contentChanges": [{"text": edited}]
+        }
+    }));
+    // The answer says that the server has the edit, which the daemon connection
+    // could else overtake.
+    let symbols = session.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": file_uri(&root.join("other.p"))}}),
+    );
+    assert!(symbols.get("error").is_none(), "symbols gave {symbols}");
+    assert_eq!(
+        unresolved(&session),
+        ["other.thing"],
+        "the catalog has another class now; passes: {:?}",
+        passes(&session)
     );
 }

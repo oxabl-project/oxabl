@@ -375,6 +375,7 @@ fn builtin_referent(name: String, builtin: BuiltinReferent) -> Referent {
         gaps: Vec::new(),
         whole_name: true,
         builtin: Some(builtin),
+        judged_by_word: false,
     }
 }
 

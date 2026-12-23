@@ -42,13 +42,18 @@
 //! the path again would trust it. The table is shared between passes while no
 //! path comes or goes, and the records are shared one by one.
 
+pub(crate) mod codec;
+pub(crate) mod store;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use oxabl_common::LintSeverityMap;
+use oxabl_common::test_tally;
 use oxabl_daemon_protocol::SymbolRow;
 use oxabl_index::search::normalize_lexically;
 use oxabl_index::{DeferredProducers, SharedProducers};
@@ -67,6 +72,7 @@ use oxabl_workspace::{
 };
 
 use crate::session::{FileStamp, WorkspaceProgress};
+use crate::watched::reporting_dir;
 
 /// Open buffers by workspace path.
 pub(crate) type Overlay = HashMap<PathBuf, Arc<str>>;
@@ -128,10 +134,11 @@ impl FileSystem for OverlayFileSystem {
     }
 }
 
-/// The key of the token hashes of the daemon. The kept parts live in the
-/// memory of one process, so one binary makes every hash, and a token hash
-/// depends only on the text it is made from: the decoding and the rest of the
-/// configuration change the text or nothing. The key needs no part of either.
+/// The key of the token hashes of the daemon. One binary makes every hash that
+/// it compares (the store has the identity of the build in its key), and a
+/// token hash depends only on the text it is made from: the decoding and the
+/// rest of the configuration change the text or nothing. The key needs no part
+/// of either.
 static TOKEN_KEY: std::sync::LazyLock<TokenKey> =
     std::sync::LazyLock::new(|| TokenKey::new(blake3::hash(b"oxabl daemon pass").as_bytes()));
 
@@ -163,7 +170,7 @@ struct ReadStamp {
 pub(crate) struct Stamping {
     fs: OverlayFileSystem,
     seen: Mutex<HashMap<PathBuf, ReadStamp>>,
-    listed: Mutex<HashMap<PathBuf, FileStamp>>,
+    listed: Mutex<HashMap<PathBuf, Listing>>,
     /// The pass before, whose records give the token hash of a text that it
     /// read too, so a pass lexes only the texts that are new to it.
     known: Option<Arc<KeptPass>>,
@@ -172,7 +179,17 @@ pub(crate) struct Stamping {
 /// What a pass took from the file system, taken out of [`Stamping`].
 struct Seen {
     read: HashMap<PathBuf, ReadStamp>,
-    listed: HashMap<PathBuf, FileStamp>,
+    listed: HashMap<PathBuf, Listing>,
+}
+
+/// A directory as a pass listed it.
+#[derive(Clone)]
+struct Listing {
+    /// Taken before the listing.
+    stamp: FileStamp,
+    /// [`store::listing_hash`] of what was there; `None` when it could not be
+    /// listed.
+    entries: Option<[u8; 32]>,
 }
 
 impl Stamping {
@@ -211,13 +228,29 @@ impl Stamping {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Keep the stamp of `dir` the first time it is listed.
-    fn stamp_listed(&self, dir: &Path, stamp: FileStamp) {
-        self.listed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(dir.to_path_buf())
-            .or_insert(stamp);
+    /// Keep the stamp and the entries of `dir` the first time it is listed.
+    fn stamp_listed(&self, dir: &Path) {
+        let listed = || {
+            self.listed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        let stamp = FileStamp::capture(dir.to_path_buf());
+        // The stamp goes in before the entries are read, so the stamp that
+        // stays is the oldest.
+        match listed().entry(dir.to_path_buf()) {
+            std::collections::hash_map::Entry::Occupied(_) => return,
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                vacant.insert(Listing {
+                    stamp,
+                    entries: None,
+                });
+            }
+        }
+        let entries = store::listing_hash(&self.fs.disk, dir);
+        if let Some(listing) = listed().get_mut(dir) {
+            listing.entries = entries;
+        }
     }
 }
 
@@ -276,17 +309,17 @@ impl FileSystem for Stamping {
         relative: &Path,
         listed: &mut Vec<PathBuf>,
     ) -> Vec<PathBuf> {
-        self.stamp_listed(dir, FileStamp::capture(dir.to_path_buf()));
+        self.stamp_listed(dir);
         let start = listed.len();
         let found = self.fs.find_ignoring_case_listing(dir, relative, listed);
         for below in &listed[start..] {
-            self.stamp_listed(below, FileStamp::capture(below.clone()));
+            self.stamp_listed(below);
         }
         found
     }
 
     fn list_dir(&self, dir: &Path) -> Option<Vec<DirEntry>> {
-        self.stamp_listed(dir, FileStamp::capture(dir.to_path_buf()));
+        self.stamp_listed(dir);
         self.fs.list_dir(dir)
     }
 }
@@ -313,7 +346,139 @@ struct Input {
     absent: bool,
     /// The directory was listed. `Some(None)` when no stamp was taken: such a
     /// directory counts as changed at each pass.
-    listed: Option<Option<FileStamp>>,
+    listed: Option<Option<Listing>>,
+    /// What a watch of the files says of the path.
+    watch: Watch,
+}
+
+/// How a pass can know that a path changed without a look at it.
+#[derive(Clone, Default)]
+enum Watch {
+    /// No pass for a watching client has asked.
+    #[default]
+    Unknown,
+    /// The watch does not report each change of the path.
+    Unreported,
+    /// The watch reports each change ([`reporting_dir`]). The stamp of this
+    /// directory in [`KeptPass::dirs`] shows a path that came or went with no
+    /// event.
+    Reported(Arc<Path>),
+}
+
+/// What a pass that trusts the watch knows of the changes.
+struct Quiet<'c> {
+    /// The names of the files that changed since the pass before.
+    names: &'c [OsString],
+    /// The directories that lost or gained an entry.
+    dirs: HashSet<Arc<Path>>,
+}
+
+impl Quiet<'_> {
+    fn names(&self, path: &Path) -> bool {
+        names_file(self.names, path)
+    }
+}
+
+/// Whether one of `names` is the file name of `path`, in any case.
+fn names_file(names: &[OsString], path: &Path) -> bool {
+    path.file_name()
+        .is_none_or(|name| names.iter().any(|at| at.eq_ignore_ascii_case(name)))
+}
+
+impl Input {
+    /// Whether a pass can leave `path` on the disk unread.
+    fn trusted(&self, path: &Path, quiet: &Quiet<'_>) -> bool {
+        matches!(&self.watch, Watch::Reported(dir) if !quiet.dirs.contains(dir))
+            && !quiet.names(path)
+    }
+
+    /// Whether the watch of `path` has to be asked again: a pass that does not
+    /// trust the watch (`None`) asks for each path, and a quiet pass for a path
+    /// that may be another file now.
+    fn watch_is_old(&self, path: &Path, quiet: Option<&Quiet<'_>>) -> bool {
+        match (&self.watch, quiet) {
+            (Watch::Unknown, _) => false,
+            (_, None) => true,
+            (Watch::Unreported, Some(quiet)) => quiet.names(path),
+            (Watch::Reported(_), Some(quiet)) => !self.trusted(path, quiet),
+        }
+    }
+}
+
+/// The watch of a path that a pass read as `input` says. A directory that no
+/// record anchored before is stamped into `dirs`.
+fn watch_of(
+    root: &Path,
+    path: &Path,
+    input: &Input,
+    dirs: &mut HashMap<Arc<Path>, FileStamp>,
+) -> Watch {
+    let Some(dir) = reporting_dir(root, path) else {
+        return Watch::Unreported;
+    };
+    let dir = match dirs.get_key_value(dir.as_path()) {
+        Some((known, _)) => Arc::clone(known),
+        None => {
+            test_tally::count(test_tally::PASS_DIR_STAMPED);
+            let stamp = FileStamp::capture(dir.clone());
+            let dir: Arc<Path> = dir.into();
+            dirs.insert(Arc::clone(&dir), stamp);
+            dir
+        }
+    };
+    // Looked at after the stamp: a path that went or came since its read shows
+    // here, and one that does so later moves the stamp.
+    test_tally::count(test_tally::PASS_STAMPED);
+    let as_read = match path.try_exists() {
+        Ok(true) => !input.absent,
+        Ok(false) => input.read.is_none(),
+        Err(_) => false,
+    };
+    if as_read {
+        Watch::Reported(dir)
+    } else {
+        Watch::Unknown
+    }
+}
+
+/// How `path` is now, against what `input` says the pass before read. A
+/// `trusted` path is compared with the buffers only, and not with the disk.
+fn check_input(
+    path: &Path,
+    input: &Input,
+    trusted: bool,
+    overlay: &Overlay,
+    disk: &EncodedFileSystem,
+) -> ReadSince {
+    let there = || {
+        overlay.contains_key(path)
+            || (!trusted && {
+                test_tally::count(test_tally::PASS_STAMPED);
+                disk.exists(path)
+            })
+    };
+    let listing_moved = match &input.listed {
+        Some(Some(listing)) => listing.stamp.changed(),
+        Some(None) => true,
+        None => false,
+    };
+    if listing_moved || (input.absent && there()) {
+        return ReadSince::Moved;
+    }
+    match &input.read {
+        // Read from the disk, and nothing says that it changed.
+        Some(Some(stamp))
+            if trusted
+                && stamp.hash.is_some()
+                && stamp.disk.is_some()
+                && !overlay.contains_key(path) =>
+        {
+            ReadSince::Same
+        }
+        Some(Some(stamp)) => read_since(path, stamp, overlay, disk),
+        Some(None) if !trusted && !there() => ReadSince::Moved,
+        _ => ReadSince::Same,
+    }
 }
 
 /// What one file gives to a pass.
@@ -433,6 +598,43 @@ struct Entry {
     shared: Option<Arc<[IndexName]>>,
 }
 
+/// For each path id, the files whose entry reads it, as places in
+/// [`KeptPass::files`].
+#[derive(PartialEq, Eq)]
+struct Readers {
+    /// Where the places of each id start in `places`, and where the last ends.
+    starts: Vec<usize>,
+    places: Vec<u32>,
+}
+
+impl Readers {
+    fn of(paths: usize, files: &[PathBuf], entries: &HashMap<PathBuf, Entry>) -> Self {
+        let mut starts = vec![0; paths + 1];
+        for path in files {
+            for &id in entries[path].inputs.iter() {
+                starts[id as usize + 1] += 1;
+            }
+        }
+        for id in 0..paths {
+            starts[id + 1] += starts[id];
+        }
+        let mut next = starts.clone();
+        let mut places = vec![0; starts[paths]];
+        // Each file is a path of the table, whose ids are `u32`.
+        for (place, path) in (0_u32..).zip(files) {
+            for &id in entries[path].inputs.iter() {
+                places[next[id as usize]] = place;
+                next[id as usize] += 1;
+            }
+        }
+        Readers { starts, places }
+    }
+
+    fn places(&self, id: usize) -> &[u32] {
+        &self.places[self.starts[id]..self.starts[id + 1]]
+    }
+}
+
 /// Every path an analysis read or looked for, by id. Paths are kept as the
 /// analysis spelled them, as the buffers are matched by that spelling.
 #[derive(Clone, Default)]
@@ -467,7 +669,13 @@ pub(crate) struct KeptPass {
     /// root. Watchers do not reliably report changes behind a symlinked
     /// directory, so a list with this set is not kept across passes.
     walk_met_link: bool,
+    /// The stamps of the directories of [`Watch::Reported`] paths.
+    dirs: HashMap<Arc<Path>, FileStamp>,
     entries: HashMap<PathBuf, Entry>,
+    /// The entries by the paths they read. `None` after a change of the file
+    /// list or of the inputs of an entry; [`files_to_analyse`](Self::files_to_analyse)
+    /// then makes it again.
+    readers: Option<Arc<Readers>>,
     /// Whether the `SHARED` producer map was built, and so each entry has its
     /// `shared` names. When it was not, no analysis read it.
     scanned: bool,
@@ -507,7 +715,7 @@ pub(crate) struct Built {
 /// The fields are named one by one, so a new field of the configuration is a
 /// decision here, and no text of a `Debug` impl stands for a field. The
 /// formatter style is left out: only the formatter reads it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Hash)]
 pub(crate) struct ConfigKey {
     include_paths: Vec<PathBuf>,
     root_relative_include_paths: Vec<PathBuf>,
@@ -520,6 +728,8 @@ pub(crate) struct ConfigKey {
     features: FeaturesConfig,
     schema_loaded: bool,
     schema: blake3::Hash,
+    /// The catalog of .NET types, which says what a type name is.
+    dotnet: Option<blake3::Hash>,
     /// The pass keeps the usage rows of each file.
     usage: bool,
 }
@@ -544,6 +754,7 @@ impl ConfigKey {
             features: config.features,
             schema_loaded: config.schema_loaded,
             schema,
+            dotnet: config.dotnet.as_ref().map(|types| types.content_hash()),
             usage,
         }
     }
@@ -620,6 +831,11 @@ pub(crate) type Collect<'c> =
 
 /// What a pass needs besides its files.
 pub(crate) struct PassContext<'c> {
+    /// The workspace root, when a client watches its files.
+    pub watched_root: Option<&'c Path>,
+    /// The names of the files that changed since the pass before, when the
+    /// pass can trust the watch for the others.
+    pub quiet: Option<&'c [OsString]>,
     pub config: &'c PipelineConfig,
     pub fs: &'c PassFileSystem,
     pub jobs: usize,
@@ -742,11 +958,11 @@ fn scan_observed(
     )
 }
 
-/// Run `work` over `files` on `jobs` threads; the answers in `files` order.
-fn parallel<T: Send>(files: &[PathBuf], jobs: usize, work: impl Fn(&Path) -> T + Sync) -> Vec<T> {
-    let jobs = jobs.clamp(1, files.len().max(1));
+/// Run `work` over `items` on `jobs` threads; the answers in `items` order.
+fn parallel<I: Sync, T: Send>(items: &[I], jobs: usize, work: impl Fn(&I) -> T + Sync) -> Vec<T> {
+    let jobs = jobs.clamp(1, items.len().max(1));
     if jobs == 1 {
-        return files.iter().map(|path| work(path)).collect();
+        return items.iter().map(work).collect();
     }
     let next = AtomicUsize::new(0);
     let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
@@ -758,8 +974,8 @@ fn parallel<T: Send>(files: &[PathBuf], jobs: usize, work: impl Fn(&Path) -> T +
                         let mut mine = Vec::new();
                         loop {
                             let at = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(path) = files.get(at) else { break };
-                            mine.push((at, work(path)));
+                            let Some(item) = items.get(at) else { break };
+                            mine.push((at, work(item)));
                         }
                         mine
                     })
@@ -805,6 +1021,7 @@ pub(crate) fn full_pass(context: &PassContext<'_>, list: PassList) -> Built {
     kept.files = files;
     kept.walk_met_link = walk_met_link;
     kept.take_lazy_scans(&sink, &seen);
+    kept.mark_watched(context.watched_root);
     let analysed = kept.files.len();
     kept.finish(context.config, analysed, None)
 }
@@ -817,7 +1034,9 @@ impl KeptPass {
             inputs: Vec::new(),
             files: Arc::new(Vec::new()),
             walk_met_link: false,
+            dirs: HashMap::new(),
             entries: HashMap::new(),
+            readers: None,
             scanned: false,
             tables: Arc::from([]),
             graph: None,
@@ -1007,6 +1226,11 @@ impl KeptPass {
         self.check_path_table()?;
         self.check_entries_and_compaction()?;
         self.check_builtin_index()?;
+        if let Some(readers) = &self.readers
+            && **readers != Readers::of(self.table.paths.len(), &self.files, &self.entries)
+        {
+            return Err("the map of readers is not that of the entries".to_owned());
+        }
         if let Some(graph) = graph {
             crate::invariants::check_graph_edges_match_reads(self, graph)?;
         }
@@ -1262,6 +1486,7 @@ impl KeptPass {
             return;
         }
         self.scanned = true;
+        self.readers = None;
         let files = Arc::clone(&self.files);
         for path in files.iter() {
             let (names, observed) = scans.get(path).expect("the scan covers every file");
@@ -1317,6 +1542,7 @@ impl KeptPass {
         }
         self.table = Arc::new(table);
         self.inputs = inputs;
+        self.readers = None;
         self.assert_consistent();
     }
 
@@ -1336,6 +1562,7 @@ impl KeptPass {
             inputs: self.inputs.clone(),
             files: Arc::new(Vec::new()),
             walk_met_link: false,
+            dirs: self.dirs.clone(),
             entries: self
                 .entries
                 .iter()
@@ -1346,6 +1573,7 @@ impl KeptPass {
                 })
                 .map(|(path, entry)| (path.clone(), entry.clone()))
                 .collect(),
+            readers: self.readers.clone().filter(|_| current.is_none()),
             scanned: self.scanned,
             tables: Arc::clone(&self.tables),
             graph: None,
@@ -1456,38 +1684,48 @@ impl KeptPass {
     /// ids that an entry reads. An id whose text changed and whose token hash
     /// did not is not changed: it is in [`Changes::token_equal`], and its
     /// record now holds the new text.
-    fn changed_inputs(&mut self, overlay: &Overlay, disk: &EncodedFileSystem) -> Changes {
-        let exists = |path: &Path| overlay.contains_key(path) || disk.exists(path);
+    fn changed_inputs(
+        &mut self,
+        overlay: &Overlay,
+        disk: &EncodedFileSystem,
+        quiet: Option<&[OsString]>,
+        jobs: usize,
+    ) -> Changes {
         let mut changed = vec![false; self.inputs.len()];
         let mut token_equal = vec![false; self.inputs.len()];
         let mut touched = Vec::new();
         let mut retokened = Vec::new();
-        for (id, moved) in changed.iter_mut().enumerate() {
+        let quiet = self.begin_quiet(quiet);
+        let mut unwatched = Vec::new();
+        let ids: Vec<usize> = (0..self.inputs.len()).collect();
+        let checked = parallel(&ids, jobs, |&id| {
             let path = &self.table.paths[id];
             let input = &self.inputs[id];
-            *moved = match &input.read {
-                Some(Some(stamp)) => match read_since(path, stamp, overlay, disk) {
-                    ReadSince::Same => false,
-                    ReadSince::Touched(now) => {
-                        touched.push((id, now));
-                        false
-                    }
-                    ReadSince::TokenEqual(now) => {
-                        token_equal[id] = true;
-                        retokened.push((id, now));
-                        false
-                    }
-                    ReadSince::Moved => true,
-                },
-                Some(None) => !exists(path),
-                None => false,
-            };
-            *moved |= input.absent && exists(path);
-            *moved |= match &input.listed {
-                Some(Some(stamp)) => stamp.changed(),
-                Some(None) => true,
-                None => false,
-            };
+            let trusted = quiet
+                .as_ref()
+                .is_some_and(|quiet| input.trusted(path, quiet));
+            let watch_is_old = input.watch_is_old(path, quiet.as_ref());
+            (
+                watch_is_old,
+                check_input(path, input, trusted, overlay, disk),
+            )
+        });
+        for ((id, moved), (watch_is_old, since)) in changed.iter_mut().enumerate().zip(checked) {
+            if watch_is_old {
+                unwatched.push(id);
+            }
+            match since {
+                ReadSince::Same => {}
+                ReadSince::Touched(now) => touched.push((id, now)),
+                ReadSince::TokenEqual(now) => {
+                    token_equal[id] = true;
+                    retokened.push((id, now));
+                }
+                ReadSince::Moved => *moved = true,
+            }
+        }
+        for id in unwatched {
+            Arc::make_mut(&mut self.inputs[id]).watch = Watch::Unknown;
         }
         // A file that was written with the same text reads from its new stamp.
         for (id, now) in touched {
@@ -1512,6 +1750,54 @@ impl KeptPass {
         }
     }
 
+    /// Stamp the directories of a pass that trusts the watch, and forget those
+    /// that changed: [`mark_watched`](Self::mark_watched) stamps them again.
+    fn begin_quiet<'c>(&mut self, names: Option<&'c [OsString]>) -> Option<Quiet<'c>> {
+        let Some(names) = names else {
+            self.dirs.clear();
+            return None;
+        };
+        let dirs: HashSet<Arc<Path>> = self
+            .dirs
+            .iter()
+            .filter(|(_, stamp)| {
+                test_tally::count(test_tally::PASS_DIR_STAMPED);
+                stamp.changed()
+            })
+            .map(|(dir, _)| Arc::clone(dir))
+            .collect();
+        self.dirs.retain(|dir, _| !dirs.contains(dir));
+        Some(Quiet { names, dirs })
+    }
+
+    /// Ask the watch of `root` about each record that has no answer.
+    fn mark_watched(&mut self, root: Option<&Path>) {
+        let Some(root) = root else {
+            return;
+        };
+        for (input, path) in self.inputs.iter_mut().zip(&self.table.paths) {
+            if !matches!(input.watch, Watch::Unknown) {
+                continue;
+            }
+            let watch = watch_of(root, path, input, &mut self.dirs);
+            if !matches!(watch, Watch::Unknown) {
+                Arc::make_mut(input).watch = watch;
+            }
+        }
+    }
+
+    /// The stamp that the pass before the read of `path` took, for a path that
+    /// this pass did not have to look at.
+    pub(crate) fn trusted_stamp(&self, path: &Path, changed: &[OsString]) -> Option<FileStamp> {
+        let &id = self.table.ids.get(path)?;
+        let input = &self.inputs[id as usize];
+        let reported = matches!(input.watch, Watch::Reported(_)) && !names_file(changed, path);
+        match &input.read {
+            Some(Some(stamp)) if reported => stamp.disk.clone(),
+            _ => None,
+        }
+    }
+
     /// Clear the record of each path that changed: the analyses of this pass
     /// record it again.
     fn clear_moved(&mut self, changed: &[bool]) {
@@ -1523,17 +1809,37 @@ impl KeptPass {
     /// The files to analyse: the new ones, the ones that read a path that
     /// changed, and the ones that read a path whose tokens did not change when
     /// that path is the file itself or [`keeps`](Self::keeps) says no.
-    fn to_analyse(
-        &self,
+    ///
+    /// With `same_files`, `files` is the list of the pass before, so no file is
+    /// new and only the readers of a changed path are checked.
+    fn files_to_analyse(
+        &mut self,
         files: &[PathBuf],
+        same_files: bool,
         changes: &Changes,
         preprocessor: &PreprocessorConfig,
     ) -> Vec<PathBuf> {
         let any_token_equal = changes.token_equal.contains(&true);
         let neutral = any_token_equal && environment_is_neutral(preprocessor);
-        files
-            .iter()
+        let candidates: Vec<&PathBuf> = if same_files {
+            let (paths, entries) = (self.table.paths.len(), &self.entries);
+            let readers = self
+                .readers
+                .get_or_insert_with(|| Arc::new(Readers::of(paths, files, entries)));
+            let mut places: Vec<u32> = (0..paths)
+                .filter(|&id| changes.changed[id] || changes.token_equal[id])
+                .flat_map(|id| readers.places(id).iter().copied())
+                .collect();
+            places.sort_unstable();
+            places.dedup();
+            places.iter().map(|&at| &files[at as usize]).collect()
+        } else {
+            files.iter().collect()
+        };
+        candidates
+            .into_iter()
             .filter(|path| {
+                test_tally::count(test_tally::PASS_CHECKED);
                 let Some(entry) = self.entries.get(*path) else {
                     return true;
                 };
@@ -1606,6 +1912,13 @@ impl KeptPass {
                 ),
                 None => (self.absorb(path, [&observed], seen), None),
             };
+            if self
+                .entries
+                .get(path)
+                .is_none_or(|entry| *entry.inputs != *ids)
+            {
+                self.readers = None;
+            }
             let symbols = file_symbols(std::slice::from_ref(path))
                 .into_iter()
                 .chain(symbols)
@@ -1720,6 +2033,7 @@ fn drop_missing_from_kept_list(
         .cloned()
         .collect();
     *files = Arc::new(remaining);
+    kept.readers = None;
     for path in &gone {
         kept.entries.remove(path);
     }
@@ -1738,15 +2052,23 @@ pub(crate) fn incremental_pass(
         walk_met_link,
     } = list;
     let mut kept = previous.start(&files);
-    let changes = kept.changed_inputs(overlay, disk);
-    let mut again = kept.to_analyse(&files, &changes, &context.config.preprocessor);
-    if Arc::ptr_eq(&files, &previous.files) {
+    // A pass that was read from the store has no graph. Each of its inputs is
+    // read and hashed, which is too slow for one thread.
+    let loaded = previous.graph.is_none();
+    let jobs = if loaded { context.jobs } else { 1 };
+    let changes = kept.changed_inputs(overlay, disk, context.quiet, jobs);
+    let same_files = Arc::ptr_eq(&files, &previous.files);
+    let preprocessor = &context.config.preprocessor;
+    let mut again = kept.files_to_analyse(&files, same_files, &changes, preprocessor);
+    if same_files {
         drop_missing_from_kept_list(&mut files, &mut kept, &mut again, overlay, disk);
     }
-    if again.is_empty() && (Arc::ptr_eq(&files, &previous.files) || files == previous.files) {
+    let same_list = Arc::ptr_eq(&files, &previous.files) || files == previous.files;
+    if again.is_empty() && same_list && !loaded {
         kept.files = files;
         kept.walk_met_link = walk_met_link;
         kept.graph = previous.graph.clone();
+        kept.mark_watched(context.watched_root);
         return Refreshed::Same(Arc::new(kept));
     }
     context.progress.set_total(again.len());
@@ -1771,6 +2093,7 @@ pub(crate) fn incremental_pass(
     if let Some(sink) = sink {
         kept.take_lazy_scans(&sink, &seen);
     }
+    kept.mark_watched(context.watched_root);
     let analysed_again: HashSet<&PathBuf> = again.iter().collect();
     let removed: Vec<&FilePart> = previous
         .entries

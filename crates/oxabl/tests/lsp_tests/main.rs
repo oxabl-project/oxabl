@@ -78,6 +78,7 @@ mod include_parse_error_lsp;
 mod includer_context_lsp;
 mod incremental_pass_lsp;
 mod incremental_pass_script_lsp;
+mod index_store_lsp;
 mod inlay_hints_lsp;
 #[cfg(unix)]
 mod lex_parse_counts_lsp;
@@ -98,7 +99,9 @@ mod read_only_lsp;
 mod reference_lens_lsp;
 mod references_lsp;
 mod related_information_lsp;
+mod rename_class_lsp;
 mod rename_lsp;
+mod rename_program_lsp;
 mod schema_cache_lsp;
 mod schema_layout_df_lsp;
 mod schema_lsp;

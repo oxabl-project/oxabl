@@ -921,7 +921,7 @@ impl<'a> Collector<'a> {
                 Some(
                     Kind::Not
                         | Kind::Minus
-                        | Kind::Add
+                        | Kind::Plus
                         | Kind::Available
                         | Kind::Locked
                         | Kind::Ambiguous
@@ -965,7 +965,7 @@ impl<'a> Collector<'a> {
                     | Kind::LessThanOrEqual
                     | Kind::GreaterThanOrEqual
                     | Kind::NotEqual
-                    | Kind::Add
+                    | Kind::Plus
                     | Kind::Minus
                     | Kind::Star
                     | Kind::Slash
@@ -2611,7 +2611,7 @@ fn operand_before(kind: Kind) -> bool {
             | Kind::LessThanOrEqual
             | Kind::GreaterThanOrEqual
             | Kind::NotEqual
-            | Kind::Add
+            | Kind::Plus
             | Kind::Minus
             | Kind::Star
             | Kind::Slash

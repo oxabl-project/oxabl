@@ -896,7 +896,6 @@ fn opens_operand(kind: Kind) -> bool {
         kind,
         Kind::Equals
             | Kind::Plus
-            | Kind::Add
             | Kind::Minus
             | Kind::Star
             | Kind::Slash
@@ -929,10 +928,7 @@ fn opens_operand(kind: Kind) -> bool {
 
 /// An operator that can stand before its only operand.
 fn is_prefix(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Minus | Kind::Plus | Kind::Add | Kind::Not | Kind::LeftParen
-    )
+    matches!(kind, Kind::Minus | Kind::Plus | Kind::Not | Kind::LeftParen)
 }
 
 fn is_method_modifier(kind: Kind) -> bool {

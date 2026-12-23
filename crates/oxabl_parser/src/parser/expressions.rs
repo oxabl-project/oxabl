@@ -89,7 +89,7 @@ impl Parser<'_> {
             kind,
             Kind::Or
                 | Kind::And
-                | Kind::Add
+                | Kind::Plus
                 | Kind::Minus
                 | Kind::Star
                 | Kind::Slash
@@ -238,7 +238,7 @@ impl Parser<'_> {
         let mut links = 0;
         let mut expr = self.parse_multiplicative_from(first)?;
         loop {
-            if self.check(Kind::Add) || self.check(Kind::Minus) {
+            if self.check(Kind::Plus) || self.check(Kind::Minus) {
                 self.link(&mut links)?;
                 let lo = self.exprs.get(expr).span.start;
                 let op_kind = self.peek().kind;
@@ -246,7 +246,7 @@ impl Parser<'_> {
                 let right_exp = self.parse_multiplicative()?;
                 let hi = self.prev_end();
                 let kind = match op_kind {
-                    Kind::Add => ExpressionKind::Add(expr, right_exp),
+                    Kind::Plus => ExpressionKind::Add(expr, right_exp),
                     Kind::Minus => ExpressionKind::Minus(expr, right_exp),
                     _ => unreachable!(),
                 };
@@ -305,7 +305,7 @@ impl Parser<'_> {
     pub fn parse_unary(&mut self) -> ParseResult<ExprId> {
         // Most operands have no prefix: this path is a jump to
         // `parse_postfix`, with none of the registers the prefix forms save.
-        if matches!(self.peek().kind, Kind::Minus | Kind::Add | Kind::Not) {
+        if matches!(self.peek().kind, Kind::Minus | Kind::Plus | Kind::Not) {
             return self.parse_prefixed();
         }
         self.parse_postfix()
@@ -322,7 +322,7 @@ impl Parser<'_> {
             let hi = self.prev_end();
             return Ok(self.spanned_expr(lo, hi, ExpressionKind::Negate(expr)));
         }
-        if self.check(Kind::Add) {
+        if self.check(Kind::Plus) {
             // Unary plus — identity operation (e.g. "- + value" means subtract unary+value)
             self.advance();
             return self.nested(Self::parse_unary);
@@ -530,13 +530,14 @@ impl Parser<'_> {
         let widget = self.current;
         self.advance();
         if self.is_name_part() {
-            self.consume_widget_name();
+            let name = self.current;
+            self.skip_widget_name();
             if self.is_name_part() {
                 let field = self.peek();
-                // A reserved word there goes on with the expression, and `+`
-                // has the kind of the `ADD` keyword.
-                let reserved = oxabl_lexer::is_reserved_keyword(field.slice(self.source));
-                if field.kind != Kind::Add && !reserved {
+                // A reserved word there goes on with the expression.
+                if !oxabl_lexer::is_reserved_keyword(field.slice(self.source)) {
+                    // Only here: a rewind reads the word again as a name.
+                    self.note_dropped(name);
                     return;
                 }
             }

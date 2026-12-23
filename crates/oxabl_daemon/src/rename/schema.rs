@@ -130,7 +130,11 @@ pub fn rename_schema_object(
             return Ok(Err(RenameRefusal::only(early)));
         }
     }
-    let mut reasons = Vec::new();
+    let mut reasons = match ask.new_name {
+        // ABL takes a table or a field name in short.
+        Some(_) => super::never_saved(host, session_root, (&old, old.len().min(3)), &[]),
+        None => Vec::new(),
+    };
     let texts = read_df_files(&context, ask.documents, &mut reasons);
     let files = df_files(&context, session_root, &mut reasons);
     // A file that cannot be read hides what it names, so the databases that
@@ -201,6 +205,9 @@ fn code_side(
     };
     match judge_schema(&side.answer) {
         Ok(edits) => {
+            let written = edits.files.keys().cloned().collect();
+            let held = (host, session_root);
+            side.reasons = super::files::linked_names(held, &mut side.answer, &written);
             side.files = edits.files;
             side.texts = edits.texts;
             side.skipped = edits.skipped;
@@ -265,6 +272,10 @@ fn assemble(
         old_name: names.old.to_string(),
         skipped: code.skipped,
         schema: Some(change),
+        moved: None,
+        run_time: Vec::new(),
+        run_time_calls: 0,
+        run_time_strings: 0,
     }
 }
 

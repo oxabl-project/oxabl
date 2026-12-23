@@ -22,6 +22,8 @@ A request runs a pass when the stored pass is not current
   analyses only the files that changed and the files that read them.
 - `oxabl/reindex`. The pass is full.
 
+The first pass of a session starts from the facts that an earlier process stored, when there are any. It is then an incremental pass, which finds what changed since (`docs/design/workspace-index-store.md`).
+
 A `workspace/didChangeWatchedFiles` event starts a pass only through these
 rules. The server registers plain globs, and a client such as VS Code applies
 them to every workspace folder, so the server of one folder also gets the
@@ -185,6 +187,8 @@ reference lenses. The other requests (`workspace/symbol`, `oxabl/impact` and
 the includer contexts) run `ensure_workspace` and read the pass as it is, so
 they see a file that came or went through an event only.
 
+A content change needs no walk: see "Quiet passes".
+
 A file that came with no event, from a client that watches the files, is not in
 the pass that follows a move of the buffers. It is found by the freshness check
 of a references request. A watch also has startup and delivery latency: a file
@@ -205,7 +209,7 @@ not look up each kept entry in the new list.
 ## The next pass
 
 1. Take the list of files: walk the workspace, or keep the list (above).
-2. For each input of a kept part, find out whether it changed:
+2. For each input of a kept part, find out whether it changed (a quiet pass skips the disk for the paths of "Quiet passes"):
    - a path that a buffer holds: compare the hash of the buffer;
    - a path on disk with the same stamp: not changed;
    - a path on disk with a new stamp: read it and compare the hash. A save of
@@ -219,7 +223,9 @@ not look up each kept entry in the new list.
 3. Analyse again each new file and each file with a changed input, and each
    file with a token-equal input when that input is the file itself or the
    part cannot be kept (below). Drop the parts of removed files, and the paths
-   that no kept part reads.
+   that no kept part reads. A pass that keeps the list has no new file, so it
+   checks only the readers of the changed and token-equal paths ("The readers
+   of a path").
 4. When the earlier pass built the map of `SHARED` producers, scan the files of
    step 3 for the `SHARED` names they produce. When the map is not the same,
    run a full pass: each file can read that map, and no part records which
@@ -227,6 +233,26 @@ not look up each kept entry in the new list.
 5. Join the parts. When no file was analysed and the file list is the same,
    the daemon keeps the graph and the symbol rows that it has. A reference lens
    that holds the pass (`references::Pass`) then stays current.
+
+## Quiet passes
+
+A pass that keeps the file list is quiet: it does not look at the disk for a path when nothing says that the path can have changed. Without this, each pass stamps every input and every tracked file, and that grows with the workspace. A pass is not quiet when it walks, when it is full, or when the session has forgotten some of the changes (below).
+
+A quiet pass leaves a path unread and unstamped when all of these are true:
+
+- the watch of the files reports each change of the path (`watched::reporting_dir`): it is below the root, its extension is `i` or one of `ROOT_EXTENSIONS` in lower case, and no symbolic link leads to it (its canonical path is the path itself; for a path that is not there, this holds for the last directory that is there on the way to it). The answer is kept with the record of the path;
+- the stamp of that directory did not change (below);
+- no file with that name changed since the pass before. The session keeps the names that a `workspace/didChangeWatchedFiles` event reported (changed, created or deleted) and the names of the buffers that were opened, edited or closed (`watched::ChangedFiles`). A buffer counts because its file can be saved with no pass in between. Names are compared without case, so another spelling of a path does not hide a change. The session keeps at most 64 names; past that, the next pass is not quiet.
+
+A file can come or go with no event: an editor can exclude a directory from its watch. So the pass stamps each directory that anchors a path of the first condition, one stamp for each directory and not one for each file. A directory whose stamp changed gets no trust: the pass looks at each path below it that it anchors, and asks the watch about that path again. The directory stamp is taken before the pass last looks for the path, so a change after that look moves the stamp. A pass that does not trust the watch asks about each path again.
+
+A buffer is always compared, and a listed directory is always stamped. A path with another extension (`.inc`, `.f`) or outside the root is always stamped.
+
+A watch can also lose the event of a file whose content changed in place, or give it late. The pass after an edit then misses the change. For a path that a quiet pass did not look at, the snapshot keeps the stamp that was taken before the read, not a new one. So each freshness check still finds the change, and a request for references then runs a pass that is not quiet. The requests that read the pass with no freshness check (`workspace/symbol`, the includer contexts) can give the old answer until such a pass runs.
+
+## The readers of a path
+
+The kept parts have a map from each path to the files that read it (`Readers`). The files are places in the file list, so the map is right only for that list and for the inputs it was made from. A pass drops it when the list is not the list of the pass before, when a file leaves a kept list, when the inputs of an entry change (a new analysis, or the scan of the `SHARED` producers), and when the path table is numbered again. The next pass that needs it makes it again from all the entries. So a pass after an edit that leaves the inputs of the edited file as they were checks only the files that read the edited path, and a pass after an edit that changes them pays one walk of all the inputs, on the next pass. `check_invariants` compares the map with the entries, so the simulation tests check it after each step.
 
 ## Token-equal edits
 
@@ -368,10 +394,12 @@ A pass is full when:
 
 `ConfigKey` names each field of the configuration that an analysis reads:
 the include paths, the preprocessor settings, the file extensions, the
-decoding, the lint settings, the features and the schema. The schema is a
-hash of its tables, sequences and files in their order, so a schema that was
-parsed and one that the schema cache gave back have the same key. A new field of
-the configuration needs a line there.
+decoding, the lint settings, the features, the schema and the catalog of .NET
+types. The schema is a hash of its tables, sequences and files in their order,
+so a schema that was parsed and one that the schema cache gave back have the
+same key. The catalog is the hash of the bytes of its file: a type name in one
+of its namespaces gives no unresolved reference, so the parts of a pass depend
+on it. A new field of the configuration needs a line there.
 
 Two writes during one pass can give two analyses different text of one file.
 The part keeps the first hash, so the next pass analyses again each file that
@@ -420,10 +448,25 @@ about 17 ms after, on one thread):
 - the size estimate of the graph, 1.3 ms, is made when `oxabl/reindex` asks
   and not at each pass;
 - what is left is in system calls and in the copy of the table of kept parts:
-  the check of each input (3 ms), the stamps of the tracked files (1.3 ms), the
-  stamps that the next freshness check reads (1.3 ms), and the configuration
-  (a pass resolves `oxabl.toml` and the schema again, which is needed to see a
-  change that no client reported).
+  the check of each input, the stamps of the tracked files and the stamps that
+  the next freshness check reads (a quiet pass leaves out most of these, see
+  "Quiet passes"), and the configuration (a pass resolves `oxabl.toml` and the
+  schema again, which is needed to see a change that no client reported).
+
+The work of a pass after an edit of one file that no other file reads, for a
+client that watches the files, in counts (`pass_cost.rs` of the tests of
+`oxabl_daemon`):
+
+| Roots | Files walked | Paths stamped | Of them directories | Entries checked |
+| --- | --- | --- | --- | --- |
+| 1,000 | 0 | 16 | 11 | 1 |
+| 4,000 | 0 | 46 | 41 | 1 |
+
+The directory stamps still follow the workspace: they are how a quiet pass sees
+a file that came or went with no event. The copy of the kept parts, the join of
+the graph and the sort of the symbol rows also follow it, and no count covers
+them. Before quiet passes and the map of readers, the same pass stamped 2,022
+paths and checked 1,000 entries at 1,000 roots, and 8,022 and 4,000 at 4,000.
 
 ## Tests
 

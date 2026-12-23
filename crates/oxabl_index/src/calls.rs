@@ -154,13 +154,13 @@ pub struct FileCalls {
     /// The calls whose target is computed, from all the calls of the file,
     /// also past [`MAX_SITES`].
     pub dynamic: DynamicCalls,
-    /// Where the file sets a fact of `dynamic` on which the rename of a
-    /// routine refuses, in source order, at most [`MAX_SITES`]. The rules of
-    /// `strict.calls` report these.
+    /// Where the file sets a fact of `dynamic` that the rename of a routine
+    /// cannot follow, in source order, at most [`MAX_SITES`]. The rules of
+    /// `strict.calls` and `rename` report these.
     pub blockers: Vec<Blocker>,
 }
 
-/// What the rename of a routine refuses on, and the places.
+/// What the rename of a routine cannot follow, and the places.
 #[derive(Default)]
 struct Facts {
     dynamic: DynamicCalls,
@@ -196,6 +196,153 @@ pub enum Cause {
     TooManyCalls,
     /// `ADD-SUPER-PROCEDURE`.
     AddSuperProcedure,
+}
+
+/// A call whose target the text does not write as a name, so a rename cannot
+/// edit it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComputedCall {
+    pub at: Span,
+    pub form: ComputedForm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComputedForm {
+    /// `RUN VALUE(...)`.
+    RunValue,
+    /// `CREATE CALL`.
+    CreateCall,
+    /// `DYNAMIC-FUNCTION`.
+    DynamicFunction,
+    /// `DYNAMIC-INVOKE` or `DYNAMIC-PROPERTY`: `object` when the first argument
+    /// is not one string, `name` when the second is not.
+    Member {
+        word: &'static str,
+        object: bool,
+        name: bool,
+    },
+    /// `DYNAMIC-NEW`.
+    DynamicNew,
+    /// `GetClass`.
+    GetClass,
+    /// A reflection method that reaches a member, or lists the members.
+    Reflection,
+    /// The string form of a class event's `Subscribe` or `Unsubscribe`.
+    Subscribe,
+    /// An event statement or a callback, with its word.
+    Event(&'static str),
+}
+
+impl ComputedForm {
+    /// The word of the call.
+    pub fn word(self) -> &'static str {
+        match self {
+            ComputedForm::RunValue => "RUN VALUE",
+            ComputedForm::CreateCall => "CREATE CALL",
+            ComputedForm::DynamicFunction => "DYNAMIC-FUNCTION",
+            ComputedForm::Member { word, .. } | ComputedForm::Event(word) => word,
+            ComputedForm::DynamicNew => "DYNAMIC-NEW",
+            ComputedForm::GetClass => "GetClass",
+            ComputedForm::Reflection => "a reflection method",
+            ComputedForm::Subscribe => "Subscribe",
+        }
+    }
+}
+
+/// Each call of `source` that takes a computed name, in source order.
+pub fn computed_calls(source: &str) -> Vec<ComputedCall> {
+    let code: Vec<Token> = oxabl_lexer::tokenize(source)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, Kind::Comment | Kind::Eof))
+        .collect();
+    let refs: Vec<&Token> = code.iter().collect();
+    let mut facts = Facts::default();
+    note_event_names(source, &code, &mut facts);
+    note_name_facts(source, &code, &mut facts);
+    let mut found: Vec<ComputedCall> = facts
+        .blockers
+        .iter()
+        .filter_map(|blocker| match blocker.cause {
+            Cause::ComputedName(word) => Some(ComputedCall {
+                at: blocker.at,
+                form: ComputedForm::Event(word),
+            }),
+            _ => None,
+        })
+        .collect();
+    for (at, token) in code.iter().enumerate() {
+        if let Some(form) = computed_form(source, &code, &refs, at) {
+            found.push(ComputedCall {
+                at: Span {
+                    start: token.start,
+                    end: token.end,
+                },
+                form,
+            });
+        }
+    }
+    found.sort_by_key(|call| call.at.start);
+    found
+}
+
+/// The computed call that begins at token `at` of `code`, which holds no
+/// comment. `refs` are the same tokens.
+fn computed_form(source: &str, code: &[Token], refs: &[&Token], at: usize) -> Option<ComputedForm> {
+    let token = &code[at];
+    if token.kind == Kind::StringLiteral {
+        return None;
+    }
+    let word = text(source, token);
+    let next = code.get(at + 1);
+    let kind = next.map(|t| t.kind);
+    let opens = kind == Some(Kind::LeftParen);
+    let string = |open, index| argument_is_string(code, open, index);
+    match token.kind {
+        Kind::Run => {
+            let value = next.is_some_and(|t| same(text(source, t), "value"));
+            (value && !string(at + 2, 0)).then_some(ComputedForm::RunValue)
+        }
+        Kind::Create => (kind == Some(Kind::Call)).then_some(ComputedForm::CreateCall),
+        Kind::DynamicFunction => (opens && !names_one_string(source, refs.get(at + 2..)?))
+            .then_some(ComputedForm::DynamicFunction),
+        // `DYNAMIC-NEW name (arguments)`: the name is all up to the `(`.
+        Kind::DynamicNew => {
+            let literal = kind == Some(Kind::StringLiteral)
+                && code.get(at + 2).is_some_and(|t| t.kind == Kind::LeftParen);
+            (!literal).then_some(ComputedForm::DynamicNew)
+        }
+        _ if opens && (token.kind == Kind::DynamicInvoke || is_dynamic_property(word)) => {
+            let (object, name) = (!string(at + 1, 0), !string(at + 1, 1));
+            let word = if token.kind == Kind::DynamicInvoke {
+                "DYNAMIC-INVOKE"
+            } else {
+                "DYNAMIC-PROPERTY"
+            };
+            (object || name).then_some(ComputedForm::Member { word, object, name })
+        }
+        _ if opens && after_attribute_colon(code, at) => {
+            let empty = code.get(at + 2).is_some_and(|t| t.kind == Kind::RightParen);
+            if same(word, "GetClass") {
+                (!empty && !string(at + 1, 0)).then_some(ComputedForm::GetClass)
+            } else if is_member_reflection(word) {
+                (!string(at + 1, 0)).then_some(ComputedForm::Reflection)
+            } else if same(word, "Subscribe") || same(word, "Unsubscribe") {
+                let mut calls = DynamicCalls::default();
+                note_subscribe(source, refs, at + 2, &mut calls);
+                calls.subscribed_computed.then_some(ComputedForm::Subscribe)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `word` is `DYNAMIC-PROPERTY` or an abbreviation of it.
+fn is_dynamic_property(word: &str) -> bool {
+    const FULL: &str = "dynamic-property";
+    ("dynamic-prop".len()..=FULL.len()).contains(&word.len())
+        && FULL[..word.len()].eq_ignore_ascii_case(word)
 }
 
 /// The kinds of call that a file makes and that no static search can follow to
@@ -303,6 +450,16 @@ impl DynamicCalls {
     /// list.
     pub fn string_names(&self, name: &str) -> bool {
         self.name_strings.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether a member `name` can be reached by a string that is its name: by
+    /// a `Subscribe` of it, or by a call that reads a member name from a value.
+    pub fn member_read_by_string(&self, name: &str) -> bool {
+        let reads = self.dynamic_invoke
+            || self.dynamic_property
+            || self.member_reflection
+            || self.subscribed_computed;
+        self.subscribed.contains(&name.to_ascii_lowercase()) || reads && self.string_names(name)
     }
 
     /// Whether a `RUN` of the workspace names r-code of the program whose file
@@ -1075,6 +1232,31 @@ fn receiver(source: &str, toks: &[&Token], colon: usize, decls: &Decls) -> Recei
 /// block header before a statement that starts with the same word.
 fn after_attribute_colon(tokens: &[Token], at: usize) -> bool {
     at > 0 && tokens[at - 1].kind == Kind::Colon && tokens[at - 1].end == tokens[at].start
+}
+
+/// Whether `content`, of a string, is `name` or a list of names that holds it.
+pub fn is_named_by(content: &str, name: &str) -> bool {
+    is_name_list(content)
+        && content
+            .split(',')
+            .any(|part| part.eq_ignore_ascii_case(name))
+}
+
+/// The string literals of `source` that are `name`, or a list that holds it.
+pub fn name_strings(source: &str, name: &str) -> Vec<Span> {
+    oxabl_lexer::tokenize(source)
+        .iter()
+        .filter(|token| token.kind == Kind::StringLiteral)
+        .filter(|token| {
+            token
+                .text(source)
+                .is_some_and(|content| is_named_by(content, name))
+        })
+        .map(|token| Span {
+            start: token.start,
+            end: token.end,
+        })
+        .collect()
 }
 
 /// Whether `content` is a name, or a list of names with commas and no space.

@@ -48,6 +48,7 @@ import {
 import { definition } from "./scenarios/definition.mjs";
 import { newerBuild } from "./scenarios/newer-build.mjs";
 import { references } from "./scenarios/references.mjs";
+import { rename } from "./scenarios/rename.mjs";
 import { hierarchy } from "./scenarios/hierarchy.mjs";
 import { referenceLenses } from "./scenarios/reference-lenses.mjs";
 import { documentHighlight } from "./scenarios/document-highlight.mjs";
@@ -108,6 +109,7 @@ const SCENARIOS = [
   ["snippets", snippets],
   ["completion", completion],
   ["call-fill", callFill],
+  ["rename", rename],
   ["docs-view", docsView],
   ["lm-tools", lmTools],
   ["bundled", bundled],

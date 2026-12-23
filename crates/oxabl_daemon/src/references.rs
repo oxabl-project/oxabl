@@ -116,6 +116,9 @@ pub struct ReferenceAnswer {
     /// Whether the referent is a member of a class: a supertype's callers can
     /// reach it through an override or an implementation.
     pub member: bool,
+    /// Whether a class file declares the referent as a member, not through an
+    /// include.
+    pub data_member: bool,
     /// The workspace pass the search read, for [`Pass::is_current`]. `None`
     /// when the answer read no pass.
     pub pass: Option<Pass>,
@@ -130,6 +133,12 @@ pub struct ReferenceAnswer {
     /// referent at its name.
     pub rename_kind: Option<oxabl_pipeline::OutlineKind>,
     pub declarations: Vec<Target>,
+    /// For the rename of a class or an interface: what it is.
+    pub class: Option<oxabl_pipeline::ClassSubject>,
+    /// The file of the program that a rename is of.
+    pub(crate) program: Option<PathBuf>,
+    /// For a rename: the units that the search analysed.
+    pub searched: Vec<PathBuf>,
     /// For a rename: places that spell the name and that a unit binds to
     /// another declaration.
     pub elsewhere: Vec<oxabl_pipeline::OtherBinding>,
@@ -146,8 +155,9 @@ pub struct ReferenceAnswer {
     /// is. The rename of it is made by [`crate::rename::rename_schema_object`];
     /// the answer holds nothing else.
     pub schema: Option<SchemaObject>,
-    /// For the rename of a database table or field: the places that can name it
-    /// at run time, which the rename does not change.
+    /// For a rename: the places of the units that can name its subject at run
+    /// time, which the rename does not change. A class or program rename and
+    /// the strings of the whole workspace add theirs.
     pub dynamic: Vec<oxabl_pipeline::DynamicUse>,
 }
 
@@ -178,6 +188,11 @@ impl Pass {
             Ok(Ok(Ok(graph))) if graph.gaps.is_empty() => Some(Pass(Arc::downgrade(&graph.graph))),
             _ => None,
         }
+    }
+
+    /// Whether this is the pass of `graph`.
+    pub(crate) fn is_of(&self, graph: &Arc<ReverseGraph>) -> bool {
+        self.same(&Pass(Arc::downgrade(graph)))
     }
 
     /// Whether both are one pass.
@@ -212,27 +227,6 @@ enum Local {
 struct Rename {
     subject: RenameSubject,
     new_name: String,
-}
-
-impl Rename {
-    /// Why the new name is unsafe for the workspace as a whole: a routine that
-    /// takes the name of a string that a callback, an event or a computed
-    /// `RUN` can read as a routine name.
-    fn workspace_reasons(&self, dynamic: &oxabl_index::calls::DynamicCalls) -> Vec<String> {
-        let routine = matches!(
-            self.subject.kind,
-            oxabl_pipeline::OutlineKind::Procedure | oxabl_pipeline::OutlineKind::Function
-        );
-        let new = &self.new_name;
-        let same = new.eq_ignore_ascii_case(&self.subject.referent.name);
-        if routine && !same && dynamic.string_names(new) {
-            return vec![format!(
-                "a string of the workspace is the name `{new}`: a callback, an event or a \
-                 `RUN VALUE` that names it would run the renamed routine"
-            )];
-        }
-        Vec::new()
-    }
 }
 
 /// Answer `query` for the unit `root` of the workspace at `session_root`.
@@ -435,11 +429,6 @@ pub fn answer_batch(
                     search.hidden = found.hidden;
                     search.blocking_files = found.blocking_files;
                     search.skipped_files = found.skipped;
-                    if let Some(rename) = &search.rename {
-                        search
-                            .hidden
-                            .extend(rename.workspace_reasons(graph.graph.dynamic_calls()));
-                    }
                     search.units = found.units;
                 }
                 Ok(Err(reason)) => {
@@ -573,7 +562,13 @@ pub fn answer_batch(
             let reasons = unreached_includers(graph, &analysed, &parts, &rename.subject);
             search.hidden.extend(reasons);
         }
-        answers[at] = Some(Ok(search.finish(remote, failed)));
+        let searched = search.rename.as_ref().map(|_| {
+            let units = search.units.iter().cloned();
+            std::iter::once(root.to_path_buf()).chain(units).collect()
+        });
+        let mut answer = search.finish(remote, failed);
+        answer.searched = searched.unwrap_or_default();
+        answers[at] = Some(Ok(answer));
     }
     BatchAnswer {
         answers: answers
@@ -615,7 +610,7 @@ fn builtin_search(
 /// The folders that hold the sources of the OpenEdge installation: `[workspace.sources].dlc`
 /// (or `OXABL_DLC_SOURCES`), and the include paths that came from a `$DLC` entry. No search
 /// of a built-in name reads a file in them.
-fn installation_sources(workspace: &crate::session::WorkspaceSnapshot) -> Vec<PathBuf> {
+pub(crate) fn installation_sources(workspace: &crate::session::WorkspaceSnapshot) -> Vec<PathBuf> {
     workspace
         .config
         .dlc_sources
@@ -858,10 +853,19 @@ impl Pending {
         answer.resolved = true;
         answer.volatile = self.volatile;
         answer.member = referent.is_member();
+        answer.data_member = referent.is_class_member();
         answer.pass = self.pass;
         answer.hidden = std::mem::take(&mut self.hidden);
         answer.name = referent.name.clone();
         answer.rename_kind = self.rename.as_ref().map(|rename| rename.subject.kind);
+        answer.class = self
+            .rename
+            .as_ref()
+            .and_then(|rename| rename.subject.class.clone());
+        answer.program = self
+            .rename
+            .as_ref()
+            .and_then(|rename| rename.subject.program.clone());
         answer.declarations = referent.declarations();
         answer.blocking_files = std::mem::take(&mut self.blocking_files);
         answer.skipped_files = std::mem::take(&mut self.skipped_files);
@@ -1229,6 +1233,8 @@ fn schema_rename_local(
             referent: referent.clone(),
             kind,
             schema: Some(object.clone()),
+            class: None,
+            program: None,
         },
         new_name: new_name.to_string(),
     };

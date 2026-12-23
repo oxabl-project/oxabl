@@ -33,6 +33,10 @@ mod propath;
 mod rcode;
 #[path = "build_openedge/rcode_oracle.rs"]
 mod rcode_oracle;
+#[path = "build_openedge/rename.rs"]
+mod rename;
+#[path = "common/rename_shapes.rs"]
+mod rename_shapes;
 #[path = "build_openedge/runtime.rs"]
 mod runtime;
 #[path = "build_openedge/schema/mod.rs"]

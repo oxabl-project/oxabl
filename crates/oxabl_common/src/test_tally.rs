@@ -46,6 +46,23 @@ pub const UNSETTLED_WALK: &str = "references.unsettled";
 /// the path of each schema file.
 pub const DOCUMENT_DATABASES: &str = "schema.document-databases";
 
+/// The event of one file that the walk of a workspace pass of the daemon
+/// lists. A pass counts its events on the thread that asks for it.
+pub const PASS_WALKED: &str = "pass.walked";
+
+/// The event of one path whose state on disk a workspace pass of the daemon
+/// reads on its own thread: a stamp, a compare with a stamp or a check that a
+/// file is there. The reads of the analyses are not counted.
+pub const PASS_STAMPED: &str = "pass.stamped";
+
+/// The event of one directory that a workspace pass of the daemon stamps to see
+/// whether a file came or went with no event. Each is also a [`PASS_STAMPED`].
+pub const PASS_DIR_STAMPED: &str = "pass.dir_stamped";
+
+/// The event of one kept file whose inputs a workspace pass of the daemon
+/// checks for a change.
+pub const PASS_CHECKED: &str = "pass.checked";
+
 /// The event of one byte that `oxabl build` reads to find the output line of a
 /// link of an XML XREF.
 pub const XREF_LINK_BYTE: &str = "build.xref_link_byte";

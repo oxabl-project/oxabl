@@ -72,7 +72,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | NL003 | `field-after-failed-find` | `strict.nulls` | A buffer field used after a FIND ... NO-ERROR that may have failed, with no AVAILABLE test. |
 | NL004 | `nullable-db-field` | `strict.nulls` | A database field that starts at `?` and is not mandatory, used without a test for `?`. |
 | NL005 | `missing-return` | `strict.nulls` | A method, function or property getter with a return type that has a path to its end with no RETURN, or a `RETURN.` with no value, so it returns `?`. |
-| CL001 | `run-value` | `strict.calls` | RUN VALUE(...), also with a literal name and after PERSISTENT in a trigger, and CREATE CALL. Each makes the rename of a procedure or a function refuse. |
+| CL001 | `run-value` | `strict.calls` | RUN VALUE(...), also with a literal name and after PERSISTENT in a trigger, and CREATE CALL. A rename of a procedure does not edit them: it warns of a computed name, and of a literal name that is the renamed one. A rename of a program edits a `RUN VALUE` that writes its path. |
 | CL002 | `dynamic-invoke` | `strict.calls` | DYNAMIC-FUNCTION, DYNAMIC-INVOKE, DYNAMIC-NEW, DYNAMIC-PROPERTY and CALL objects. |
 | CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. For a wrong count, the finding names the first argument or parameter that does not fit. |
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
@@ -83,7 +83,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL009 | `missing-abstract-member` | `strict.calls` | An `ABSTRACT` member of a superclass that a concrete class does not implement. Has a fix that adds a stub, which `--fix` does not apply. |
 | CL010 | `missing-override` | `strict.calls` | A method with the signature of an inherited method and no `OVERRIDE`. Has a fix that adds `OVERRIDE`. |
 | CL011 | `override-without-base` | `strict.calls` | `OVERRIDE` on a method that no superclass has, with those parameters. |
-| CL012 | `computed-event-name` | `rename` | An event statement or a callback that names its procedure with an expression. A rename of any procedure or function refuses while one is there. |
+| CL012 | `computed-event-name` | `rename` | An event statement or a callback that names its procedure with an expression. A rename of a procedure or a class member warns of it. |
 | CL013 | `unfollowed-handle-call` | `rename` | A call that oxabl cannot follow to a program: RUN name IN a handle that is not set by RUN program PERSISTENT SET of one program, RUN SUPER or SUPER(...) outside a class, and the calls past the limit of one file. A rename of that name, or of any routine for SUPER and the limit, refuses. |
 | CL014 | `super-procedure` | `rename` | ADD-SUPER-PROCEDURE. A rename of a routine refuses when a RUN of its name has no declaration in its program. |
 | CL015 | `output-overwritten` | `strict.calls` | An OUTPUT argument is overwritten on every path before anything reads it. |

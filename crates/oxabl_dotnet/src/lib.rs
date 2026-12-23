@@ -55,6 +55,12 @@ impl DotnetCatalog {
     /// Read a catalog from a JSON file, refusing one larger than
     /// [`MAX_CATALOG_FILE_BYTES`].
     pub fn from_path(path: &Path) -> Result<Self, CatalogError> {
+        Self::from_json(&Self::read_text(path)?)
+    }
+
+    /// The text of the file at `path`, with the limit of [`from_path`](Self::from_path),
+    /// for a caller that also needs the bytes that it parsed.
+    pub fn read_text(path: &Path) -> Result<String, CatalogError> {
         let io = |source| CatalogError::Io {
             path: path.to_path_buf(),
             source,
@@ -66,8 +72,7 @@ impl DotnetCatalog {
                 limit_bytes: MAX_CATALOG_FILE_BYTES,
             });
         }
-        let text = std::fs::read_to_string(path).map_err(io)?;
-        Self::from_json(&text)
+        std::fs::read_to_string(path).map_err(io)
     }
 }
 

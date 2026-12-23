@@ -1109,8 +1109,8 @@ fn load_dotnet(
     warnings: &mut Vec<ConfigWarning>,
 ) -> Option<Arc<DotnetTypes>> {
     let path = dotnet_catalog_path(config, root)?;
-    match DotnetCatalog::from_path(&path) {
-        Ok(catalog) => Some(Arc::new(DotnetTypes::new(catalog))),
+    match DotnetCatalog::read_text(&path).and_then(|text| DotnetTypes::from_json(&text)) {
+        Ok(types) => Some(Arc::new(types)),
         Err(error) => {
             warnings.push(ConfigWarning::Dotnet(error.to_string()));
             None

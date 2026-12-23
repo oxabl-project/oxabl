@@ -2,7 +2,8 @@
 //!
 //! Drives randomized sequences of buffer edits, filesystem mutations, delayed/reordered/
 //! duplicate watcher events, workspace queries, and in-flight cancellations from a `u64`
-//! seed. After every step, verifies internal daemon invariants (kept-path table bounds and
+//! seed. A seed also restarts the daemon, which then starts from the store of the workspace
+//! index ([`store`]), and compares it with a cold daemon at once. After every step, verifies internal daemon invariants (kept-path table bounds and
 //! compaction, graph-edge vs. read consistency, completion/subtype state, `WatchScope`
 //! transitive include retention). Periodically and at the end of each seed, compares the
 //! incremental daemon against a fresh cold daemon over the exact same workspace and open
@@ -16,6 +17,7 @@
 
 mod ops;
 mod rng;
+mod store;
 mod world;
 
 use std::collections::BTreeSet;
@@ -52,6 +54,8 @@ const DEFAULT_STEPS: usize = 40;
 const ORACLE_INTERVAL: usize = 10;
 /// Upper bound on kept-path table entries for a 14-slot simulated workspace.
 const KEPT_PATH_BOUND: usize = 256;
+/// The program whose edit starts a pass in the oracle.
+const PROBE: &str = "probe.p";
 /// Built-in type names that the workspace files write, and the file that writes each.
 const BUILT_IN_PROBES: [(FileSlot, &str); 3] = [
     (FileSlot::AlphaP, "AppError"),
@@ -101,6 +105,10 @@ impl SimDaemon {
         )
         .expect("handshake succeeds");
         let canonical_root = oxabl_common::canonical_path(root).expect("canonicalize root");
+        let probe = canonical_root.join(PROBE);
+        if !probe.exists() {
+            fs::write(&probe, "MESSAGE 1.\n").expect("write the probe");
+        }
         let canonical_ext = oxabl_common::canonical_path(ext_inc).expect("canonicalize ext_inc");
         let pipeline = PipelineConfig {
             include_paths: vec![canonical_root.clone(), canonical_ext],
@@ -138,6 +146,21 @@ impl SimDaemon {
         });
     }
 
+    /// The symbols after an edit of [`PROBE`], a file that no operation
+    /// touches. A changed file alone starts no pass, so this is the pass that
+    /// the next edit of an editor runs.
+    fn symbols_after_an_edit(&mut self) -> Result<Vec<(String, String, String, String)>, String> {
+        let path = self.root.join(PROBE);
+        self.host.with(|sessions| {
+            let session = sessions.for_root(&self.root);
+            session.set_buffer(PROBE, "MESSAGE 2.\n".to_owned(), Some(path));
+        });
+        let symbols = self.symbols("");
+        self.host
+            .with(|sessions| sessions.for_root(&self.root).close_buffer(PROBE));
+        symbols
+    }
+
     fn set_watching_files(&self, watching: bool) {
         self.host.with(|sessions| {
             let session = sessions.for_root(&self.root);
@@ -169,13 +192,16 @@ impl SimDaemon {
             .map(|e| e.path.clone())
             .collect();
         let include_changed = events.iter().any(|e| e.slot.is_include());
+        let came_or_went = events.iter().any(|e| e.kind != WatchEventKind::Changed);
 
         let bases = self.host.with(|sessions| {
             let session = sessions.for_root(&self.root);
-            // `oxabl_lsp` moves the epoch only for a file that came or went. A
-            // changed file then leaves `oxabl/impact` stale until a reindex
-            // (`ensure_workspace`), and the oracle compares with a cold daemon.
-            session.note_files_changed();
+            for path in &all_paths {
+                session.note_path_changed(path);
+            }
+            if came_or_went {
+                session.note_files_changed();
+            }
             let index = Arc::clone(&session.database().config().index);
             for path in &all_paths {
                 index.bump(session.database_mut(), path);
@@ -631,6 +657,18 @@ fn apply_op(daemon: &mut SimDaemon, world: &mut SimWorld, op: &SimOp) -> Result<
         SimOp::Reindex => {
             daemon.reindex()?;
         }
+        SimOp::Restart { keep_buffers } => {
+            // What the old daemon stores is whole before the new one reads it.
+            oxabl_daemon::flush_index_store();
+            world.pending_watch.clear();
+            if !keep_buffers {
+                world.buffers.clear();
+            }
+            *daemon = SimDaemon::start(&world.root, &world.ext_inc, world.watching_files);
+            for (&slot, text) in &world.buffers {
+                daemon.set_buffer(slot, text.clone());
+            }
+        }
     }
     Ok(())
 }
@@ -853,7 +891,10 @@ fn verify_oracle_equivalence(daemon: &mut SimDaemon, world: &mut SimWorld) -> Re
         let batch = std::mem::take(&mut world.pending_watch);
         daemon.deliver_watch_events(&batch, &open_slots);
     }
+    let inc_syms = daemon.symbols_after_an_edit()?;
 
+    // A cold daemon neither starts from the store nor writes to it.
+    let _paused = store::pause(&world.root);
     let mut cold = SimDaemon::start(&world.root, &world.ext_inc, true);
     for (&slot, text) in &world.buffers {
         cold.set_buffer(slot, text.clone());
@@ -862,7 +903,6 @@ fn verify_oracle_equivalence(daemon: &mut SimDaemon, world: &mut SimWorld) -> Re
     let never_cancel = AtomicBool::new(false);
 
     // 1. Workspace symbols (catches phantom rows from deleted/renamed files).
-    let inc_syms = daemon.symbols("")?;
     let cold_syms = cold.symbols("")?;
     if inc_syms != cold_syms {
         return Err(format!(
@@ -1008,13 +1048,18 @@ fn replay_ops(ops: &[SimOp], check_oracle_every: usize) -> Result<(), (usize, St
     let dir = tempfile::tempdir().expect("create dst tempdir");
     let base = oxabl_common::canonical_path(dir.path()).expect("canonicalize tempdir");
     let mut world = SimWorld::initialize(&base);
+    store::keep(&world.root);
     let mut daemon = SimDaemon::start(&world.root, &world.ext_inc, world.watching_files);
     let mut prev_generations = (0, 0, 0);
 
     for (idx, op) in ops.iter().enumerate() {
         apply_op(&mut daemon, &mut world, op).map_err(|e| (idx, e))?;
+        // A new daemon counts its generations again.
+        if matches!(op, SimOp::Restart { .. }) {
+            prev_generations = (0, 0, 0);
+        }
         verify_step_invariants(&daemon, &world, &mut prev_generations).map_err(|e| (idx, e))?;
-        if (idx + 1) % check_oracle_every == 0 {
+        if (idx + 1) % check_oracle_every == 0 || matches!(op, SimOp::Restart { .. }) {
             verify_oracle_equivalence(&mut daemon, &mut world).map_err(|e| (idx, e))?;
         }
     }
@@ -1026,6 +1071,7 @@ fn run_seed(seed: u64, steps: usize) -> Result<(), Failure> {
     let dir = tempfile::tempdir().expect("create dst tempdir");
     let base = oxabl_common::canonical_path(dir.path()).expect("canonicalize tempdir");
     let mut world = SimWorld::initialize(&base);
+    store::keep(&world.root);
     let mut daemon = SimDaemon::start(&world.root, &world.ext_inc, world.watching_files);
     let mut rng = SimRng::new(seed);
     let mut history = Vec::with_capacity(steps);
@@ -1041,6 +1087,10 @@ fn run_seed(seed: u64, steps: usize) -> Result<(), Failure> {
                 ops: history,
             });
         }
+        // A new daemon counts its generations again.
+        if matches!(op, SimOp::Restart { .. }) {
+            prev_generations = (0, 0, 0);
+        }
         if let Err(reason) = verify_step_invariants(&daemon, &world, &mut prev_generations) {
             return Err(Failure {
                 step,
@@ -1048,7 +1098,7 @@ fn run_seed(seed: u64, steps: usize) -> Result<(), Failure> {
                 ops: history,
             });
         }
-        if (step + 1) % ORACLE_INTERVAL == 0
+        if ((step + 1) % ORACLE_INTERVAL == 0 || matches!(op, SimOp::Restart { .. }))
             && let Err(reason) = verify_oracle_equivalence(&mut daemon, &mut world)
         {
             return Err(Failure {
@@ -1131,6 +1181,7 @@ fn seeded_daemon_simulation() {
             .collect()
     };
 
+    let many = seeds.len() > 1;
     for seed in seeds {
         if let Err(failure) = run_seed(seed, steps) {
             let mut report = format!(
@@ -1154,6 +1205,10 @@ fn seeded_daemon_simulation() {
             panic!("{report}");
         }
     }
+    assert!(
+        !many || store::loads() > 0,
+        "no restarted daemon read the store"
+    );
 }
 
 #[test]
@@ -1268,6 +1323,8 @@ fn built_in_facts_follow_the_edits_of_a_file_and_of_its_include() {
             SimOp::QuerySymbols { needle: "" },
         ],
     );
+    // A changed file starts no pass: the next edit does.
+    daemon.symbols_after_an_edit().unwrap();
     assert_eq!(
         files_with_built_in_facts(&daemon).unwrap(),
         ["SubA.cls", "alpha.p"]
@@ -1293,6 +1350,8 @@ fn built_in_facts_follow_the_edits_of_a_file_and_of_its_include() {
             SimOp::QuerySymbols { needle: "" },
         ],
     );
+    // A changed file starts no pass: the next edit does.
+    daemon.symbols_after_an_edit().unwrap();
     assert_eq!(
         files_with_built_in_facts(&daemon).unwrap(),
         ["SubA.cls", "caller.p"]

@@ -342,6 +342,11 @@ impl<'a> Catalog<'a> {
         self.count(Group::Names)
     }
 
+    /// The id of the type at `index`, which [`BuiltinTypeId::index`] gave.
+    pub fn type_at(&self, index: u32) -> Option<BuiltinTypeId> {
+        (index < self.type_count()).then(|| BuiltinTypeId::from_index(index))
+    }
+
     /// Every type, in the order of the folded qualified names.
     pub fn types(&self) -> impl ExactSizeIterator<Item = BuiltinTypeId> + use<> {
         (0..self.type_count()).map(BuiltinTypeId::from_index)

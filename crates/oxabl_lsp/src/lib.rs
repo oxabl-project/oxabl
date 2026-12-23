@@ -1445,6 +1445,8 @@ pub(crate) struct EditSupport {
     pub(crate) document_changes: bool,
     /// Change annotations (`changeAnnotationSupport`).
     pub(crate) change_annotations: bool,
+    /// The `rename` resource operation, which moves a file.
+    pub(crate) rename_files: bool,
 }
 
 /// What the client takes in a workspace edit, from its capabilities.
@@ -1456,6 +1458,9 @@ fn workspace_edit_support(capabilities: &lsp_types::ClientCapabilities) -> EditS
     EditSupport {
         document_changes: edit.and_then(|c| c.document_changes).unwrap_or(false),
         change_annotations: edit.is_some_and(|c| c.change_annotation_support.is_some()),
+        rename_files: edit
+            .and_then(|c| c.resource_operations.as_ref())
+            .is_some_and(|ops| ops.contains(&lsp_types::ResourceOperationKind::Rename)),
     }
 }
 
@@ -2831,9 +2836,10 @@ impl<'c> Server<'c> {
             .send(Message::Notification(notification));
     }
 
-    /// A file came or went: the next workspace pass walks for its files, and
-    /// does not keep the list of the pass before.
-    fn note_files_that_came_or_went(&mut self, params: &DidChangeWatchedFilesParams) {
+    /// The next workspace pass looks at the changed files again. When a file came
+    /// or went, it walks for its files and does not keep the list of the pass
+    /// before.
+    fn note_watched_changes(&mut self, params: &DidChangeWatchedFilesParams, changed: &[PathBuf]) {
         self.recheck_for_rcode(params, std::time::Instant::now());
         let came_or_went = params.changes.iter().any(|event| {
             matches!(
@@ -2841,13 +2847,16 @@ impl<'c> Server<'c> {
                 lsp_types::FileChangeType::CREATED | lsp_types::FileChangeType::DELETED
             )
         });
-        if came_or_went {
-            self.host.with(|sessions| {
-                if let Some(session) = sessions.get_mut(&self.session_root) {
+        self.host.with(|sessions| {
+            if let Some(session) = sessions.get_mut(&self.session_root) {
+                for path in changed {
+                    session.note_path_changed(path);
+                }
+                if came_or_went {
                     session.note_files_changed();
                 }
-            });
-        }
+            }
+        });
     }
 
     /// React to `workspace/didChangeWatchedFiles`: `.df` changes hot-reload the
@@ -2884,7 +2893,7 @@ impl<'c> Server<'c> {
         // A file on disk changed: no session generation says so.
         self.reference_cache.clear();
         self.forget_df_folds(&changed);
-        self.note_files_that_came_or_went(&params);
+        self.note_watched_changes(&params, &changed);
         oxabl_daemon::hierarchy::forget_subtype_index(&self.host, &self.session_root);
         let mut schema_changed = false;
         let mut config_changed = false;
