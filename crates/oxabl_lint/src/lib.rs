@@ -104,6 +104,7 @@
 //! | PF002 | [`json_write_output`] | `strict.pitfalls` | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct`, which fails for a long document |
 //! | PF005 | [`app_error_without_number`] | `strict.pitfalls` | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message |
 //! | PF006 | [`buffer_compare_mode`] | `strict.pitfalls` | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out |
+//! | PF007 | [`set_parameter_output`] | `strict.pitfalls` | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable |
 //! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
 //! | ABLSEC017 | [`triggers_disabled`]   | `security`            | `DISABLE TRIGGERS` for a table that has a schema trigger which the statement switches off |
 //! | ABLSEC018 | [`metaschema_write`]    | `security`            | a create, update or delete of a record of `_User` or another metaschema table |
@@ -177,8 +178,9 @@ pub use rules::{
     whole_index_scan,
 };
 pub use rules::{
-    PF001, PF002, PF003, PF004, PF005, PF006, app_error_without_number, assign_when_order,
+    PF001, PF002, PF003, PF004, PF005, PF006, PF007, app_error_without_number, assign_when_order,
     buffer_compare_mode, empty_then, json_write_output, run_surplus_parenthesis,
+    set_parameter_output,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

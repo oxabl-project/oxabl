@@ -160,6 +160,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - json-write-output
     - app-error-without-number
     - buffer-compare-mode
+    - set-parameter-output
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)

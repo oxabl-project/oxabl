@@ -210,6 +210,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("PF002", "json-write-output", "strict.pitfalls", warning),
             ("PF005", "app-error-without-number", "strict.pitfalls", info),
             ("PF006", "buffer-compare-mode", "strict.pitfalls", warning),
+            ("PF007", "set-parameter-output", "strict.pitfalls", error),
         ]
     );
     for rule in registry

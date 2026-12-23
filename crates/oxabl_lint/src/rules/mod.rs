@@ -52,6 +52,7 @@ pub mod scope_widened;
 mod security_support;
 pub mod sensitive_field_logged;
 pub mod sensitive_field_serialized;
+pub mod set_parameter_output;
 pub mod shared_state;
 pub mod signature_mismatch;
 pub mod super_procedure;
@@ -262,3 +263,6 @@ pub const PF005: &str = "PF005";
 
 /// Diagnostic code for `buffer-compare-mode` (PF006).
 pub const PF006: &str = "PF006";
+
+/// Diagnostic code for `set-parameter-output` (PF007).
+pub const PF007: &str = "PF007";
