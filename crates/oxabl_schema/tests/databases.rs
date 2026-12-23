@@ -947,7 +947,7 @@ fn the_candidates_of_an_undecided_catalog_abbreviation_are_cut() {
 fn a_prefix_of_several_tables_of_a_database_abbreviates_many() {
     let schema = two(&["order", "order-line", "item"], &["ledger"]);
     let many = |written: &str, database: u8| {
-        schema.abbreviates_many(&fold_atom(written), DatabaseId::new(database.into()))
+        schema.abbreviates_many(&fold_atom(written), DatabaseId::new(database))
     };
     assert!(many("ord", 0));
     assert!(!many("order", 0), "the name of one");
