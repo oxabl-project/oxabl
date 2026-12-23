@@ -52,7 +52,7 @@
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_effects::{Access, FileEffects, FindForm, IndexReason, Op};
+use oxabl_effects::{Access, FileEffects, FindForm, IndexChoice, IndexReason, Op};
 use oxabl_scope::{FileScopes, ReadKind, Table};
 use oxabl_semantic::AnalysisContext;
 
@@ -85,6 +85,13 @@ pub fn run(
     )
 }
 
+/// Whether the search finds at most one record: a unique index has an equality
+/// match on every field, or the phrase is a key value of the primary index.
+/// `for-without-each` (DB016) asks the same of a `FOR`.
+pub(super) fn finds_one_record(c: &IndexChoice) -> bool {
+    c.unique_match || c.reason == IndexReason::KeyValue
+}
+
 /// The findings over an analysed file.
 pub fn check(
     effects: &FileEffects,
@@ -107,7 +114,7 @@ pub fn check(
         else {
             continue;
         };
-        if c.unique_match || c.reason == IndexReason::KeyValue {
+        if finds_one_record(c) {
             continue;
         }
         let table = table_label(table);

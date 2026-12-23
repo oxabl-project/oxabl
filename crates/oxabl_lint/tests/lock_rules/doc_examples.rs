@@ -55,7 +55,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         "{name}: the bad example gives no finding\n{}",
         blocks[0]
     );
-    let rules: [(&str, RuleFn); 25] = [
+    let rules: [(&str, RuleFn); 26] = [
         ("LK001", default_lock::run),
         ("LK002", lock_outlives_transaction::run),
         ("LK003", lock_upgrade_in_loop::run),
@@ -76,6 +76,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         ("DB013", oxabl_lint::where_fails_early::run),
         ("DB014", oxabl_lint::preselect_never_ends::run),
         ("DB015", oxabl_lint::descending_inherited::run),
+        ("DB016", oxabl_lint::for_without_each::run),
         ("NL001", oxabl_lint::unknown_in_comparison::run),
         ("NL002", oxabl_lint::unknown_propagation::run),
         ("NL003", field_after_failed_find::run),
@@ -326,5 +327,15 @@ fn db015_examples() {
         oxabl_lint::descending_inherited::run,
         None,
         include_str!("../../src/rules/descending_inherited.rs"),
+    );
+}
+
+#[test]
+fn db016_examples() {
+    examples_in(
+        "DB016",
+        oxabl_lint::for_without_each::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/for_without_each.rs"),
     );
 }

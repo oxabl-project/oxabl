@@ -229,6 +229,18 @@ fn db012_with_an_unread_base_class() {
     silent_with_an_unread_base_class(oxabl_lint::walked_index_changed::run, DB012);
 }
 
+const DB016: &str = "FOR Customer WHERE Customer.Region = \"East\" NO-LOCK:\nEND.\n";
+
+#[test]
+fn db016_after_a_lost_include() {
+    silent_after_a_lost_include(oxabl_lint::for_without_each::run, DB016);
+}
+
+#[test]
+fn db016_with_an_unread_base_class() {
+    silent_with_an_unread_base_class(oxabl_lint::for_without_each::run, DB016);
+}
+
 #[test]
 fn db006_after_a_lost_include() {
     silent_after_a_lost_include(oxabl_lint::unknown_use_index::run, DB006);

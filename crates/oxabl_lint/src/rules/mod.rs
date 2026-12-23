@@ -27,6 +27,7 @@ pub mod find_in_loop;
 pub mod find_not_unique;
 pub mod first_with_by;
 mod for_phrase;
+pub mod for_without_each;
 pub mod handle_not_deleted;
 pub mod implicit_transaction;
 pub mod lob_field_misuse;
@@ -210,6 +211,8 @@ pub const DB013: &str = "DB013";
 pub const DB014: &str = "DB014";
 /// Diagnostic code for `descending-inherited` (DB015).
 pub const DB015: &str = "DB015";
+/// Diagnostic code for `for-without-each` (DB016).
+pub const DB016: &str = "DB016";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";
