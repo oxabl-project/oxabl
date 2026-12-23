@@ -252,7 +252,7 @@ fn difference(name: &str, expected: &str, actual: &str) -> String {
 /// `/` in place of `\` inside path values only, because a blind replacement would
 /// change the JSON escapes: in the paths of the fixture, and in the text that
 /// follows the root up to the next space or quote.
-fn slash_paths(text: &str) -> String {
+pub fn slash_paths(text: &str) -> String {
     let mut text = text.to_string();
     let diffed = ["diff/before", "diff/after"].iter().flat_map(|folder| {
         ["base.df", "changes.df", "ledger.df"].map(|file| format!("{folder}/{file}"))
@@ -267,7 +267,16 @@ fn slash_paths(text: &str) -> String {
     for name in &names {
         let (folder, _) = name.split_once('/').unwrap();
         for separator in ["\\\\", "\\"] {
-            text = text.replace(&name.replace('/', separator), name);
+            // From the left, because a command joins `\` and a file name to a
+            // folder that was written with `/`.
+            for (at, _) in name.match_indices('/') {
+                let (above, below) = (&name[..at], &name[at + 1..]);
+                let part = below.split('/').next().unwrap();
+                text = text.replace(
+                    &format!("{above}{separator}{part}"),
+                    &format!("{above}/{part}"),
+                );
+            }
             text = text.replace(&format!(".{separator}{folder}/"), &format!("./{folder}/"));
         }
     }

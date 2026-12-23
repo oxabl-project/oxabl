@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use crate::common::fake_avm;
 use crate::common::parity::{
     Config, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE, TWO_NAMES_TWO_STEMS,
-    isolated, mask_numbers, transcript,
+    isolated, mask_numbers, slash_paths, transcript,
 };
 
 const PARSES: &str = "oxabl-test: schema files parsed: ";
@@ -377,4 +377,19 @@ fn two_database_names_and_the_file_of_one() {
 #[test]
 fn two_database_names_and_two_files_that_name_neither() {
     every_output(TWO_NAMES_TWO_STEMS);
+}
+
+/// The outputs of Windows, where one path can hold both separators.
+#[test]
+fn a_windows_path_of_the_fixture_reads_as_that_of_the_golden() {
+    for written in [
+        r"diff/before\\ledger.df",
+        r"diff\\before\\ledger.df",
+        r"diff/before\ledger.df",
+        r"diff\before\ledger.df",
+    ] {
+        assert_eq!(slash_paths(written), "diff/before/ledger.df", "{written}");
+    }
+    let format = r#""old":"\">>9\"","new":"a\\b""#;
+    assert_eq!(slash_paths(format), format);
 }

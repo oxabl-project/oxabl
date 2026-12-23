@@ -822,8 +822,11 @@ fn a_lookup_of_one_database_allocates_nothing_and_scans_nothing() {
     let short = fold_atom("table-number-0300");
     let missing = fold_atom("zz-no-such-table-name");
     let id = schema.table_id(&exact).unwrap();
-    // The catalog is parsed at its first use.
-    schema.may_name_table(&missing);
+    // The first lookup of a process makes the catalog and the list of its ids.
+    // Another schema makes them, so a thing that this one makes late counts.
+    let (other, _) = SchemaLoader::load_files(&paths, &layout.fs);
+    other.may_name_table(&missing);
+    other.tables_named(&missing);
     let work = || {
         for name in [&exact, &short, &missing] {
             std::hint::black_box(schema.table_id(name));
