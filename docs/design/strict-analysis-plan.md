@@ -129,6 +129,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | PF007 | set-parameter-output | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable | No |
 | PF008 | find-next-not-caught | `FIND NEXT` or `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, which raises ENDKEY that no `CATCH` sees | No |
 | PF009 | import-dynamic-extent | `IMPORT` of a whole array declared with `EXTENT` and no number, which gives every element the first value | No |
+| PF010 | time-format-decimal | `STRING` of a `DECIMAL` with a time format such as `HH:MM:SS`, which raises error 148 | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.

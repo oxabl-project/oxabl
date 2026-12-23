@@ -107,6 +107,7 @@
 //! | PF007 | [`set_parameter_output`] | `strict.pitfalls` | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable |
 //! | PF008 | [`find_next_not_caught`] | `strict.pitfalls` | `FIND NEXT` or `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, which raises ENDKEY that no `CATCH` sees |
 //! | PF009 | [`import_dynamic_extent`] | `strict.pitfalls` | `IMPORT` of a whole array declared with `EXTENT` and no number, which gives every element the first value |
+//! | PF010 | [`time_format_decimal`] | `strict.pitfalls` | `STRING` of a `DECIMAL` with a time format such as `HH:MM:SS`, which raises error 148 |
 //! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
 //! | ABLSEC017 | [`triggers_disabled`]   | `security`            | `DISABLE TRIGGERS` for a table that has a schema trigger which the statement switches off |
 //! | ABLSEC018 | [`metaschema_write`]    | `security`            | a create, update or delete of a record of `_User` or another metaschema table |
@@ -180,9 +181,10 @@ pub use rules::{
     whole_index_scan,
 };
 pub use rules::{
-    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, app_error_without_number,
+    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010, app_error_without_number,
     assign_when_order, buffer_compare_mode, empty_then, find_next_not_caught,
     import_dynamic_extent, json_write_output, run_surplus_parenthesis, set_parameter_output,
+    time_format_decimal,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

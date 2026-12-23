@@ -163,6 +163,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - set-parameter-output
     - find-next-not-caught
     - import-dynamic-extent
+    - time-format-decimal
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)

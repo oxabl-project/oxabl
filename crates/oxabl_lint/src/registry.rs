@@ -37,9 +37,10 @@ use crate::rules::{
     whole_index_scan,
 };
 use crate::rules::{
-    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, app_error_without_number,
+    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010, app_error_without_number,
     assign_when_order, buffer_compare_mode, empty_then, find_next_not_caught,
     import_dynamic_extent, json_write_output, run_surplus_parenthesis, set_parameter_output,
+    time_format_decimal,
 };
 use crate::shared::RunShared;
 
@@ -1390,6 +1391,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         import_dynamic_extent::DESCRIPTION,
         import_dynamic_extent::DEFAULT_SEVERITY,
         import_dynamic_extent::run,
+    ),    strict_rule(
+        PF010,
+        time_format_decimal::NAME,
+        time_format_decimal::GROUP,
+        time_format_decimal::DESCRIPTION,
+        time_format_decimal::DEFAULT_SEVERITY,
+        time_format_decimal::run,
     ),];
 
 /// A syntactic strict rule: context-free, and in preview until its

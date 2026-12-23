@@ -213,6 +213,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("PF007", "set-parameter-output", "strict.pitfalls", error),
             ("PF008", "find-next-not-caught", "strict.pitfalls", warning),
             ("PF009", "import-dynamic-extent", "strict.pitfalls", error),
+            ("PF010", "time-format-decimal", "strict.pitfalls", error),
         ]
     );
     for rule in registry

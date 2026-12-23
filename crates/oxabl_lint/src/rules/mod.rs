@@ -59,6 +59,7 @@ pub mod shared_state;
 pub mod signature_mismatch;
 pub mod super_procedure;
 pub mod table_write_policy;
+pub mod time_format_decimal;
 // Facts shared by the security rules about classified fields.
 mod local_values;
 mod sensitive_support;
@@ -274,3 +275,6 @@ pub const PF008: &str = "PF008";
 
 /// Diagnostic code for `import-dynamic-extent` (PF009).
 pub const PF009: &str = "PF009";
+
+/// Diagnostic code for `time-format-decimal` (PF010).
+pub const PF010: &str = "PF010";
