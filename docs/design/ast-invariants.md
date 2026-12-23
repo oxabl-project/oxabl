@@ -345,6 +345,14 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   the name is declared in the value namespace as a `SymbolKind::Widget`, so a `FORM` or
   `DISPLAY` item naming the widget resolves. The rest of the definition is a skipped tail.
 
+**Why `TOUCHED_BY_UNMODELLED_STATEMENT` stays.** #136 asked to remove the flag when nothing sets it. Three sources still set it, so it stays, and each sets it only on the names that it passed over:
+
+- A `Skipped` node: `CHOOSE`, `CALL`, `NEXT-PROMPT`, `UNDERLINE`, `RAW-TRANSFER`, `SYSTEM-DIALOG`, `SYSTEM-HELP`, `DISABLE TRIGGERS`, `LOAD`, `UNLOAD`, `USE`, embedded SQL, `DEFINE QUERY`, `OPEN QUERY`, `EMPTY TEMP-TABLE`, and a head that a head-parsed form cannot read.
+- `Statement::skipped_tail`: the options of the head-parsed statements.
+- Text of a modelled node that has no expression, such as the options of a `FIND` or `CAN-FIND` and the body of a `DEFINE FRAME`.
+
+The count-gated rules cannot judge a name in such a range, so they need the flag.
+
 **`Statement::skipped_tail` — a modelled statement discarded a trailing range.**
 `DISPLAY … WITH FRAME f TITLE x`, `RETURN ERROR expr`, the `VIEW-AS` tail of a `DEFINE
 VARIABLE`, `RUN` trailing content, `ASSIGN FRAME f`, `FUNCTION … IN super`, `DEFINE
