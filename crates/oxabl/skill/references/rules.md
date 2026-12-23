@@ -65,6 +65,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | DB011 | `first-with-by` | `strict.access` | A FOR FIRST or FOR LAST with a BY that its index does not give: the BY sorts nothing, and the record is the first of the index. |
 | DB012 | `walked-index-changed` | `strict.access` | A FOR EACH that assigns a field of the index it walks: the record moves ahead of the cursor and is read again. |
 | DB013 | `where-fails-early` | `strict.access` | A WHERE term that converts or calls a variable (INTEGER, INT64, DECIMAL, LOGICAL, ENTRY, a subscript, a method of an object) behind a test of that variable that cannot guard it: the term is computed before the search. |
+| DB014 | `preselect-never-ends` | `strict.access` | A REPEAT over a PRESELECT with FIND NEXT NO-ERROR and no way out: the loop never reaches the end of the list. |
 | HD001 | `handle-not-deleted` | `strict.handles` | A dynamic object that some path loses without deleting it. |
 | HD002 | `delete-not-in-finally` | `strict.handles` | A delete that an error between the create and the delete skips. |
 | HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes, or that a public method runs into the same private field again on every call. |

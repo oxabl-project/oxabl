@@ -41,6 +41,7 @@ pub mod missing_widget_pool;
 pub mod nullable_db_field;
 pub mod output_overwritten;
 pub mod persistent_procedure_leak;
+pub mod preselect_never_ends;
 pub mod procedure_wide_transaction;
 pub mod run_value;
 pub mod scope_widened;
@@ -204,6 +205,8 @@ pub const DB011: &str = "DB011";
 pub const DB012: &str = "DB012";
 /// Diagnostic code for `where-fails-early` (DB013).
 pub const DB013: &str = "DB013";
+/// Diagnostic code for `preselect-never-ends` (DB014).
+pub const DB014: &str = "DB014";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";
