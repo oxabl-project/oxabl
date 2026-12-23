@@ -78,8 +78,8 @@ of the dependency edge set.
 
 ## Rule catalog
 
-Six opt-in groups, each enabled independently: `strict.transactions`, `strict.locks`,
-`strict.access`, `strict.handles`, `strict.nulls`, `strict.calls`. A rule defaults to warning and
+Eight opt-in groups, each enabled independently: `strict.transactions`, `strict.locks`,
+`strict.access`, `strict.handles`, `strict.nulls`, `strict.calls`, `strict.integrity`, `strict.pitfalls`. A rule defaults to warning and
 becomes an error only after its false-positive rate on a large real corpus is under 5%.
 
 | Code | Rule | Detects | Autofix |
@@ -129,9 +129,9 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | CL005 | shared-state | `NEW SHARED` or `SHARED` variables, buffers, frames, streams | No |
 | CL015 | output-overwritten | An OUTPUT argument overwritten on every path before it is read | No |
 | PF001 | assign-when-order | A `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets | No |
-| PF003 | empty-then | A `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block | No |
-| PF004 | run-surplus-parenthesis | A `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument | No |
 | PF002 | json-write-output | `Write(OUTPUT lc)` of a JSON object, array or construct, which fails for a long document | No |
+| PF003 | empty-then | A `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block | No |
+| PF004 | run-surplus-parenthesis | A `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument: an internal procedure stops with error 5534, an external program with r-code and no source with error 14427 | No |
 | PF005 | app-error-without-number | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message | No |
 | PF006 | buffer-compare-mode | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out | No |
 | PF007 | set-parameter-output | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable | No |

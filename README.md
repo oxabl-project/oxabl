@@ -130,6 +130,13 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - whole-index-scan
     - find-not-unique
     - unknown-use-index
+    - first-with-by
+    - walked-index-changed
+    - where-fails-early
+    - preselect-never-ends
+    - descending-inherited
+    - for-without-each
+    - not-on-indexed-logical
 - Handles and memory (strict.handles, HD)
     - handle-not-deleted
     - delete-not-in-finally
