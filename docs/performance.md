@@ -530,6 +530,19 @@ inline (-16 M, 1%, and it is then copied into the iterator); one branch for the
 compares of the keyword probe (+2 M); a 16-byte head before the `memchr3` of a
 string (-3 M); a 64-byte head before the `memchr2` of a comment (+5 M).
 
+## The expanded text
+
+`PreprocessedFile::to_text` writes one `String`, sized from the lengths of the
+chunks of the span tree. It grew a buffer, copied it into an `Arc<str>`, and
+most callers copied it again. A run of `front_end_throughput` that stops after
+the preprocessor takes about 5% less time on a 50 MiB `erp` text. Callgrind
+shows 11% fewer instructions, more than the gain in time, because it counts a
+`rep movsb` copy byte by byte.
+
+Reused buffers for tokens and pools were not built again. In `check` of that
+text with one thread the page faults are few (3,142 minor faults), `memset`
+does not show in the profile, and `tokenize` sizes its vector once.
+
 ## The parser's expressions
 
 The expression grammar has a function for each level: `parse_or`,
@@ -588,6 +601,8 @@ Tries that did not help, with the numbers:
   gathered on the stack (−0.1%), `NameInterner::intern` inlined in the parser
   (−0.2%), and a digit loop in front of `str::parse` for an integer literal
   (no gain).
+- The hash of a name of more than 16 bytes out of line, so that `intern` saves
+  fewer registers: 0.7 M instructions of a parse of 2.0 G (0.03%).
 - Reuse of the token vector and the pools across the files of a worker. Under
   jemalloc, the allocator of the release binary, the allocator takes 3.3% of
   the samples of the whole front end (`perf record`), and the parse adds 21 k
