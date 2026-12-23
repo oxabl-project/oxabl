@@ -615,7 +615,9 @@ Two kinds of key are refused, in the overlay **and** in `oxabl.toml`, with exit 
 - **Secret-looking keys.** A key whose name, with `-` and `_` removed and in any case,
   contains `password`, `passwd`, `secret`, `token`, `apikey`, `privatekey`, `accesskey` or
   `credential`, at any depth. It matters most for `[build.workers.env]`, whose keys are
-  free. The error never prints the value.
+  free. The error never prints the value. The keys below `[workspace.schema]` and
+  `[workspace.lint]` are names of the project (a class of fields such as `credential`, a rule,
+  a table) and are not judged.
 - **Trust keys.** `tenant`, `cache`, `owner_keys` and `min_roster_version` in
   `[build.cache]`, and any `[build.cache.remote]` table. The message says that only
   `.oxabl/cache.toml` sets them ([cache.md](cache.md#configuration-and-trust-root)).
