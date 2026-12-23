@@ -310,7 +310,10 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   other words credited nothing true and suppressed a real variable with the same name as a
   path word or an option.
   **Invariant:** such a form gets its harvest deleted rather than head-parsed.
-  Symbol-shaped operands earn a head-parse.
+  Symbol-shaped operands earn a head-parse. The compiler takes an undeclared name in
+  `DOS`, `UNIX`, `VMS`, `CONNECT`, `DISCONNECT`, `CREATE ALIAS` and `DELETE ALIAS`, so the
+  word is a literal. It refuses one in `CREATE DATABASE` and `RELEASE EXTERNAL`, whose
+  operands are expressions, so those two keep the full harvest.
 
 - **`PUT`, `EXPORT`, `IMPORT`, `PAUSE`, `DOWN`, `UP`, `FORM`, `UPDATE`, `SET`, `ENABLE`,
   `DISABLE`, `HIDE`, `VIEW`, `APPLY`, `WAIT-FOR`, `PROMPT-FOR`, `GET`, `CLOSE`, `REPOSITION`, `CLEAR`, `ACCUMULATE`, `COLOR` and `COPY-LOB` are head-parsed** into their own
@@ -330,8 +333,10 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   head-parsed** into `Operands { stream_name, reads, write }`. The stream is a read in the
   stream name space, and each value expression is a read. The option words are not kept.
   **Invariant:** the `VALUE` target of `GET-KEY-VALUE` is credited as a read and a write,
-  because no recorded fact says that a missing key replaces its old value. A head outside
-  these grammars stays `Skipped`. `READKEY` still waits for input in `oxabl_flow` and
+  because only Linux is known to give it the unknown value for a missing key (OpenEdge
+  12.8), and the compiler's XREF lists a field there as `ACCESS` and `UPDATE`. The same
+  compiler accepts each of these forms, and refuses `NO-ERROR` on `GET-KEY-VALUE`. A head
+  outside these grammars stays `Skipped`. `READKEY` still waits for input in `oxabl_flow` and
   `oxabl_lint`. `oxabl_scope` knows what the operands write, so these statements do not
   make a unit incomplete. The formatter does not respell the keywords of these statements, as before.
 

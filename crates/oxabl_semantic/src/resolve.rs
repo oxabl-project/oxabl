@@ -5345,7 +5345,7 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*reads) {
                     self.walk_expression(e, scope, AccessMode::Read);
                 }
-                // A missing key may leave the old value of the target.
+                // Only on Linux is a missing key known to replace the old value.
                 if let Some(target) = *write {
                     self.walk_expression(target, scope, AccessMode::ReadWrite);
                 }
