@@ -79,10 +79,12 @@ fn the_databases_match_their_own_dump_and_a_changed_file_is_drift() {
     eprintln!("EVIDENCE drift {}", String::from_utf8_lossy(&same.stdout));
 
     let first = format!("schema/{}.df", target.databases[0]);
-    // The table goes before the trailer: the loader stops at it.
+    // The table goes before the trailer: the loader stops at it. A dump on
+    // Windows has CRLF line ends.
     let text = workspace.read(&first);
     let trailer = text
         .rfind(".\nPSC\n")
+        .or_else(|| text.rfind(".\r\nPSC\r\n"))
         .expect("the dump ends with a trailer");
     let (tables, end) = text.split_at(trailer);
     workspace.write(&first, &format!("{tables}{PROBE_TABLE}{end}"));
