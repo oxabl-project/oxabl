@@ -658,16 +658,19 @@ fn a_directory_run_is_the_same_at_any_job_count() {
                 .args(mode)
                 .output()
                 .unwrap();
+            // Each run has a tree of its own, which the error of the
+            // unreadable file names.
+            let tree = tmp.path().display().to_string();
             (
                 out.status.code(),
                 out.stdout,
-                out.stderr,
+                String::from_utf8_lossy(&out.stderr).replace(&tree, "TREE"),
                 tree_contents(tmp.path()),
             )
         };
         let serial = run("1");
         assert_eq!(serial.0, Some(1), "the unreadable file fails the run");
-        assert!(String::from_utf8_lossy(&serial.2).contains("cannot read"));
+        assert!(serial.2.contains("cannot read"));
         for jobs in ["2", "5", "64"] {
             assert_eq!(run(jobs), serial, "-j {jobs} {mode:?}");
         }

@@ -34,6 +34,7 @@ use oxabl_daemon::db::{
     AnalysisDatabase, Buffer, NavigationAnswer, NavigationQuery, buffer_dependencies,
     compute_highlights, compute_links, compute_navigation,
 };
+use oxabl_workspace::FileSystem;
 use ropey::Rope;
 
 use crate::position::{byte_to_position, position_to_byte};
@@ -494,12 +495,15 @@ pub(crate) fn reads_unsaved_include(
     root: &Path,
     overlay: &HashMap<PathBuf, Arc<str>>,
 ) -> bool {
-    unsaved_among(buffer_dependencies(snapshot, buffer), root, overlay)
+    let dependencies = buffer_dependencies(snapshot, buffer);
+    unsaved_among(&*snapshot.config().fs, dependencies, root, overlay)
 }
 
 /// [`reads_unsaved_include`] for the dependencies of the expansion, or `None`
-/// when they could not be read.
+/// when they could not be read. `disk` reads a file in the configured source
+/// encoding, as the editor shows it.
 pub(crate) fn unsaved_among(
+    disk: &dyn FileSystem,
     dependencies: Option<Vec<PathBuf>>,
     root: &Path,
     overlay: &HashMap<PathBuf, Arc<str>>,
@@ -514,9 +518,8 @@ pub(crate) fn unsaved_among(
         .collect();
     open.keys().any(|path| !path.exists())
         || dependencies.iter().any(|path| {
-            open.get(&canonical_path(path)).is_some_and(|text| {
-                std::fs::read_to_string(path).map_or(true, |saved| saved != text.as_ref())
-            })
+            open.get(&canonical_path(path))
+                .is_some_and(|text| disk.read(path).map_or(true, |saved| saved != **text))
         })
 }
 
@@ -710,5 +713,25 @@ mod tests {
         assert!(replaced.start().is_none());
         assert!(cancelled.start().is_none());
         assert!(newest.start().is_some());
+    }
+
+    /// An open include that is the file as the configured encoding reads it is
+    /// saved.
+    #[test]
+    fn an_open_single_byte_include_that_is_unchanged_is_not_unsaved() {
+        use oxabl_workspace::{EncodedFileSystem, SourceDecoding, SourceEncoding};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let include = tmp.path().join("inc.i");
+        std::fs::write(&include, b"/* caf\xe9 */\n").unwrap();
+        let disk = EncodedFileSystem::new(SourceDecoding::new(SourceEncoding::Windows1252, None));
+        let root = canonical_path(&tmp.path().join("a.p"));
+        let unsaved = |text: &str| {
+            let overlay = HashMap::from([(include.clone(), Arc::from(text))]);
+            unsaved_among(&disk, Some(vec![include.clone()]), &root, &overlay)
+        };
+
+        assert!(!unsaved("/* caf\u{e9} */\n"));
+        assert!(unsaved("/* cafe */\n"));
     }
 }

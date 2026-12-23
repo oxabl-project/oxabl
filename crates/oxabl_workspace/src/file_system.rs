@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::encoding::SourceDecoding;
+use crate::encoding::{DecodedSource, InvalidUtf8, SourceDecoding};
 use crate::observations::Observations;
 
 /// Abstraction over file I/O so that every component that reads files
@@ -212,20 +212,40 @@ impl FileSystem for RealFileSystem {
 /// [`FileSystem`] implementation that reads from the real filesystem and decodes
 /// each file as the configured [`SourceDecoding`]
 /// (`[workspace.sources].encoding`).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct EncodedFileSystem {
     decoding: SourceDecoding,
+    utf8_note: Option<Arc<str>>,
 }
 
 impl EncodedFileSystem {
     pub fn new(decoding: SourceDecoding) -> Self {
-        EncodedFileSystem { decoding }
+        EncodedFileSystem {
+            decoding,
+            utf8_note: None,
+        }
+    }
+
+    /// Put `note` after the text of each [`InvalidUtf8`] error of a read.
+    pub fn with_utf8_note(mut self, note: Arc<str>) -> Self {
+        self.utf8_note = Some(note);
+        self
+    }
+
+    /// The file at `path`, decoded, with what writing it back needs.
+    pub fn read_file(&self, path: &Path) -> io::Result<DecodedSource> {
+        self.decoding
+            .read_file(path)
+            .map_err(|error| match &self.utf8_note {
+                Some(note) => InvalidUtf8::with_note(error, note),
+                None => error,
+            })
     }
 }
 
 impl FileSystem for EncodedFileSystem {
     fn read(&self, path: &Path) -> Result<Arc<str>, io::Error> {
-        let source = self.decoding.read_file(path)?;
+        let source = self.read_file(path)?;
         Ok(Arc::from(source.text))
     }
 

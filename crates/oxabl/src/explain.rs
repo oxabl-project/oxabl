@@ -5,7 +5,7 @@ use oxabl_pipeline::relations::{Relations, read_overrides};
 use oxabl_pipeline::{
     ConfigInputs, ConfigOverrides, EffectFile, Expansion, LintPipeline, PipelineConfig,
 };
-use oxabl_workspace::RealFileSystem;
+use oxabl_workspace::{FileSystem, RealFileSystem};
 
 pub fn run(
     file: &str,
@@ -27,7 +27,20 @@ pub fn run(
         _ => (file, None),
     };
     let path = Path::new(file);
-    let source = match std::fs::read_to_string(path) {
+    let (config, warnings) = PipelineConfig::resolve(
+        path,
+        &ConfigOverrides {
+            include_paths: include_paths.to_vec(),
+            schema_path: schema.map(Path::to_path_buf),
+            style: None,
+            ..ConfigOverrides::from_environment()
+        },
+    );
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+    let fs = crate::source_note::file_system(&config, path);
+    let source = match fs.read(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: cannot read {file}: {e}");
@@ -50,20 +63,7 @@ pub fn run(
     } else {
         None
     };
-    let (config, warnings) = PipelineConfig::resolve(
-        path,
-        &ConfigOverrides {
-            include_paths: include_paths.to_vec(),
-            schema_path: schema.map(Path::to_path_buf),
-            style: None,
-            ..ConfigOverrides::from_environment()
-        },
-    );
-    for warning in warnings {
-        eprintln!("warning: {warning}");
-    }
     let result = oxabl_common::catch_panic(|| {
-        let fs = RealFileSystem;
         let run = LintPipeline::new(&config, &fs);
         let handle = run.with_file(path);
         let expansion = handle.expand(&source);

@@ -32,6 +32,7 @@ mod index_store;
 mod init_cmd;
 mod mcp;
 mod paths;
+mod project;
 mod rename_cmd;
 mod run_cmd;
 mod schema_cache;
@@ -40,6 +41,7 @@ mod schema_drift;
 mod schema_inline;
 mod self_update;
 mod skill;
+mod source_note;
 mod unused_cmd;
 mod usage_walk;
 mod watch;
@@ -101,8 +103,10 @@ enum Cli {
     /// `oxabl format --check` remains the format pipeline's granular dry-run —
     /// the *same* pipeline this command calls, so the two cannot diverge.
     Check {
-        /// Path to a directory or single file to check
-        path: PathBuf,
+        /// Path to a directory or single file to check. With none, the whole
+        /// project of the current directory: the nearest `oxabl.toml` at or
+        /// above it. `--fix` writes files, so it needs a path.
+        path: Option<PathBuf>,
 
         /// Output results as JSON
         #[arg(long)]
@@ -435,8 +439,10 @@ enum Cli {
     /// that switch too.
     Format {
         /// Path to a single ABL file or a directory to format
-        /// (`.p`/`.w`/`.cls`/`.v` under a directory).
-        path: PathBuf,
+        /// (`.p`/`.w`/`.cls`/`.v` under a directory). Only `--check` takes
+        /// none: it then checks the whole project of the current directory,
+        /// which is the nearest `oxabl.toml` at or above it.
+        path: Option<PathBuf>,
 
         /// CI mode: exit non-zero if any file would change; write nothing.
         #[arg(long, conflicts_with = "stdout")]
@@ -444,7 +450,7 @@ enum Cli {
 
         /// Print the formatted result to stdout; leave the file on disk
         /// unchanged. Single file only.
-        #[arg(long)]
+        #[arg(long, requires = "path")]
         stdout: bool,
 
         /// Style to format with: a named preset (`oestandards`,
@@ -956,6 +962,7 @@ enum Cli {
     /// store, the workspace or the workers could not be used, `130` when the
     /// command is cancelled.
     #[command(group = clap::ArgGroup::new("view_choice").args(["view", "check_syntax"]))]
+    #[command(group = clap::ArgGroup::new("path_choice").args(["view", "check_syntax", "print_config"]))]
     Build {
         /// Print the plan and compile nothing.
         #[arg(long)]
@@ -995,8 +1002,9 @@ enum Cli {
         #[arg(long)]
         json: bool,
 
-        /// The workspace root. Defaults to the nearest ancestor of the current
-        /// directory that holds an `oxabl.toml`.
+        /// The workspace root. Defaults to the directory of the nearest
+        /// `oxabl.toml` at or above PATH, or above the current directory with
+        /// no PATH.
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
 
@@ -1010,7 +1018,9 @@ enum Cli {
 
         /// Print the effective configuration, each value with the flag,
         /// environment variable, overlay, `oxabl.toml` or default it came from,
-        /// and stop. With `--json`, print it as a JSON document.
+        /// and stop. With `--json`, print it as a JSON document. With PATH,
+        /// print the configuration that `check PATH` and `format PATH` use,
+        /// which reads no overlay.
         #[arg(
             long,
             conflicts_with_all = ["plan", "probe", "all", "quiet", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
@@ -1100,9 +1110,9 @@ enum Cli {
         #[arg(long, value_name = "LDB", requires = "check_delta")]
         database: Option<String>,
 
-        /// The file to compile for `--view` or `--check-syntax`, below the
-        /// workspace root.
-        #[arg(value_name = "FILE", requires = "view_choice")]
+        /// The file to compile for `--view` or `--check-syntax`, or the file or
+        /// directory whose configuration `--print-config` prints.
+        #[arg(value_name = "PATH", requires = "path_choice")]
         file: Option<PathBuf>,
     },
 }
@@ -1451,6 +1461,14 @@ fn dispatch(cli: Cli) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            let write_command = (!matches!(fix, FixPhase::Off)).then_some("oxabl check --fix .");
+            let path = match project::path_or_current(path, write_command) {
+                Ok(path) => path,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::from(2);
+                }
+            };
             if watch {
                 return watch::run(&watch::Options {
                     path: &path,
@@ -1532,7 +1550,13 @@ fn dispatch(cli: Cli) -> ExitCode {
             stdout,
             style,
             jobs,
-        } => run_format(&path, check, stdout, style.as_deref(), job_count(jobs)),
+        } => match project::path_or_current(path, (!check).then_some("oxabl format .")) {
+            Ok(path) => run_format(&path, check, stdout, style.as_deref(), job_count(jobs)),
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::from(2)
+            }
+        },
         Cli::Fix {
             path,
             keyword_case,
@@ -2067,19 +2091,17 @@ fn style_run_inputs(
     // the way the tree is stored, so it takes the encoding from the config and
     // stays silent about a config it otherwise ignores.
     let (config, warnings) = match cli_style {
-        Some(style) => (
-            PipelineConfig {
+        Some(style) => {
+            let (configured, _) =
+                PipelineConfig::resolve_style_only(path, &ConfigOverrides::from_environment());
+            let config = PipelineConfig {
                 style,
-                decoding: PipelineConfig::resolve_style_only(
-                    path,
-                    &ConfigOverrides::from_environment(),
-                )
-                .0
-                .decoding,
+                decoding: configured.decoding,
+                config_root: configured.config_root,
                 ..PipelineConfig::default()
-            },
-            Vec::new(),
-        ),
+            };
+            (config, Vec::new())
+        }
         None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::from_environment()),
     };
     if let Some(msg) = config_error(&warnings) {
@@ -2172,6 +2194,7 @@ fn run_format(
     // macro text however this run is configured (R4/KTD4) — the formatter's spans
     // must be real byte offsets into the bytes on disk.
     let pipeline = FormatPipeline::new(config.style.clone());
+    let reader = source_note::file_system(&config, path);
 
     let mut any_would_change = false;
     let mut any_io_error = false;
@@ -2180,7 +2203,7 @@ fn run_format(
         &files,
         (),
         || (),
-        |(), file| format_one(&pipeline, config.decoding, file, check, stdout),
+        |(), file| format_one(&pipeline, &reader, file, check, stdout),
         |formatted| {
             eprint!("{}", formatted.messages);
             any_would_change |= formatted.would_change;
@@ -2224,7 +2247,7 @@ struct FormattedFile<'a> {
 /// Read, format and (in write mode) rewrite one file for `run_format`.
 fn format_one<'a>(
     pipeline: &FormatPipeline,
-    decoding: SourceDecoding,
+    reader: &EncodedFileSystem,
     file: &'a Path,
     check: bool,
     stdout: bool,
@@ -2238,7 +2261,7 @@ fn format_one<'a>(
         io_error: false,
     };
     let messages = &mut result.messages;
-    let stored = match decoding.read_file(file) {
+    let stored = match reader.read_file(file) {
         Ok(stored) => stored,
         Err(e) if oxabl_workspace::is_encrypted(&e) => {
             // Never rewritten. `--stdout` still hands back the file as it is.
@@ -2957,7 +2980,7 @@ fn run_check(
         .map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone()))
         .collect();
 
-    let fs = config.file_system();
+    let fs = source_note::file_system(&config, path);
     // One run handle, so one cross-file index spans the whole walk: files sharing
     // a parent class read it once, not once each. The per-file handle below is a
     // pointer copy off this one.
@@ -3068,7 +3091,7 @@ fn run_check(
         fail_on_encrypted,
         baseline: baseline.as_ref(),
         format: &format,
-        decoding: config.decoding,
+        reader: &fs,
         collect_includers: preprocess && !fragments.is_empty(),
         includers: std::sync::OnceLock::new(),
         keep_sources: fixing.is_some(),
@@ -3699,7 +3722,8 @@ struct CheckPass<'a> {
     fail_on_encrypted: bool,
     baseline: Option<&'a baseline::Run>,
     format: &'a FormatPipeline,
-    decoding: SourceDecoding,
+    /// Reads the files of the walk, decoded as configured.
+    reader: &'a EncodedFileSystem,
     /// Whether the roots note their includes, because an include file is
     /// checked too.
     collect_includers: bool,
@@ -3735,7 +3759,7 @@ impl CheckPass<'_> {
     ) -> Unit {
         let mut unit = Unit::default();
         let display = file.display().to_string();
-        let stored = match self.decoding.read_file(file) {
+        let stored = match self.reader.read_file(file) {
             Ok(stored) => stored,
             Err(e) if oxabl_workspace::is_encrypted(&e) => {
                 self.report_encrypted(file, &mut unit, true);
@@ -3998,7 +4022,7 @@ impl CheckPass<'_> {
     fn fragment(&self, lint: &LintPipeline<'_>, file: &Path, indexed_path: &Path) -> Unit {
         let mut unit = Unit::default();
         let display = file.display().to_string();
-        let source = match read_source(file, self.decoding) {
+        let source = match self.reader.read_file(file).map(|stored| stored.text) {
             Ok(s) => s,
             Err(e) if oxabl_workspace::is_encrypted(&e) => {
                 self.report_encrypted(file, &mut unit, false);
@@ -4227,8 +4251,10 @@ fn df_units(
     };
     for target in targets {
         let outcome = if target.named {
-            read_source(&target.file, config.decoding)
-                .map(|text| {
+            pass.reader
+                .read_file(&target.file)
+                .map(|stored| {
+                    let text = stored.text;
                     let lint =
                         oxabl_pipeline::schema_lint::lint_df_text(config, fs, &target.file, &text);
                     (text, lint)
@@ -5005,7 +5031,8 @@ fn run_analyze(
         eprintln!("warning: {warning}");
     }
 
-    let source = match read_source(path, config.decoding) {
+    let fs = source_note::file_system(&config, path);
+    let source = match fs.read(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: cannot read {}: {e}", path.display());
@@ -5013,7 +5040,6 @@ fn run_analyze(
         }
     };
 
-    let fs = config.file_system();
     // Guarded (R20): a panic in the shared pipeline is reported as this file's
     // failure, not an unwind out of the subcommand with a raw backtrace. Aborting
     // is right here — there is exactly one file — which is why `check`'s
@@ -5084,7 +5110,7 @@ fn run_analyze(
     // saying how much of the file the count-gated rules could not judge. The
     // envelope carries both facts as well; neither replaces the other.
     let mut notes = Output::default();
-    surface_collected_preproc(path, &Lines::new(source.as_str()), &collected, &mut notes);
+    surface_collected_preproc(path, &Lines::new(&*source), &collected, &mut notes);
     if !surface_source_context(sem, &mut notes) {
         surface_unjudged_symbols(sem, &mut notes);
     }
@@ -5198,7 +5224,7 @@ fn run_conformance(
 
     // Debug mode: use parse_program() with error recovery and show AST context
     if debug {
-        let real_fs = path_config.file_system();
+        let real_fs = source_note::file_system(&path_config, path);
         for file in &files {
             run_debug_parse(file, preprocess, &real_fs, &path_config);
         }
@@ -5219,7 +5245,7 @@ fn run_conformance(
     }
 
     // Set up filesystem for preprocessing
-    let real_fs = path_config.file_system();
+    let real_fs = source_note::file_system(&path_config, path);
 
     // Parse all files, on `jobs` threads, reported in file order.
     let start = Instant::now();
@@ -5233,7 +5259,7 @@ fn run_conformance(
             if preprocess {
                 parse_file_with_preprocess(file, &real_fs, &path_config)
             } else {
-                (parse_file(file, path_config.decoding), String::new())
+                (parse_file(file, &real_fs), String::new())
             }
         },
         |(result, messages)| {
@@ -5266,9 +5292,9 @@ fn run_conformance(
     }
 }
 
-fn parse_file(path: &Path, decoding: SourceDecoding) -> FileResult {
+fn parse_file(path: &Path, fs: &EncodedFileSystem) -> FileResult {
     // Read the file
-    let source = match read_source(path, decoding) {
+    let source = match fs.read(path) {
         Ok(s) => s,
         Err(e) => {
             return FileResult::IoError {

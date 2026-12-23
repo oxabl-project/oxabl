@@ -70,7 +70,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
 
     let (mut would_change, mut io_error) = (false, false);
     let (mut unparsed, mut defect) = (false, false);
-    let fs = config.file_system();
+    let fs = crate::source_note::file_system(&config, options.path);
     let classes = WalkedCatalog::new(&fs)
         .with_excludes(config.config_root.clone(), config.source_excludes.clone());
     let inputs = Inputs {
@@ -215,7 +215,7 @@ fn fix_one<'a>(inputs: &Inputs<'_>, file: &'a Path, options: &Options<'_>) -> Fi
         unparsed: false,
         defect: false,
     };
-    let stored = match inputs.config.decoding.read_file(file) {
+    let stored = match inputs.fs.read_file(file) {
         Ok(stored) => stored,
         Err(e) if oxabl_workspace::is_encrypted(&e) => {
             result.messages.push(format!("{}: {e}", file.display()));

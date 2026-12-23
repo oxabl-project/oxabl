@@ -653,3 +653,107 @@ fn a_tis_620_file_keeps_its_no_break_space() {
         b"DO:\n    MESSAGE \"\xa1\xa0\xa2\".\nEND.\n"
     );
 }
+
+/// `explain` reads the file and its includes as `check` does. The line of
+/// `FILE:LINE` is a line of the decoded text: the selected procedure follows a
+/// comment whose letters are two bytes each as UTF-8.
+#[test]
+fn explain_reads_a_single_byte_file_and_its_include_when_configured() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("inc.i"),
+        b"DEFINE TEMP-TABLE tt NO-UNDO FIELD a AS INTEGER. /* \xac\xa8\xe0 */\n",
+    )
+    .unwrap();
+    let mut root = b"{inc.i}\n/* ".to_vec();
+    root.extend_from_slice(&[0x8f; 200]);
+    root.extend_from_slice(
+        b" */\nPROCEDURE first:\n  FIND FIRST tt.\nEND PROCEDURE.\n\
+          PROCEDURE second:\n  FIND LAST tt.\nEND PROCEDURE.\n",
+    );
+    fs::write(tmp.path().join("a.p"), root).unwrap();
+    config(tmp.path(), "encoding = \"cp866\"\n");
+
+    let explain = |args: &[&str]| {
+        let out = oxabl()
+            .arg("explain")
+            .args(args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let at_line = explain(&["a.p:7"]);
+    assert!(at_line.contains("unit procedure second"), "{at_line}");
+    assert!(!at_line.contains("unit procedure first"), "{at_line}");
+    let calls = explain(&["a.p", "--calls"]);
+    assert!(calls.contains("temp-table tt"), "{calls}");
+
+    // A fallback reads the same files.
+    config(tmp.path(), "fallback_encoding = \"cp866\"\n");
+    assert_eq!(explain(&["a.p:7"]), at_line);
+}
+
+/// The stderr of `check` and of `format --check` for `file`, run from `cwd`.
+fn unreadable(cwd: &Path, file: &Path) -> [String; 2] {
+    [&["check"][..], &["format", "--check"]].map(|command| {
+        let out = oxabl()
+            .args(command)
+            .arg(file)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        stderr(&out)
+    })
+}
+
+#[test]
+fn an_invalid_utf8_error_says_which_oxabl_toml_applied() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path().join("ws");
+    let other = tmp.path().join("other");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    config(&workspace, "encoding = \"ibm866\"\n");
+    config(&other, "");
+    fs::write(other.join("a.p"), LATIN_ROOT).unwrap();
+
+    // The configuration of the file applies, not the one of the directory.
+    let applied = format!(
+        "`{}` applied, with `encoding = \"utf-8\"`",
+        other.join("oxabl.toml").display()
+    );
+    for said in unreadable(&workspace, &other.join("a.p")) {
+        assert!(said.contains(&applied), "{said}");
+    }
+
+    let mut marked = b"\xEF\xBB\xBF".to_vec();
+    marked.extend_from_slice(LATIN_ROOT);
+    fs::write(workspace.join("bom.p"), marked).unwrap();
+    config(&workspace, "fallback_encoding = \"windows-1252\"\n");
+    let applied = format!(
+        "after a byte order mark, which always means UTF-8; `{}` applied, with \
+         `encoding = \"utf-8\"` and `fallback_encoding = \"windows-1252\"`",
+        workspace.join("oxabl.toml").display()
+    );
+    for said in unreadable(&workspace, &workspace.join("bom.p")) {
+        assert!(said.contains(&applied), "{said}");
+    }
+}
+
+#[test]
+fn an_invalid_utf8_error_says_that_no_oxabl_toml_was_found() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    fs::write(&file, LATIN_ROOT).unwrap();
+
+    let none = format!(
+        "no oxabl.toml was found at or above `{}`, so UTF-8 was used",
+        tmp.path().display()
+    );
+    for said in unreadable(tmp.path(), &file) {
+        assert!(said.contains(&none), "{said}");
+    }
+}
