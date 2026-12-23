@@ -8,7 +8,7 @@ use oxabl_ast::{
     StatementKind as S, StmtList, TypeSource,
 };
 use oxabl_flow::dataflow::{
-    Analysis, BitSet, Direction, Limits, Solution, default_budget, solve_bounded,
+    Analysis, BitSet, Direction, Entries, Limits, default_budget, solve_before,
 };
 use oxabl_flow::{Cfg, Edge, EdgeKind, FileFlow, FileInput, NodeIx, NodeKind, UnitId};
 use oxabl_scope::{BufferId, ReadKind, UpdateKind};
@@ -1898,7 +1898,7 @@ impl Problem<'_> {
     fn add_sources(
         &self,
         cfg: &Cfg,
-        solution: &Solution<Fact>,
+        solution: &Entries<Fact>,
         reachable: &BitSet,
         uses: &mut [ValueUse],
         nodes: &[NodeIx],
@@ -2372,7 +2372,7 @@ impl Write {
 /// What the source walks over one unit share.
 struct Walk<'s> {
     cfg: &'s Cfg,
-    solution: &'s Solution<Fact>,
+    solution: &'s Entries<Fact>,
     reachable: &'s BitSet,
     /// The values after each edge, by its index, computed once.
     after: Vec<Option<Vec<u8>>>,
@@ -2516,7 +2516,7 @@ fn analyze_inspect(
     flow: &FileFlow,
     elided: &[u32],
     run: Run<'_>,
-    inspect: &mut dyn FnMut(&Cfg, &Problem<'_>, &Solution<Fact>),
+    inspect: &mut dyn FnMut(&Cfg, &Problem<'_>, &Entries<Fact>),
 ) -> (Vec<ValueUse>, Vec<UnitValues>) {
     let FileInput {
         statements: program,
@@ -2898,7 +2898,7 @@ fn analyze_inspect(
                 .map(|(_, &i)| i)
                 .collect();
         }
-        let Ok(solution) = solve_bounded(
+        let Ok(solution) = solve_before(
             cfg,
             &p,
             Limits {

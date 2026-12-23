@@ -1,10 +1,12 @@
 //! The query layer: paths, block exits, dominators and the dataflow solver,
 //! asked the questions the strict analyses will ask.
 
+use std::cell::Cell;
+
 use oxabl_ast::{ExpressionKind, StatementKind};
 use oxabl_flow::dataflow::{
-    Analysis, BitSet, Direction, Exhausted, Limits, default_budget, solve, solve_bounded,
-    solve_within,
+    Analysis, BitSet, Direction, Exhausted, Limits, default_budget, solve, solve_before,
+    solve_bounded, solve_within,
 };
 use oxabl_flow::{
     Action, BlockId, BlockKind, Cfg, Condition, EdgeKind, ErrorDirective, ExitKind, FileFlow,
@@ -249,6 +251,60 @@ impl Analysis for Assigned<'_> {
         if !matches!(edge.kind, EdgeKind::Raise(_)) {
             self.transfer(cfg, node, fact);
         }
+    }
+}
+
+/// `Assigned`, counting the calls of `transfer` that the solver makes itself.
+struct Counted<'a> {
+    inner: Assigned<'a>,
+    transfers: Cell<usize>,
+}
+
+impl Analysis for Counted<'_> {
+    type Fact = BitSet;
+    fn direction(&self) -> Direction {
+        self.inner.direction()
+    }
+    fn initial(&self, cfg: &Cfg) -> BitSet {
+        self.inner.initial(cfg)
+    }
+    fn boundary(&self, cfg: &Cfg) -> BitSet {
+        self.inner.boundary(cfg)
+    }
+    fn join(&self, a: &mut BitSet, b: &BitSet) {
+        self.inner.join(a, b)
+    }
+    fn transfer(&self, cfg: &Cfg, node: NodeIx, fact: &mut BitSet) {
+        self.transfers.set(self.transfers.get() + 1);
+        self.inner.transfer(cfg, node, fact)
+    }
+    fn transfer_edge(&self, cfg: &Cfg, node: NodeIx, edge: &oxabl_flow::Edge, fact: &mut BitSet) {
+        self.inner.transfer_edge(cfg, node, edge, fact)
+    }
+}
+
+#[test]
+fn a_solve_for_the_facts_before_computes_none_after() {
+    let p = parse("DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = 1.\nDISPLAY x.");
+    let flow = p.flow();
+    let cfg = &flow.units()[0];
+    let a = Counted {
+        inner: Assigned {
+            parsed: &p,
+            names: vec!["x".into()],
+        },
+        transfers: Cell::new(0),
+    };
+    let limits = Limits {
+        visits: default_budget(cfg),
+        work: usize::MAX,
+    };
+    let entries = solve_before(cfg, &a, limits).expect("within the limits");
+    assert_eq!(a.transfers.get(), 0);
+    let solution = solve_bounded(cfg, &a, limits).expect("within the limits");
+    assert_eq!(a.transfers.get(), cfg.node_count());
+    for (n, _) in cfg.nodes() {
+        assert_eq!(entries.before(n), solution.before(n));
     }
 }
 

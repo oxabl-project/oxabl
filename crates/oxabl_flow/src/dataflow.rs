@@ -93,6 +93,17 @@ impl<F> Solution<F> {
     }
 }
 
+/// The facts of a forward solve just before each node.
+#[derive(Debug, Clone)]
+pub struct Entries<F>(Vec<F>);
+
+impl<F> Entries<F> {
+    /// The fact at the point just before `n` executes.
+    pub fn before(&self, n: NodeIx) -> &F {
+        &self.0[n.index()]
+    }
+}
+
 /// Solve `analysis` over `cfg` to a fixed point.
 pub fn solve<A: Analysis>(cfg: &Cfg, analysis: &A) -> Solution<A::Fact> {
     match solve_within(cfg, analysis, usize::MAX) {
@@ -205,6 +216,31 @@ fn solve_forward<A: Analysis>(
     a: &A,
     limits: Limits,
 ) -> Result<Solution<A::Fact>, Exhausted> {
+    let Entries(before) = solve_before(cfg, a, limits)?;
+    let after = before
+        .iter()
+        .enumerate()
+        .map(|(i, fact)| {
+            let mut fact = fact.clone();
+            a.transfer(cfg, NodeIx(i as u32), &mut fact);
+            fact
+        })
+        .collect();
+    Ok(Solution { before, after })
+}
+
+/// [`solve_bounded`] for a forward analysis whose caller reads only the facts
+/// before each node. It computes no fact after a node, which costs a copy and
+/// a transfer for each one.
+pub fn solve_before<A: Analysis>(
+    cfg: &Cfg,
+    a: &A,
+    limits: Limits,
+) -> Result<Entries<A::Fact>, Exhausted> {
+    assert!(
+        a.direction() == Direction::Forward,
+        "a backward solve reads the facts after"
+    );
     let Limits {
         visits: mut budget,
         work: mut work_left,
@@ -253,14 +289,7 @@ fn solve_forward<A: Analysis>(
             }
         }
     }
-    let after = (0..n)
-        .map(|i| {
-            let mut f = before[i].clone();
-            a.transfer(cfg, NodeIx(i as u32), &mut f);
-            f
-        })
-        .collect();
-    Ok(Solution { before, after })
+    Ok(Entries(before))
 }
 
 fn solve_backward<A: Analysis>(
