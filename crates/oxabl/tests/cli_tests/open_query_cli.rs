@@ -23,10 +23,14 @@ const DEFINITIONS: &str = "DEFINE TEMP-TABLE tt FIELD nm AS CHARACTER FIELD numb
 /// `check --json` over `DEFINITIONS` and `body`: each finding as `(code, text
 /// at its span)`, and the count of symbols that could not be judged.
 fn check(body: &str) -> (Vec<(String, String)>, u64) {
+    check_project(CONFIG, SCHEMA, body)
+}
+
+fn check_project(config: &str, schema: &str, body: &str) -> (Vec<(String, String)>, u64) {
     let tmp = TempDir::new().unwrap();
     let source = format!("{DEFINITIONS}{body}");
-    fs::write(tmp.path().join("oxabl.toml"), CONFIG).unwrap();
-    fs::write(tmp.path().join("db.df"), SCHEMA).unwrap();
+    fs::write(tmp.path().join("oxabl.toml"), config).unwrap();
+    fs::write(tmp.path().join("db.df"), schema).unwrap();
     fs::write(tmp.path().join("main.p"), &source).unwrap();
 
     let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
@@ -126,6 +130,34 @@ fn a_name_that_needs_a_missing_fact_is_silent() {
     ] {
         let (findings, _) = check(&format!("{statement}\n"));
         assert_eq!(findings, [], "{statement}");
+    }
+}
+
+/// `OPEN QUERY` reads no record into a buffer that only its `WHERE` names, so
+/// what is known about the fields of that buffer is the same after it.
+#[test]
+fn a_query_keeps_what_is_known_about_a_field_of_a_buffer_it_names() {
+    let config = format!("{CONFIG}[workspace.lint]\nenable = [\"strict.nulls\"]\n");
+    let schema = format!("{SCHEMA}ADD FIELD \"Quota\" OF \"Customer\" AS integer\n  INITIAL ?\n\n");
+    let open = "OPEN QUERY q FOR EACH tt WHERE tt.numb = bCust.CustNum.\n";
+    let used = "iLeft = bCust.Quota - iTotal.\nMESSAGE iLeft.\n";
+    let guard = "IF bCust.Quota = ? THEN RETURN.\n";
+    let find = "DEFINE VARIABLE iTotal AS INTEGER NO-UNDO.\n\
+        DEFINE VARIABLE iLeft AS INTEGER NO-UNDO.\n\
+        FIND FIRST bCust NO-LOCK.\n";
+    let each = "DEFINE VARIABLE iTotal AS INTEGER NO-UNDO.\n\
+        DEFINE VARIABLE iLeft AS INTEGER NO-UNDO.\n\
+        FOR EACH bCust NO-LOCK:\n";
+    let unguarded = [finding("NL004", "bCust.Quota")];
+    for (body, expected) in [
+        (format!("{find}{open}{used}"), &unguarded[..]),
+        (format!("{each}{open}{used}END.\n"), &unguarded[..]),
+        (format!("{find}{guard}{open}{used}"), &[][..]),
+        (format!("{find}{open}{guard}{used}"), &[][..]),
+        (format!("{find}bCust.Quota = 1.\n{open}{used}"), &[][..]),
+    ] {
+        let (findings, _) = check_project(&config, &schema, &body);
+        assert_eq!(findings, expected, "{body}");
     }
 }
 

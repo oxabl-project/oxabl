@@ -1624,6 +1624,9 @@ The value is set again where the record changes:
 | `ASSIGN x = v WHEN c` | Unknown for `x`, and `v` is no sink: the parser drops `c`, so the model reads the `WHEN` token and does not follow the condition |
 | `DISPLAY v WHEN c` | `v` is read with `c` true |
 
+`OPEN QUERY` reads no record into a buffer (`GET` does), so it keeps each value, and its `WHERE`
+proves nothing. A head that the parser does not model stays opaque: every value is Unknown after it.
+
 NL004 reports a field once per unit, kind and first use, like NL001 and NL002. It is a preview
 `strict.nulls` rule, Warning, without an autofix, routed like NL003 (use site in the includer).
 The comparison finding rests on V6 and V8 as NL001 does, and its help says so. The unit budget of
