@@ -10,6 +10,10 @@ use crate::common::openedge::compile::{Compile, compile_workspace};
 use crate::rename_shapes::{STEPS, files, renamed, run};
 use crate::setup;
 
+/// Two compiles of one source differ in the `source-guid`, and the length of a
+/// name that the compiler lists as a string changes with the name.
+const NOT_COMPARED: [&str; 2] = ["<source-guid>", "<max-length>"];
+
 /// The text `XREF` of each unit, by its path below `build/xref`.
 fn xref(directory: &Path, below: &str, found: &mut BTreeMap<String, String>) {
     for entry in fs::read_dir(directory).unwrap() {
@@ -19,7 +23,11 @@ fn xref(directory: &Path, below: &str, found: &mut BTreeMap<String, String>) {
             xref(&entry.path(), &format!("{name}/"), found);
         } else {
             let bytes = fs::read(entry.path()).unwrap();
-            found.insert(name, String::from_utf8_lossy(&bytes).to_lowercase());
+            let text = String::from_utf8_lossy(&bytes).to_lowercase();
+            let compared = text
+                .lines()
+                .filter(|line| !NOT_COMPARED.iter().any(|tag| line.contains(tag)));
+            found.insert(name, compared.collect::<Vec<_>>().join("\n"));
         }
     }
 }
@@ -54,7 +62,7 @@ fn rename_compiles_to_the_same_cross_reference() {
         let (old, new) = (step.old.to_lowercase(), step.new.to_lowercase());
         let expected: BTreeMap<String, String> = before
             .iter()
-            .map(|(unit, text)| (renamed(unit, &old, &new), renamed(text, &old, &new)))
+            .map(|(unit, text)| (renamed(unit, step.old, step.new), renamed(text, &old, &new)))
             .collect();
         let units = |map: &BTreeMap<String, String>| map.keys().cloned().collect::<Vec<_>>();
         assert_eq!(units(&after), units(&expected), "{old} to {new}");
