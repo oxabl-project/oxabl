@@ -68,12 +68,7 @@ impl ResolveWalker<'_> {
             .lazy
             .get_or_insert_with(Default::default)
             .has_except
-            .get_or_insert_with(|| {
-                source
-                    .as_bytes()
-                    .windows(6)
-                    .any(|word| word.eq_ignore_ascii_case(b"except"))
-            })
+            .get_or_insert_with(|| writes_except(source.as_bytes()))
     }
 
     /// `record EXCEPT field...`: the compiler refuses the program when the
@@ -492,4 +487,66 @@ fn item_names(
             }
         }
     })
+}
+
+/// Whether `source` writes `EXCEPT` in any case. The search is for the `X`,
+/// which is rare in ABL text, so that most bytes are not compared.
+fn writes_except(source: &[u8]) -> bool {
+    memchr::memchr2_iter(b'x', b'X', source).any(|at| {
+        oxabl_common::test_tally::count("semantic.except_candidate");
+        let word = at
+            .checked_sub(1)
+            .and_then(|from| source.get(from..from + 6));
+        word.is_some_and(|word| word.eq_ignore_ascii_case(b"except"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use oxabl_common::test_tally;
+
+    use super::writes_except;
+
+    /// Every text of up to `length` pieces, `except` whole and in parts.
+    fn texts(length: usize) -> Vec<String> {
+        let pieces = ["except", "EXCEPT", "eXcEpT", "e", "x", "X", "cept", " "];
+        let mut all = vec![String::new()];
+        let mut last = all.clone();
+        for _ in 0..length {
+            last = last
+                .iter()
+                .flat_map(|text| pieces.iter().map(move |piece| format!("{text}{piece}")))
+                .collect();
+            all.extend(last.iter().cloned());
+        }
+        all
+    }
+
+    #[test]
+    fn the_search_for_except_agrees_with_a_compare_at_every_byte() {
+        for text in texts(4) {
+            let every_byte = text
+                .as_bytes()
+                .windows(6)
+                .any(|word| word.eq_ignore_ascii_case(b"except"));
+            assert_eq!(writes_except(text.as_bytes()), every_byte, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_search_for_except_compares_only_around_each_x() {
+        let label = "a text with two x";
+        let text = format!("{}x = 1.\nX = 2.\n", "MESSAGE 1.\n".repeat(1000));
+        assert!(!test_tally::within(
+            || label.to_string(),
+            || writes_except(text.as_bytes())
+        ));
+        let compared: usize = test_tally::counts()
+            .expect("a test build counts")
+            .into_iter()
+            .filter(|(of, event, _)| of == label && *event == "semantic.except_candidate")
+            .map(|(_, _, n)| n)
+            .sum();
+        assert_eq!(compared, 2);
+    }
 }
