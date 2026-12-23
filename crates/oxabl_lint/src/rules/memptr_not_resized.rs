@@ -84,6 +84,11 @@ pub fn run(
 }
 
 /// The findings, over the analyses one registry run shares.
+///
+/// A file that does not write `SET-SIZE` costs a scan of the text. One that does
+/// costs one walk, and no more when no MEMPTR variable is sized twice: the flow
+/// of the file, the uses of the names and the dataflow wait for a variable that
+/// two statements size, one of them to a size other than 0.
 pub fn check_shared(
     program: StmtList,
     ctx: &AnalysisContext,
@@ -96,6 +101,27 @@ pub fn check_shared(
     {
         return Vec::new();
     }
+    let mut declared = Declared {
+        ctx,
+        candidates: Vec::new(),
+        sites: Vec::new(),
+    };
+    walk_block(&mut declared, ctx.pools, program);
+    let Declared {
+        candidates, sites, ..
+    } = declared;
+    // The names that two statements size, one to a size other than 0.
+    let resized: Vec<String> = candidates
+        .iter()
+        .filter(|c| {
+            let mine = || sites.iter().filter(|s| s.name == c.name);
+            mine().count() >= 2 && mine().any(|s| s.size != Size::Zero)
+        })
+        .map(|c| c.name.clone())
+        .collect();
+    if resized.is_empty() {
+        return Vec::new();
+    }
     let flow = shared.flow(program, ctx);
     // Which unit holds each statement.
     let mut unit_of: FxHashMap<NodeId, UnitId> = FxHashMap::default();
@@ -106,44 +132,37 @@ pub fn check_shared(
             }
         }
     }
-    let mut collect = Collect {
+    let mut used = Used {
         ctx,
+        names: &resized,
         unit_of: &unit_of,
-        candidates: Vec::new(),
-        sites: Vec::new(),
         mentions: Vec::new(),
         neutral: FxHashSet::default(),
         current: None,
     };
-    walk_block(&mut collect, ctx.pools, program);
-    let Collect {
-        candidates,
-        sites,
-        mentions,
-        ..
-    } = collect;
+    walk_block(&mut used, ctx.pools, program);
+    let mentions = used.mentions;
     // A candidate is a MEMPTR variable of one routine that no other routine
     // names.
-    let tracked: Vec<&Candidate> = candidates
+    let tracked: Vec<(&Candidate, UnitId)> = candidates
         .iter()
-        .filter(|c| {
+        .filter(|c| resized.contains(&c.name))
+        .filter_map(|c| Some((c, *unit_of.get(&c.declaration)?)))
+        .filter(|&(c, unit)| {
             !mentions
                 .iter()
-                .any(|m| m.name == c.name && m.unit != Some(c.unit))
+                .any(|m| m.name == c.name && m.unit != Some(unit))
                 && !sites
                     .iter()
-                    .any(|s| s.name == c.name && unit_of.get(&s.stmt) != Some(&c.unit))
+                    .any(|s| s.name == c.name && unit_of.get(&s.stmt) != Some(&unit))
         })
         .collect();
-    if tracked.is_empty() {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     for cfg in flow.units() {
         let vars: Vec<&Candidate> = tracked
             .iter()
-            .copied()
-            .filter(|c| c.unit == cfg.id())
+            .filter(|(_, unit)| *unit == cfg.id())
+            .map(|&(c, _)| c)
             .collect();
         if !vars.is_empty() {
             judge(ctx, cfg, &vars, &sites, &mentions, &mut out);
@@ -157,8 +176,8 @@ pub fn check_shared(
 struct Candidate {
     /// Folded name.
     name: String,
-    /// The routine that declares it.
-    unit: UnitId,
+    /// The statement that declares it.
+    declaration: NodeId,
 }
 
 /// What a statement does to a variable.
@@ -184,32 +203,34 @@ struct Mention {
     name: String,
 }
 
-struct Collect<'a> {
+/// The `MEMPTR` variables and the `SET-SIZE` statements of the file.
+struct Declared<'a> {
     ctx: &'a AnalysisContext<'a>,
-    unit_of: &'a FxHashMap<NodeId, UnitId>,
     candidates: Vec<Candidate>,
     sites: Vec<Site>,
-    mentions: Vec<Mention>,
-    /// Arguments that only read or write the memory of a MEMPTR.
-    neutral: FxHashSet<oxabl_ast::NodeId>,
-    current: Option<NodeId>,
 }
 
-impl Collect<'_> {
-    fn mention(&mut self, name: String) {
-        let unit = self.current.and_then(|s| self.unit_of.get(&s).copied());
-        self.mentions.push(Mention {
-            stmt: self.current,
-            unit,
-            name,
-        });
+/// The variable of `SET-SIZE(m)` when `target` is that call, with the argument.
+fn set_size_target(
+    pools: &oxabl_ast::AstPools,
+    target: oxabl_ast::ExprId,
+) -> Option<(oxabl_ast::NodeId, oxabl_ast::Identifier)> {
+    let ExpressionKind::FunctionCall { name, arguments } = pools.expr(target).kind else {
+        return None;
+    };
+    if !pools.ident(name).eq_ignore_ascii_case("SET-SIZE") {
+        return None;
     }
+    let &first = pools.exprs(arguments).first()?;
+    let ExpressionKind::Identifier(var) = pools.expr(first).kind else {
+        return None;
+    };
+    Some((pools.expr(first).id, var))
 }
 
-impl Visitor for Collect<'_> {
+impl Visitor for Declared<'_> {
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.ctx.pools;
-        self.current = Some(stmt.id);
         match &stmt.kind {
             StatementKind::VariableDeclaration {
                 name,
@@ -220,20 +241,12 @@ impl Visitor for Collect<'_> {
                 is_new_shared: false,
                 is_new_global_shared: false,
                 ..
-            } => {
-                if let Some(&unit) = self.unit_of.get(&stmt.id) {
-                    self.candidates.push(Candidate {
-                        name: pools.ident(*name).to_ascii_lowercase(),
-                        unit,
-                    });
-                }
-            }
+            } => self.candidates.push(Candidate {
+                name: pools.ident(*name).to_ascii_lowercase(),
+                declaration: stmt.id,
+            }),
             StatementKind::Assignment { target, value } => {
-                if let ExpressionKind::FunctionCall { name, arguments } = pools.expr(*target).kind
-                    && pools.ident(name).eq_ignore_ascii_case("SET-SIZE")
-                    && let Some(&first) = pools.exprs(arguments).first()
-                    && let ExpressionKind::Identifier(var) = pools.expr(first).kind
-                {
+                if let Some((_, var)) = set_size_target(pools, *target) {
                     let size = match pools.expr(*value).kind {
                         ExpressionKind::Literal(Literal::Integer(n)) if n.value == 0 => Size::Zero,
                         ExpressionKind::Literal(Literal::Integer(n)) => Size::Constant(n.value),
@@ -245,18 +258,51 @@ impl Visitor for Collect<'_> {
                         size,
                         span: stmt.span,
                     });
-                    self.neutral.insert(pools.expr(first).id);
                 }
             }
             _ => {}
+        }
+        true
+    }
+}
+
+/// The uses of the names in `names`.
+struct Used<'a> {
+    ctx: &'a AnalysisContext<'a>,
+    names: &'a [String],
+    unit_of: &'a FxHashMap<NodeId, UnitId>,
+    mentions: Vec<Mention>,
+    /// Arguments that only read or write the memory of a MEMPTR.
+    neutral: FxHashSet<oxabl_ast::NodeId>,
+    current: Option<NodeId>,
+}
+
+impl Used<'_> {
+    fn mention(&mut self, name: &str) {
+        let unit = self.current.and_then(|s| self.unit_of.get(&s).copied());
+        self.mentions.push(Mention {
+            stmt: self.current,
+            unit,
+            name: name.to_string(),
+        });
+    }
+}
+
+impl Visitor for Used<'_> {
+    fn statement(&mut self, stmt: &Statement) -> bool {
+        let pools = self.ctx.pools;
+        self.current = Some(stmt.id);
+        if let StatementKind::Assignment { target, .. } = &stmt.kind
+            && let Some((argument, _)) = set_size_target(pools, *target)
+        {
+            self.neutral.insert(argument);
         }
         // A statement the parser keeps in no node can name the variable.
         if (matches!(stmt.kind, StatementKind::Skipped { .. }) || stmt.skipped_tail.is_some())
             && let Some(text) = source_of(self.ctx.source, stmt.span)
         {
-            let names: Vec<String> = self.candidates.iter().map(|c| c.name.clone()).collect();
-            for name in names {
-                if holds_word(text, &name) {
+            for name in self.names {
+                if holds_word(text, name) {
                     self.mention(name);
                 }
             }
@@ -277,7 +323,10 @@ impl Visitor for Collect<'_> {
                 }
             }
             ExpressionKind::Identifier(name) if !self.neutral.contains(&expr.id) => {
-                self.mention(pools.ident(name).to_ascii_lowercase());
+                let written = pools.ident(name);
+                if let Some(known) = self.names.iter().find(|n| n.eq_ignore_ascii_case(written)) {
+                    self.mention(known);
+                }
             }
             _ => {}
         }

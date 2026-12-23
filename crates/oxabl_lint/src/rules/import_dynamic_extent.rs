@@ -31,6 +31,9 @@
 //!
 //! # What is and is not reported
 //!
+//! A file with no `IMPORT` of a whole name costs one walk. The declaration of
+//! a name is read only when an `IMPORT` resolves to it.
+//!
 //! The finding is on the name in the `IMPORT`, with or without `STREAM` and
 //! `DELIMITER`, when the name stands for a variable, a parameter or a property
 //! with a dynamic extent.
@@ -62,24 +65,37 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Error;
 pub const DESCRIPTION: &str = "IMPORT of a whole array declared with EXTENT and no number, which gives every element the first value";
 
 /// Entry point.
+///
+/// A file with no `IMPORT` of a whole name costs one walk and no allocation. The
+/// declarations are read only for the names that an `IMPORT` resolves to.
 pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
-    let mut walker = Walker {
+    let mut imports = Imports {
         ctx,
-        dynamic: Vec::new(),
         imported: Vec::new(),
     };
-    walk_block(&mut walker, ctx.pools, program);
-    // A name can be used in a routine that comes before its declaration, so the
-    // imports are judged after the walk.
+    walk_block(&mut imports, ctx.pools, program);
+    if imports.imported.is_empty() {
+        return Vec::new();
+    }
+    // The declaration of each name that is imported as a whole.
+    let mut declared: Vec<(NodeId, Span)> = Vec::new();
+    for &(id, span) in &imports.imported {
+        if let Some(Resolution::Resolved(symbol)) = sem.references.get(id) {
+            declared.push((sem.symbols.get(*symbol).declaration, span));
+        }
+    }
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let mut declarations = Declarations {
+        ctx,
+        wanted: declared.iter().map(|d| d.0).collect(),
+        dynamic: Vec::new(),
+    };
+    walk_block(&mut declarations, ctx.pools, program);
     let mut diags = Vec::new();
-    for (id, span) in walker.imported {
-        let Some(Resolution::Resolved(symbol)) = sem.references.get(id) else {
-            continue;
-        };
-        if !walker
-            .dynamic
-            .contains(&sem.symbols.get(*symbol).declaration)
-        {
+    for (declaration, span) in declared {
+        if !declarations.dynamic.contains(&declaration) {
             continue;
         }
         diags.push(
@@ -100,20 +116,44 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
     diags
 }
 
-struct Walker<'a> {
+/// The names that an `IMPORT` reads into as a whole, with their spans.
+struct Imports<'a> {
     ctx: &'a AnalysisContext<'a>,
-    /// The declarations of a variable, a parameter or a property with `EXTENT`
-    /// and no number.
-    dynamic: Vec<NodeId>,
-    /// The names that an `IMPORT` reads into as a whole, with their spans.
     imported: Vec<(NodeId, Span)>,
 }
 
-impl Visitor for Walker<'_> {
+impl Visitor for Imports<'_> {
     fn statement(&mut self, stmt: &Statement) -> bool {
         let ctx = self.ctx;
         let pools = ctx.pools;
-        match &stmt.kind {
+        if let StatementKind::Import { targets, .. } = &stmt.kind
+            && !source_of(ctx.source, stmt.span).is_some_and(holds_unformatted)
+        {
+            for &target in pools.exprs(*targets) {
+                let target = pools.expr(target);
+                if matches!(target.kind, ExpressionKind::Identifier(_)) {
+                    self.imported.push((target.id, target.span));
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The declarations among `wanted` that have `EXTENT` and no number.
+struct Declarations<'a> {
+    ctx: &'a AnalysisContext<'a>,
+    wanted: Vec<NodeId>,
+    dynamic: Vec<NodeId>,
+}
+
+impl Visitor for Declarations<'_> {
+    fn statement(&mut self, stmt: &Statement) -> bool {
+        if !self.wanted.contains(&stmt.id) {
+            return true;
+        }
+        let ctx = self.ctx;
+        let dynamic = match &stmt.kind {
             StatementKind::DefineParameter {
                 param_type:
                     ParameterType::Variable {
@@ -121,25 +161,18 @@ impl Visitor for Walker<'_> {
                         ..
                     },
                 ..
-            } => self.dynamic.push(stmt.id),
+            } => true,
             // The parser gives a variable or a property with a bare `EXTENT` the
             // extent of a scalar, so the declaration is read from its tokens.
-            StatementKind::VariableDeclaration { .. } | StatementKind::Property(_)
-                if declares_bare_extent(ctx, stmt.span) =>
-            {
-                self.dynamic.push(stmt.id);
+            StatementKind::VariableDeclaration { .. } => {
+                declares_bare_extent(ctx, stmt.span, false)
             }
-            StatementKind::Import { targets, .. }
-                if !source_of(ctx.source, stmt.span).is_some_and(holds_unformatted) =>
-            {
-                for &target in pools.exprs(*targets) {
-                    let target = pools.expr(target);
-                    if matches!(target.kind, ExpressionKind::Identifier(_)) {
-                        self.imported.push((target.id, target.span));
-                    }
-                }
-            }
-            _ => {}
+            // The span of a property ends before its `EXTENT`.
+            StatementKind::Property(_) => declares_bare_extent(ctx, stmt.span, true),
+            _ => false,
+        };
+        if dynamic {
+            self.dynamic.push(stmt.id);
         }
         true
     }
@@ -148,24 +181,22 @@ impl Visitor for Walker<'_> {
 /// Whether the declaration at `span` has `EXTENT` with no number after it. The
 /// span of a property ends before its `EXTENT`, so the tokens are read up to
 /// the accessor (`GET`, `SET`) or the period that ends the statement.
-fn declares_bare_extent(ctx: &AnalysisContext, span: Span) -> bool {
+fn declares_bare_extent(ctx: &AnalysisContext, span: Span, property: bool) -> bool {
     const WINDOW: u32 = 400;
     let Some(text) = source_of(ctx.source, span) else {
         return false;
     };
-    if !text
-        .as_bytes()
-        .windows(6)
-        .any(|w| w.eq_ignore_ascii_case(b"extent"))
-    {
-        // A property: its `EXTENT` can follow the span.
-        let tail = ctx.source.get(span.end as usize..).unwrap_or("");
-        let tail = &tail.as_bytes()[..tail.len().min(WINDOW as usize)];
-        if !tail.windows(6).any(|w| w.eq_ignore_ascii_case(b"extent")) {
-            return false;
-        }
+    let holds_extent = |text: &str| {
+        text.as_bytes()
+            .windows(6)
+            .any(|w| w.eq_ignore_ascii_case(b"extent"))
+    };
+    // The `EXTENT` of a property can follow its span.
+    let tail_len = if property { WINDOW } else { 0 };
+    if !holds_extent(text) && !(property && holds_extent(tail_of(ctx.source, span, WINDOW))) {
+        return false;
     }
-    let mut end = (span.end.saturating_add(WINDOW) as usize).min(ctx.source.len());
+    let mut end = (span.end.saturating_add(tail_len) as usize).min(ctx.source.len());
     while !ctx.source.is_char_boundary(end) {
         end -= 1;
     }
@@ -189,6 +220,16 @@ fn declares_bare_extent(ctx: &AnalysisContext, span: Span) -> bool {
                 )
             })
     })
+}
+
+/// The up to `len` bytes of the source after `span`, cut at a character.
+fn tail_of(source: &str, span: Span, len: u32) -> &str {
+    let from = span.end as usize;
+    let mut to = (span.end.saturating_add(len) as usize).min(source.len());
+    while !source.is_char_boundary(to) {
+        to -= 1;
+    }
+    source.get(from..to).unwrap_or("")
 }
 
 /// Whether `text` holds the word `UNFORMATTED`, in any letter case.

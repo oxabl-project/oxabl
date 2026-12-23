@@ -105,6 +105,8 @@ fn a_size_that_changes_something_is_silent() {
         "SET-SIZE(m) = 10.\nRUN grow(INPUT m).\nSET-SIZE(m) = 20.",
         "SET-SIZE(m) = 10.\nSET-SIZE(m2) = 30.\nm = m2.\nSET-SIZE(m) = 40.",
         "SET-SIZE(m) = 10.\nn = shrink(m).\nSET-SIZE(m) = 20.",
+        // A statement that the parser keeps in no node and that names it.
+        "SET-SIZE(m) = 10.\nRAW-TRANSFER m TO lc.\nSET-SIZE(m) = 20.",
         // Another variable.
         "SET-SIZE(m) = 10.\nSET-SIZE(m2) = 20.",
     ] {
