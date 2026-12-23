@@ -7,6 +7,8 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
+use crate::common::parity::isolated;
+
 const SCHEMA: &str = "\
 ADD TABLE \"customer\"
   AREA \"Data\"
@@ -612,4 +614,201 @@ fn a_table_of_another_database_leaves_the_use_of_an_index_known() {
     assert!(text.contains("unused: RegionNum"), "{text}");
     assert!(!text.contains("use not known"), "{text}");
     assert!(!text.contains("unknown-table"), "{text}");
+}
+
+const DBA: &str = "\
+ADD TABLE \"customer\"
+  AREA \"Data\"
+
+ADD FIELD \"CustNum\" OF \"customer\" AS integer
+  ORDER 10
+
+ADD INDEX \"CustNum\" ON \"customer\"
+  AREA \"Data\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"CustNum\" ASCENDING
+
+.
+";
+
+const DBB: &str = "\
+ADD TABLE \"customer\"
+  AREA \"Data\"
+
+ADD FIELD \"CustNum\" OF \"customer\" AS integer
+  ORDER 10
+
+ADD INDEX \"CustNum\" ON \"customer\"
+  AREA \"Data\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"CustNum\" ASCENDING
+
+ADD TABLE \"ordhead\"
+  AREA \"Data\"
+
+ADD FIELD \"OrdNum\" OF \"ordhead\" AS integer
+  ORDER 10
+
+ADD FIELD \"CustNum\" OF \"ordhead\" AS integer
+  ORDER 20
+
+ADD INDEX \"OrdNum\" ON \"ordhead\"
+  AREA \"Data\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"OrdNum\" ASCENDING
+
+.
+";
+
+/// `customer` is in both databases; the join names the one of `dba`.
+fn two_databases() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "oxabl.toml",
+        "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n\
+         [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n",
+    );
+    write("dba.df", DBA);
+    write("dbb.df", DBB);
+    write(
+        "join.p",
+        "FOR EACH dbb.ordhead NO-LOCK, EACH dba.customer NO-LOCK\n\
+         WHERE dba.customer.CustNum = dbb.ordhead.CustNum: END.\n",
+    );
+    write("open.p", "FIND FIRST customer NO-LOCK.\n");
+    dir
+}
+
+fn two_database_oxabl(dir: &Path, args: &[&str]) -> Output {
+    let home = tempfile::tempdir().unwrap();
+    isolated(env!("CARGO_BIN_EXE_oxabl"), dir, home.path())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn two_database_json(dir: &Path, args: &[&str]) -> Value {
+    let output = two_database_oxabl(dir, args);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn a_relation_of_two_databases_names_both() {
+    let dir = two_databases();
+    let report = two_database_json(dir.path(), &["effects", "--relations", "--json", "."]);
+    let rows = report["relations"].as_array().unwrap();
+    let joined = rows
+        .iter()
+        .find(|row| row["from"] == "dbb.ordhead" && row["to"] == "dba.customer")
+        .unwrap_or_else(|| panic!("{report:#}"));
+    assert_eq!(joined["evidence"][0]["kind"], "join");
+
+    let explain = two_database_json(dir.path(), &["explain", "join.p", "--json"]);
+    let explained = explain["relations"]["relations"].as_array().unwrap();
+    let same = |row: &Value| {
+        ["from", "to", "confidence", "state"]
+            .iter()
+            .all(|key| row[*key] == joined[*key])
+    };
+    assert!(explained.iter().any(same), "{explain:#}");
+
+    let one = &[
+        "effects",
+        "--relations",
+        "--json",
+        "--table",
+        "ordhead",
+        ".",
+    ];
+    assert_eq!(two_database_json(dir.path(), one)["table"], "dbb.ordhead");
+    // Two databases hold the name, so it means no table.
+    let either = &["effects", "--relations", "--table", "customer", "."];
+    let output = two_database_oxabl(dir.path(), either);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn an_override_that_two_databases_could_mean_is_a_warning() {
+    let dir = two_databases();
+    std::fs::write(
+        dir.path().join("oxabl-relations.toml"),
+        "[[reject]]\nfrom = \"ordhead\"\nto = \"customer\"\n\
+         fields = [[\"CustNum\", \"CustNum\"]]\n",
+    )
+    .unwrap();
+    let report = two_database_json(dir.path(), &["effects", "--relations", "--json", "."]);
+    let warnings = report["warnings"].to_string();
+    assert!(warnings.contains("more than one database"), "{warnings}");
+    let rows = report["relations"].as_array().unwrap();
+    assert!(
+        rows.iter().all(|row| row["state"] == "inferred"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn the_index_report_names_each_table_with_its_database() {
+    let dir = two_databases();
+    let report = two_database_json(dir.path(), &["effects", "--index-report", "--json", "."]);
+    // The search of `join.p` reads `dbb.ordhead` whole, the one of `dba.customer`
+    // uses its key, and nothing reads `dbb.customer`.
+    assert_eq!(report["tables"][0]["table"], "dbb.ordhead", "{report:#}");
+    assert_eq!(report["cleanTables"], 1, "{report:#}");
+    assert_eq!(report["untouchedTables"], 1, "{report:#}");
+    // The name of `open.p` means a table of either database.
+    assert_eq!(report["gaps"][0]["reason"], "ambiguous-table", "{report:#}");
+
+    let one = &[
+        "effects",
+        "--index-report",
+        "--json",
+        "--table",
+        "dbb.customer",
+        ".",
+    ];
+    let report = two_database_json(dir.path(), one);
+    assert_eq!(report["untouchedTables"], 1, "{report:#}");
+}
+
+#[test]
+fn a_name_that_two_databases_hold_names_its_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "oxabl.toml",
+        "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+         [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n",
+    );
+    let acct = "ADD TABLE \"acct\"\n\nADD FIELD \"k\" OF \"acct\" AS integer\n\n";
+    write("dba.df", acct);
+    write("dbb.df", acct);
+    write("a.p", "FIND FIRST dbb.acct.\n");
+    for report in ["--index-report", "--relations"] {
+        let asked = |table: &str| {
+            Command::new(env!("CARGO_BIN_EXE_oxabl"))
+                .current_dir(dir.path())
+                .args(["effects", report, "--table", table, "."])
+                .output()
+                .unwrap()
+        };
+        let plain = asked("acct");
+        assert_eq!(plain.status.code(), Some(2), "{report}: {plain:?}");
+        let said = String::from_utf8_lossy(&plain.stderr);
+        assert!(
+            said.contains("`acct` does not name one table; ask with one of: dba.acct, dbb.acct"),
+            "{report}: {said}"
+        );
+        let one = asked("dbb.acct");
+        assert_eq!(one.status.code(), Some(0), "{report}: {one:?}");
+        let missing = asked("nosuch");
+        let said = String::from_utf8_lossy(&missing.stderr);
+        assert!(said.contains("no table `nosuch`"), "{report}: {said}");
+    }
 }

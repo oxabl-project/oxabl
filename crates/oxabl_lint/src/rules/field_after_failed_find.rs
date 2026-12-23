@@ -76,6 +76,7 @@ use oxabl_semantic::AnalysisContext;
 
 use super::NL003;
 use super::handle_support::{quote, warning};
+use super::lock_support::buffer_label;
 use super::syntactic::file_span;
 
 /// Kebab-case rule name.
@@ -112,7 +113,7 @@ pub fn check(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for m in nulls.missing() {
-        let buffer = &scopes.buffer(m.buffer).name;
+        let buffer = buffer_label(scopes.buffer(m.buffer));
         let Some(&first) = m.finds.first() else {
             continue;
         };

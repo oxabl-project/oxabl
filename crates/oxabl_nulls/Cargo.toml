@@ -16,9 +16,11 @@ rustc-hash = "2"
 smallvec = { version = "1", features = ["union"] }
 
 [dev-dependencies]
+oxabl_common = { path = "../oxabl_common", version = "5.0.0", features = ["refuse-multi"] }
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
 oxabl_parser = { path = "../oxabl_parser", version = "9.0.0" }
 oxabl_schema = { path = "../oxabl_schema", version = "0.9.0", features = ["test-support"] }
+oxabl_workspace = { path = "../oxabl_workspace", version = "7.0.0" }
 
 [[bench]]
 name = "budget_bench"

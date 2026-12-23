@@ -15,10 +15,9 @@ use oxabl_pipeline::usage::{PlaceUsage, UnitUsage, UsageIndex, Window};
 use super::text::Report;
 use super::unit::Unit;
 use super::usage::{
-    MAX_LISTED, Places, Wait, configuration_warnings, listed, no_such, pass_files, plural,
-    push_gaps, ready, table_name,
+    MAX_LISTED, Places, Wait, configuration_warnings, find_table, listed, no_such, pass_files,
+    plural, push_gaps, ready, table_name,
 };
-use crate::usage::lookup_table;
 
 /// The most units of the index an `effects` call reads. The routines of a table
 /// that more units touch are counted from this many, and the answer says so.
@@ -36,20 +35,22 @@ pub(super) fn effects(
     table: &str,
     limit: Option<u32>,
 ) -> Result<ToolResult, String> {
-    let name = table_name(table)?;
+    let name = table_name(&unit.config.pipeline.schema, table)?;
     let limit = listed(limit);
     let ready = match ready(unit, &format!("`{name}`"))? {
         Wait::Done(result) => return Ok(result),
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(usage) = lookup_table(schema, name).and_then(|id| {
-        let window = Window {
-            offset: 0,
-            limit: MAX_UNITS_READ,
-        };
-        ready.index.table_usage(schema, id, window)
-    }) else {
+    let id = match find_table(schema, name) {
+        Ok(id) => id,
+        Err(answer) => return Ok(answer),
+    };
+    let window = Window {
+        offset: 0,
+        limit: MAX_UNITS_READ,
+    };
+    let Some(usage) = ready.index.table_usage(schema, id, window) else {
         return Ok(no_such(&format!("table `{name}`"), schema));
     };
     let routines = routines(&ready.index, &usage.units.rows);

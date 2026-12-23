@@ -16,20 +16,25 @@ use oxabl_daemon_protocol::{
     ByteSpan, DiagnosticRow, ProposedSchema, SchemaChangeRow, Sourced, UsageUnknown, WhatIfFile,
     WhatIfRequest, WhatIfResponse, method,
 };
-use oxabl_pipeline::Subject;
 use oxabl_pipeline::schema_impact::{
-    Affected, ChangedNames, RETYPED_REASON, affected, changed_names,
+    Affected, ChangedNames, RETYPED_REASON, affected, changed_names, changed_names_of_databases,
+    removed_names_of_databases,
 };
+use oxabl_pipeline::usage::resolve_table_name;
 use oxabl_pipeline::usage::{MAX_GAPS, Window};
 use oxabl_pipeline::what_if::{
-    Found, MAX_PROPOSED_BYTES, ProposedError, WhatIfInput, compare, proposed_schema,
+    Found, MAX_PROPOSED_BYTES, ProposedError, ProposedSchema as Proposed, WhatIfInput, compare,
+    proposed_schema,
 };
-use oxabl_schema::{AttrChange, ObjectChange, RenameHints, Schema, SchemaDiff, diff};
+use oxabl_pipeline::{PipelineConfig, Subject};
+use oxabl_schema::{
+    AttrChange, ObjectChange, RenameHints, Schema, SchemaDiff, diff, diff_databases,
+};
 
 use crate::dispatch::{Dispatch, MethodError};
 use crate::pass::pass_file_system;
 use crate::session::SessionHost;
-use crate::usage::{Prepared, Ready, clamp_u32, lookup_table, prepare, unknown};
+use crate::usage::{Prepared, Ready, clamp_u32, prepare, unknown};
 
 /// Roots analysed when the request names no limit.
 const DEFAULT_LIMIT: u32 = 500;
@@ -119,8 +124,14 @@ pub(crate) fn answer_what_if_ready(
         .iter()
         .map(|file| (file.path.clone(), file.text.clone()))
         .collect();
-    let proposed = proposed_schema(config, &fs, &files, request.delta.as_deref())
-        .map_err(MethodError::invalid_params)?;
+    let proposed = proposed_schema(
+        config,
+        &fs,
+        &files,
+        request.delta.as_deref(),
+        &request.delta_databases,
+    )
+    .map_err(MethodError::invalid_params)?;
     if !proposed.problems.is_empty() {
         return Ok(Some(Sourced::unavailable(format!(
             "the proposed schema does not load: {}",
@@ -128,7 +139,7 @@ pub(crate) fn answer_what_if_ready(
         ))));
     }
     let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
-    let plan = Plan::of(ready, &proposed.schema, limit);
+    let plan = Plan::of(ready, &proposed, limit);
     let Some(outcomes) = compare(&WhatIfInput {
         config,
         proposed: Arc::clone(&proposed.schema),
@@ -143,9 +154,31 @@ pub(crate) fn answer_what_if_ready(
     Ok(Some(Sourced::Available { value }))
 }
 
+/// The difference of the schemas, or with two or more databases of one
+/// database, which the first field names.
+type Part = (Option<String>, SchemaDiff);
+
+/// The difference from the current schema to the proposed one, database by
+/// database: a diff of two joined schemas pairs the tables by name alone.
+fn parts(config: &PipelineConfig, proposed: &Proposed) -> (Vec<Part>, ChangedNames) {
+    if proposed.databases.is_empty() {
+        let result = diff(&config.schema, &proposed.schema, &RenameHints::default());
+        let changed = changed_names(&result);
+        return (vec![(None, result)], changed);
+    }
+    let current = config.schema_layout.database_schemas(&config.file_system());
+    let diffs = diff_databases(&current, &proposed.databases);
+    let changed = changed_names_of_databases(&diffs);
+    let parts = diffs
+        .into_iter()
+        .map(|database| (Some(database.name), database.diff))
+        .collect();
+    (parts, changed)
+}
+
 /// What the change affects, before any root is analysed.
 struct Plan {
-    diff: SchemaDiff,
+    parts: Vec<Part>,
     changed: ChangedNames,
     affected: Affected,
     /// How many of `affected.roots`, from the first, are analysed.
@@ -153,17 +186,24 @@ struct Plan {
 }
 
 impl Plan {
-    fn of(ready: &Ready, proposed: &Schema, limit: usize) -> Plan {
+    fn of(ready: &Ready, proposed: &Proposed, limit: usize) -> Plan {
         let config = &ready.workspace.config;
-        let diff = diff(&config.schema, proposed, &RenameHints::default());
-        let changed = changed_names(&diff);
-        let conflicts = ready
-            .index
-            .abbreviation_conflicts(&config.schema, &changed.new_names());
+        let (parts, changed) = parts(config, proposed);
+        let removed = removed_names_of_databases(
+            parts
+                .iter()
+                .filter_map(|(database, diff)| Some((database.as_deref()?, diff))),
+        );
+        let conflicts = ready.index.change_conflicts(
+            &config.schema,
+            &proposed.schema,
+            &changed.new_names(),
+            &removed,
+        );
         let affected = affected(&ready.workspace.graph, &changed, Some(&conflicts));
         let analysed = affected.roots.len().min(limit);
         Plan {
-            diff,
+            parts,
             changed,
             affected,
             analysed,
@@ -180,7 +220,7 @@ impl Plan {
         proposed: &Schema,
         outcomes: Vec<oxabl_pipeline::what_if::FileOutcome>,
     ) -> WhatIfResponse {
-        let (changes, changes_truncated) = change_rows(&self.diff);
+        let (changes, changes_truncated) = change_rows(&self.parts);
         let dynamic = dynamic_gaps(ready, &self.changed);
         let total = self.affected.roots.len();
         let not_analysed = self.affected.roots[self.analysed..].to_vec();
@@ -288,7 +328,7 @@ fn table_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
     let Some(table) = changed
         .tables
         .iter()
-        .find_map(|name| lookup_table(schema, name))
+        .find_map(|name| resolve_table_name(schema, None, name))
     else {
         return Vec::new();
     };
@@ -350,52 +390,59 @@ fn attribute_texts(attributes: &[AttrChange]) -> Vec<String> {
         .collect()
 }
 
-/// The differences of the diff as rows, at most [`MAX_CHANGES`], and whether
+/// The differences of the diffs as rows, at most [`MAX_CHANGES`], and whether
 /// there were more. Removed objects come first, then renamed, changed and added
 /// ones, so that the cut of a long list drops the least important rows: an
-/// object that the change adds breaks no code.
-fn change_rows(schema_diff: &SchemaDiff) -> (Vec<SchemaChangeRow>, bool) {
+/// object that the change adds breaks no code. With two or more databases a
+/// name starts with its database.
+fn change_rows(parts: &[Part]) -> (Vec<SchemaChangeRow>, bool) {
     let mut rows: Vec<(u8, SchemaChangeRow)> = Vec::new();
-    let mut push =
-        |object: &str, name: String, change: &ObjectChange, attributes: &[AttrChange]| {
-            let Some(text) = change_text(change) else {
-                return;
+    for (database, schema_diff) in parts {
+        let mut push =
+            |object: &str, name: String, change: &ObjectChange, attributes: &[AttrChange]| {
+                let Some(text) = change_text(change) else {
+                    return;
+                };
+                let name = match database {
+                    Some(database) => format!("{database}.{name}"),
+                    None => name,
+                };
+                rows.push((
+                    change_rank(change),
+                    SchemaChangeRow {
+                        object: object.to_string(),
+                        name,
+                        change: text,
+                        attributes: attribute_texts(attributes),
+                    },
+                ));
             };
-            rows.push((
-                change_rank(change),
-                SchemaChangeRow {
-                    object: object.to_string(),
-                    name,
-                    change: text,
-                    attributes: attribute_texts(attributes),
-                },
-            ));
-        };
-    for table in &schema_diff.tables {
-        push(
-            "table",
-            table.name.clone(),
-            &table.change,
-            &table.attributes,
-        );
-        for field in &table.fields {
-            let name = format!("{}.{}", table.name, field.name);
-            push("field", name, &field.change, &field.attributes);
+        for table in &schema_diff.tables {
+            push(
+                "table",
+                table.name.clone(),
+                &table.change,
+                &table.attributes,
+            );
+            for field in &table.fields {
+                let name = format!("{}.{}", table.name, field.name);
+                push("field", name, &field.change, &field.attributes);
+            }
+            for index in &table.indexes {
+                let name = format!("{}.{}", table.name, index.name);
+                push("index", name, &index.change, &index.attributes);
+            }
         }
-        for index in &table.indexes {
-            let name = format!("{}.{}", table.name, index.name);
-            push("index", name, &index.change, &index.attributes);
+        for sequence in &schema_diff.sequences {
+            push(
+                "sequence",
+                sequence.name.clone(),
+                &sequence.change,
+                &sequence.attributes,
+            );
         }
     }
-    for sequence in &schema_diff.sequences {
-        push(
-            "sequence",
-            sequence.name.clone(),
-            &sequence.change,
-            &sequence.attributes,
-        );
-    }
-    // The sort is stable: the order of the diff holds inside a rank.
+    // The sort is stable: the order of the diffs holds inside a rank.
     rows.sort_by_key(|(rank, _)| *rank);
     let truncated = rows.len() > MAX_CHANGES;
     rows.truncate(MAX_CHANGES);

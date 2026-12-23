@@ -16,6 +16,10 @@
 //! The cost is linear in the objects and the attributes: one map from folded
 //! name to object for each side.
 
+mod databases;
+pub use databases::{
+    DatabaseDiff, database_hint_problems, diff_databases, diff_databases_with_hints,
+};
 mod attributes;
 mod delta;
 mod hints;

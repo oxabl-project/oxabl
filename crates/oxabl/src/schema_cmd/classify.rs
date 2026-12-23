@@ -2,6 +2,7 @@
 //! the names and descriptions of the fields. A person confirms them, so the
 //! command prints and writes nothing.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -124,23 +125,9 @@ pub fn run(args: &ClassifyArgs) -> ExitCode {
 }
 
 fn suggestions(config: &PipelineConfig) -> String {
-    let classified = config.lint_severities.field_classes();
     let mut found: [Vec<(String, &str)>; 4] = Default::default();
-    let mut tables: Vec<_> = config.schema.tables().map(|(_, table)| table).collect();
-    tables.sort_by(|a, b| a.display_name.cmp(&b.display_name));
-    for table in tables {
-        for field in &table.fields {
-            let have = classified.of(&table.display_name, &field.display_name);
-            for (index, (class, signs)) in SIGNS.iter().enumerate() {
-                if have.contains(*class) {
-                    continue;
-                }
-                if let Some(source) = sign_of(field, signs) {
-                    let name = format!("{}.{}", table.display_name, field.display_name);
-                    found[index].push((name, source));
-                }
-            }
-        }
+    for (index, (class, signs)) in SIGNS.iter().enumerate() {
+        found[index] = patterns_of(config, *class, signs);
     }
 
     if found.iter().all(Vec::is_empty) {
@@ -163,6 +150,72 @@ fn suggestions(config: &PipelineConfig) -> String {
         text.push_str("]\n");
     }
     text
+}
+
+/// One `Table.Field` of the schema in one database that has it.
+struct Holder<'a> {
+    /// `Table.Field`, without the database.
+    pattern: String,
+    /// The table as output names it, with its database where there are two.
+    table: &'a str,
+    /// Where the sign was found, unless the field has the class already.
+    sign: Option<&'static str>,
+    classified: bool,
+}
+
+/// The patterns that give `class` to the fields that have one of `signs` and
+/// not the class. A pattern names its database only where another database
+/// holds the same table and field, and that one is not sensitive.
+fn patterns_of(
+    config: &PipelineConfig,
+    class: FieldClass,
+    signs: &[&str],
+) -> Vec<(String, &'static str)> {
+    let schema = &config.schema;
+    let classified = config.lint_severities.field_classes();
+    let mut holders = Vec::new();
+    for (id, table) in schema.tables() {
+        let label = schema.qualified_name(id);
+        for field in &table.fields {
+            let have = classified.of(label, &field.display_name).contains(class);
+            holders.push(Holder {
+                pattern: format!("{}.{}", table.display_name, field.display_name),
+                table: label,
+                sign: sign_of(field, signs).filter(|_| !have),
+                classified: have,
+            });
+        }
+    }
+    // The sort is stable: the fields of a table keep their order.
+    holders.sort_by_cached_key(|holder| {
+        let table = holder
+            .pattern
+            .split_once('.')
+            .map_or("", |(table, _)| table);
+        table.to_string()
+    });
+
+    let mut every: BTreeMap<String, bool> = BTreeMap::new();
+    for holder in &holders {
+        *every
+            .entry(holder.pattern.to_ascii_lowercase())
+            .or_insert(true) &= holder.classified || holder.sign.is_some();
+    }
+    let mut written = BTreeSet::new();
+    let mut patterns = Vec::new();
+    for holder in holders {
+        let Some(sign) = holder.sign else { continue };
+        let pattern = match holder.table.rsplit_once('.') {
+            Some((database, _)) if !every[&holder.pattern.to_ascii_lowercase()] => {
+                format!("{database}.{}", holder.pattern)
+            }
+            _ => holder.pattern,
+        };
+        if written.insert(pattern.to_ascii_lowercase()) {
+            patterns.push((pattern, sign));
+        }
+    }
+    patterns
 }
 
 /// Where the sign was found: `name` or `description`.

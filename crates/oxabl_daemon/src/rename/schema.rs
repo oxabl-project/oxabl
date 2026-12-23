@@ -15,13 +15,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_places, parse};
-use oxabl_pipeline::usage::{ConflictKind, NewName, PlaceUsage, Window};
+use oxabl_pipeline::schema_document::{
+    GapSummary, SchemaObject, databases_of_schema_files, object_places, object_table, parse,
+    request_objects,
+};
+use oxabl_pipeline::usage::{Conflict, ConflictKind, NewName, PlaceUsage, Window};
 use oxabl_pipeline::{Span, Target};
 use oxabl_schema::{
-    DfEdit, EditError, NameProblem, ObjectKind, ObjectName, ObjectRef, PrintDirective, Schema,
-    SchemaNameKind, TableId, Verb, check_schema_name, df_parse_problem, fold_atom, plan_edits,
-    print_directive, untouched_names,
+    DatabaseId, DfEdit, EditError, NameProblem, ObjectKind, ObjectName, ObjectRef, PrintDirective,
+    Schema, SchemaNameKind, Table, TableId, Verb, check_schema_name, df_parse_problem, fold_atom,
+    plan_edits, print_directive, untouched_names,
 };
 
 use super::{
@@ -53,11 +56,23 @@ fn is_schema_file(context: &Context, path: &Path) -> bool {
         .any(|file| crate::canonical_path(file) == path)
 }
 
-/// What a rename is about: the object, its name in the schema and the new name.
+/// The object in each database that the rename changes, and its two names.
 struct Names<'a> {
-    object: &'a SchemaObject,
+    /// Not empty. With two or more databases, the table of each is `db.name`.
+    objects: &'a [SchemaObject],
     old: &'a str,
     new: &'a str,
+}
+
+impl Names<'_> {
+    fn object(&self) -> &SchemaObject {
+        &self.objects[0]
+    }
+
+    /// The object as a `.df` writes it.
+    fn bare(&self) -> SchemaObject {
+        self.object().apart().1
+    }
 }
 
 /// What a rename needs of the session.
@@ -99,31 +114,47 @@ pub fn rename_schema_object(
         )])));
     }
     let schema = &context.pipeline.schema;
-    let Some(old) = declared_name(schema, object) else {
+    let asked = request_objects(&context.pipeline, Some(ask.file), object);
+    let first = asked.first().unwrap_or(object);
+    let Some(old) = declared_name(schema, first) else {
         return Ok(Err(RenameRefusal::only(vec![format!(
             "the schema has no {}: oxabl renames only a table or a field of the configured \
              schema files",
-            describe(object)
+            describe(first)
         )])));
     };
-    let names = Names {
-        object,
-        old: &old,
-        new: ask.new_name.unwrap_or(&old),
-    };
+    let new = ask.new_name.unwrap_or(&old);
     if ask.new_name.is_some() {
-        let early = name_reasons(schema, &names);
+        let early = name_reasons(schema, &asked, (&old, new));
         if !early.is_empty() {
             return Ok(Err(RenameRefusal::only(early)));
         }
     }
     let mut reasons = Vec::new();
-    let df = df_side(
-        &context,
-        session_root,
-        (&names, ask.documents),
-        &mut reasons,
-    );
+    let texts = read_df_files(&context, ask.documents, &mut reasons);
+    let files = df_files(&context, session_root, &mut reasons);
+    // A file that cannot be read hides what it names, so the databases that
+    // the rename changes are those of the request.
+    let objects = if reasons.is_empty() {
+        renamed_objects(schema, &asked, (&texts, &files))
+    } else {
+        asked.clone()
+    };
+    let names = Names {
+        objects: &objects,
+        old: &old,
+        new,
+    };
+    if reasons.is_empty() {
+        let missing = missing_objects(schema, &objects);
+        if !missing.is_empty() {
+            return Ok(Err(RenameRefusal::only(missing)));
+        }
+        if ask.new_name.is_some() {
+            reasons.extend(name_reasons(schema, &objects, (&old, new)));
+        }
+    }
+    let df = df_side((schema, &texts, &files), &names, &mut reasons);
     let code = code_side(host, session_root, &names, cancel)?;
     reasons.extend(code.reasons.iter().cloned());
     let usage = usage_judgement(host, session_root, &names, (&code.answer.locations, cancel))?;
@@ -156,7 +187,7 @@ fn code_side(
     cancel: &AtomicBool,
 ) -> Result<CodeSide, ReferenceError> {
     let query = ReferenceQuery::RenameSchema {
-        object: names.object.clone(),
+        objects: names.objects.to_vec(),
         new_name: names.new.to_string(),
     };
     let answer = answer_references(host, session_root, session_root, &query, cancel)?;
@@ -223,7 +254,10 @@ fn assemble(
         untouched: df.plan.untouched,
         new_name: names.new.to_string(),
         dump_name,
-        label_changes: label_changes(schema, names.object),
+        label_changes: names
+            .objects
+            .iter()
+            .any(|object| label_changes(schema, object)),
     };
     RenameEdits {
         files: code.files,
@@ -238,15 +272,16 @@ fn assemble(
 /// it. In place, an `ADD TABLE` that sets no `DUMP-NAME` has the table name for
 /// it, so the dump name follows the rename.
 fn dump_name_of(names: &Names<'_>, df: &DfSide) -> Option<DumpName> {
-    if !matches!(names.object, SchemaObject::Table { .. }) {
+    if !matches!(names.object(), SchemaObject::Table { .. }) {
         return None;
     }
     if matches!(df.mode, DfMode::Delta(_)) || names.old == names.new {
         return Some(DumpName::Stays);
     }
-    let sets_none = df.plan.texts.iter().any(|(_, text)| {
-        let tree = parse(text);
-        object_places(&tree, names.object)
+    let object = names.bare();
+    let sets_none = df.plan.named.iter().any(|&at| {
+        let tree = parse(&df.plan.texts[at].1);
+        object_places(&tree, &object)
             .iter()
             .filter(|place| place.declares)
             .filter_map(|place| {
@@ -285,42 +320,58 @@ fn describe(object: &SchemaObject) -> String {
 fn declared_name(schema: &Schema, object: &SchemaObject) -> Option<String> {
     match object {
         SchemaObject::Table { table } => {
-            schema.table(table).map(|found| found.display_name.clone())
+            find_table(schema, table).map(|found| found.display_name.clone())
         }
-        SchemaObject::Field { table, field } => schema
-            .table(table)?
+        SchemaObject::Field { table, field } => find_table(schema, table)?
             .field(field)
             .map(|found| found.display_name.clone()),
         SchemaObject::Index { .. } | SchemaObject::Sequence { .. } => None,
     }
 }
 
+/// The table that `name`, the table of a [`SchemaObject`], stands for.
+fn find_table<'a>(schema: &'a Schema, name: &str) -> Option<&'a Table> {
+    if schema.is_multi() {
+        schema.get_by_id(object_table(schema, name)?)
+    } else {
+        schema.table(name)
+    }
+}
+
 /// Why the new name cannot be the name of the object: not a schema name, a
-/// word that ABL reserves, or the name of another table (for a table) or of
-/// another field of the table (for a field). A change of case alone is a rename.
-fn name_reasons(schema: &Schema, names: &Names<'_>) -> Vec<String> {
-    let new = names.new;
-    let kind = match names.object {
-        SchemaObject::Table { .. } => SchemaNameKind::Table,
+/// word that ABL reserves, or the name of another table of its database (for a
+/// table) or of another field of the table (for a field). A change of case
+/// alone is a rename.
+fn name_reasons(
+    schema: &Schema,
+    objects: &[SchemaObject],
+    (old, new): (&str, &str),
+) -> Vec<String> {
+    let kind = match objects.first() {
+        Some(SchemaObject::Table { .. }) => SchemaNameKind::Table,
         _ => SchemaNameKind::Field,
     };
     if let Err(problem) = check_schema_name(kind, new) {
         return vec![problem_text(problem, new)];
     }
-    if new.eq_ignore_ascii_case(names.old) {
+    if new.eq_ignore_ascii_case(old) {
         return Vec::new();
     }
-    let taken = match names.object {
-        SchemaObject::Table { .. } => schema
-            .table(new)
-            .map(|_| format!("`{new}` is already the name of a table")),
-        SchemaObject::Field { table, .. } => schema.table(table).and_then(|def| {
+    let taken = objects.iter().filter_map(|object| match object {
+        SchemaObject::Table { .. } => {
+            let renamed = match object.apart().0 {
+                Some(database) => format!("{database}.{new}"),
+                None => new.to_string(),
+            };
+            find_table(schema, &renamed).map(|_| format!("`{new}` is already the name of a table"))
+        }
+        SchemaObject::Field { table, .. } => find_table(schema, table).and_then(|def| {
             def.field(new)
                 .map(|_| format!("`{new}` is already the name of a field of `{table}`"))
         }),
         _ => None,
-    };
-    taken.into_iter().collect()
+    });
+    taken.collect()
 }
 
 fn problem_text(problem: NameProblem, new: &str) -> String {
@@ -348,17 +399,168 @@ struct DfSide {
     plan: Plan,
 }
 
-/// The configured `.df` files, how the rename changes them, and the edits.
+/// The databases of each configured `.df` file, and the delta file of each
+/// database, by the position of the file.
+#[derive(Default)]
+struct DfFiles {
+    databases: Vec<Vec<DatabaseId>>,
+    deltas: Vec<(DatabaseId, usize)>,
+}
+
+impl DfFiles {
+    fn delta_of(&self, database: DatabaseId) -> Option<usize> {
+        self.deltas
+            .iter()
+            .find(|(held, _)| *held == database)
+            .map(|&(_, at)| at)
+    }
+}
+
+/// The database that `object` is written with: the one database of single
+/// mode when it names none.
+fn database_of(schema: &Schema, object: &SchemaObject) -> Option<DatabaseId> {
+    match object.apart().0 {
+        Some(database) => schema.database_named(&fold_atom(database)),
+        None => Some(DatabaseId::FIRST),
+    }
+}
+
+/// The object in each database that the rename changes: the one asked for, and
+/// each database that loads a file that the rename edits. A file that two
+/// databases share holds an object of each, and one edit of it changes both.
+fn renamed_objects(
+    schema: &Schema,
+    asked: &[SchemaObject],
+    (texts, files): (&[(PathBuf, Arc<str>)], &DfFiles),
+) -> Vec<SchemaObject> {
+    let Some(first) = asked.first() else {
+        return Vec::new();
+    };
+    if !schema.is_multi() {
+        return asked.to_vec();
+    }
+    let bare = first.apart().1;
+    let names_it: Vec<bool> = texts
+        .iter()
+        .map(|(_, text)| !object_places(&parse(text), &bare).is_empty())
+        .collect();
+    let mut changed: Vec<DatabaseId> = asked
+        .iter()
+        .filter_map(|object| database_of(schema, object))
+        .collect();
+    loop {
+        let before = changed.len();
+        for (at, databases) in files.databases.iter().enumerate() {
+            let edited = databases.iter().any(|database| {
+                changed.contains(database)
+                    && (names_it.get(at) == Some(&true) || files.delta_of(*database) == Some(at))
+            });
+            if !edited {
+                continue;
+            }
+            for database in databases {
+                if !changed.contains(database) {
+                    changed.push(*database);
+                }
+            }
+        }
+        if changed.len() == before {
+            break;
+        }
+    }
+    changed.sort_by_key(|database| database.index());
+    changed
+        .iter()
+        .filter_map(|database| schema.databases().get(database.index()))
+        .map(|database| bare.in_database(&database.display_name))
+        .collect()
+}
+
+/// A reason for each database that the rename changes and that has no such
+/// object.
+fn missing_objects(schema: &Schema, objects: &[SchemaObject]) -> Vec<String> {
+    objects
+        .iter()
+        .filter(|object| declared_name(schema, object).is_none())
+        .map(|object| {
+            format!(
+                "the rename edits a schema file that the database of {} loads, and that database \
+                 has no such {}: oxabl cannot rename it in one database only",
+                describe(object),
+                match object {
+                    SchemaObject::Table { .. } => "table",
+                    _ => "field",
+                }
+            )
+        })
+        .collect()
+}
+
+/// How the `.df` of each database that the rename changes is edited: in the
+/// delta file of each, or in place when none has one.
+fn df_mode(
+    (schema, texts, files): (&Schema, &[(PathBuf, Arc<str>)], &DfFiles),
+    objects: &[SchemaObject],
+    reasons: &mut Vec<String>,
+) -> DfMode {
+    let databases: Vec<DatabaseId> = objects
+        .iter()
+        .filter_map(|object| database_of(schema, object))
+        .collect();
+    let mut deltas: Vec<usize> = databases
+        .iter()
+        .filter_map(|&database| files.delta_of(database))
+        .collect();
+    if deltas.is_empty() {
+        return DfMode::InPlace;
+    }
+    let name = |database: DatabaseId| {
+        let held = schema.databases().get(database.index());
+        held.map_or("", |database| database.display_name.as_str())
+    };
+    if let Some(&without) = databases
+        .iter()
+        .find(|&&database| files.delta_of(database).is_none())
+    {
+        let with = databases
+            .iter()
+            .copied()
+            .find(|&database| files.delta_of(database).is_some());
+        reasons.push(format!(
+            "`{}` has a delta file and `{}` has none, and a schema file that both load holds the \
+             name: oxabl cannot change it with a `RENAME` directive for one and in place for \
+             the other",
+            with.map_or("", name),
+            name(without)
+        ));
+        return DfMode::InPlace;
+    }
+    deltas.sort_unstable();
+    deltas.dedup();
+    DfMode::Delta(
+        deltas
+            .iter()
+            .filter_map(|&at| texts.get(at))
+            .map(|(path, _)| path.clone())
+            .collect(),
+    )
+}
+
+/// How the rename changes the configured `.df` files, and the edits.
 fn df_side(
-    context: &Context,
-    session_root: &Path,
-    (names, documents): (&Names<'_>, &[(PathBuf, Arc<str>)]),
+    (schema, texts, files): (&Schema, &[(PathBuf, Arc<str>)], &DfFiles),
+    names: &Names<'_>,
     reasons: &mut Vec<String>,
 ) -> DfSide {
-    let texts = read_df_files(context, documents, reasons);
-    let mode = df_mode(session_root, &context.pipeline.schema_files, reasons);
+    if !reasons.is_empty() {
+        return DfSide {
+            mode: DfMode::InPlace,
+            plan: Plan::default(),
+        };
+    }
+    let mode = df_mode((schema, texts, files), names.objects, reasons);
     let plan = if reasons.is_empty() {
-        plan_df(&texts, names, &mode, reasons)
+        plan_df((schema, texts, files), names, &mode, reasons)
     } else {
         Plan::default()
     };
@@ -403,9 +605,16 @@ fn read_df_files(
     texts
 }
 
-/// How the `.df` is changed: in the delta file that `[workspace.schema].delta`
-/// names, or in place.
-fn df_mode(session_root: &Path, files: &[PathBuf], reasons: &mut Vec<String>) -> DfMode {
+/// The databases of the configured `.df` files, and the delta file that
+/// `[workspace.schema].delta` names for each database: the one delta of its
+/// files. A database with two or more has none, as with one database a list of
+/// two or more is no delta.
+fn df_files(context: &Context, session_root: &Path, reasons: &mut Vec<String>) -> DfFiles {
+    let pipeline = &context.pipeline;
+    let mut out = DfFiles {
+        databases: databases_of_schema_files(pipeline),
+        deltas: Vec::new(),
+    };
     // A configuration that cannot be read now may name a delta file: editing the
     // base files in place is the mode that the person chose not to use.
     let configured = match oxabl_workspace::WorkspaceConfig::from_path(session_root) {
@@ -415,32 +624,52 @@ fn df_mode(session_root: &Path, files: &[PathBuf], reasons: &mut Vec<String>) ->
                 "oxabl.toml cannot be read ({error}): the rename cannot tell whether \
                  [workspace.schema].delta names a delta file, so it edits nothing"
             ));
-            return DfMode::InPlace;
+            return out;
         }
     };
     let Some(delta) = configured else {
-        return DfMode::InPlace;
+        return out;
     };
-    let anchored = if delta.is_absolute() {
-        delta.clone()
+    let listed: Vec<PathBuf> = if pipeline.schema.is_multi() {
+        delta.paths().to_vec()
     } else {
-        session_root.join(&delta)
+        delta.single().map(Path::to_path_buf).into_iter().collect()
     };
-    let canonical = crate::canonical_path(&anchored);
-    match files
+    let canonical: Vec<PathBuf> = pipeline
+        .schema_files
         .iter()
-        .find(|file| crate::canonical_path(file) == canonical)
-    {
-        Some(file) => DfMode::Delta(file.clone()),
-        None => {
-            reasons.push(format!(
+        .map(|file| crate::canonical_path(file))
+        .collect();
+    let mut places = Vec::new();
+    for delta in &listed {
+        let anchored = if delta.is_absolute() {
+            delta.clone()
+        } else {
+            session_root.join(delta)
+        };
+        let anchored = crate::canonical_path(&anchored);
+        match canonical.iter().position(|file| *file == anchored) {
+            Some(at) => places.push(at),
+            None => reasons.push(format!(
                 "[workspace.schema].delta names {}, which is not one of the schema files: the \
                  delta file must be one of `files`",
                 delta.display()
-            ));
-            DfMode::InPlace
+            )),
         }
     }
+    places.sort_unstable();
+    places.dedup();
+    for at in 0..pipeline.schema.databases().len() {
+        let mut own = places.iter().copied().filter(|&file| {
+            let databases = out.databases.get(file);
+            databases.is_some_and(|databases| databases.iter().any(|held| held.index() == at))
+        });
+        if let (Some(file), None) = (own.next(), own.next()) {
+            let database = u8::try_from(at).ok().map(DatabaseId::new);
+            out.deltas.extend(database.map(|database| (database, file)));
+        }
+    }
+    out
 }
 
 /// The edits of the `.df` files.
@@ -451,6 +680,9 @@ struct Plan {
     /// `file:line: text`.
     untouched: Vec<String>,
     texts: Vec<(PathBuf, Arc<str>)>,
+    /// The places in `texts` of the files of a changed database that name the
+    /// object.
+    named: Vec<usize>,
 }
 
 fn object_ref(object: &SchemaObject, name: &str) -> Option<ObjectRef> {
@@ -475,31 +707,120 @@ fn in_expression(place: &oxabl_schema::Untouched) -> bool {
 
 /// The edits of the `.df` for the rename.
 fn plan_df(
-    texts: &[(PathBuf, Arc<str>)],
+    (schema, texts, files): (&Schema, &[(PathBuf, Arc<str>)], &DfFiles),
     names: &Names<'_>,
     mode: &DfMode,
     reasons: &mut Vec<String>,
 ) -> Plan {
     let mut plan = Plan::default();
-    let mut named_at: Vec<usize> = Vec::new();
+    let object = names.bare();
+    let changed: Vec<DatabaseId> = names
+        .objects
+        .iter()
+        .filter_map(|object| database_of(schema, object))
+        .collect();
+    let holds_changed = |at: usize| {
+        let databases = files.databases.get(at);
+        databases.is_some_and(|held| held.iter().any(|database| changed.contains(database)))
+    };
     for (at, (path, text)) in texts.iter().enumerate() {
-        if object_places(&parse(text), names.object).is_empty() {
+        if !holds_changed(at) {
+            let held = files.databases.get(at).map_or(&[][..], Vec::as_slice);
+            other_database_file((path, text), names, (schema, held), reasons);
+            continue;
+        }
+        if object_places(&parse(text), &object).is_empty() {
             // The file does not name the object, but an expression in it can.
-            if let Some(old_ref) = object_ref(names.object, names.old) {
+            if let Some(old_ref) = object_ref(&object, names.old) {
                 for place in untouched_names(&parse(text), &old_ref) {
                     left_alone(path, text, &place, names.old, (&mut plan, reasons));
                 }
             }
             continue;
         }
-        named_at.push(at);
+        plan.named.push(at);
         plan_file((path, text), names, mode, (&mut plan, reasons));
     }
-    if let DfMode::Delta(delta) = mode {
-        plan_delta(texts, names, (delta, &named_at), (&mut plan, reasons));
+    if let DfMode::Delta(deltas) = mode {
+        for delta in deltas {
+            let Some(position) = texts.iter().position(|(path, _)| path == delta) else {
+                continue;
+            };
+            let databases = &files.databases[position];
+            let named: Vec<usize> = plan
+                .named
+                .iter()
+                .copied()
+                .filter(|&at| {
+                    let held = &files.databases[at];
+                    held.iter().any(|database| databases.contains(database))
+                })
+                .collect();
+            plan_delta(texts, names, (position, &named), (&mut plan, reasons));
+        }
     }
     plan.texts = texts.to_vec();
     plan
+}
+
+/// A file of a database that the rename does not change. A validation
+/// expression in it runs with every database connected, so it refuses when it
+/// can mean the renamed object: when it writes the database of one, or when its
+/// own database has no object of the name.
+fn other_database_file(
+    (path, text): (&Path, &Arc<str>),
+    names: &Names<'_>,
+    (schema, held): (&Schema, &[DatabaseId]),
+    reasons: &mut Vec<String>,
+) {
+    let object = names.bare();
+    let Some(old_ref) = object_ref(&object, names.old) else {
+        return;
+    };
+    let changed: Vec<DatabaseId> = names
+        .objects
+        .iter()
+        .filter_map(|object| database_of(schema, object))
+        .collect();
+    let own = held.iter().all(|database| {
+        let database = schema.databases().get(database.index());
+        database.is_some_and(|database| {
+            declared_name(schema, &object.in_database(&database.display_name)).is_some()
+        })
+    });
+    for place in untouched_names(&parse(text), &old_ref) {
+        if !in_expression(&place) {
+            continue;
+        }
+        let expression = text
+            .get(place.span.start as usize..place.span.end as usize)
+            .unwrap_or_default()
+            .trim();
+        let qualified = writes_qualifier_of(schema, expression, &changed);
+        if qualified || !own {
+            reasons.push(format!(
+                "{}:{} holds `{}` in a validation expression of another database that the rename \
+                 does not change ({expression}): change it by hand first",
+                path.display(),
+                line_of(text, place.span.start),
+                names.old
+            ));
+        }
+    }
+}
+
+/// Whether `expression` writes a qualifier that names a database of `changed`:
+/// a logical name, an alias or `DICTDB`, as ABL source reads them.
+fn writes_qualifier_of(schema: &Schema, expression: &str, changed: &[DatabaseId]) -> bool {
+    let part_of_name = |c: char| c.is_alphanumeric() || "_-#$%&.".contains(c);
+    expression.split(|c| !part_of_name(c)).any(|word| {
+        word.rsplit_once('.').is_some_and(|(qualifiers, _)| {
+            qualifiers.split('.').any(|qualifier| {
+                let database = schema.database_named(&fold_atom(qualifier));
+                database.is_some_and(|database| changed.contains(&database))
+            })
+        })
+    })
 }
 
 /// The edit of one file that names the object. In place it is the edit of the
@@ -511,9 +832,10 @@ fn plan_file(
     mode: &DfMode,
     (plan, reasons): (&mut Plan, &mut Vec<String>),
 ) {
+    let object = names.bare();
     let (Some(old_ref), Some(new_ref)) = (
-        object_ref(names.object, names.old),
-        object_ref(names.object, names.new),
+        object_ref(&object, names.old),
+        object_ref(&object, names.new),
     ) else {
         return;
     };
@@ -589,7 +911,7 @@ fn left_alone(
 fn plan_delta(
     texts: &[(PathBuf, Arc<str>)],
     names: &Names<'_>,
-    (delta, named_at): (&Path, &[usize]),
+    (position, named_at): (usize, &[usize]),
     (plan, reasons): (&mut Plan, &mut Vec<String>),
 ) {
     if names.old == names.new {
@@ -607,9 +929,7 @@ fn plan_delta(
         ));
         return;
     }
-    let Some(position) = texts.iter().position(|(path, _)| path == delta) else {
-        return;
-    };
+    let delta = &texts[position].0;
     if let Some(later) = named_at.iter().find(|at| **at > position) {
         reasons.push(format!(
             "{} loads after the delta file {} and names `{}`: a `RENAME` there would come \
@@ -620,7 +940,8 @@ fn plan_delta(
         ));
         return;
     }
-    let from = match names.object {
+    let object = names.bare();
+    let from = match &object {
         SchemaObject::Table { .. } => ObjectName::Table(names.old),
         SchemaObject::Field { table, .. } => ObjectName::Field {
             table,
@@ -643,7 +964,7 @@ fn plan_delta(
                 .into_iter()
                 .map(|edit| (edit.span, edit.new_text))
                 .collect();
-            plan.edits.insert(delta.to_path_buf(), edits);
+            plan.edits.insert(delta.clone(), edits);
         }
         Err(error) => reasons.push(format!(
             "{}: the `RENAME` directive cannot be added: {error:?}",
@@ -691,14 +1012,18 @@ fn usage_judgement(
         Ok(Prepared::Ready(ready)) => ready,
     };
     let schema = &ready.workspace.config.schema;
-    let table = names.object.table().unwrap_or_default();
     let mut usage = Usage::default();
-    let Some(id) = schema.table_id(&fold_atom(table)) else {
-        usage.reasons.push(format!(
-            "the last workspace pass read a schema without `{table}`: ask again in a moment"
-        ));
-        return Ok(usage);
-    };
+    let mut ids = Vec::with_capacity(names.objects.len());
+    for object in names.objects {
+        let table = object.table().unwrap_or_default();
+        let Some(id) = object_table(schema, table) else {
+            usage.reasons.push(format!(
+                "the last workspace pass read a schema without `{table}`: ask again in a moment"
+            ));
+            return Ok(usage);
+        };
+        ids.push(id);
+    }
     for gap in GapSummary::refusing(&ready.index) {
         usage.reasons.push(gap_reason(&gap));
         usage.blocking.extend(
@@ -709,11 +1034,14 @@ fn usage_judgement(
     }
     (usage.dynamic, usage.dynamic_total) = dynamic_rows(&ready);
     if names.old != names.new {
-        usage
-            .reasons
-            .extend(conflict_reasons(host, session_root, &ready, (names, table)));
+        usage.reasons.extend(conflict_reasons(
+            host,
+            session_root,
+            &ready,
+            (names, &ids, placed),
+        ));
     }
-    let named = unplaced_names(&ready, names, id, placed);
+    let named = unplaced_names(&ready, names, &ids, placed);
     let paths: Vec<PathBuf> = named
         .iter()
         .take(MAX_SHOWN)
@@ -723,7 +1051,7 @@ fn usage_judgement(
     usage.texts = crate::usage::read_texts(host, session_root, &paths);
     usage
         .reasons
-        .extend(unplaced_reasons(&named, names.object, &usage.texts));
+        .extend(unplaced_reasons(&named, names.object(), &usage.texts));
     Ok(usage)
 }
 
@@ -776,31 +1104,91 @@ fn dynamic_rows(ready: &Ready) -> (Vec<(PathBuf, Option<Span>, String)>, usize) 
     (rows, page.total)
 }
 
-/// The uses that the new name makes ambiguous or changes
-/// (`UsageIndex::abbreviation_conflicts`): the first few, and the count.
+/// The uses that are ambiguous or mean another object under the new name.
+/// `None` when a database would hold the new name twice.
+fn new_name_conflicts(
+    ready: &Ready,
+    names: &Names<'_>,
+    (ids, placed): (&[TableId], &[Target]),
+) -> Option<Vec<Conflict>> {
+    let schema = &ready.workspace.config.schema;
+    Some(match names.object() {
+        SchemaObject::Table { .. } if schema.is_multi() => {
+            // Each use is looked up again in the schema after the rename.
+            let renamed = schema.with_table_names(ids, names.new)?;
+            let by_path = spans_by_path(placed);
+            let edited = |place: &PlaceUsage| covered(&by_path, place);
+            ready
+                .index
+                .rename_conflicts((schema, &renamed), (ids, names.new), &edited)
+        }
+        object => {
+            let new: Vec<NewName> = match object {
+                SchemaObject::Table { .. } => vec![NewName {
+                    table: names.new.to_string(),
+                    field: None,
+                    sequence: false,
+                }],
+                _ => names
+                    .objects
+                    .iter()
+                    .map(|object| NewName {
+                        table: object.table().unwrap_or_default().to_string(),
+                        field: Some(names.new.to_string()),
+                        sequence: false,
+                    })
+                    .collect(),
+            };
+            ready
+                .index
+                .abbreviation_conflicts(schema, &new)
+                .into_iter()
+                // A use of the renamed object itself gets the whole new name.
+                .filter(|conflict| !conflict.resolved.eq_ignore_ascii_case(names.old))
+                .collect()
+        }
+    })
+}
+
+/// What `conflict` does to the use that it names.
+fn conflict_meaning(conflict: &Conflict, without_files: &[&str], new: &str) -> String {
+    match conflict.kind {
+        ConflictKind::Ambiguous => "would be ambiguous: it starts both names".to_string(),
+        ConflictKind::Rebinds => format!(
+            "would mean the new name and no longer `{}`",
+            conflict.resolved
+        ),
+        ConflictKind::Unsure => {
+            let mut words = "may mean the new name: oxabl cannot tell which".to_string();
+            for database in without_files {
+                words.push_str(&format!(
+                    " (`{database}` has no schema file and may hold `{}` or `{new}`)",
+                    conflict.written
+                ));
+            }
+            words
+        }
+        ConflictKind::Breaks => "would mean nothing".to_string(),
+    }
+}
+
+/// The uses that the new name makes ambiguous or changes: the first few, and
+/// the count.
 fn conflict_reasons(
     host: &SessionHost,
     session_root: &Path,
     ready: &Ready,
-    (names, table): (&Names<'_>, &str),
+    (names, ids, placed): (&Names<'_>, &[TableId], &[Target]),
 ) -> Vec<String> {
     let schema = &ready.workspace.config.schema;
-    let new = match names.object {
-        SchemaObject::Table { .. } => NewName {
-            table: names.new.to_string(),
-            field: None,
-        },
-        _ => NewName {
-            table: table.to_string(),
-            field: Some(names.new.to_string()),
-        },
+    let Some(conflicts) = new_name_conflicts(ready, names, (ids, placed)) else {
+        return vec![format!("`{}` is already the name of a table", names.new)];
     };
-    let conflicts: Vec<_> = ready
-        .index
-        .abbreviation_conflicts(schema, &[new])
-        .into_iter()
-        // A use of the renamed object itself gets the whole new name.
-        .filter(|conflict| !conflict.resolved.eq_ignore_ascii_case(names.old))
+    let without_files: Vec<&str> = schema
+        .databases()
+        .iter()
+        .filter(|database| !database.has_files)
+        .map(|database| database.display_name.as_str())
         .collect();
     let paths: Vec<PathBuf> = conflicts
         .iter()
@@ -815,16 +1203,7 @@ fn conflict_reasons(
             let line = texts
                 .get(&conflict.place.path)
                 .map_or(0, |text| line_of(text, conflict.place.start));
-            let meaning = match conflict.kind {
-                ConflictKind::Ambiguous => "would be ambiguous: it starts both names".to_string(),
-                ConflictKind::Rebinds => format!(
-                    "would mean the new name and no longer `{}`",
-                    conflict.resolved
-                ),
-                ConflictKind::Unsure => {
-                    "may mean the new name: oxabl cannot tell which".to_string()
-                }
-            };
+            let meaning = conflict_meaning(conflict, &without_files, names.new);
             format!(
                 "{}:{line} writes `{}` for `{}`, which {meaning}",
                 conflict.place.path.display(),
@@ -874,16 +1253,8 @@ fn named_places(ready: &Ready, object: &SchemaObject, id: TableId) -> Vec<PlaceU
     }
 }
 
-/// The places of [`named_places`] that no edit of the search covers: the search
-/// of a unit and the rows come from two analyses, and a name that only the rows
-/// hold is a use that the rename would leave (an abbreviation of a table that
-/// the model binds to a buffer, say).
-fn unplaced_names(
-    ready: &Ready,
-    names: &Names<'_>,
-    id: TableId,
-    placed: &[Target],
-) -> Vec<PlaceUsage> {
+/// The spans of `placed`, by the normal form of their file.
+fn spans_by_path(placed: &[Target]) -> HashMap<PathBuf, Vec<Span>> {
     let mut by_path: HashMap<PathBuf, Vec<Span>> = HashMap::new();
     for target in placed {
         if let Some(span) = target.span {
@@ -893,17 +1264,37 @@ fn unplaced_names(
                 .push(span);
         }
     }
-    named_places(ready, names.object, id)
-        .into_iter()
+    by_path
+}
+
+/// Whether one of the spans of `by_path` holds `place`.
+fn covered(by_path: &HashMap<PathBuf, Vec<Span>>, place: &PlaceUsage) -> bool {
+    let spans = by_path.get(&oxabl_index::search::normalize_lexically(&place.path));
+    spans.is_some_and(|spans| {
+        spans
+            .iter()
+            .any(|span| span.start <= place.start && place.end <= span.end)
+    })
+}
+
+/// The places of [`named_places`] that no edit of the search covers: the search
+/// of a unit and the rows come from two analyses, and a name that only the rows
+/// hold is a use that the rename would leave (an abbreviation of a table that
+/// the model binds to a buffer, say).
+fn unplaced_names(
+    ready: &Ready,
+    names: &Names<'_>,
+    ids: &[TableId],
+    placed: &[Target],
+) -> Vec<PlaceUsage> {
+    let by_path = spans_by_path(placed);
+    names
+        .objects
+        .iter()
+        .zip(ids)
+        .flat_map(|(object, &id)| named_places(ready, object, id))
         .filter(|row| !row.path.as_os_str().is_empty())
-        .filter(|row| {
-            let spans = by_path.get(&oxabl_index::search::normalize_lexically(&row.path));
-            !spans.is_some_and(|spans| {
-                spans
-                    .iter()
-                    .any(|span| span.start <= row.start && row.end <= span.end)
-            })
-        })
+        .filter(|row| !covered(&by_path, row))
         .collect()
 }
 
@@ -969,8 +1360,7 @@ fn label_changes(schema: &Schema, object: &SchemaObject) -> bool {
     let SchemaObject::Field { table, field } = object else {
         return false;
     };
-    schema
-        .table(table)
+    find_table(schema, table)
         .and_then(|def| def.field(field))
         .is_some_and(|found| {
             found.label.as_deref().is_none_or(str::is_empty)

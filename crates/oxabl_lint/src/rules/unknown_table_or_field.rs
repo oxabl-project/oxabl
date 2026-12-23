@@ -204,6 +204,7 @@ impl Visitor<'_> {
                 while_condition,
                 on_actions,
                 body,
+                ..
             } => {
                 self.walk_opt_expr(*while_condition);
                 self.walk_exprs(*on_actions);

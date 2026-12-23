@@ -6,7 +6,8 @@
 //! through [`Attribute::source_offset`].
 //!
 //! A name can be a field of the table, a built-in function, a table of the
-//! schema or a system handle (`SESSION`, `SELF`, `FOCUS`; the object of a
+//! schema (of any database: a `VALEXP` compiles with all of them connected) or
+//! a system handle (`SESSION`, `SELF`, `FOCUS`; the object of a
 //! member access or a method call is one of these names too). A name qualified by another table and the record operands of
 //! `CAN-FIND` are not checked here: a validation expression can name records
 //! that this schema does not hold.
@@ -49,6 +50,11 @@ pub struct ValexpProblem {
 /// operands of `CAN-FIND`, are not checked.
 #[must_use]
 pub fn check_valexp(schema: &Schema, table: &Table, text: &str) -> Vec<ValexpProblem> {
+    problems_of([schema, schema], table, text)
+}
+
+/// As [`check_valexp`], where a table of either of `schemas` is a name.
+fn problems_of(schemas: [&Schema; 2], table: &Table, text: &str) -> Vec<ValexpProblem> {
     let mut problems = Vec::new();
     let unit = match try_parse_expression(text) {
         Ok(unit) => unit,
@@ -78,7 +84,7 @@ pub fn check_valexp(schema: &Schema, table: &Table, text: &str) -> Vec<ValexpPro
         return problems;
     };
     let mut names = Names {
-        schema,
+        schemas,
         table,
         pools: &unit.pools,
         problems: &mut problems,
@@ -89,10 +95,16 @@ pub fn check_valexp(schema: &Schema, table: &Table, text: &str) -> Vec<ValexpPro
 
 /// Check every `VALEXP` of `tree` against the table its directive names.
 ///
-/// The table comes from `schema`. A directive that names no table of the
-/// schema is skipped, and a `VALEXP` whose value is not one string is skipped.
+/// The table comes from `schema`, the schema of the database of the file. A
+/// directive that names no table of it is skipped, and a `VALEXP` whose value
+/// is not one string is skipped. A table that the expression names can also be
+/// one of `all_databases`; with one database, that is `schema`.
 #[must_use]
-pub fn check_tree_valexps(tree: &DfTree, schema: &Schema) -> Vec<ValexpProblem> {
+pub fn check_tree_valexps(
+    tree: &DfTree,
+    schema: &Schema,
+    all_databases: &Schema,
+) -> Vec<ValexpProblem> {
     let mut problems = Vec::new();
     for directive in tree.directives() {
         let Some(table) = directive_table(tree, schema, directive) else {
@@ -105,7 +117,7 @@ pub fn check_tree_valexps(tree: &DfTree, schema: &Schema) -> Vec<ValexpProblem> 
             let Some(text) = attribute.decoded(tree) else {
                 continue;
             };
-            for problem in check_valexp(schema, table, &text) {
+            for problem in problems_of([schema, all_databases], table, &text) {
                 problems.push(in_tree(tree, attribute, problem));
             }
         }
@@ -161,7 +173,7 @@ fn is_system_handle(name: &str) -> bool {
 }
 
 struct Names<'a> {
-    schema: &'a Schema,
+    schemas: [&'a Schema; 2],
     table: &'a Table,
     pools: &'a AstPools,
     problems: &'a mut Vec<ValexpProblem>,
@@ -265,11 +277,17 @@ impl Names<'_> {
         if self.resolves_field(name)
             || self.is_builtin(name)
             || is_system_handle(name)
-            || self.schema.table(name).is_some()
+            || self.names_table(name)
         {
             return;
         }
         self.unknown(ident);
+    }
+
+    fn names_table(&self, name: &str) -> bool {
+        let name = fold_atom(name);
+        let named = |schema: &&Schema| !schema.tables_named(&name).is_empty();
+        self.schemas.iter().any(named)
     }
 
     fn resolves_field(&self, name: &str) -> bool {

@@ -1,22 +1,18 @@
 //! Records and fields: the tables of the schema and its databases, the fields
 //! after `Customer.`, the tables after a database name, and the fields of the
 //! records of a `WHERE`.
-//!
-//! The logical name of a database is the file name of its `.df` without the
-//! extension, as the preprocessor names it when `[workspace.preprocessor]`
-//! gives no databases.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use oxabl_ast::NodeId;
 use oxabl_lexer::{Kind, Token};
-use oxabl_schema::{Field, Schema, TableId, fold_atom};
+use oxabl_schema::{Field, Schema, Table, TableId};
 use oxabl_semantic::{
     ClassLattice, NamespaceId, RecordSource, ResolvedType, ScopeKind, SymbolId, assignable,
 };
 
 use super::context::RecordsAfter;
+use super::databases::{self, DatabaseRef};
 use super::names::Wanted;
 use super::rank::{fit, nearness};
 use super::snippets::SnippetDef;
@@ -34,21 +30,6 @@ const MAX_CHOICE_TABLES: usize = 30;
 pub(super) enum Record {
     Table(TableId),
     TempTable(SymbolId),
-}
-
-/// The databases of `schema`: the logical name of each `.df` that defines a
-/// table, and its path, in the order of their first table.
-fn databases(schema: &Schema) -> Vec<(String, &Path)> {
-    let mut found: Vec<(String, &Path)> = Vec::new();
-    for (id, _) in schema.tables() {
-        if let Some((path, _)) = schema.table_source(id)
-            && !found.iter().any(|(_, known)| *known == path)
-            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
-        {
-            found.push((name.to_string(), path));
-        }
-    }
-    found
 }
 
 /// The type of a schema field, its extent and its format, as an item's detail.
@@ -84,27 +65,27 @@ impl Engine<'_, '_, '_, '_> {
             return Vec::new();
         }
         let schema = self.schema();
-        let databases = databases(schema);
+        let databases = databases::listed(schema);
         let several = databases.len() > 1;
         let word = &self.request.text[self.found.word_start as usize..self.request.offset as usize];
+        let item = |id: TableId, table: &Table| {
+            let database = several
+                .then(|| databases.iter().find(|(_, db)| db.holds(schema, id)))
+                .flatten()
+                .map(|(name, _)| *name);
+            table_item(id, &table.display_name, database)
+        };
         let mut items: Vec<Candidate> = schema
             .tables()
             .filter(|(_, table)| !table.name.as_str().starts_with('_') || word.starts_with('_'))
-            .map(|(id, table)| {
-                let database = several
-                    .then(|| schema.table_source(id))
-                    .flatten()
-                    .and_then(|(path, _)| databases.iter().find(|(_, known)| *known == path))
-                    .map(|(name, _)| name.as_str());
-                table_item(id, &table.display_name, database)
-            })
+            .map(|(id, table)| item(id, table))
             .collect();
         if word.starts_with('_') && schema.metaschema_enabled() {
             items.extend(
                 oxabl_schema::metaschema()
                     .tables()
                     .filter_map(|(_, table)| {
-                        let id = schema.table_id(&table.name)?;
+                        let id = databases::bare_table(schema, None, table.name.as_str())?;
                         // A table of the `.df` with the same name is listed.
                         std::ptr::eq(schema.get_by_id(id)?, table)
                             .then(|| table_item(id, &table.display_name, None))
@@ -120,8 +101,8 @@ impl Engine<'_, '_, '_, '_> {
             )
         {
             items.extend(databases.iter().map(|(name, _)| Candidate {
-                label: name.clone(),
-                insert: name.clone(),
+                label: name.to_string(),
+                insert: name.to_string(),
                 kind: ItemKind::Module,
                 detail: Some("database".to_string()),
                 snippet: false,
@@ -143,41 +124,41 @@ impl Engine<'_, '_, '_, '_> {
     ) -> Option<(Vec<Candidate>, bool)> {
         let name = &self.request.text[from as usize..to as usize];
         let schema = self.schema();
-        let databases = databases(schema);
-        let database = |name: &str| {
-            databases
-                .iter()
-                .find(|(known, _)| known.eq_ignore_ascii_case(name))
-                .map(|(_, path)| *path)
-        };
         let parts: Vec<&str> = name.split('.').collect();
         match parts.as_slice() {
-            [db] if after_record => Some((self.database_tables(database(db)?), false)),
+            [db] if after_record => {
+                Some((self.database_tables(databases::named(schema, db)?), false))
+            }
             [one] => {
                 self.based()?;
-                match (self.record_named(one), database(one)) {
+                match (self.record_named(one), databases::named(schema, one)) {
                     (Some(record), None) => self.fields(record, None),
-                    (None, Some(path)) => {
-                        Some((self.database_tables(path), self.base_incomplete()))
+                    (None, Some(database)) => {
+                        Some((self.database_tables(database), self.base_incomplete()))
                     }
                     _ => None,
                 }
             }
             [db, table] if !after_record => {
-                let id = table_of(schema, database(db)?, table)?;
+                let id = databases::named(schema, db)?.table(schema, table)?;
                 self.fields(Record::Table(id), None)
             }
             _ => None,
         }
     }
 
-    /// The tables the `.df` at `path` defines.
-    fn database_tables(&self, path: &Path) -> Vec<Candidate> {
+    /// The tables of `database`.
+    fn database_tables(&self, database: DatabaseRef<'_>) -> Vec<Candidate> {
         let schema = self.schema();
         schema
             .tables()
-            .filter(|(id, _)| schema.table_source(*id).is_some_and(|(of, _)| of == path))
-            .map(|(id, table)| table_item(id, &table.display_name, None))
+            .filter(|(id, _)| database.holds(schema, *id))
+            .map(|(id, table)| Candidate {
+                // `db.` is written, so the plain name follows.
+                insert: table.display_name.clone(),
+                data: ItemData::Table(id.raw()),
+                ..table_item(id, &table.display_name, None)
+            })
             .collect()
     }
 
@@ -188,11 +169,8 @@ impl Engine<'_, '_, '_, '_> {
     pub(super) fn record_named(&self, name: &str) -> Option<Record> {
         if let Some((db, table)) = name.split_once('.') {
             let schema = self.schema();
-            let databases = databases(schema);
-            let (_, path) = databases
-                .iter()
-                .find(|(known, _)| known.eq_ignore_ascii_case(db))?;
-            return table_of(schema, path, table).map(Record::Table);
+            let database = databases::named(schema, db)?;
+            return database.table(schema, table).map(Record::Table);
         }
         let (base, mapped) = self.based()?;
         let mut found: Option<Option<Record>> = None;
@@ -216,7 +194,6 @@ impl Engine<'_, '_, '_, '_> {
         let semantic = &base.navigation.model.semantic;
         let tree = &semantic.scope_tree;
         let symbols = &semantic.symbols;
-        let atom = fold_atom(name);
         // A name that no declaration of the file folds to is bound nowhere.
         let folded = tree.names().lookup(name);
         for id in tree.ancestors(base::scope_at(base, virt)) {
@@ -241,7 +218,9 @@ impl Engine<'_, '_, '_, '_> {
                 RecordSource::TempTable(temp_table) => Some(Record::TempTable(temp_table)),
             };
         }
-        self.schema().resolve_table(&atom).map(Record::Table)
+        let schema = self.schema();
+        let bindings = semantic.bindings_at(schema, virt);
+        databases::bare_table(schema, bindings.as_ref(), name).map(Record::Table)
     }
 
     /// The fields of `record`, and whether some can be missing. A field
@@ -622,14 +601,27 @@ impl Engine<'_, '_, '_, '_> {
         if !matches!(snippet.prefix, "find" | "foreach") || !body.contains(PLACEHOLDER) {
             return body;
         }
-        let mut names: Vec<&str> = self
-            .schema()
-            .tables()
-            .map(|(_, table)| table.display_name.as_str())
-            .collect();
-        if names.is_empty() || names.len() > MAX_CHOICE_TABLES {
+        let Some(choice) = self.table_choice.get_or_init(|| self.choice_of_tables()) else {
             return body;
+        };
+        // The first place is the choice, the others mirror it.
+        body.replacen(PLACEHOLDER, choice, 1)
+            .replace(PLACEHOLDER, "$1")
+    }
+
+    /// A snippet choice of the tables of the schema, as the cursor writes
+    /// them. `None` with no table, or more than [`MAX_CHOICE_TABLES`].
+    fn choice_of_tables(&self) -> Option<String> {
+        let schema = self.schema();
+        let count = schema.tables().count();
+        if count == 0 || count > MAX_CHOICE_TABLES {
+            return None;
         }
+        let speller = self.speller();
+        let mut names: Vec<&str> = schema
+            .tables()
+            .map(|(id, _)| speller.write(schema, id))
+            .collect();
         // Stable: two names that differ only in case keep the order of the schema.
         names.sort_by_cached_key(|name| name.to_ascii_lowercase());
         let escaped: Vec<String> = names
@@ -640,39 +632,29 @@ impl Engine<'_, '_, '_, '_> {
                     .replace('|', "\\|")
             })
             .collect();
-        let choice = format!("${{1|{}|}}", escaped.join(","));
-        // The first place is the choice, the others mirror it.
-        body.replacen(PLACEHOLDER, &choice, 1)
-            .replace(PLACEHOLDER, "$1")
+        Some(format!("${{1|{}|}}", escaped.join(",")))
     }
 }
 
-/// The item of a schema table, with its database when there are several.
+/// The item of a schema table, with its database when there are several. The
+/// answer writes its name when it keeps the item.
 fn table_item(id: TableId, name: &str, database: Option<&str>) -> Candidate {
     Candidate {
         label: name.to_string(),
-        insert: name.to_string(),
+        insert: String::new(),
         kind: ItemKind::Struct,
         detail: Some(match database {
             Some(database) => format!("Database table, {database}"),
             None => "Database table".to_string(),
         }),
         snippet: false,
-        data: ItemData::Table(id.raw()),
+        data: ItemData::Spelled {
+            table: id.raw(),
+            symbol: None,
+        },
         fit: fit::OTHER,
         nearness: nearness::SCHEMA,
     }
-}
-
-/// The table `name` that the `.df` at `path` defines.
-fn table_of(schema: &Schema, path: &Path, name: &str) -> Option<TableId> {
-    let atom = fold_atom(name);
-    schema
-        .tables()
-        .find(|(id, table)| {
-            table.name == atom && schema.table_source(*id).is_some_and(|(of, _)| of == path)
-        })
-        .map(|(id, _)| id)
 }
 
 /// The record names of a statement window: the name after `FIND [FIRST|...]`,

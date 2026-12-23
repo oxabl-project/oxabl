@@ -373,3 +373,44 @@ fn a_change_of_the_overrides_file_reaches_the_relations_of_a_pass_with_usage() {
     let rejected = complete_until(&mut ws, WHERE, |answer| join_labels(answer).is_empty());
     assert!(join_labels(&rejected).is_empty(), "{}", rejected.summary());
 }
+
+/// The `customer` and `ordhead` of [`DF`] in two databases each.
+fn two_databases() -> Files {
+    Files::config_a(Case::Upper)
+        .file(
+            "oxabl.toml",
+            "[workspace]\nname = \"complete\"\n\
+             [workspace.sources]\ninclude_paths = [\".\"]\n\
+             [workspace.schema]\nfiles = [\"db/shop.df\", \"db/crm.df\"]\n\
+             [workspace.preprocessor]\ndatabases = [\"shop\", \"crm\"]\n\
+             [workspace.style]\nkeyword_case = \"Uppercase\"\n",
+        )
+        .file("db/shop.df", DF)
+        .file("db/crm.df", DF)
+}
+
+#[test]
+fn a_join_writes_the_record_names_as_the_statement_wrote_them() {
+    let ws = &mut two_databases().start();
+    let answer = ws.complete(
+        "main.p",
+        "FOR EACH shop.customer NO-LOCK, EACH shop.ordhead WHERE |",
+    );
+    assert_eq!(
+        join_labels(&answer),
+        vec!["shop.ordhead.CustNum = shop.customer.CustNum"]
+    );
+
+    let answer = ws.complete("of.p", "FOR EACH crm.customer NO-LOCK, EACH crm.ordhead |");
+    answer.list().contains(SNIPPET, &["OF crm.customer"]);
+
+    // A record of a `FOR` block is a partner under its written name, once.
+    let answer = ws.complete(
+        "block.p",
+        "FOR EACH shop.customer NO-LOCK:\n    FOR EACH shop.ordhead WHERE |",
+    );
+    assert_eq!(
+        join_labels(&answer),
+        vec!["shop.ordhead.CustNum = shop.customer.CustNum"]
+    );
+}

@@ -33,7 +33,8 @@ use oxabl_schema::{FieldResolution, TableId};
 use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinNameId, BuiltinTypeId, Catalog};
 use oxabl_semantic::{
     ClassResolution, ImportContext, IndexName, IndexedFileId, Resolution, ScopeKind, Semantic,
-    SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind, UnresolvedReason,
+    SequenceResolution, SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind,
+    TableResolution, UnresolvedReason,
 };
 use oxabl_workspace::is_include_fragment;
 
@@ -432,12 +433,91 @@ impl Navigation<'_, '_> {
     /// is the analysed file or an include its expansion read. Empty when the
     /// name has none, or the offset is on no name.
     pub fn definitions(&self, file: &Path, offset: u32) -> Vec<Target> {
-        dedupe(
+        let found = dedupe(
             self.keys_at(file, offset)
                 .into_iter()
                 .map(Key::into_target)
                 .collect(),
-        )
+        );
+        if found.is_empty() {
+            return self.unsettled_definitions(file, offset);
+        }
+        found
+    }
+
+    /// Where a record name that no one table answers goes, in a schema of two
+    /// or more databases: every candidate of an ambiguous name, and the table
+    /// that the known databases give for an uncertain one. A field read
+    /// through such a name goes to that field of each.
+    fn unsettled_definitions(&self, file: &Path, offset: u32) -> Vec<Target> {
+        if !self.run.config().schema.is_multi() {
+            return Vec::new();
+        }
+        let file = search::normalize_lexically(file);
+        for at in [Some(offset), offset.checked_sub(1)].into_iter().flatten() {
+            let Some(virt) = self.expanded_at(&file, at) else {
+                continue;
+            };
+            let Some((resolution, field)) = self.unsettled_at(virt) else {
+                continue;
+            };
+            let tables: &[oxabl_schema::TableId] = match resolution {
+                TableResolution::Uncertain { best, .. } => std::slice::from_ref(best),
+                TableResolution::Ambiguous { candidates, .. } => candidates,
+                TableResolution::One(_) | TableResolution::NotKnown { .. } => &[],
+            };
+            let mut targets = Vec::new();
+            for &table in tables {
+                match field {
+                    None => targets.extend(self.table_target(table)),
+                    Some(name) => targets.extend(self.field_target(table, name)),
+                }
+            }
+            return dedupe(targets);
+        }
+        Vec::new()
+    }
+
+    /// The answer of the record name at expanded offset `virt` that no one
+    /// table answers, and the field when `virt` is on a field read through it.
+    /// `None` elsewhere, and with one database.
+    pub(crate) fn unsettled_at(&self, virt: u32) -> Option<(&TableResolution, Option<&str>)> {
+        if let Some(found) = self.unsettled_name(|span| span.start <= virt && virt < span.end) {
+            return Some((found, None));
+        }
+        let sites = self.model.semantic.symbols.sites();
+        self.site_index()
+            .holding(virt)
+            .map(|at| &sites[at])
+            .find_map(|site| {
+                // `record.field`: the record name ends just before the dot.
+                // After a `:` the name is a member of the record's handle.
+                let dot = site.span.start.checked_sub(1)?;
+                let before = VirtualSpan::new(dot, site.span.start);
+                if self.text(before) != Some(".") {
+                    return None;
+                }
+                let found = self.unsettled_name(|span| span.end == dot)?;
+                Some((found, Some(self.text(site.span)?)))
+            })
+    }
+
+    /// The answer of the ambiguous or uncertain record name whose span
+    /// `is_wanted`.
+    fn unsettled_name(&self, is_wanted: impl Fn(&Span) -> bool) -> Option<&TableResolution> {
+        // Filled with two or more databases only.
+        self.model
+            .semantic
+            .table_resolutions()
+            .iter()
+            .filter(|(span, _)| is_wanted(span))
+            .map(|(_, (resolution, _))| resolution)
+            .find(|resolution| {
+                matches!(
+                    resolution,
+                    TableResolution::Uncertain { .. } | TableResolution::Ambiguous { .. }
+                )
+            })
     }
 
     /// [`definitions`](Self::definitions), and for a built-in `OpenEdge.*` or `Ccs.*` type or
@@ -1542,10 +1622,7 @@ impl Navigation<'_, '_> {
             return self.field_target(table, symbol.name.as_ref());
         }
         if symbol.kind == SymbolKind::Sequence {
-            return self
-                .sequence_target(symbol.name.as_ref())
-                .into_iter()
-                .collect();
+            return self.sequence_target(symbol).into_iter().collect();
         }
         if let Some(table) = self.table_of(symbol) {
             return self.table_target(table).into_iter().collect();
@@ -1641,12 +1718,24 @@ impl Navigation<'_, '_> {
     }
 
     /// The declaration of the database sequence `name` in its `.df`.
-    fn sequence_target(&self, name: &str) -> Option<Target> {
-        let (path, sequence) = self
-            .run
-            .config()
-            .schema
-            .sequence_source(&oxabl_schema::fold_atom(name))?;
+    fn sequence_target(&self, symbol: &oxabl_semantic::Symbol) -> Option<Target> {
+        let schema = &self.run.config().schema;
+        let (path, sequence) = if schema.is_multi() {
+            // The symbol stands at the first use of its sequence, whose answer
+            // names the database.
+            let first_use = Span {
+                start: symbol.name_span.start,
+                end: symbol.name_span.end,
+            };
+            let (SequenceResolution::One(id), _) =
+                self.model.semantic.sequence_resolutions().get(&first_use)?
+            else {
+                return None;
+            };
+            schema.sequence_source_by_id(*id)?
+        } else {
+            schema.sequence_source(&oxabl_schema::fold_atom(symbol.name.as_ref()))?
+        };
         Some(Target {
             path: path.to_path_buf(),
             span: Some(sequence.source.span),
@@ -1663,7 +1752,7 @@ impl Navigation<'_, '_> {
         }
     }
 
-    fn field_target(&self, table: oxabl_schema::TableId, name: &str) -> Vec<Target> {
+    pub(crate) fn field_target(&self, table: oxabl_schema::TableId, name: &str) -> Vec<Target> {
         let Some((path, table)) = self.run.config().schema.table_source(table) else {
             return Vec::new();
         };

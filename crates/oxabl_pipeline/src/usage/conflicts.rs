@@ -22,20 +22,25 @@
 //! [`Rebinds`]: ConflictKind::Rebinds
 //! [`Unsure`]: ConflictKind::Unsure
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use oxabl_schema::{Schema, TableId, fold_atom};
-use rustc_hash::FxHashMap;
+use oxabl_schema::{KeyScope, LookupKind, Schema, TableId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::UsageIndex;
 use super::index::{PlaceUsage, RowRef, count_row};
+use crate::schema_document::object_table;
 
-/// A name a schema change adds.
+/// A name a schema change adds or removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewName {
+    /// The table, or the sequence: `db.name` with two or more databases.
     pub table: String,
-    /// `None` is a new table.
+    /// `None` is a table or a sequence.
     pub field: Option<String>,
+    /// The name is that of a sequence. One database has no sequence check.
+    pub sequence: bool,
 }
 
 /// What the new name does to a use.
@@ -46,9 +51,10 @@ pub enum ConflictKind {
     Ambiguous,
     /// The written part is the new name: it silently means the new one.
     Rebinds,
-    /// An unqualified use of another table that can see the new name's table:
-    /// the compiler's answer is not known.
+    /// The compiler's answer is not known.
     Unsure,
+    /// The name means nothing after the change: the compiler refuses it.
+    Breaks,
 }
 
 /// One use that a new name changes.
@@ -63,6 +69,87 @@ pub struct Conflict {
     pub written: String,
     /// The name it means now.
     pub resolved: String,
+}
+
+/// The uses that the removal of names moves, with two or more databases.
+impl UsageIndex {
+    /// The uses that a change of names moves: one row for each new name that
+    /// reaches a use, then one for each use that only a removed table or
+    /// sequence moves.
+    pub fn change_conflicts(
+        &self,
+        old: &Schema,
+        new: &Schema,
+        added: &[NewName],
+        removed: &[NewName],
+    ) -> Vec<Conflict> {
+        let at = |conflict: &Conflict| {
+            let place = &conflict.place;
+            let field = conflict.name.field.is_some();
+            (
+                conflict.root.clone(),
+                place.path.clone(),
+                place.start,
+                field,
+            )
+        };
+        let mut out = self.abbreviation_conflicts(old, added);
+        let mut listed: FxHashSet<_> = out.iter().map(at).collect();
+        let removal = self.removal_conflicts(old, new, removed);
+        out.extend(removal.into_iter().filter(|c| listed.insert(at(c))));
+        out
+    }
+
+    /// The uses that the change from `old` to `new`, which removes the tables
+    /// and sequences of `removed`, moves: a use of a removed name, and a use
+    /// that a removal frees for another object or makes ambiguous. One probe of
+    /// the lookup rows for each name; the rows are made once. Empty with one
+    /// database.
+    pub fn removal_conflicts(
+        &self,
+        old: &Schema,
+        new: &Schema,
+        removed: &[NewName],
+    ) -> Vec<Conflict> {
+        let mut out = Vec::new();
+        if old.is_multi() && new.is_multi() {
+            self.judged(old, new, removed, &mut out);
+        }
+        out
+    }
+}
+
+/// What a change of the layout of the databases can move.
+impl UsageIndex {
+    /// For each root, how many names a change of layout can move: every lookup
+    /// row but one written with a logical name that `kept` holds, which moves
+    /// only when the tables of that database change. A root whose rows were cut
+    /// is listed, because a name of it can be among the cut ones.
+    pub fn names_a_layout_moves(&self, kept: impl Fn(&str) -> bool) -> Vec<(PathBuf, usize)> {
+        let mut found: BTreeMap<&Path, BTreeSet<(u32, u16, u32)>> = BTreeMap::new();
+        for part in &self.parts {
+            let Some(root) = part.root() else { continue };
+            if part.truncated {
+                found.entry(root).or_default();
+            }
+            for row in &part.lookups {
+                count_row();
+                let key = &row.key;
+                let stays = key.via.is_none()
+                    && key.kind != LookupKind::Runtime
+                    && !key.written.as_str().starts_with('_')
+                    && matches!(&key.scope, KeyScope::In(database) if kept(database.as_str()));
+                if !stays {
+                    let at = (row.unit, row.place.file, row.place.start);
+                    found.entry(root).or_default().insert(at);
+                }
+            }
+        }
+        found
+            .into_iter()
+            .map(|(root, names)| (root.to_path_buf(), names.len()))
+            .collect()
+    }
 }
 
 /// Whether `written` is a prefix of `name`, ASCII case ignored.
@@ -101,13 +188,50 @@ impl UsageIndex {
     /// the files. The work for a new field is one lookup of its table and the
     /// field rows of that table, then the field rows of the units that read
     /// the table; for a new table, the table-name rows.
+    ///
+    /// With two or more databases, the tables and sequences are those that the
+    /// lookup keys of the uses reach, judged under the schema with the new
+    /// names; one use is one row.
     pub fn abbreviation_conflicts(&self, schema: &Schema, new: &[NewName]) -> Vec<Conflict> {
+        let after = self.after_new_names(schema, new);
+        self.conflicts_under(schema, after.as_ref(), new)
+    }
+
+    /// The [`Self::abbreviation_conflicts`] of each name of `new`, in order. A
+    /// use that two names reach is listed for both, and every name is judged
+    /// under one schema, which holds all of them.
+    pub fn conflicts_of_each(&self, schema: &Schema, new: &[NewName]) -> Vec<Vec<Conflict>> {
+        let after = self.after_new_names(schema, new);
+        let each = new.iter().map(std::slice::from_ref);
+        each.map(|name| self.conflicts_under(schema, after.as_ref(), name))
+            .collect()
+    }
+
+    fn after_new_names(&self, schema: &Schema, new: &[NewName]) -> Option<Schema> {
+        schema
+            .is_multi()
+            .then(|| self.with_new_names(schema, new))
+            .flatten()
+    }
+
+    fn conflicts_under(
+        &self,
+        schema: &Schema,
+        after: Option<&Schema>,
+        new: &[NewName],
+    ) -> Vec<Conflict> {
         let mut out = Vec::new();
+        if let Some(after) = after {
+            self.judged(schema, after, new, &mut out);
+        }
         for name in new {
             let from = out.len();
             match &name.field {
                 Some(field) => self.field_conflicts(schema, name, field, &mut out),
-                None => self.table_conflicts(schema, name, &mut out),
+                None if !schema.is_multi() && !name.sequence => {
+                    self.table_conflicts(schema, name, &mut out);
+                }
+                None => {}
             }
             out[from..].sort_by(|a, b| {
                 (&a.root, &a.place.path, a.place.start).cmp(&(
@@ -129,7 +253,7 @@ impl UsageIndex {
     ) {
         // The table of a new field is named in full: a table that a document
         // adds is no abbreviation of one of the pass.
-        let Some(table) = schema.table_id(&fold_atom(&name.table)) else {
+        let Some(table) = object_table(schema, &name.table) else {
             return;
         };
         let Some(def) = schema.get_by_id(table) else {

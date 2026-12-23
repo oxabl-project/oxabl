@@ -3,11 +3,15 @@
 //! select findings from `oxabl_scope`; the facts themselves are not analysed
 //! here.
 
+use std::borrow::Cow;
+
 use oxabl_ast::Span;
 use oxabl_effects::{Effect, Op};
 use oxabl_flow::{BlockId, BlockKind, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Lexer};
-use oxabl_scope::{FileScopes, ReadKind, Table, TxKind, UnitScopes, Update, UpdateKind};
+use oxabl_scope::{
+    Buffer, BufferId, FileScopes, ReadKind, Table, TxKind, UnitScopes, Update, UpdateKind,
+};
 use oxabl_semantic::AnalysisContext;
 
 use super::handle_support::quote;
@@ -139,9 +143,46 @@ pub(super) fn unit_within(scopes: &FileScopes, outer: UnitId, inner: UnitId) -> 
     std::iter::successors(Some(inner), |u| scopes.unit(*u).parent).any(|u| u == outer)
 }
 
+/// The table as a message names it: with its database in a schema of two or
+/// more databases.
+pub(super) fn table_label(table: &Table) -> Cow<'_, str> {
+    table
+        .qualified_name()
+        .unwrap_or(Cow::Borrowed(table.name()))
+}
+
+/// The buffer as a message names it.
+pub(crate) fn buffer_label(buffer: &Buffer) -> Cow<'_, str> {
+    buffer.label()
+}
+
+/// Whether the name `written`, at the offset `at`, names `buffer`, which is
+/// called `name`. One database compares the names. With two or more, two
+/// tables share a name, so the answer is the buffer the name resolved to.
+pub(super) fn names_buffer(
+    scopes: &FileScopes,
+    multi: bool,
+    (written, at): (&str, u32),
+    (buffer, name): (BufferId, &str),
+) -> bool {
+    let resolved = multi.then(|| buffer_at(scopes, at)).flatten();
+    resolved.map_or_else(|| same_buffer_name(written, name), |found| found == buffer)
+}
+
+/// The buffer that a buffer name (not a field) at the offset `at` resolved to.
+fn buffer_at(scopes: &FileScopes, at: u32) -> Option<BufferId> {
+    let references = scopes.references();
+    let first = references.partition_point(|r| r.at.start < at);
+    references[first..]
+        .iter()
+        .take_while(|r| r.at.start == at)
+        .find(|r| !r.field)
+        .map(|r| r.buffer)
+}
+
 /// Whether two buffer names, as written, name the same buffer: the last
 /// dotted segment, compared case-insensitively (`db.Customer` and `customer`).
-pub(super) fn same_buffer_name(a: &str, b: &str) -> bool {
+fn same_buffer_name(a: &str, b: &str) -> bool {
     fn last(s: &str) -> &str {
         s.rsplit('.').next().unwrap_or(s)
     }
@@ -197,7 +238,7 @@ pub(super) fn known_transaction(
                 && update
                     .buffer
                     .map(|b| scopes.buffer(b))
-                    .is_some_and(|b| matches!(b.table, Table::Database(_)) && !b.unread)
+                    .is_some_and(|b| b.table.is_database() && !b.unread)
         }
         kind => kind == TxKind::Explicit,
     }
@@ -237,7 +278,9 @@ pub(super) fn locate(scopes: &FileScopes, at: u32) -> Option<(&UnitScopes, Block
 pub(super) fn update_phrase(scopes: &FileScopes, source: &str, update: &Update) -> String {
     let table = update
         .buffer
-        .map_or("a database table", |b| scopes.buffer(b).table.name());
+        .map_or(Cow::Borrowed("a database table"), |b| {
+            table_label(&scopes.buffer(b).table)
+        });
     match update.kind {
         UpdateKind::Create => format!("it creates a record of `{table}`"),
         UpdateKind::Delete => format!("it deletes a record of `{table}`"),

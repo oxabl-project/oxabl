@@ -16,12 +16,14 @@ pub mod key_spec;
 pub mod keyed;
 pub mod method_cases;
 pub mod openedge;
+pub mod parity;
 pub mod path_text;
 #[cfg(feature = "remote-cache")]
 pub mod remote;
 pub mod remote_double;
 pub mod rule_cases;
 pub mod runtime_cases;
+pub mod two_databases;
 pub mod variable_cases;
 pub mod wait;
 pub mod zip_writer;

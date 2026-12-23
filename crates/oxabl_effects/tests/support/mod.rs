@@ -46,6 +46,7 @@ pub fn analyze_inherited(
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
         fragment,
         ..ScopeOptions::default()
     };

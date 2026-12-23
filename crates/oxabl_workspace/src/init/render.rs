@@ -1,6 +1,6 @@
 //! Deterministic `oxabl.toml` renderer and post-generation verifier.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::build_config::BuildConfig;
@@ -29,7 +29,7 @@ pub fn render(plan: &Plan) -> String {
     out.push('\n');
     write_sources_block(&mut out, plan);
     out.push('\n');
-    write_schema_block(&mut out, &plan.schema_files);
+    write_schema_block(&mut out, plan);
     out.push('\n');
     write_preprocessor_block(&mut out, plan);
     out.push('\n');
@@ -183,8 +183,10 @@ fn write_sources_block(out: &mut String, plan: &Plan) {
     out.push_str("# dlc = \"/usr/dlc\"\n");
 }
 
-fn write_schema_block(out: &mut String, files: &[Entry]) {
+fn write_schema_block(out: &mut String, plan: &Plan) {
+    let files = &plan.schema_files;
     if files.is_empty() {
+        assert!(plan.schema_databases.is_empty());
         out.push_str("# [workspace.schema]\n");
         out.push_str("# files = [\"schema/mydb.df\"]\n");
         return;
@@ -192,6 +194,25 @@ fn write_schema_block(out: &mut String, files: &[Entry]) {
     out.push_str("[workspace.schema]\n");
     out.push_str("# One .df dump for each database. The file name is the logical database name.\n");
     write_entry_array(out, "files", files, None);
+    if plan.schema_databases.is_empty() {
+        return;
+    }
+    out.push_str("\n# The database of a file whose name without .df is not its logical name.\n");
+    out.push_str("[workspace.schema.database]\n");
+    for (file, names) in &plan.schema_databases {
+        out.push_str(&toml_string(file));
+        out.push_str(" = ");
+        match names.as_slice() {
+            [name] => out.push_str(&toml_string(name)),
+            _ => {
+                let quoted: Vec<String> = names.iter().map(|name| toml_string(name)).collect();
+                out.push('[');
+                out.push_str(&quoted.join(", "));
+                out.push(']');
+            }
+        }
+        out.push('\n');
+    }
 }
 
 fn write_preprocessor_block(out: &mut String, plan: &Plan) {
@@ -225,6 +246,40 @@ fn write_preprocessor_block(out: &mut String, plan: &Plan) {
     if let Some(databases) = &env.databases {
         out.push_str("# Logical database names, in the order of connection.\n");
         write_string_array(out, "databases", databases);
+    }
+    if let Some(names) = &env.databases_hint {
+        let quoted: Vec<String> = names.iter().map(|name| toml_string(name)).collect();
+        out.push_str("# Two or more logical databases: put them in the order of connection.\n");
+        out.push_str("# databases = [");
+        out.push_str(&quoted.join(", "));
+        out.push_str("]  # in connection order\n");
+    }
+    write_aliases(out, &env.aliases);
+}
+
+fn write_aliases(out: &mut String, aliases: &[(String, String)]) {
+    if aliases.is_empty() {
+        return;
+    }
+    out.push_str("# The aliases that a session creates before it compiles.\n");
+    out.push_str("aliases = { ");
+    for (at, (alias, database)) in aliases.iter().enumerate() {
+        if at > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&toml_key(alias));
+        out.push_str(" = ");
+        out.push_str(&toml_string(database));
+    }
+    out.push_str(" }\n");
+}
+
+fn toml_key(key: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    if !key.is_empty() && key.chars().all(bare) {
+        key.to_string()
+    } else {
+        toml_string(key)
     }
 }
 
@@ -347,6 +402,8 @@ fn has_active_preprocessor(plan: &Plan) -> bool {
         || env.batch_mode.is_some()
         || env.process_architecture.is_some()
         || env.databases.is_some()
+        || env.databases_hint.is_some()
+        || !env.aliases.is_empty()
 }
 
 fn verify_key_set(table: &toml::Table, plan: &Plan) -> Result<(), String> {
@@ -388,7 +445,11 @@ fn verify_key_set(table: &toml::Table, plan: &Plan) -> Result<(), String> {
             .get("schema")
             .and_then(toml::Value::as_table)
             .ok_or_else(|| "[workspace.schema] is not a table".to_string())?;
-        check_exact_keys("[workspace.schema]", schema, &["files"])?;
+        let mut expected_schema = vec!["files"];
+        if !plan.schema_databases.is_empty() {
+            expected_schema.push("database");
+        }
+        check_exact_keys("[workspace.schema]", schema, &expected_schema)?;
     }
     if has_active_preprocessor(plan) {
         let preproc = workspace
@@ -417,6 +478,9 @@ fn verify_preprocessor_keys(table: &toml::Table, plan: &Plan) -> Result<(), Stri
     }
     if env.process_architecture.is_some() {
         expected.push("process-architecture");
+    }
+    if !env.aliases.is_empty() {
+        expected.push("aliases");
     }
     if env.databases.is_some() {
         expected.push("databases");
@@ -451,6 +515,18 @@ fn verify_values(config: &WorkspaceConfig, plan: &Plan) -> Result<(), String> {
     if config.workspace.schema.files != schemas {
         return Err("workspace.schema.files mismatch".to_string());
     }
+    let databases: BTreeMap<&str, Vec<&str>> = (config.workspace.schema.database.iter())
+        .map(|(file, names)| {
+            let names = names.names().iter().map(String::as_str).collect();
+            (file.as_str(), names)
+        })
+        .collect();
+    let expected_databases: BTreeMap<&str, Vec<&str>> = (plan.schema_databases.iter())
+        .map(|(file, names)| (file.as_str(), names.iter().map(String::as_str).collect()))
+        .collect();
+    if databases != expected_databases {
+        return Err("workspace.schema.database mismatch".to_string());
+    }
     if config.workspace.sources.exclude != plan.exclude {
         return Err("workspace.sources.exclude mismatch".to_string());
     }
@@ -476,6 +552,14 @@ fn verify_preprocessor_values(actual: &PreprocessorConfig, plan: &Plan) -> Resul
     }
     if actual.databases != env.databases {
         return Err("workspace.preprocessor.databases mismatch".to_string());
+    }
+    let aliases: BTreeMap<&str, &str> = (env.aliases.iter())
+        .map(|(alias, database)| (alias.as_str(), database.as_str()))
+        .collect();
+    let actual_aliases =
+        (actual.aliases.iter()).map(|(alias, database)| (alias.as_str(), database.as_str()));
+    if !actual_aliases.eq(aliases) {
+        return Err("workspace.preprocessor.aliases mismatch".to_string());
     }
     let expected_opsys = env.opsys.unwrap_or(&defaults.opsys);
     if actual.opsys != expected_opsys {
@@ -634,12 +718,15 @@ mod tests {
             exclude: vec!["src/gen/**".to_string()],
             root_extensions: Some(vec!["p".to_string(), "cls".to_string()]),
             encoding: Some(SourceEncoding::Iso8859_1),
+            schema_databases: Vec::new(),
             schema_files: vec![Entry {
                 value: "dump/sp2k.df".to_string(),
                 active: true,
                 remark: None,
             }],
             preprocessor: Environment {
+                databases_hint: None,
+                aliases: Vec::new(),
                 proversion: Some("12.8".to_string()),
                 proversion_remark: None,
                 proversion_hint: None,
@@ -738,6 +825,7 @@ mod tests {
             root_extensions: None,
             encoding: None,
             schema_files: Vec::new(),
+            schema_databases: Vec::new(),
             preprocessor: Environment::default(),
             build: BuildSuggestion::default(),
             report: Vec::new(),

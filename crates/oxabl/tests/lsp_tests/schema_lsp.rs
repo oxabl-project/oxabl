@@ -1189,3 +1189,65 @@ fn replaced_while_reading(files: &str, order: &[&str]) {
     assert_eq!(old["error"]["code"], json!(-32801), "{old:#}");
     assert_eq!(names(&new["result"]["databases"]), order, "{new:#}");
 }
+
+/// With two databases, a file is in the tree once per database that reads it,
+/// with that database's logical name, and `oxabl/schemaTable` takes the name
+/// back.
+#[test]
+fn two_databases_name_the_database_of_each_file_and_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    let item = "ADD TABLE \"item\"\n\nADD FIELD \"id\" OF \"item\" AS integer\n  ORDER 10\n";
+    let shared = "ADD TABLE \"log\"\n\nADD FIELD \"at\" OF \"log\" AS integer\n  ORDER 10\n";
+    for (name, text) in [
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\n[workspace.schema]\n\
+             files = [\"dba.df\", \"dbb.df\", \"shared.df\"]\n\
+             database = { \"shared.df\" = [\"dba\", \"dbb\"] }\n\n\
+             [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n",
+        ),
+        ("dba.df", item),
+        ("dbb.df", item),
+        ("shared.df", shared),
+    ] {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    let (mut session, _) = Session::launch_with(
+        &root,
+        json!({"capabilities": {}}),
+        session::Launch::default(),
+        |_| {},
+    )
+    .await_initialize();
+
+    let answer = schema(&mut session);
+    let shown: Vec<(&str, &str)> = answer["databases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["name"].as_str().unwrap(),
+                d["logicalName"].as_str().unwrap_or_else(|| panic!("{d:#}")),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("dba", "dba"),
+            ("dbb", "dbb"),
+            ("shared", "dba"),
+            ("shared", "dbb")
+        ]
+    );
+
+    let uri = file_uri(&root.join("shared.df"));
+    let answer = session.request(
+        "oxabl/schemaTable",
+        json!({"database": uri, "logicalName": "dbb", "table": "log"}),
+    );
+    assert_eq!(answer["result"]["database"]["logicalName"], json!("dbb"));
+    assert_eq!(answer["result"]["table"]["name"], json!("log"), "{answer}");
+}

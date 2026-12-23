@@ -1,0 +1,33 @@
+ADD TABLE "t"
+  AREA "Data"
+
+ADD FIELD "f1" OF "t" AS integer
+  FORMAT ">>9"
+
+ADD FIELD "f2" OF "t" AS character
+  FORMAT "x(8)"
+  CASE-SENSITIVE
+
+ADD FIELD "f3" OF "t" AS character
+  FORMAT "x(8)"
+
+ADD INDEX "pk" ON "t"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "f2" ASCENDING
+
+ADD INDEX "byf1" ON "t"
+  AREA "Data"
+  INDEX-FIELD "f1" ASCENDING
+
+ADD INDEX "byf3" ON "t"
+  AREA "Data"
+  INACTIVE
+  INDEX-FIELD "f3" ASCENDING
+
+ADD INDEX "gone" ON "t"
+  AREA "Data"
+  INDEX-FIELD "f2" ASCENDING
+
+.

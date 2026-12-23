@@ -39,11 +39,13 @@ impl Fixture {
             tree: &self.tree,
             file_id: FileId::new(1),
             schema: &self.folded,
+            all_databases: &self.folded,
             reads_earlier: self.reads_earlier,
             index: None,
             rcode: None,
             valexp: &[],
             uses: None,
+            database: None,
         }
     }
 }

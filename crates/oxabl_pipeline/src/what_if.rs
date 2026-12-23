@@ -1,7 +1,8 @@
 //! What-if analysis: the findings of the code under a proposed schema.
 //!
 //! [`proposed_schema`] loads the configured `.df` files with new texts in
-//! place, then an optional delta after them. [`compare`] analyses each root
+//! place, then an optional delta after them: with two or more databases, last
+//! in each database that the delta changes. [`compare`] analyses each root
 //! twice with the same pipeline, once under the current schema and once under
 //! the proposed one, and lists the findings that exist on one side only. Both
 //! analyses run outside any session database, so a difference comes only from
@@ -16,11 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use oxabl_common::{Diagnostic, Severity};
+use oxabl_common::{Diagnostic, FileId, Severity};
 use oxabl_index::SharedFacts;
-use oxabl_schema::{SCHEMA0020, Schema, SchemaLoader};
+use oxabl_schema::{DatabaseFile, SCHEMA0020, Schema, SchemaLoader};
 use oxabl_workspace::{DirEntry, FileSystem};
 
+use crate::layout::{MultiLayout, SchemaLayout};
 use crate::{LintPipeline, LintResult, PipelineConfig};
 
 /// The most bytes of proposed text a request may carry.
@@ -36,6 +38,11 @@ pub enum ProposedError {
     NotConfigured(PathBuf),
     /// The texts together are over [`MAX_PROPOSED_BYTES`].
     TooLarge,
+    /// A delta with two or more databases, and no database named for it: its
+    /// text does not say which one it changes.
+    NoDeltaDatabase,
+    /// A database named for the delta that the project does not have.
+    UnknownDatabase(String),
 }
 
 impl std::fmt::Display for ProposedError {
@@ -48,6 +55,15 @@ impl std::fmt::Display for ProposedError {
                 f,
                 "the proposed texts are over {} bytes in all",
                 MAX_PROPOSED_BYTES
+            ),
+            ProposedError::NoDeltaDatabase => f.write_str(
+                "the project has two or more databases: name the databases of `delta` in \
+                 `deltaDatabases`",
+            ),
+            ProposedError::UnknownDatabase(name) => write!(
+                f,
+                "`deltaDatabases`: the project has no database `{}`",
+                name.escape_debug()
             ),
         }
     }
@@ -62,6 +78,9 @@ pub struct ProposedSchema {
     /// [`MAX_PROBLEMS`]. A proposal with a problem is no schema to judge the
     /// code by: callers fail closed.
     pub problems: Vec<String>,
+    /// Each database of `schema` alone, with its name, for the difference from
+    /// the current one. Empty with one database.
+    pub databases: Vec<(String, Schema)>,
 }
 
 /// Whether two paths are one file under the rules of the platform.
@@ -135,7 +154,9 @@ impl FileSystem for ProposedFiles<'_> {
 }
 
 /// The schema of `config` with `files` in place of the configured files of the
-/// same paths, then `delta` after all of them.
+/// same paths, then `delta` after all of them. With two or more databases,
+/// `delta_databases` names the databases that `delta` changes; with one it is
+/// not read.
 ///
 /// `fs` reads the configured files that `files` does not replace.
 pub fn proposed_schema(
@@ -143,6 +164,7 @@ pub fn proposed_schema(
     fs: &dyn FileSystem,
     files: &[(PathBuf, String)],
     delta: Option<&str>,
+    delta_databases: &[String],
 ) -> Result<ProposedSchema, ProposedError> {
     let bytes: usize =
         files.iter().map(|(_, text)| text.len()).sum::<usize>() + delta.map_or(0, str::len);
@@ -160,20 +182,38 @@ pub fn proposed_schema(
         };
         texts.push((configured.clone(), Arc::from(text.as_str())));
     }
-    let mut paths = config.schema_files.clone();
-    if let Some(delta) = delta {
+    let delta_path = delta.map(|delta| {
         // Beside the last configured file, under a name that no file has.
-        let beside = paths
+        let beside = config
+            .schema_files
             .last()
             .and_then(|last| last.parent())
             .map(Path::to_path_buf)
             .unwrap_or_default();
         let path = beside.join(".oxabl-what-if-delta.df");
         texts.push((path.clone(), Arc::from(delta)));
-        paths.push(path);
-    }
+        path
+    });
+    let layout = match &config.schema_layout {
+        SchemaLayout::Single => SchemaLayout::Single,
+        SchemaLayout::Multi(multi) => proposed_layout(
+            multi,
+            config.schema_files.len(),
+            delta_path.as_deref(),
+            delta_databases,
+        )?,
+    };
     let overlay = ProposedFiles { inner: fs, texts };
-    let (schema, diagnostics) = SchemaLoader::load_files(&paths, &overlay);
+    let (schema, diagnostics) = match &layout {
+        SchemaLayout::Single => {
+            let mut paths = config.schema_files.clone();
+            paths.extend(delta_path);
+            SchemaLoader::load_files(&paths, &overlay)
+        }
+        SchemaLayout::Multi(multi) => {
+            SchemaLoader::load_databases(&multi.databases, &multi.aliases, &overlay)
+        }
+    };
     let problems = diagnostics
         .iter()
         // A directive that the loader does not apply (`SCHEMA0020`) would leave
@@ -185,9 +225,46 @@ pub fn proposed_schema(
         .map(|diagnostic| diagnostic.message.clone())
         .collect();
     Ok(ProposedSchema {
+        databases: layout.database_schemas(&overlay),
         schema: Arc::new(schema),
         problems,
     })
+}
+
+/// The layout of the workspace, of `files` schema files, with `delta` as one
+/// more file, last in the files of each database of `delta_databases`.
+fn proposed_layout(
+    current: &MultiLayout,
+    files: usize,
+    delta: Option<&Path>,
+    delta_databases: &[String],
+) -> Result<SchemaLayout, ProposedError> {
+    let mut databases = current.databases.clone();
+    if let Some(path) = delta {
+        if delta_databases.is_empty() {
+            return Err(ProposedError::NoDeltaDatabase);
+        }
+        let mut targets = BTreeSet::new();
+        for name in delta_databases {
+            let at = databases
+                .iter()
+                .position(|database| database.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| ProposedError::UnknownDatabase(name.clone()))?;
+            targets.insert(at);
+        }
+        // The file ids of the configured files are 1 to `files`.
+        let id = FileId::new(u32::try_from(files + 1).unwrap_or(u32::MAX));
+        for at in targets {
+            databases[at].files.push(DatabaseFile {
+                id,
+                path: path.to_path_buf(),
+            });
+        }
+    }
+    Ok(SchemaLayout::Multi(Arc::new(MultiLayout {
+        databases,
+        aliases: current.aliases.clone(),
+    })))
 }
 
 /// A finding, with the include file that holds it (`None`: the root).

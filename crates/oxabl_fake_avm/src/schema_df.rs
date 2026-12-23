@@ -40,30 +40,40 @@ pub fn create_database(path: &str) -> Result<(), String> {
     std::fs::write(&file, b"").map_err(|error| format!("cannot write {}: {error}", file.display()))
 }
 
-/// `--db <path>`: connects the database whose file `<path>.db` exists, alone,
-/// as a single-user session does.
-pub fn connect_scratch(model: &mut Model, path: &str, name: Option<&str>) -> Result<(), String> {
-    let file = database_file(path);
-    if !file.is_file() {
-        return Err(format!(
-            "** Database {path} does not exist ({})",
-            file.display()
-        ));
-    }
-    let ldb = name
-        .unwrap_or_else(|| plain(path).rsplit('/').next().unwrap_or(path))
-        .to_string();
-    model.databases = vec![Database {
-        ldb,
-        dbtype: "PROGRESS".to_string(),
-        aliases: Vec::new(),
-        schema: Vec::new(),
-        guid: None,
-        stamp: None,
-        physical: Some(path.to_string()),
-        df: None,
-        dump_error: None,
-    }];
+/// `--db <path>` with an optional `--ld <name>` after it, once for each
+/// database: connects the databases whose file `<path>.db` exists, in this
+/// order and in place of those of the environment file.
+pub fn connect_scratch(
+    model: &mut Model,
+    databases: &[(String, Option<String>)],
+) -> Result<(), String> {
+    model.databases = databases
+        .iter()
+        .map(|(path, name)| {
+            let file = database_file(path);
+            if !file.is_file() {
+                return Err(format!(
+                    "** Database {path} does not exist ({})",
+                    file.display()
+                ));
+            }
+            let ldb = name
+                .as_deref()
+                .unwrap_or_else(|| plain(path).rsplit('/').next().unwrap_or(path))
+                .to_string();
+            Ok(Database {
+                ldb,
+                dbtype: "PROGRESS".to_string(),
+                aliases: Vec::new(),
+                schema: Vec::new(),
+                guid: None,
+                stamp: None,
+                physical: Some(path.clone()),
+                df: None,
+                dump_error: None,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     Ok(())
 }
 
@@ -79,9 +89,12 @@ impl Session {
         emit(out, "FAILED", &[req.as_bytes(), text.as_bytes()])
     }
 
-    /// `SCRATCH <id> <path>`.
+    /// `SCRATCH <id> (<ldb> <path>)...`.
     pub fn name_scratch(&mut self, out: &mut impl Write, line: &Line) -> io::Result<()> {
-        self.scratch = Some(Self::text(line, 1));
+        self.scratch = (1..line.fields.len())
+            .step_by(2)
+            .map(|at| (Self::text(line, at), Self::text(line, at + 1)))
+            .collect();
         emit(out, "OK", &[Self::text(line, 0).as_bytes()])
     }
 
@@ -126,16 +139,25 @@ impl Session {
         if self.faults.no_scratch_check {
             return None;
         }
-        let Some(token) = &self.scratch else {
+        if self.scratch.is_empty() {
             return Some("this worker is not a scratch worker".to_string());
-        };
-        match self.model.databases.as_slice() {
-            [only] if only.ldb != ldb => Some(format!("{ldb} is not the connected database")),
-            [only] if only.physical.as_deref().map(plain) != Some(plain(token)) => {
-                Some(format!("{ldb} is not the scratch database"))
+        }
+        let connected = &self.model.databases;
+        if connected.len() != self.scratch.len() {
+            return Some(
+                "the worker does not connect exactly the databases that SCRATCH named".to_string(),
+            );
+        }
+        for (database, (name, path)) in connected.iter().zip(&self.scratch) {
+            if !database.ldb.eq_ignore_ascii_case(name)
+                || database.physical.as_deref().map(plain) != Some(plain(path))
+            {
+                return Some(format!("{} is not the scratch database", database.ldb));
             }
-            [_] => None,
-            _ => Some("a scratch worker connects exactly one database".to_string()),
+        }
+        match connected.iter().any(|d| d.ldb.eq_ignore_ascii_case(ldb)) {
+            true => None,
+            false => Some(format!("{ldb} is not a connected database")),
         }
     }
 
@@ -164,7 +186,8 @@ impl Session {
             let message = format!("** load error at line {number}:{reason}");
             return emit(out, "LOADERR", &[req.as_bytes(), message.as_bytes()]);
         }
-        let Some(database) = self.model.databases.iter_mut().find(|d| d.ldb == ldb) else {
+        let mut databases = self.model.databases.iter_mut();
+        let Some(database) = databases.find(|d| d.ldb.eq_ignore_ascii_case(&ldb)) else {
             return Self::failed(out, &req, &format!("database {ldb} is not connected"));
         };
         match Self::kept_in_file(database) {

@@ -1,0 +1,3353 @@
+## codeLens src/names.p
+[
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/src/names.p",
+        {
+          "character": 0,
+          "line": 0
+        },
+        []
+      ],
+      "command": "oxabl.showReferences",
+      "title": "0 references · used by 0 files"
+    },
+    "data": {
+      "kind": "program",
+      "offset": 0,
+      "oxabl": "references",
+      "position": {
+        "character": 0,
+        "line": 0
+      },
+      "uri": "file://{root}/src/names.p",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 0
+      },
+      "start": {
+        "character": 0,
+        "line": 0
+      }
+    }
+  }
+]
+## inlayHint src/names.p
+[
+  {
+    "label": "index CustNum, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 19,
+      "line": 5
+    },
+    "tooltip": "oxabl expects the compiler to use the index `CustNum` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index CustNum, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 26,
+      "line": 6
+    },
+    "tooltip": "oxabl expects the compiler to use the index `CustNum` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index CustNum, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 25,
+      "line": 9
+    },
+    "tooltip": "oxabl expects the compiler to use the index `CustNum` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index _File-Name",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 23,
+      "line": 12
+    },
+    "tooltip": "oxabl expects the compiler to use the index `_File-Name` for this search: it has the most equality matches on leading components. No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index Region",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 13,
+      "line": 16
+    },
+    "tooltip": "oxabl expects the compiler to use the index `Region` for this search: it has the most equality matches on leading components. No lint rule reports this choice; it is an estimate."
+  }
+]
+## semanticTokens src/names.p
+[2,16,5,0,1,1,16,7,0,1,2,11,8,8,0,1,11,15,8,0,1,20,8,8,0,1,4,7,0,0,0,17,8,8,0,0,9,6,12,0,1,11,14,8,0,1,19,8,8,0,1,18,8,8,0,0,9,8,12,0,1,11,12,8,0,0,26,5,8,0,0,6,10,12,0,1,20,5,8,0,1,19,5,8,0,0,6,10,12,0,2,9,4,8,0,0,19,4,8,0,0,5,3,12,0,0,6,7,0,0,1,12,4,8,0,0,5,7,12,0,0,8,4,8,0,0,5,7,12,0,5,9,9,8,0,1,12,9,8,0,0,10,6,12,0,4,0,5,0,0,1,0,5,0,0,1,0,5,0,0,2,0,4,8,0,5,8,5,0,0,0,6,8,8,0,0,9,5,12,0]
+## codeLens src/post.p
+[
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/src/post.p",
+        {
+          "character": 0,
+          "line": 0
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 22,
+                "line": 5
+              },
+              "start": {
+                "character": 12,
+                "line": 5
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1 reference · used by 1 file"
+    },
+    "data": {
+      "kind": "program",
+      "offset": 0,
+      "oxabl": "references",
+      "position": {
+        "character": 0,
+        "line": 0
+      },
+      "uri": "file://{root}/src/post.p",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 0
+      },
+      "start": {
+        "character": 0,
+        "line": 0
+      }
+    }
+  }
+]
+## inlayHint src/post.p
+[
+  {
+    "label": "customer scope starts",
+    "paddingLeft": false,
+    "paddingRight": true,
+    "position": {
+      "character": 0,
+      "line": 1
+    },
+    "tooltip": "A reference to `customer` outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK` raises the scope of `customer` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  },
+  {
+    "label": "invoice scope starts",
+    "paddingLeft": false,
+    "paddingRight": true,
+    "position": {
+      "character": 0,
+      "line": 1
+    },
+    "tooltip": "A reference to `invoice` outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK` raises the scope of `invoice` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  },
+  {
+    "label": "transaction starts",
+    "paddingLeft": false,
+    "paddingRight": true,
+    "position": {
+      "character": 0,
+      "line": 1
+    },
+    "tooltip": "The main block is a transaction block because of `invoice` (procedure-wide-transaction, TX002): a transaction starts with the procedure unless one is already active, and lasts until it returns."
+  },
+  {
+    "label": "index CustNum",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 23,
+      "line": 10
+    },
+    "tooltip": "oxabl expects the compiler to use the index `CustNum` for this search: every component of this unique index has an equality match. No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index InvNum, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 16,
+      "line": 19
+    },
+    "tooltip": "oxabl expects the compiler to use the index `InvNum` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index CustNum",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 47,
+      "line": 19
+    },
+    "tooltip": "oxabl expects the compiler to use the index `CustNum` for this search: every component of this unique index has an equality match. No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index InvLine",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 22,
+      "line": 20
+    },
+    "tooltip": "oxabl expects the compiler to use the index `InvLine` for this search: it has the most equality matches on leading components. No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index Region, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 17,
+      "line": 25
+    },
+    "tooltip": "oxabl expects the compiler to use the index `Region` for this search: no condition matches an index; it has the most `BY` fields in order. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index CustNum",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 16,
+      "line": 26
+    },
+    "tooltip": "oxabl expects the compiler to use the index `CustNum` for this search: it has the most equality matches on leading components. No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "transaction ends",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 26,
+      "line": 31
+    },
+    "tooltip": "The main block is a transaction block because of `invoice` (procedure-wide-transaction, TX002): a transaction starts with the procedure unless one is already active, and lasts until it returns."
+  },
+  {
+    "label": "invoice scope ends",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 26,
+      "line": 31
+    },
+    "tooltip": "A reference to `invoice` outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK` raises the scope of `invoice` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  },
+  {
+    "label": "customer scope ends",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 26,
+      "line": 31
+    },
+    "tooltip": "A reference to `customer` outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK` raises the scope of `customer` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  }
+]
+## semanticTokens src/post.p
+[1,23,6,1,1,1,16,5,0,1,0,11,8,8,0,0,9,8,12,0,1,16,6,0,1,2,13,8,8,0,0,9,7,12,0,1,12,8,8,0,0,9,7,12,0,4,15,8,8,0,0,15,8,8,0,0,9,7,12,0,0,10,6,1,0,1,17,8,8,0,1,15,8,8,0,0,9,7,12,0,0,10,8,8,0,0,9,7,12,0,1,15,8,8,0,0,9,6,12,0,3,7,7,8,0,1,7,7,8,0,0,8,6,12,0,2,9,7,8,0,0,30,8,8,0,1,15,7,8,0,0,14,7,8,0,0,8,6,12,0,0,9,7,8,0,0,8,6,12,0,1,4,7,8,0,0,8,5,12,0,0,8,7,8,0,0,8,6,12,0,0,9,7,8,0,0,8,3,12,0,1,12,8,8,0,0,9,8,12,0,3,9,8,8,0,1,9,7,8,0,0,14,7,8,0,0,8,7,12,0,0,10,8,8,0,0,9,7,12,0,1,4,5,0,0,0,8,8,8,0,0,9,8,12,0,3,0,6,0,0,1,18,6,1,0]
+## codeLens src/report.p
+[
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/src/report.p",
+        {
+          "character": 0,
+          "line": 0
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 16,
+                "line": 31
+              },
+              "start": {
+                "character": 4,
+                "line": 31
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1 reference · used by 1 file"
+    },
+    "data": {
+      "kind": "program",
+      "offset": 0,
+      "oxabl": "references",
+      "position": {
+        "character": 0,
+        "line": 0
+      },
+      "uri": "file://{root}/src/report.p",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 0
+      },
+      "start": {
+        "character": 0,
+        "line": 0
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/src/report.p",
+        {
+          "character": 10,
+          "line": 7
+        },
+        []
+      ],
+      "command": "oxabl.showReferences",
+      "title": "0 references"
+    },
+    "data": {
+      "kind": "symbol",
+      "offset": 257,
+      "oxabl": "references",
+      "position": {
+        "character": 10,
+        "line": 7
+      },
+      "uri": "file://{root}/src/report.p",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 7
+      },
+      "start": {
+        "character": 0,
+        "line": 7
+      }
+    }
+  }
+]
+## inlayHint src/report.p
+[
+  {
+    "label": "warehouse scope starts",
+    "paddingLeft": false,
+    "paddingRight": true,
+    "position": {
+      "character": 0,
+      "line": 1
+    },
+    "tooltip": "A reference to `warehouse` outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...` raises the scope of `warehouse` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  },
+  {
+    "label": "stockitem scope starts",
+    "paddingLeft": false,
+    "paddingRight": true,
+    "position": {
+      "character": 0,
+      "line": 1
+    },
+    "tooltip": "A reference to `stockitem` outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...` raises the scope of `stockitem` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  },
+  {
+    "label": "transaction starts",
+    "paddingLeft": false,
+    "paddingRight": true,
+    "position": {
+      "character": 0,
+      "line": 1
+    },
+    "tooltip": "The main block is a transaction block because of `stockitem` (procedure-wide-transaction, TX002): a transaction starts with the procedure unless one is already active, and lasts until it returns."
+  },
+  {
+    "label": "SHARE-LOCK",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 27,
+      "line": 12
+    },
+    "tooltip": "This read names no lock, so it takes SHARE-LOCK, the default (default-lock, LK001). oxabl does not read the `-NL` startup option, which changes the default."
+  },
+  {
+    "label": "index InvLine, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 33,
+      "line": 14
+    },
+    "tooltip": "oxabl expects the compiler to use the index `InvLine` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index Region, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 19,
+      "line": 21
+    },
+    "tooltip": "oxabl expects the compiler to use the index `Region` for this search: `USE-INDEX` names it. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index ItemNum, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 18,
+      "line": 22
+    },
+    "tooltip": "oxabl expects the compiler to use the index `ItemNum` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "label": "index InvLine, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 16,
+      "line": 23
+    },
+    "tooltip": "oxabl expects the compiler to use the index `InvLine` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). whole-index-scan (DB002) reports this when `strict.access` is on."
+  },
+  {
+    "label": "transaction ends",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 17,
+      "line": 27
+    },
+    "tooltip": "The main block is a transaction block because of `stockitem` (procedure-wide-transaction, TX002): a transaction starts with the procedure unless one is already active, and lasts until it returns."
+  },
+  {
+    "label": "stockitem scope ends",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 17,
+      "line": 27
+    },
+    "tooltip": "A reference to `stockitem` outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...` raises the scope of `stockitem` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  },
+  {
+    "label": "warehouse scope ends",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 17,
+      "line": 27
+    },
+    "tooltip": "A reference to `warehouse` outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...` raises the scope of `warehouse` to the main block: the buffer keeps its last record, and any lock on it, until the main block ends (scope-widened, TX005)."
+  }
+]
+## semanticTokens src/report.p
+[1,23,6,1,1,1,23,7,8,0,1,30,7,8,0,1,18,6,9,1,0,20,7,8,0,1,16,6,0,1,2,10,4,3,1,1,28,5,10,1,0,10,7,8,0,1,12,5,10,0,0,6,6,12,0,5,26,7,8,0,2,13,6,0,0,1,0,6,0,0,0,26,9,8,0,1,0,6,0,0,1,14,6,0,0,2,11,8,8,0,1,9,9,8,0,1,9,7,8,0,0,14,7,8,0,1,9,9,8,0,0,16,9,8,0,1,12,9,8,0,0,10,7,12,0,0,8,7,8,0,0,8,6,12,0,0,7,9,8,0,0,10,6,12,0,2,7,9,8,0]
+## codeLens src/rename.p
+[
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/src/rename.p",
+        {
+          "character": 0,
+          "line": 0
+        },
+        []
+      ],
+      "command": "oxabl.showReferences",
+      "title": "0 references · used by 0 files"
+    },
+    "data": {
+      "kind": "program",
+      "offset": 0,
+      "oxabl": "references",
+      "position": {
+        "character": 0,
+        "line": 0
+      },
+      "uri": "file://{root}/src/rename.p",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 0
+      },
+      "start": {
+        "character": 0,
+        "line": 0
+      }
+    }
+  }
+]
+## inlayHint src/rename.p
+[]
+## semanticTokens src/rename.p
+[0,16,6,0,1,1,0,6,0,0,1,8,6,0,0]
+## codeLens app/Orders.cls
+[
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/app/Orders.cls",
+        {
+          "character": 6,
+          "line": 0
+        },
+        []
+      ],
+      "command": "oxabl.showReferences",
+      "title": "0 references"
+    },
+    "data": {
+      "kind": "symbol",
+      "offset": 6,
+      "oxabl": "references",
+      "position": {
+        "character": 6,
+        "line": 0
+      },
+      "uri": "file://{root}/app/Orders.cls",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 0
+      },
+      "start": {
+        "character": 0,
+        "line": 0
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/app/Orders.cls",
+        {
+          "character": 27,
+          "line": 2
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 14,
+                "line": 6
+              },
+              "start": {
+                "character": 8,
+                "line": 6
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 23,
+                "line": 6
+              },
+              "start": {
+                "character": 17,
+                "line": 6
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "2 references"
+    },
+    "data": {
+      "kind": "symbol",
+      "offset": 46,
+      "oxabl": "references",
+      "position": {
+        "character": 27,
+        "line": 2
+      },
+      "uri": "file://{root}/app/Orders.cls",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 4,
+        "line": 2
+      },
+      "start": {
+        "character": 4,
+        "line": 2
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/app/Orders.cls",
+        {
+          "character": 23,
+          "line": 4
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 28,
+                "line": 12
+              },
+              "start": {
+                "character": 24,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1 reference"
+    },
+    "data": {
+      "kind": "symbol",
+      "offset": 106,
+      "oxabl": "references",
+      "position": {
+        "character": 23,
+        "line": 4
+      },
+      "uri": "file://{root}/app/Orders.cls",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 4,
+        "line": 4
+      },
+      "start": {
+        "character": 4,
+        "line": 4
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/app/Orders.cls",
+        {
+          "character": 23,
+          "line": 9
+        },
+        []
+      ],
+      "command": "oxabl.showReferences",
+      "title": "0 references"
+    },
+    "data": {
+      "kind": "symbol",
+      "offset": 239,
+      "oxabl": "references",
+      "position": {
+        "character": 23,
+        "line": 9
+      },
+      "uri": "file://{root}/app/Orders.cls",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 4,
+        "line": 9
+      },
+      "start": {
+        "character": 4,
+        "line": 9
+      }
+    }
+  }
+]
+## inlayHint app/Orders.cls
+[
+  {
+    "label": "index CustNum, WHOLE-INDEX",
+    "paddingLeft": true,
+    "paddingRight": false,
+    "position": {
+      "character": 27,
+      "line": 10
+    },
+    "tooltip": "oxabl expects the compiler to use the index `CustNum` for this search: no condition matches an index, so the primary index. No condition brackets the index, so the search reads all of it (WHOLE-INDEX). No lint rule reports this choice; it is an estimate."
+  },
+  {
+    "kind": 2,
+    "label": "piCust:",
+    "paddingLeft": false,
+    "paddingRight": true,
+    "position": {
+      "character": 29,
+      "line": 12
+    },
+    "tooltip": "Parameter `piCust` of `Post(INPUT piCust AS INTEGER): VOID`."
+  }
+]
+## semanticTokens app/Orders.cls
+[0,6,10,5,1,2,27,6,2,1,2,23,4,4,1,0,11,6,1,1,1,24,6,1,0,1,8,6,2,0,0,9,6,2,0,3,23,9,4,1,1,19,8,8,0,1,21,8,8,0,1,24,4,4,0,0,5,8,8,0,0,9,7,12,0]
+## codeLens inc/defs.i
+[]
+## inlayHint inc/defs.i
+[]
+## semanticTokens inc/defs.i
+[0,18,9,9,1,0,23,7,8,0,1,14,5,10,1,0,10,8,8,0]
+## codeLens schema/base.df
+[
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 14,
+          "line": 0
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 26,
+                "line": 27
+              },
+              "start": {
+                "character": 19,
+                "line": 27
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 29
+              },
+              "start": {
+                "character": 22,
+                "line": 29
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "2 references"
+    },
+    "data": {
+      "kind": "sequence",
+      "name": null,
+      "oxabl": "df-references",
+      "position": {
+        "character": 14,
+        "line": 0
+      },
+      "table": "seqcust",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 0
+      },
+      "start": {
+        "character": 0,
+        "line": 0
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 5
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 45,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 10
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 11
+              },
+              "start": {
+                "character": 21,
+                "line": 11
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 37,
+                "line": 12
+              },
+              "start": {
+                "character": 29,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 37,
+                "line": 5
+              },
+              "start": {
+                "character": 0,
+                "line": 5
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 44,
+                "line": 6
+              },
+              "start": {
+                "character": 0,
+                "line": 6
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 43,
+                "line": 9
+              },
+              "start": {
+                "character": 0,
+                "line": 9
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 17
+              },
+              "start": {
+                "character": 0,
+                "line": 16
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 32,
+                "line": 1
+              },
+              "start": {
+                "character": 24,
+                "line": 1
+              }
+            },
+            "uri": "file://{root}/inc/defs.i"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 28,
+                "line": 7
+              },
+              "start": {
+                "character": 20,
+                "line": 7
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 8
+              },
+              "start": {
+                "character": 21,
+                "line": 8
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 27,
+                "line": 10
+              },
+              "start": {
+                "character": 19,
+                "line": 10
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 26,
+                "line": 11
+              },
+              "start": {
+                "character": 18,
+                "line": 11
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 16,
+                "line": 17
+              },
+              "start": {
+                "character": 12,
+                "line": 17
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 17
+              },
+              "start": {
+                "character": 25,
+                "line": 17
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 31
+              },
+              "start": {
+                "character": 0,
+                "line": 31
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 11,
+                "line": 33
+              },
+              "start": {
+                "character": 7,
+                "line": 33
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 22,
+                "line": 36
+              },
+              "start": {
+                "character": 14,
+                "line": 36
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 80,
+                "line": 10
+              },
+              "start": {
+                "character": 4,
+                "line": 10
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 31,
+                "line": 12
+              },
+              "start": {
+                "character": 15,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 30,
+                "line": 13
+              },
+              "start": {
+                "character": 15,
+                "line": 13
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 20
+              },
+              "start": {
+                "character": 0,
+                "line": 19
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 26
+              },
+              "start": {
+                "character": 0,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 35,
+                "line": 2
+              },
+              "start": {
+                "character": 27,
+                "line": 2
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 25,
+                "line": 11
+              },
+              "start": {
+                "character": 17,
+                "line": 11
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 42,
+                "line": 12
+              },
+              "start": {
+                "character": 34,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 20,
+                "line": 22
+              },
+              "start": {
+                "character": 12,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 49,
+                "line": 26
+              },
+              "start": {
+                "character": 41,
+                "line": 26
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 20,
+                "line": 27
+              },
+              "start": {
+                "character": 12,
+                "line": 27
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 21,
+                "line": 5
+              },
+              "start": {
+                "character": 13,
+                "line": 5
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 20,
+                "line": 6
+              },
+              "start": {
+                "character": 12,
+                "line": 6
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 54,
+                "line": 21
+              },
+              "start": {
+                "character": 0,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used in 5+ units, 1+ writing · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "table",
+      "name": null,
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 5
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 5
+      },
+      "start": {
+        "character": 0,
+        "line": 5
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 9
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 45,
+                "line": 12
+              },
+              "start": {
+                "character": 38,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 46,
+                "line": 10
+              },
+              "start": {
+                "character": 39,
+                "line": 10
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 57,
+                "line": 26
+              },
+              "start": {
+                "character": 50,
+                "line": 26
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "3+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "CustNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 9
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 9
+      },
+      "start": {
+        "character": 0,
+        "line": 9
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 14
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 35,
+                "line": 11
+              },
+              "start": {
+                "character": 27,
+                "line": 11
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 24,
+                "line": 17
+              },
+              "start": {
+                "character": 17,
+                "line": 17
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 44,
+                "line": 2
+              },
+              "start": {
+                "character": 36,
+                "line": 2
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 22
+              },
+              "start": {
+                "character": 21,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 27
+              },
+              "start": {
+                "character": 21,
+                "line": 27
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "5+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "CustName",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 14
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 14
+      },
+      "start": {
+        "character": 0,
+        "line": 14
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 20
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 36,
+                "line": 8
+              },
+              "start": {
+                "character": 30,
+                "line": 8
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 36,
+                "line": 16
+              },
+              "start": {
+                "character": 33,
+                "line": 16
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 30,
+                "line": 13
+              },
+              "start": {
+                "character": 24,
+                "line": 13
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 44,
+                "line": 25
+              },
+              "start": {
+                "character": 38,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 36,
+                "line": 21
+              },
+              "start": {
+                "character": 30,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "5+ references, 1+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "Region",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 20
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 20
+      },
+      "start": {
+        "character": 0,
+        "line": 20
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 24
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 37,
+                "line": 17
+              },
+              "start": {
+                "character": 30,
+                "line": 17
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 31,
+                "line": 12
+              },
+              "start": {
+                "character": 24,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 50,
+                "line": 12
+              },
+              "start": {
+                "character": 43,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 5
+              },
+              "start": {
+                "character": 22,
+                "line": 5
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 28,
+                "line": 6
+              },
+              "start": {
+                "character": 21,
+                "line": 6
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "5+ references, 1+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "Balance",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 24
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 24
+      },
+      "start": {
+        "character": 0,
+        "line": 24
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 31
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 45,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 10
+              }
+            },
+            "uri": "file://{root}/app/Orders.cls"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 37,
+                "line": 5
+              },
+              "start": {
+                "character": 0,
+                "line": 5
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 44,
+                "line": 6
+              },
+              "start": {
+                "character": 0,
+                "line": 6
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 43,
+                "line": 9
+              },
+              "start": {
+                "character": 0,
+                "line": 9
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 80,
+                "line": 10
+              },
+              "start": {
+                "character": 4,
+                "line": 10
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 20
+              },
+              "start": {
+                "character": 0,
+                "line": 19
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used by 6+ searches · incomplete: a search whose index oxabl cannot name, or code it cannot an…"
+    },
+    "data": {
+      "kind": "index",
+      "name": "CustNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 31
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 31
+      },
+      "start": {
+        "character": 0,
+        "line": 31
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 37
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 17
+              },
+              "start": {
+                "character": 0,
+                "line": 16
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 26
+              },
+              "start": {
+                "character": 0,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 54,
+                "line": 21
+              },
+              "start": {
+                "character": 0,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used by 3+ searches · incomplete: a search whose index oxabl cannot name, or code it cannot an…"
+    },
+    "data": {
+      "kind": "index",
+      "name": "Region",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 37
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 37
+      },
+      "start": {
+        "character": 0,
+        "line": 37
+      }
+    }
+  },
+  {
+    "command": {
+      "command": "",
+      "title": "used by 0+ searches · incomplete: a search whose index oxabl cannot name, or code it cannot an…"
+    },
+    "data": {
+      "kind": "index",
+      "name": "RegionNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 41
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 41
+      },
+      "start": {
+        "character": 0,
+        "line": 41
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 46
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 48,
+                "line": 0
+              },
+              "start": {
+                "character": 41,
+                "line": 0
+              }
+            },
+            "uri": "file://{root}/inc/defs.i"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 14,
+                "line": 16
+              },
+              "start": {
+                "character": 7,
+                "line": 16
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 21,
+                "line": 17
+              },
+              "start": {
+                "character": 7,
+                "line": 17
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 20
+              },
+              "start": {
+                "character": 0,
+                "line": 19
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 17,
+                "line": 21
+              },
+              "start": {
+                "character": 4,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 66,
+                "line": 26
+              },
+              "start": {
+                "character": 4,
+                "line": 26
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 53,
+                "line": 20
+              },
+              "start": {
+                "character": 46,
+                "line": 20
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 45,
+                "line": 8
+              },
+              "start": {
+                "character": 38,
+                "line": 8
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used in 3+ units, 1+ writing · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "table",
+      "name": null,
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 46
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 46
+      },
+      "start": {
+        "character": 0,
+        "line": 46
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 50
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 60,
+                "line": 20
+              },
+              "start": {
+                "character": 54,
+                "line": 20
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 24,
+                "line": 9
+              },
+              "start": {
+                "character": 18,
+                "line": 9
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "2+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "InvNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 50
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 50
+      },
+      "start": {
+        "character": 0,
+        "line": 50
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 55
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 38,
+                "line": 26
+              },
+              "start": {
+                "character": 31,
+                "line": 26
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "CustNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 55
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 55
+      },
+      "start": {
+        "character": 0,
+        "line": 55
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 60
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 21,
+                "line": 17
+              },
+              "start": {
+                "character": 15,
+                "line": 17
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 1+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "amount",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 60
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 60
+      },
+      "start": {
+        "character": 0,
+        "line": 60
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 64
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 17,
+                "line": 21
+              },
+              "start": {
+                "character": 12,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 1+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "total",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 64
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 64
+      },
+      "start": {
+        "character": 0,
+        "line": 64
+      }
+    }
+  },
+  {
+    "command": {
+      "command": "",
+      "title": "0+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "totaltax",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 68
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 68
+      },
+      "start": {
+        "character": 0,
+        "line": 68
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 72
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 20
+              },
+              "start": {
+                "character": 0,
+                "line": 19
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used by 1+ searches · incomplete: a search whose index oxabl cannot name, or code it cannot an…"
+    },
+    "data": {
+      "kind": "index",
+      "name": "InvNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 72
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 72
+      },
+      "start": {
+        "character": 0,
+        "line": 72
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 78
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 66,
+                "line": 26
+              },
+              "start": {
+                "character": 4,
+                "line": 26
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used by 1+ searches · incomplete: a search whose index oxabl cannot name, or code it cannot an…"
+    },
+    "data": {
+      "kind": "index",
+      "name": "CustNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 78
+      },
+      "table": "invoice",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 78
+      },
+      "start": {
+        "character": 0,
+        "line": 78
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 82
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 69,
+                "line": 20
+              },
+              "start": {
+                "character": 4,
+                "line": 20
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 27,
+                "line": 21
+              },
+              "start": {
+                "character": 20,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 44,
+                "line": 21
+              },
+              "start": {
+                "character": 37,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 42,
+                "line": 14
+              },
+              "start": {
+                "character": 0,
+                "line": 14
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 25
+              },
+              "start": {
+                "character": 0,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 30,
+                "line": 2
+              },
+              "start": {
+                "character": 23,
+                "line": 2
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 37,
+                "line": 3
+              },
+              "start": {
+                "character": 30,
+                "line": 3
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 45,
+                "line": 4
+              },
+              "start": {
+                "character": 38,
+                "line": 4
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 37,
+                "line": 25
+              },
+              "start": {
+                "character": 30,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used in 2+ units, 0+ writing · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "table",
+      "name": null,
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 82
+      },
+      "table": "invline",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 82
+      },
+      "start": {
+        "character": 0,
+        "line": 82
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 86
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 43,
+                "line": 20
+              },
+              "start": {
+                "character": 37,
+                "line": 20
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "InvNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 86
+      },
+      "table": "invline",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 86
+      },
+      "start": {
+        "character": 0,
+        "line": 86
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 90
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 38,
+                "line": 23
+              },
+              "start": {
+                "character": 31,
+                "line": 23
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "LineNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 90
+      },
+      "table": "invline",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 90
+      },
+      "start": {
+        "character": 0,
+        "line": 90
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 94
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 34,
+                "line": 21
+              },
+              "start": {
+                "character": 28,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 44,
+                "line": 25
+              },
+              "start": {
+                "character": 38,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "2+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "amount",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 94
+      },
+      "table": "invline",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 94
+      },
+      "start": {
+        "character": 0,
+        "line": 94
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 98
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 48,
+                "line": 21
+              },
+              "start": {
+                "character": 45,
+                "line": 21
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "qty",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 98
+      },
+      "table": "invline",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 98
+      },
+      "start": {
+        "character": 0,
+        "line": 98
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 102
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 69,
+                "line": 20
+              },
+              "start": {
+                "character": 4,
+                "line": 20
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 42,
+                "line": 14
+              },
+              "start": {
+                "character": 0,
+                "line": 14
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 25
+              },
+              "start": {
+                "character": 0,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used by 3+ searches · incomplete: a search whose index oxabl cannot name, or code it cannot an…"
+    },
+    "data": {
+      "kind": "index",
+      "name": "InvLine",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 102
+      },
+      "table": "invline",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 102
+      },
+      "start": {
+        "character": 0,
+        "line": 102
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 109
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 23
+              },
+              "start": {
+                "character": 0,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 21,
+                "line": 23
+              },
+              "start": {
+                "character": 12,
+                "line": 23
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 13
+              },
+              "start": {
+                "character": 0,
+                "line": 12
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 25
+              },
+              "start": {
+                "character": 0,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 35,
+                "line": 17
+              },
+              "start": {
+                "character": 26,
+                "line": 17
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 54,
+                "line": 25
+              },
+              "start": {
+                "character": 45,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used in 2+ units, 0+ writing · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "table",
+      "name": null,
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 109
+      },
+      "table": "warehouse",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 109
+      },
+      "start": {
+        "character": 0,
+        "line": 109
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 113
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 28,
+                "line": 23
+              },
+              "start": {
+                "character": 22,
+                "line": 23
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 41,
+                "line": 24
+              },
+              "start": {
+                "character": 35,
+                "line": 24
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "2+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "WhCode",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 113
+      },
+      "table": "warehouse",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 113
+      },
+      "start": {
+        "character": 0,
+        "line": 113
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/base.df",
+        {
+          "character": 11,
+          "line": 119
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 61,
+                "line": 25
+              },
+              "start": {
+                "character": 55,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "WhName",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 119
+      },
+      "table": "warehouse",
+      "uri": "file://{root}/schema/base.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 119
+      },
+      "start": {
+        "character": 0,
+        "line": 119
+      }
+    }
+  }
+]
+## inlayHint schema/base.df
+null
+## semanticTokens schema/base.df
+[0,14,7,15,1,5,11,8,8,1,4,11,7,12,1,0,13,8,8,0,5,11,8,12,1,0,14,8,8,0,6,11,6,12,1,0,12,8,8,0,4,11,7,12,1,0,13,8,8,0,7,11,7,14,1,0,13,8,8,0,4,15,7,12,0,2,11,6,14,1,0,12,8,8,0,2,15,6,12,0,2,11,9,14,1,0,15,8,8,0,2,15,6,12,0,1,15,7,12,0,2,11,7,8,1,4,11,6,12,1,0,12,7,8,0,5,11,7,12,1,0,13,7,8,0,5,11,6,12,1,0,12,7,8,0,4,11,5,12,1,0,11,7,8,0,4,11,8,12,1,0,14,7,8,0,4,11,6,14,1,0,12,7,8,0,4,15,6,12,0,2,11,7,14,1,0,13,7,8,0,2,15,7,12,0,2,11,7,8,1,4,11,6,12,1,0,12,7,8,0,4,11,7,12,1,0,13,7,8,0,4,11,6,12,1,0,12,7,8,0,4,11,3,12,1,0,9,7,8,0,4,11,7,14,1,0,13,7,8,0,4,15,6,12,0,1,15,7,12,0,2,11,9,8,1,4,11,6,12,1,0,12,9,8,0,6,11,6,12,1,0,12,9,8,0]
+## codeLens schema/changes.df
+[
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/changes.df",
+        {
+          "character": 11,
+          "line": 3
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 28,
+                "line": 36
+              },
+              "start": {
+                "character": 23,
+                "line": 36
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "Phone",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 3
+      },
+      "table": "customer",
+      "uri": "file://{root}/schema/changes.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 3
+      },
+      "start": {
+        "character": 0,
+        "line": 3
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/changes.df",
+        {
+          "character": 11,
+          "line": 7
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 25
+              },
+              "start": {
+                "character": 0,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 16,
+                "line": 27
+              },
+              "start": {
+                "character": 7,
+                "line": 27
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 21,
+                "line": 25
+              },
+              "start": {
+                "character": 12,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used in 1+ units, 1+ writing · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "table",
+      "name": null,
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 7
+      },
+      "table": "stockitem",
+      "uri": "file://{root}/schema/changes.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 7
+      },
+      "start": {
+        "character": 0,
+        "line": 7
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/changes.df",
+        {
+          "character": 11,
+          "line": 12
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 58,
+                "line": 23
+              },
+              "start": {
+                "character": 51,
+                "line": 23
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 29,
+                "line": 25
+              },
+              "start": {
+                "character": 22,
+                "line": 25
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "2+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "ItemNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 12
+      },
+      "table": "stockitem",
+      "uri": "file://{root}/schema/changes.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 12
+      },
+      "start": {
+        "character": 0,
+        "line": 12
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/changes.df",
+        {
+          "character": 11,
+          "line": 16
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 60,
+                "line": 24
+              },
+              "start": {
+                "character": 54,
+                "line": 24
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "1+ references, 0+ writers · incomplete: a dynamic query or buffer can name any table (+2 more)"
+    },
+    "data": {
+      "kind": "field",
+      "name": "WhCode",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 16
+      },
+      "table": "stockitem",
+      "uri": "file://{root}/schema/changes.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 16
+      },
+      "start": {
+        "character": 0,
+        "line": 16
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/changes.df",
+        {
+          "character": 11,
+          "line": 20
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 4,
+                "line": 25
+              },
+              "start": {
+                "character": 0,
+                "line": 22
+              }
+            },
+            "uri": "file://{root}/src/report.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "used by 1+ searches · incomplete: a search whose index oxabl cannot name, or code it cannot an…"
+    },
+    "data": {
+      "kind": "index",
+      "name": "ItemNum",
+      "oxabl": "df-references",
+      "position": {
+        "character": 11,
+        "line": 20
+      },
+      "table": "stockitem",
+      "uri": "file://{root}/schema/changes.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 20
+      },
+      "start": {
+        "character": 0,
+        "line": 20
+      }
+    }
+  },
+  {
+    "command": {
+      "arguments": [
+        "file://{root}/schema/changes.df",
+        {
+          "character": 14,
+          "line": 26
+        },
+        [
+          {
+            "range": {
+              "end": {
+                "character": 25,
+                "line": 28
+              },
+              "start": {
+                "character": 19,
+                "line": 28
+              }
+            },
+            "uri": "file://{root}/src/names.p"
+          },
+          {
+            "range": {
+              "end": {
+                "character": 26,
+                "line": 30
+              },
+              "start": {
+                "character": 20,
+                "line": 30
+              }
+            },
+            "uri": "file://{root}/src/post.p"
+          }
+        ]
+      ],
+      "command": "oxabl.showReferences",
+      "title": "2 references"
+    },
+    "data": {
+      "kind": "sequence",
+      "name": null,
+      "oxabl": "df-references",
+      "position": {
+        "character": 14,
+        "line": 26
+      },
+      "table": "seqinv",
+      "uri": "file://{root}/schema/changes.df",
+      "version": 1
+    },
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 26
+      },
+      "start": {
+        "character": 0,
+        "line": 26
+      }
+    }
+  }
+]
+## inlayHint schema/changes.df
+null
+## semanticTokens schema/changes.df
+[0,14,6,12,0,0,12,8,8,0,3,11,5,12,1,0,11,8,8,0,4,11,9,8,1,5,11,7,12,1,0,13,9,8,0,4,11,6,12,1,0,12,9,8,0,4,11,7,14,1,0,13,9,8,0,4,15,7,12,0,2,14,6,15,1,5,14,5,12,0,0,11,7,8,0]

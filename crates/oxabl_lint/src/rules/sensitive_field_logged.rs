@@ -201,7 +201,7 @@ pub fn check_shared(
         return Vec::new();
     }
     let effects = shared.effects(program, ctx);
-    let mut data = Classified::new(program, ctx, effects);
+    let mut data = Classified::new(program, ctx, shared.scopes(program, ctx), effects);
     let records = record_sources(&mut data, effects);
     if data.reads_nothing() && records.is_empty() {
         return Vec::new();

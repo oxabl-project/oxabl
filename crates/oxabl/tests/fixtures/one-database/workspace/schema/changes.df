@@ -1,0 +1,33 @@
+UPDATE FIELD "Region" OF "customer"
+  FORMAT "x(12)"
+
+ADD FIELD "Phone" OF "customer" AS character
+  FORMAT "x(20)"
+  ORDER 50
+
+ADD TABLE "stockitem"
+  AREA "Data"
+  DUMP-NAME "stockitem"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "trg/absent.p" CRC "?"
+
+ADD FIELD "ItemNum" OF "stockitem" AS integer
+  FORMAT ">>>>9"
+  ORDER 10
+
+ADD FIELD "WhCode" OF "stockitem" AS character
+  FORMAT "x(4)"
+  ORDER 20
+
+ADD INDEX "ItemNum" ON "stockitem"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "ItemNum" ASCENDING
+
+ADD SEQUENCE "seqinv"
+  INITIAL 1
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+UPDATE FIELD "total" OF "invoice"
+  LABEL "Total"

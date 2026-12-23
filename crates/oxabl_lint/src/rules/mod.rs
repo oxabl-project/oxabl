@@ -16,6 +16,7 @@ pub mod condition_false;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
 pub mod credential_stored_plain;
+pub mod database_ambiguous_table;
 pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod dynamic_invoke;
@@ -111,6 +112,8 @@ pub const LINT0008: &str = "LINT0008";
 pub const LINT0009: &str = "LINT0009";
 /// Diagnostic code for `class-name-short-of-path` (LINT0010).
 pub const LINT0010: &str = "LINT0010";
+/// Diagnostic code for `database-ambiguous-table` (LINT0011).
+pub const LINT0011: &str = "LINT0011";
 
 /// Diagnostic code for `run-value` (CL001).
 pub const CL001: &str = "CL001";

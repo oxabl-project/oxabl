@@ -4,12 +4,17 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::Span;
-use oxabl_common::{Diagnostic, FieldClass, FieldClasses, FileId, LintSeverityMap, SecurityPolicy};
+use oxabl_common::{
+    Diagnostic, FieldClass, FieldClasses, FileId, LintSeverityMap, QUALIFIED_WRITER_KEY,
+    SecurityPolicy,
+};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{Registry, SecuritySeverity, groups};
 use oxabl_parser::Parser;
 use oxabl_schema::Schema;
 use oxabl_semantic::{AnalysisContext, IncludedSources, analyze_file};
+
+use super::database_table_rules::schema_with_aliases;
 
 /// `audited` has write triggers and a field trigger, `traced` only a `FIND`
 /// trigger, `removable` only a `DELETE` trigger and `plain` none.
@@ -352,7 +357,11 @@ fn writers(entries: &[(&str, &[&str])]) -> SecurityPolicy {
     let mut policy = SecurityPolicy::new(Path::new("/w"));
     for (table, files) in entries {
         let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        assert!(policy.allow_writers(table, &files).is_empty(), "{table}");
+        let mut rejected = policy.allow_writers(table, &files);
+        // The report of a key with a database, which a caller with two or more
+        // databases drops.
+        rejected.retain(|(_, reason)| reason != QUALIFIED_WRITER_KEY);
+        assert!(rejected.is_empty(), "{table}: {rejected:?}");
     }
     policy
 }
@@ -545,10 +554,17 @@ fn a_write_finding_covers_the_statement_and_names_the_table() {
 #[test]
 fn a_key_that_cannot_name_a_table_is_rejected() {
     let mut policy = SecurityPolicy::new(Path::new("/w"));
-    for key in ["db.audited", "", "a["] {
+    for key in ["", "a["] {
         assert_eq!(policy.allow_writers(key, &[]).len(), 1, "{key:?}");
     }
     assert!(policy.is_empty());
+    // A key with a database is reported, and names no table where the schema
+    // has one database.
+    assert_eq!(policy.allow_writers("db.audited", &[]).len(), 1);
+    assert!(policy.may_write("audited", &[], true, Some(Path::new("/w/a.p"))));
+    assert!(!policy.may_write("audited", &["db"], true, Some(Path::new("/w/a.p"))));
+    let listed: &[(&str, &[&str])] = &[("audited", &[])];
+    assert!(policy.unmatched_writer_keys(listed).is_empty());
     assert_eq!(
         policy.allow_writers("audited", &["a/[".to_string()]).len(),
         1
@@ -560,9 +576,213 @@ fn a_key_that_cannot_name_a_table_is_rejected() {
 fn a_key_that_matches_no_table_is_listed() {
     let policy = writers(&[("Audited", &[]), ("sta*", &[]), ("audit", &[]), ("x*", &[])]);
     assert_eq!(
-        policy.unmatched_writer_keys(&["audited", "stamped"]),
+        policy.unmatched_writer_keys(&[("audited", &[]), ("stamped", &[])]),
         ["audit", "x*"]
     );
+    let policy = writers(&[("db.audited", &[]), ("app.sta*", &[]), ("dbc.audited", &[])]);
+    let joined: &[(&str, &[&str])] = &[("audited", &["db"]), ("stamped", &["dbb", "app"])];
+    assert_eq!(policy.unmatched_writer_keys(joined), ["dbc.audited"]);
+}
+
+// ----- two or more databases -----
+
+/// `acct` is in both databases, with a `CREATE` trigger in `dba` and a
+/// `DELETE` trigger in `dbb`. `app` is an alias of `dba`.
+fn two_databases() -> Schema {
+    let table = |name: &str, trigger: &str| {
+        let trigger = match trigger {
+            "" => String::new(),
+            event => {
+                format!("  TABLE-TRIGGER \"{event}\" NO-OVERRIDE PROCEDURE \"t.p\" CRC \"?\"\n")
+            }
+        };
+        format!("ADD TABLE \"{name}\"\n{trigger}\nADD FIELD \"f\" OF \"{name}\" AS character\n\n")
+    };
+    let dba = table("acct", "CREATE") + &table("onlya", "CREATE");
+    let dbb = table("acct", "DELETE") + &table("onlyb", "");
+    schema_with_aliases(&[("dba", Some(dba)), ("dbb", Some(dbb))], &[("app", 0)])
+}
+
+/// The findings of `code` over `src` in `file`, against [`two_databases`].
+fn run_two(code: &str, policy: SecurityPolicy, file: &str, src: &str) -> Vec<Diagnostic> {
+    run_joined(&two_databases(), code, policy, file, src)
+}
+
+fn run_joined(
+    schema: &Schema,
+    code: &str,
+    policy: SecurityPolicy,
+    file: &str,
+    src: &str,
+) -> Vec<Diagnostic> {
+    let tokens = tokenize(src);
+    let program = Parser::new(&tokens, src).parse_program();
+    assert!(program.errors.is_empty(), "{src}: {:?}", program.errors);
+    let mut map = LintSeverityMap::new();
+    map.base_mut().enable_group(groups::SECURITY);
+    map.set_security_policy(policy);
+    let mut ctx = AnalysisContext::new(FileId::UNKNOWN, src, schema, &program.pools)
+        .with_tokens(&tokens)
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_lint_severities(map.for_path(Path::new(file)));
+    ctx.schema_loaded = true;
+    let semantic = analyze_file(program.statements, &ctx);
+    let mut found = Registry::builtin_shared().run(program.statements, &semantic, &ctx);
+    found.retain(|d| d.code.0 == code);
+    found.sort_by_key(|d| d.span.span.start);
+    found
+}
+
+/// The first name in backticks after `lead` of each finding.
+fn named(found: &[Diagnostic], lead: &str) -> Vec<String> {
+    found
+        .iter()
+        .map(|d| {
+            let (_, rest) = d.message.split_once(lead).expect("the lead of the name");
+            rest.split('`').next().unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+/// The tables that ABLSEC019 reports for `src` in `file`.
+fn written_in(entries: &[(&str, &[&str])], file: &str, src: &str) -> Vec<String> {
+    let found = run_two("ABLSEC019", writers(entries), file, src);
+    let mut tables: Vec<String> = found
+        .iter()
+        .map(|d| {
+            let (_, rest) = d.message.split_once('`').expect("a table");
+            rest.split('`').next().unwrap_or_default().to_string()
+        })
+        .collect();
+    tables.sort();
+    tables
+}
+
+/// One statement that writes each table of [`two_databases`].
+const WRITE_ALL: &str = "CREATE dba.acct.\nCREATE dbb.acct.\nCREATE onlya.\nCREATE onlyb.\n";
+
+#[test]
+fn a_writers_key_names_a_table_of_each_database_or_of_one() {
+    let cases: &[(&str, &[&str])] = &[
+        ("acct", &["dba.acct", "dbb.acct"]),
+        ("dbb.acct", &["dbb.acct"]),
+        ("DBB.Acct", &["dbb.acct"]),
+        ("app.acct", &["dba.acct"]),
+        ("ac*", &["dba.acct", "dbb.acct"]),
+        ("*.acct", &["dba.acct", "dbb.acct"]),
+        ("dbb.*", &["dbb.acct", "dbb.onlyb"]),
+        ("APP.ac*", &["dba.acct"]),
+        ("dbb.onlya", &[]),
+        ("dictdb.acct", &[]),
+        ("dbc.acct", &[]),
+    ];
+    for &(key, expected) in cases {
+        assert_eq!(
+            written_in(&[(key, &[])], "/w/src/a.p", WRITE_ALL),
+            expected,
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_key_with_its_database_replaces_the_name_and_a_name_the_patterns() {
+    let src = "CREATE dba.acct.\nCREATE dbb.acct.\n";
+    let entries: &[(&str, &[&str])] = &[("dba.acct", &["one/**"]), ("acct", &["two/**"])];
+    assert_eq!(written_in(entries, "/w/one/a.p", src), ["dbb.acct"]);
+    assert_eq!(written_in(entries, "/w/two/a.p", src), ["dba.acct"]);
+    let entries: &[(&str, &[&str])] = &[("dbb.*", &["one/**"]), ("acct", &["two/**"])];
+    assert_eq!(
+        written_in(entries, "/w/one/a.p", src),
+        ["dba.acct", "dbb.acct"]
+    );
+    assert!(written_in(entries, "/w/two/a.p", src).is_empty());
+    // The patterns of both forms are joined.
+    let entries: &[(&str, &[&str])] = &[("dbb.*", &["one/**"]), ("a*", &["two/**"])];
+    assert_eq!(written_in(entries, "/w/one/a.p", src), ["dba.acct"]);
+    assert!(written_in(entries, "/w/two/a.p", src).is_empty());
+}
+
+#[test]
+fn a_statement_that_writes_one_name_in_two_databases_has_two_findings() {
+    let src = "ASSIGN dba.acct.f = \"a\"\n       dbb.acct.f = \"b\".\n";
+    assert_eq!(
+        written_in(&[("acct", &[])], "/w/src/a.p", src),
+        ["dba.acct", "dbb.acct"]
+    );
+}
+
+#[test]
+fn an_ambiguous_name_is_no_write_of_a_listed_table() {
+    assert!(written_in(&[("acct", &[])], "/w/src/a.p", "CREATE acct.").is_empty());
+}
+
+#[test]
+fn a_disabled_table_is_looked_up_in_its_database() {
+    let cases: &[(&str, &[&str])] = &[
+        ("dba.acct", &["dba.acct"]),
+        ("DBB.ACCT", &["dbb.acct"]),
+        ("app.acct", &["dba.acct"]),
+        ("dictdb.acct", &["dba.acct"]),
+        ("dba.acc", &["dba.acct"]),
+        ("onlya", &["dba.onlya"]),
+        // Ambiguous, or a table that the database does not have.
+        ("acct", &[]),
+        ("acc", &[]),
+        ("dbb.onlya", &[]),
+        ("dbc.acct", &[]),
+        ("dbb.onlyb", &[]),
+    ];
+    for &(table, expected) in cases {
+        let src = format!("DISABLE TRIGGERS FOR LOAD OF {table}.\n");
+        let found = run_two("ABLSEC017", disablers(&[]), "/w/src/a.p", &src);
+        assert_eq!(named(&found, "of `"), expected, "{table}");
+    }
+}
+
+#[test]
+fn beside_a_database_with_no_file_an_abbreviation_names_no_disabled_table() {
+    let dba =
+        "ADD TABLE \"acct\"\n  TABLE-TRIGGER \"CREATE\" NO-OVERRIDE PROCEDURE \"t.p\" CRC \"?\"\n";
+    let schema = schema_with_aliases(&[("dba", Some(dba.to_string())), ("dbb", None)], &[]);
+    let cases: &[(&str, &[&str])] = &[
+        ("acct", &["dba.acct"]),
+        ("dba.acc", &["dba.acct"]),
+        // `dbb` may hold a table `acc`, which the name would then mean.
+        ("acc", &[]),
+        ("dbb.acct", &[]),
+    ];
+    for &(table, expected) in cases {
+        let src = format!("DISABLE TRIGGERS FOR LOAD OF {table}.\n");
+        let found = run_joined(&schema, "ABLSEC017", disablers(&[]), "/w/src/a.p", &src);
+        assert_eq!(named(&found, "of `"), expected, "{table}");
+    }
+}
+
+#[test]
+fn a_metaschema_write_is_reported_with_each_database() {
+    let cases: &[(&str, &[&str])] = &[
+        ("CREATE dba._User.", &["dba._User"]),
+        ("CREATE dbb._User.", &["dbb._User"]),
+        ("CREATE dictdb._User.", &["dba._User"]),
+        ("CREATE app._User.", &["dba._User"]),
+        // MB13 and MB30: a bare metaschema name is the table of `DICTDB`.
+        ("CREATE _User.", &["dba._User"]),
+        // No run decided what the method call binds, so the name may be the
+        // table of either database. Each is a metaschema table.
+        ("obj:m(BUFFER dbb._User).\nCREATE _User.", &["_User"]),
+        (
+            "ASSIGN dba._User._Userid = \"a\" dbb._User._Userid = \"b\".",
+            &["dba._User", "dbb._User"],
+        ),
+        ("CREATE dba.acct.", &[]),
+    ];
+    for &(src, expected) in cases {
+        let found = run_two("ABLSEC018", disablers(&[]), "/w/src/a.p", src);
+        let mut tables = named(&found, "metaschema table `");
+        tables.sort();
+        assert_eq!(tables, expected, "{src}");
+    }
 }
 
 // ----- the classified field rules -----

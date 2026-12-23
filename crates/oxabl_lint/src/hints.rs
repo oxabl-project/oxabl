@@ -20,11 +20,11 @@ use oxabl_ast::{Span, StmtList};
 use oxabl_effects::{Access, IndexReason};
 use oxabl_flow::BlockId;
 use oxabl_lexer::{Kind, Token};
-use oxabl_scope::{LockMode, Table};
+use oxabl_scope::LockMode;
 use oxabl_semantic::AnalysisContext;
 
 use crate::RunShared;
-use crate::rules::lock_support::{describe_block, not_judged, scopes_not_judged};
+use crate::rules::lock_support::{buffer_label, describe_block, not_judged, scopes_not_judged};
 use crate::rules::{
     default_lock, implicit_transaction, procedure_wide_transaction, scope_widened, whole_index_scan,
 };
@@ -125,7 +125,7 @@ pub fn database_hints(
             // An include that did not arrive may hold a temp-table or buffer
             // of the same name, so the table of a later read is a guess.
             if let Some(Access::Index(choice)) = &e.access
-                && matches!(e.table, Table::Database(_) | Table::TempTable { .. })
+                && (e.table.is_database() || e.table.is_temp_table())
                 && ctx.elided_includes.first().is_none_or(|&o| o >= e.at.start)
             {
                 hints.push(DatabaseHint::Index {
@@ -143,7 +143,7 @@ pub fn database_hints(
             let unit = scopes.unit(w.scope.unit);
             let first = w.widened[0];
             hints.push(DatabaseHint::Scope {
-                buffer: w.buffer.name.clone(),
+                buffer: buffer_label(w.buffer).into_owned(),
                 block: trim(tokens, unit.block(w.scope.block).span),
                 described: describe_block(ctx.source, unit, w.scope.block),
                 raised_by: w.scope.at,

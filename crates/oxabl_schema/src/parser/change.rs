@@ -12,6 +12,7 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 
 use super::{Parser, SkippedDirective};
 use crate::atom::fold_atom;
+use crate::database::DatabaseId;
 use crate::patch::{
     AttributeSet, Change, ChangeAction, ChangeTarget, FieldPatch, IndexPatch, Patch, SequencePatch,
     TablePatch, index_bits,
@@ -326,6 +327,7 @@ impl Parser<'_> {
                 min_val: None,
                 max_val: None,
                 cycle_on_limit: false,
+                database: DatabaseId::FIRST,
                 source,
             },
             set: AttributeSet::default(),

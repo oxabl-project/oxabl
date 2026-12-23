@@ -1,0 +1,124 @@
+ADD SEQUENCE "seqcust"
+  INITIAL 1
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD TABLE "customer"
+  AREA "Data"
+  DUMP-NAME "customer"
+
+ADD FIELD "CustNum" OF "customer" AS integer
+  FORMAT ">>>>9"
+  INITIAL "0"
+  ORDER 10
+
+ADD FIELD "CustName" OF "customer" AS character
+  FORMAT "x(30)"
+  INITIAL ?
+  ORDER 20
+  MANDATORY
+
+ADD FIELD "Region" OF "customer" AS character
+  FORMAT "x(8)"
+  ORDER 30
+
+ADD FIELD "Balance" OF "customer" AS decimal
+  FORMAT ">>>,>>9.99"
+  DECIMALS 2
+  ORDER 40
+  VALEXP "Balance >= 0"
+  VALMSG "negative"
+
+ADD INDEX "CustNum" ON "customer"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "CustNum" ASCENDING
+
+ADD INDEX "Region" ON "customer"
+  AREA "Data"
+  INDEX-FIELD "Region" ASCENDING
+
+ADD INDEX "RegionNum" ON "customer"
+  AREA "Data"
+  INDEX-FIELD "Region" ASCENDING
+  INDEX-FIELD "CustNum" ASCENDING
+
+ADD TABLE "invoice"
+  AREA "Data"
+  DUMP-NAME "invoice"
+
+ADD FIELD "InvNum" OF "invoice" AS integer
+  FORMAT ">>>>9"
+  INITIAL "0"
+  ORDER 10
+
+ADD FIELD "CustNum" OF "invoice" AS integer
+  FORMAT ">>>>9"
+  INITIAL "0"
+  ORDER 20
+
+ADD FIELD "amount" OF "invoice" AS decimal
+  FORMAT ">>>9.99"
+  ORDER 30
+
+ADD FIELD "total" OF "invoice" AS decimal
+  FORMAT ">>>9.99"
+  ORDER 40
+
+ADD FIELD "totaltax" OF "invoice" AS decimal
+  FORMAT ">>>9.99"
+  ORDER 50
+
+ADD INDEX "InvNum" ON "invoice"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "InvNum" ASCENDING
+
+ADD INDEX "CustNum" ON "invoice"
+  AREA "Data"
+  INDEX-FIELD "CustNum" ASCENDING
+
+ADD TABLE "invline"
+  AREA "Data"
+  DUMP-NAME "invline"
+
+ADD FIELD "InvNum" OF "invline" AS integer
+  FORMAT ">>>>9"
+  ORDER 10
+
+ADD FIELD "LineNum" OF "invline" AS integer
+  FORMAT ">>>>9"
+  ORDER 20
+
+ADD FIELD "amount" OF "invline" AS decimal
+  FORMAT ">>>9.99"
+  ORDER 30
+
+ADD FIELD "qty" OF "invline" AS integer
+  FORMAT ">>9"
+  ORDER 40
+
+ADD INDEX "InvLine" ON "invline"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "InvNum" ASCENDING
+  INDEX-FIELD "LineNum" ASCENDING
+
+ADD TABLE "warehouse"
+  AREA "Data"
+  DUMP-NAME "warehouse"
+
+ADD FIELD "WhCode" OF "warehouse" AS character
+  FORMAT "x(4)"
+  ORDER 10
+  VALEXP "WhCode <> cust"
+  VALMSG "not a code"
+
+ADD FIELD "WhName" OF "warehouse" AS character
+  FORMAT "x(20)"
+  ORDER 20
+  VALEXP "WhName <> inv"
+  VALMSG "not a name"

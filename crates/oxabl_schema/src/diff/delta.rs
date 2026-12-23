@@ -16,7 +16,8 @@
 //!
 //! Some changes have no `UPDATE` and become a drop and an add of the object:
 //! the data type or the extent of a field (the data of the field is lost, and
-//! [`Delta::data_loss`] says so) and the field list of an index.
+//! [`Delta::data_loss`] says so) and the field list of an index. So do the
+//! indexes of a field whose `CASE-SENSITIVE` changes.
 //!
 //! The cost is linear in the objects and the attributes of the diff, plus one
 //! copy of the first schema for the check.
@@ -139,7 +140,7 @@ static TABLE_ORDER: &[TableStage] = &[
     // Step DL04: an index that is dropped and added again has the same name,
     // so its drop comes first (`UPDATE INDEX` cannot change the fields); so
     // does the drop of an index that uses a field that is dropped and added
-    // again.
+    // again, or whose `CASE-SENSITIVE` changes (step DL16).
     TableStage::DropReplacedIndexes,
     // Step DL05: a field whose data type changes is dropped and added again
     // with the same name (`UPDATE FIELD` refuses a new data type).
@@ -724,12 +725,17 @@ struct TablePlan<'a> {
     renames: Vec<(&'a Field, &'a Field)>,
     case_renames: Vec<(&'a Field, &'a Field)>,
     /// Indexes that are dropped before the fields change: one that is added
-    /// again, and one that uses a field that is dropped and added again.
+    /// again, and one that uses a field that is dropped and added again or
+    /// whose `CASE-SENSITIVE` changes.
     drop_early: Vec<&'a Index>,
     /// The keys of the fields of the first schema that are dropped and added
     /// again.
     recreated: FxHashSet<&'a str>,
     drop_recreated: Vec<&'a Field>,
+    /// The keys of the fields of the first schema whose `CASE-SENSITIVE`
+    /// changes. OpenEdge refuses that `UPDATE FIELD` while an index, an
+    /// inactive one too, holds the field (step DL16).
+    recased: FxHashSet<&'a str>,
     add_fields: FxHashSet<&'a str>,
     update_fields: Vec<FieldUpdate<'a>>,
     index_renames: Vec<(&'a Index, &'a Index)>,
@@ -741,6 +747,15 @@ struct TablePlan<'a> {
     drop_indexes: Vec<&'a Index>,
     drop_fields: Vec<&'a Field>,
     update_table: Option<&'a TableDiff>,
+}
+
+impl TablePlan<'_> {
+    /// Whether `index` of the first schema must go before the fields change.
+    fn blocks_a_field_change(&self, index: &Index) -> bool {
+        index.fields.iter().any(|f| {
+            self.recreated.contains(f.name.as_str()) || self.recased.contains(f.name.as_str())
+        })
+    }
 }
 
 struct FieldUpdate<'a> {
@@ -765,6 +780,7 @@ impl<'a> Writer<'a> {
             drop_early: Vec::new(),
             recreated: FxHashSet::default(),
             drop_recreated: Vec::new(),
+            recased: FxHashSet::default(),
             add_fields: FxHashSet::default(),
             update_fields: Vec::new(),
             index_renames: Vec::new(),
@@ -830,6 +846,9 @@ impl<'a> Writer<'a> {
             .iter()
             .filter(|c| c.keyword != "NAME")
             .collect();
+        if changes.iter().any(|c| c.keyword == "CASE-SENSITIVE") {
+            plan.recased.insert(old.name.as_ref());
+        }
         if !changes.is_empty() {
             plan.update_fields.push(FieldUpdate { old, new, changes });
         }
@@ -851,20 +870,17 @@ impl<'a> Writer<'a> {
             }
         }
         for old in &ta.indexes {
-            let uses_recreated = old
-                .fields
-                .iter()
-                .any(|f| plan.recreated.contains(f.name.as_str()));
+            let blocks = plan.blocks_a_field_change(old);
             let Some(d) = by_a.get(old.name.as_str()) else {
-                // Unchanged, unless a field it uses is dropped and added again.
-                if let (true, Some(new)) = (uses_recreated, in_b.get(old.name.as_str())) {
+                // Unchanged, but it must be out of the way of a field change.
+                if let (true, Some(new)) = (blocks, in_b.get(old.name.as_str())) {
                     plan.drop_early.push(old);
                     self.add_index(new, plan);
                 }
                 continue;
             };
             if d.change == ObjectChange::Removed {
-                if uses_recreated {
+                if blocks {
                     plan.drop_early.push(old);
                 } else {
                     plan.drop_indexes.push(old);
@@ -875,7 +891,7 @@ impl<'a> Writer<'a> {
                 self.refuse(format!("index {}.{}: not in both schemas", t.name, d.name));
                 continue;
             };
-            if uses_recreated || needs_replacing(d) {
+            if blocks || needs_replacing(d) {
                 plan.drop_early.push(old);
                 self.add_index(new, plan);
             } else {

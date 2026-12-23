@@ -108,6 +108,7 @@ fn main() {
         let tokens = oxabl_lexer::tokenize(text);
         let program = oxabl_parser::Parser::new(&tokens, text).parse_program();
         let options = ScopeOptions {
+            dropped: Some(&program.dropped_ranges),
             parse_recovered: !program.errors.is_empty(),
             ..ScopeOptions::default()
         };
@@ -206,6 +207,7 @@ fn run_file(
         r.parse_recovered += 1;
     }
     let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
         parse_recovered: recovered,
         ..ScopeOptions::default()
     };

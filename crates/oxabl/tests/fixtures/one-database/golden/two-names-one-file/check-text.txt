@@ -1,0 +1,119 @@
+$ oxabl check .
+exit: 1
+--- stdout
+./src/names.p:22:9: error[LINT0001]: undefined symbol `inv`
+   22 | DISPLAY inv.amount.
+./src/names.p:24:30: error[LINT0001]: undefined symbol `inv`
+   24 |     DISPLAY warehouse.WhCode inv.total.
+./src/names.p:22:13: warning[LINT0003]: unknown field `amount`
+   22 | DISPLAY inv.amount.
+./src/names.p:24:34: warning[LINT0003]: unknown field `total`
+   24 |     DISPLAY warehouse.WhCode inv.total.
+./src/names.p:6:12: warning[TX005]: `customer` scopes `customer` to the main block, outside `FOR EACH cust NO-LOCK WHERE cust.Reg = cRegion`: the scope of that block is raised to it
+    6 | FIND FIRST customer NO-LOCK NO-ERROR.
+  help: Give the reference a buffer of its own (`DEFINE BUFFER bcustomer FOR customer.`), or scope it to a block (`DO FOR customer:`). Until the main block ends, the buffer keeps the last record the block read, and any lock on it (lock-outlives-transaction, LK002, reports the locks that outlive a transaction).
+./src/names.p:17:34: warning[ST001]: `Reg` is an abbreviation of `customer.Region`: a new field or table can make it ambiguous
+   17 | FOR EACH cust NO-LOCK WHERE cust.Reg = cRegion:
+  help: Write `Region`, the name that the schema gives.
+./src/names.p:18:18: warning[ST001]: `CustNam` is an abbreviation of `customer.CustName`: a new field or table can make it ambiguous
+   18 |     DISPLAY cust.CustNam cust.Balance.
+  help: Write `CustName`, the name that the schema gives.
+./src/names.p:17:10: warning[ST001]: `cust` is an abbreviation of the table `customer`: a new table can make it ambiguous
+   17 | FOR EACH cust NO-LOCK WHERE cust.Reg = cRegion:
+  help: Write `customer`, the name that the schema gives.
+./src/names.p:17:29: warning[ST001]: `cust` is an abbreviation of the table `customer`: a new table can make it ambiguous
+   17 | FOR EACH cust NO-LOCK WHERE cust.Reg = cRegion:
+  help: Write `customer`, the name that the schema gives.
+./src/names.p:18:13: warning[ST001]: `cust` is an abbreviation of the table `customer`: a new table can make it ambiguous
+   18 |     DISPLAY cust.CustNam cust.Balance.
+  help: Write `customer`, the name that the schema gives.
+./src/names.p:18:26: warning[ST001]: `cust` is an abbreviation of the table `customer`: a new table can make it ambiguous
+   18 |     DISPLAY cust.CustNam cust.Balance.
+  help: Write `customer`, the name that the schema gives.
+./src/post.p:28:5: warning[LINT0006]: value assigned to variable `cName` is never read
+   28 |     cName = customer.CustName.
+./src/post.p:31:1: warning[LINT0006]: value assigned to variable `iTotal` is never read
+   31 | iTotal = NEXT-VALUE(seqinv).
+./src/post.p:4:17: warning[TX006]: variable `iTotal` is defined without NO-UNDO
+    4 | DEFINE VARIABLE iTotal AS INTEGER.
+  help: Add `NO-UNDO` to the definition.
+./src/post.p:17:8: warning[TX002]: The main block is a transaction block, because it creates a record of `invoice` directly in it: the transaction spans the whole procedure
+   17 | CREATE invoice.
+  help: Put the updates in `DO TRANSACTION:` blocks (`DO FOR <buffer> TRANSACTION:` also ends the buffer's scope), so that each transaction ends with its updates and its locks are not held until the procedure returns.
+./src/post.p:23:5: warning[TX003]: `MESSAGE customer.CustName VIEW-AS ALERT-BOX` waits for the user inside the transaction of the main block
+   23 |     MESSAGE customer.CustName VIEW-AS ALERT-BOX.
+  help: Get the input before the transaction starts, then update in a short transaction block: while the statement waits, every record the transaction locked stays locked.
+./src/post.p:32:1: warning[TX004]: `RUN src/report.p (piCust)` runs `src/report.p`, which is not in this file inside the transaction of the main block: what it updates, and how long it takes, is not known here
+   32 | RUN src/report.p (piCust).
+  help: Run it before or after the transaction, or check that it neither waits for the user nor takes long: its updates join the transaction, and the transaction's locks are held until it returns.
+./src/post.p:11:16: warning[TX005]: `customer` scopes `customer` to the main block, outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: the scope of that block and of one other block is raised to it
+   11 |     FIND FIRST customer WHERE customer.CustNum = piCust EXCLUSIVE-LOCK NO-ERROR.
+  help: Give the reference a buffer of its own (`DEFINE BUFFER bcustomer FOR customer.`), or scope it to a block (`DO FOR customer:`). Until the main block ends, the buffer keeps the last record the block read, and any lock on it (lock-outlives-transaction, LK002, reports the locks that outlive a transaction).
+./src/post.p:17:8: warning[TX005]: `invoice` scopes `invoice` to the main block, outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: the scope of that block is raised to it
+   17 | CREATE invoice.
+  help: Give the reference a buffer of its own (`DEFINE BUFFER binvoice FOR invoice.`), or scope it to a block (`DO FOR invoice:`). Until the main block ends, the buffer keeps the last record the block read, and any lock on it (lock-outlives-transaction, LK002, reports the locks that outlive a transaction).
+./src/post.p:21:16: warning[DB001]: `FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: keyed on `invoice.InvNum`, a database request for every row (N+1)
+   21 |     FIND FIRST invline WHERE invline.InvNum = invoice.InvNum NO-LOCK.
+  help: Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the records into a temp-table once and search that.
+./src/post.p:27:10: warning[DB001]: `FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: keyed on `customer.CustNum`, a database request for every row (N+1)
+   27 |     FIND invoice WHERE invoice.CustNum = customer.CustNum NO-LOCK.
+  help: Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the records into a temp-table once and search that.
+./src/post.p:27:10: warning[DB005]: `FIND` of `invoice` can match more than one record: no unique index of `invoice` has an equality match on all its fields
+   27 |     FIND invoice WHERE invoice.CustNum = customer.CustNum NO-LOCK.
+  help: Match every field of a unique index (`WHERE Table.Key = value`), or write `FIND FIRST` when the first of several records is the answer.
+./src/post.p:13:25: warning[IG003]: an assignment does not run the validation of `customer.Balance` (`Balance >= 0`): only a statement that reads user input, such as `UPDATE` or `SET`, does
+   13 |         ASSIGN customer.Balance = customer.Balance + 1
+  help: Test the value yourself before you assign it, or read it with `UPDATE` or `SET`, which run the validation expression of the field.
+./src/report.p:2:24: warning[LINT0002]: unused parameter `piCust`
+    2 | DEFINE INPUT PARAMETER piCust AS INTEGER NO-UNDO.
+./src/report.p:20:1: warning[HD002]: `DELETE OBJECT hQuery` frees the query in `hQuery` on the success path only: an error raised by `hQuery:SET-BUFFERS(BUFFER warehouse:HANDLE)` skips the delete
+   20 | DELETE OBJECT hQuery.
+  note: ./src/report.p:18:1: an error here skips the delete
+  note: ./src/report.p:17:1: the query in `hQuery` is created here
+  help: Move the delete into a `FINALLY` block of the block that creates the object, and guard it with `IF VALID-HANDLE(...)`, so it also runs when an error is raised.
+./src/report.p:17:1: warning[HD005]: 1 dynamic object is created in this file with no widget pool scoped to it, so it goes into the widget pool of the caller or the session pool
+   17 | CREATE QUERY hQuery.
+  help: Add `CREATE WIDGET-POOL.` before the first create, so the pool frees what the procedure leaves behind when it ends. A pool that an object must outlive needs a name and `IN WIDGET-POOL`.
+./src/report.p:13:19: warning[LK001]: `CAN-FIND` reads `warehouse` with no lock phrase, so it takes SHARE-LOCK, the default: it waits while another session holds the record with EXCLUSIVE-LOCK
+   13 | IF CAN-FIND(FIRST warehouse) THEN
+  help: A `CAN-FIND` keeps no record, so it needs no lock: add `NO-LOCK`, and it answers without waiting, but may see a change that another session has not committed.
+./src/report.p:28:8: warning[TX002]: The main block is a transaction block, because it creates a record of `stockitem` directly in it: the transaction spans the whole procedure
+   28 | CREATE stockitem.
+  help: Put the updates in `DO TRANSACTION:` blocks (`DO FOR <buffer> TRANSACTION:` also ends the buffer's scope), so that each transaction ends with its updates and its locks are not held until the procedure returns.
+./src/report.p:18:27: warning[TX005]: `warehouse` scopes `warehouse` to the main block, outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...`: the scope of that block is raised to it
+   18 | hQuery:SET-BUFFERS(BUFFER warehouse:HANDLE).
+  help: Give the reference a buffer of its own (`DEFINE BUFFER bwarehouse FOR warehouse.`), or scope it to a block (`DO FOR warehouse:`). Until the main block ends, the buffer keeps the last record the block read, and any lock on it (lock-outlives-transaction, LK002, reports the locks that outlive a transaction).
+./src/report.p:28:8: warning[TX005]: `stockitem` scopes `stockitem` to the main block, outside `FOR EACH stockitem NO-LOCK, EACH invline WHERE invline.LineNum = stock...`: the scope of that block is raised to it
+   28 | CREATE stockitem.
+  help: Give the reference a buffer of its own (`DEFINE BUFFER bstockitem FOR stockitem.`), or scope it to a block (`DO FOR stockitem:`). Until the main block ends, the buffer keeps the last record the block read, and any lock on it (lock-outlives-transaction, LK002, reports the locks that outlive a transaction).
+./src/report.p:24:10: warning[DB002]: the `FOR` phrase of `invline` reads the whole index `InvLine` of `invline`: no condition brackets it
+   24 |     EACH invline WHERE invline.LineNum = stockitem.ItemNum NO-LOCK,
+  help: Add an equality or a range condition on the leading field of an index (`WHERE Table.Field = value`), or name an index that a condition of the search brackets. When the whole table is meant, `TABLE-SCAN` says so in a Type II area.
+./schema/ledger.df:17:11: warning[DF005]: the field `CustName` is `MANDATORY` and its `INITIAL` value is `?`
+   17 |   INITIAL ?
+  help: OpenEdge loads the field, but a `CREATE customer.` that does not assign `CustName` fails at run time: "customer.CustName is mandatory, but has unknown (?) value. (110)". Give the field a known `INITIAL` value, or remove `MANDATORY`.
+./schema/ledger.df:38:11: warning[DF008]: index `Region` is redundant: index `RegionNum` starts with the same fields, so `Region` adds no access path
+   38 | ADD INDEX "Region" ON "customer"
+  help: Remove the redundant index. A unique index is only reported when another unique index has the same fields; a primary, word, inactive or empty index is not reported.
+./schema/ledger.df:65:11: warning[DF012]: the field `total` of table `invoice` is a prefix of the field `totaltax`: a program that writes `total` for `totaltax` now means `total`, and one that writes a shorter prefix of both no longer compiles
+   65 | ADD FIELD "total" OF "invoice" AS decimal
+  help: OpenEdge loads the file and keeps the name. Give the field a name that is not a prefix of another, or check the programs that write the shorter name.
+./schema/ledger.df:110:11: warning[DF009]: table `warehouse` has no unique index, so no index identifies one record
+  110 | ADD TABLE "warehouse"
+  help: Add `UNIQUE` to an index that identifies a record, or add a unique index. An inactive unique index does not count.
+./schema/ledger.df:117:21: error[DF011]: the `VALEXP` of the field `WhCode` is not valid: `cust` is not a field of table `warehouse`
+  117 |   VALEXP "WhCode <> cust"
+  help: OpenEdge loads the field, but every program that updates or validates it fails to compile with "Unknown Field or Variable name" (201), then "Unable to analyze dictionary validate expression for field WhCode." (575). Write one ABL expression over the fields of the table.
+./schema/ledger.df:123:21: error[DF011]: the `VALEXP` of the field `WhName` is not valid: `inv` is not a field of table `warehouse`
+  123 |   VALEXP "WhName <> inv"
+  help: OpenEdge loads the field, but every program that updates or validates it fails to compile with "Unknown Field or Variable name" (201), then "Unable to analyze dictionary validate expression for field WhName." (575). Write one ABL expression over the fields of the table.
+./schema/ledger.df:136:48: warning[DF006]: the trigger procedure `trg/absent.p` is on none of the include paths
+  136 |   TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "trg/absent.p" CRC "?"
+  help: OpenEdge loads the file, but the trigger of `stockitem` fails when it fires: "trg/absent.p was not found. (293)". Add the directory of the program to `[workspace.sources].include_paths`, or fix the name. The program may be on the `PROPATH` of the session and on no include path.
+
+Files that would be reformatted:
+  ./app/Orders.cls
+1 file would be reformatted — run `oxabl format` to fix.
+
+--- stderr
+

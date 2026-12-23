@@ -17,7 +17,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
 
-use crate::{AssignPair, RunArgument, Statement};
+use crate::{AssignPair, HeaderRecord, JoinRecord, RunArgument, Statement};
 
 /// Compact 4-byte handle into a [`StmtPool`].
 ///
@@ -127,6 +127,16 @@ range_handle!(
     RunArgList,
     "run arguments"
 );
+range_handle!(
+    /// Contiguous slice of [`HeaderRecord`]s stored inside a [`StmtPool`].
+    HeaderRecordList,
+    "header records"
+);
+range_handle!(
+    /// Contiguous slice of [`JoinRecord`]s stored inside a [`StmtPool`].
+    JoinRecordList,
+    "joined records"
+);
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StmtId>() == 4);
@@ -138,6 +148,12 @@ const _: () = assert!(std::mem::size_of::<StmtList>() == 8);
 const _: () = assert!(std::mem::size_of::<AssignList>() == 8);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<RunArgList>() == 8);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<HeaderRecordList>() == 8);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<JoinRecordList>() == 8);
+const _: () = assert!(std::mem::size_of::<HeaderRecord>() <= 24);
+const _: () = assert!(std::mem::size_of::<JoinRecord>() <= 20);
 
 /// Borrow `len` items from `start` of `items`, or panic with a message that
 /// names the handle and the pool it was given. A handle that is out of range
@@ -182,6 +198,8 @@ pub struct StmtPool {
     lists: Vec<StmtId>,
     assigns: Vec<AssignPair>,
     run_args: Vec<RunArgument>,
+    header_records: Vec<HeaderRecord>,
+    join_records: Vec<JoinRecord>,
 }
 
 impl StmtPool {
@@ -192,6 +210,8 @@ impl StmtPool {
             lists: Vec::new(),
             assigns: Vec::new(),
             run_args: Vec::new(),
+            header_records: Vec::new(),
+            join_records: Vec::new(),
         }
     }
 
@@ -203,6 +223,8 @@ impl StmtPool {
             lists: Vec::with_capacity(list_cap),
             assigns: Vec::new(),
             run_args: Vec::new(),
+            header_records: Vec::new(),
+            join_records: Vec::new(),
         }
     }
 
@@ -244,6 +266,28 @@ impl StmtPool {
         }
         let (start, len) = append(&mut self.run_args, items, "RunArgList");
         RunArgList { start, len }
+    }
+
+    /// Store a slice of [`HeaderRecord`]s contiguously and return its
+    /// [`HeaderRecordList`].
+    #[inline]
+    pub fn push_header_records(&mut self, items: &[HeaderRecord]) -> HeaderRecordList {
+        if items.is_empty() {
+            return HeaderRecordList::EMPTY;
+        }
+        let (start, len) = append(&mut self.header_records, items, "HeaderRecordList");
+        HeaderRecordList { start, len }
+    }
+
+    /// Store a slice of [`JoinRecord`]s contiguously and return its
+    /// [`JoinRecordList`].
+    #[inline]
+    pub fn push_join_records(&mut self, items: &[JoinRecord]) -> JoinRecordList {
+        if items.is_empty() {
+            return JoinRecordList::EMPTY;
+        }
+        let (start, len) = append(&mut self.join_records, items, "JoinRecordList");
+        JoinRecordList { start, len }
     }
 
     /// Look up `id`, returning `None` if out of bounds or [`StmtId::DUMMY`].
@@ -297,6 +341,27 @@ impl StmtPool {
     #[inline]
     pub fn run_args(&self, list: RunArgList) -> &[RunArgument] {
         range(&self.run_args, list.start, list.len, "RunArgList")
+    }
+
+    /// Borrow the [`HeaderRecord`]s represented by `list`.
+    ///
+    /// Panics if `list` does not belong to this pool.
+    #[inline]
+    pub fn header_records(&self, list: HeaderRecordList) -> &[HeaderRecord] {
+        range(
+            &self.header_records,
+            list.start,
+            list.len,
+            "HeaderRecordList",
+        )
+    }
+
+    /// Borrow the [`JoinRecord`]s represented by `list`.
+    ///
+    /// Panics if `list` does not belong to this pool.
+    #[inline]
+    pub fn join_records(&self, list: JoinRecordList) -> &[JoinRecord] {
+        range(&self.join_records, list.start, list.len, "JoinRecordList")
     }
 
     /// The statements of `list`, in order.

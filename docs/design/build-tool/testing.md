@@ -43,7 +43,7 @@ Part of [the oxabl build PRD](../build-tool.md).
 
 `crates/oxabl_fake_avm` is a binary crate with `publish = false`. It depends on no oxabl
 crate; a CI step checks that `cargo tree -p oxabl_fake_avm` names none. It implements
-protocol 1 from [worker-protocol.md](worker-protocol.md) on its own, so a codec bug in
+protocol 2 from [worker-protocol.md](worker-protocol.md) on its own, so a codec bug in
 oxabl cannot hide behind the same bug in the fake.
 
 The tests use it as the worker command:

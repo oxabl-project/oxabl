@@ -107,7 +107,8 @@ pub fn check_shared(
         .unpositioned(shared.flow(program, ctx), shared.statements(program, ctx))
         .into_iter()
         .map(|found| {
-            let buffer = &scopes.buffer(found.buffer).name;
+            let default = scopes.buffer(found.buffer);
+            let (name, buffer) = (&default.name, default.label());
             let verb = if found.tested { "tested" } else { "read" };
             let mut d = warning(
                 ctx,
@@ -118,7 +119,7 @@ pub fn check_shared(
                 ),
                 format!(
                     "Find the record in this method, into a local buffer (`DEFINE BUFFER \
-                     b{buffer} FOR {buffer}.`)."
+                     b{name} FOR {buffer}.`)."
                 ),
                 found.at,
             );

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The first line of the program: the protocol version.
-const HEADER: &str = "/* oxabl-worker protocol 1 */\n";
+const HEADER: &str = "/* oxabl-worker protocol 2 */\n";
 
 /// The compile part of the program.
 pub const COMPILE_PART: &str = include_str!("../../resources/oxabl_worker_compile.p");

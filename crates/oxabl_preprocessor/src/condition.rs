@@ -1006,9 +1006,19 @@ impl<'a> CondParser<'a> {
                 return CondValue::Unknown;
             }
         };
-        // `DICTDB` is the alias of the first database, unless one is named so.
         let named = databases.iter().find(|d| d.eq_ignore_ascii_case(wanted));
-        let alias = named.is_none() && wanted.eq_ignore_ascii_case("DICTDB");
+        // A database of the name wins over an alias. An inferred list cannot say
+        // that the database of a declared alias is connected.
+        let declared = (named.is_none() && stated)
+            .then(|| {
+                let mut aliases = config.aliases.iter();
+                let (_, target) = aliases.find(|(alias, _)| alias.eq_ignore_ascii_case(wanted))?;
+                databases.iter().find(|d| d.eq_ignore_ascii_case(target))
+            })
+            .flatten();
+        // `DICTDB` is the alias of the first database, unless one is named so or
+        // the session creates it for another.
+        let alias = named.is_none() && declared.is_none() && wanted.eq_ignore_ascii_case("DICTDB");
         // An inferred list is in the order of the schema files, not of connection,
         // so only the fact that some database is connected is known of the alias.
         if alias && !stated {
@@ -1021,7 +1031,9 @@ impl<'a> CondParser<'a> {
             ));
             return CondValue::Unknown;
         }
-        let connected = named.or_else(|| alias.then(|| databases.first()).flatten());
+        let connected = named
+            .or(declared)
+            .or_else(|| alias.then(|| databases.first()).flatten());
         if connected.is_none() && !stated {
             self.gap(format!(
                 "the function {name} of '{wanted}', which is not a schema file name \
@@ -2208,6 +2220,53 @@ mod tests {
                 known: None,
             },
         )
+    }
+
+    #[test]
+    fn a_declared_alias_answers_for_its_database() {
+        let mut config = PreprocessorConfig {
+            databases: Some(vec!["ledger".to_string(), "Stock".to_string()]),
+            database_types: [("stock".to_string(), "ORACLE".to_string())].into(),
+            aliases: [
+                ("app".to_string(), "STOCK".to_string()),
+                ("dictdb".to_string(), "stock".to_string()),
+                ("ledger".to_string(), "stock".to_string()),
+                ("gone".to_string(), "other".to_string()),
+            ]
+            .into(),
+            ..PreprocessorConfig::default()
+        };
+        let exact = |config: &PreprocessorConfig, condition: &str| {
+            let vars = PreprocVarTable::new();
+            let e = super::evaluate(
+                condition,
+                &Environment {
+                    vars: &vars,
+                    config,
+                    known: None,
+                },
+            );
+            assert!(e.gaps.is_empty(), "{condition}: {:?}", e.gaps);
+            e.value
+        };
+        assert!(exact(&config, r#"CONNECTED("APP")"#));
+        assert!(exact(&config, r#"LDBNAME("app") = "Stock""#));
+        assert!(exact(&config, r#"DBTYPE("app") = "ORACLE""#));
+        assert!(exact(&config, r#"LDBNAME("DICTDB") = "Stock""#));
+        assert!(exact(&config, r#"LDBNAME("ledger") = "ledger""#));
+        assert!(exact(&config, r#"NOT CONNECTED("gone")"#));
+
+        config.inferred_databases = config.databases.take();
+        let vars = PreprocVarTable::new();
+        let inferred = super::evaluate(
+            r#"CONNECTED("app")"#,
+            &Environment {
+                vars: &vars,
+                config: &config,
+                known: None,
+            },
+        );
+        assert_eq!(inferred.gaps.len(), 1);
     }
 
     #[test]

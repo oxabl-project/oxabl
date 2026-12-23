@@ -1,0 +1,341 @@
+$ oxabl db check --against HEAD
+exit: 1
+--- stdout
+oxabl db check: the schema against revision HEAD (7 changed objects)
+
+Findings on the changed objects (9):
+  schema/base.df:110:11: warning[DF009]: table `warehouse` has no unique index, so no index identifies one record
+  schema/base.df:117:21: error[DF011]: the `VALEXP` of the field `WhCode` is not valid: `cust` is not a field of table `warehouse`
+  schema/base.df:123:21: error[DF011]: the `VALEXP` of the field `WhName` is not valid: `inv` is not a field of table `warehouse`
+  schema/changes.df:35:11: warning[DF009]: table `custhist` has no unique index, so no index identifies one record
+  schema/changes.df:43:12: warning[DF013]: `DROP FIELD "Phone" OF "customer"` drops a field that 1 place of the code uses, such as src/names.p:37
+  schema/changes.df:45:14: warning[DF013]: `RENAME FIELD "amount" OF "invline" TO "lineamount"` renames a field that 2 places of the code use, such as src/post.p:22, src/report.p:26
+  schema/changes.df:47:12: warning[DF013]: `DROP FIELD "qty" OF "invline"` drops a field that 1 place of the code uses, such as src/post.p:22
+  schema/changes.df:53:15: warning[DF013]: `DROP SEQUENCE "seqinv"` drops a sequence that 2 files of the code use, such as src/names.p:29, src/post.p:31
+  schema/changes.df:55:12: warning[DF013]: `DROP TABLE "warehouse"` drops a table that 6 places of the code use, such as src/names.p:23, src/names.p:24, src/report.p:13
+
+Uses of dropped or renamed objects:
+  field customer.Phone (dropped): used in 1 place
+    src/names.p:37
+  field invline.amount (dropped): used in 2 places
+    src/post.p:22
+    src/report.p:26
+  table warehouse (dropped): used in 6 places
+    src/names.p:23
+    src/names.p:24
+    src/report.p:13
+    src/report.p:18
+    src/report.p:25
+    src/report.p:26
+  sequence seqinv (dropped): used in 2 files
+    src/names.p:29
+    src/post.p:31
+
+Uses that an added name makes ambiguous or changes:
+  src/names.p:17 custhist: `cust` is a prefix of `customer` and of the new name: the compiler refuses it (ambiguous)
+  src/names.p:17 custhist: `cust` is a prefix of `customer` and of the new name: the compiler refuses it (ambiguous)
+  src/names.p:18 custhist: `cust` is a prefix of `customer` and of the new name: the compiler refuses it (ambiguous)
+  src/names.p:18 custhist: `cust` is a prefix of `customer` and of the new name: the compiler refuses it (ambiguous)
+  src/names.p:32 custhist: `cust` is a prefix of `customer` and of the new name: the compiler refuses it (ambiguous)
+  src/names.p:34 custhist: `cust` is a prefix of `customer` and of the new name: the compiler refuses it (ambiguous)
+
+Programs that read a field whose data type changes, not known to compile (1):
+  src/post.p: invline.qty: the data type changes; oxabl does not type every expression
+
+New diagnostics under the new schema (9), 4 of 4 affected files compared:
+  src/names.p
+    src/names.p:29: warning[LINT0003]: unknown sequence `seqinv`
+    src/names.p:37: warning[LINT0003]: unknown field `Phone`
+    src/names.p:37: warning[NL003]: `customer.Phone` is read where `customer` may have no record: `FIND FIRST other.customer NO-LOCK NO-ERROR` may have found nothing
+  src/post.p
+    src/post.p:22: warning[LINT0003]: unknown field `amount`
+    src/post.p:31: warning[LINT0003]: unknown sequence `seqinv`
+  src/report.p
+    src/report.p:13: error[LINT0001]: undefined symbol `warehouse`
+    src/report.p:26: error[LINT0001]: undefined symbol `warehouse`
+    src/report.p:26: warning[LINT0003]: unknown field `amount`
+    src/report.p:26: warning[LINT0003]: unknown field `WhName`
+
+What the pass cannot see (a use can hide in it):
+  dynamic: 1 place
+  skipped-statement: 1 place
+  unknown-table: 1 place
+
+9 findings, 4 used dropped or renamed objects, 6 conflicting names, 9 new diagnostics, 0 files not compared
+
+--- stderr
+
+$ oxabl db check --against HEAD --renames delta/renames.txt --json
+exit: 1
+--- stdout
+{
+  "base": "revision HEAD",
+  "changes": 6,
+  "conflicts": [
+    {
+      "kind": "ambiguous",
+      "name": "custhist",
+      "place": "src/names.p:17",
+      "resolved": "customer",
+      "written": "cust"
+    },
+    {
+      "kind": "ambiguous",
+      "name": "custhist",
+      "place": "src/names.p:17",
+      "resolved": "customer",
+      "written": "cust"
+    },
+    {
+      "kind": "ambiguous",
+      "name": "custhist",
+      "place": "src/names.p:18",
+      "resolved": "customer",
+      "written": "cust"
+    },
+    {
+      "kind": "ambiguous",
+      "name": "custhist",
+      "place": "src/names.p:18",
+      "resolved": "customer",
+      "written": "cust"
+    },
+    {
+      "kind": "ambiguous",
+      "name": "custhist",
+      "place": "src/names.p:32",
+      "resolved": "customer",
+      "written": "cust"
+    },
+    {
+      "kind": "ambiguous",
+      "name": "custhist",
+      "place": "src/names.p:34",
+      "resolved": "customer",
+      "written": "cust"
+    }
+  ],
+  "diagnostics": {
+    "affected": 4,
+    "files": [
+      {
+        "added": [],
+        "failed": null,
+        "path": "app/Orders.cls"
+      },
+      {
+        "added": [
+          {
+            "code": "LINT0003",
+            "message": "unknown sequence `seqinv`",
+            "place": "src/names.p:29",
+            "severity": "warning"
+          },
+          {
+            "code": "LINT0003",
+            "message": "unknown field `Phone`",
+            "place": "src/names.p:37",
+            "severity": "warning"
+          },
+          {
+            "code": "NL003",
+            "message": "`customer.Phone` is read where `customer` may have no record: `FIND FIRST other.customer NO-LOCK NO-ERROR` may have found nothing",
+            "place": "src/names.p:37",
+            "severity": "warning"
+          }
+        ],
+        "failed": null,
+        "path": "src/names.p"
+      },
+      {
+        "added": [
+          {
+            "code": "LINT0003",
+            "message": "unknown field `amount`",
+            "place": "src/post.p:22",
+            "severity": "warning"
+          },
+          {
+            "code": "LINT0003",
+            "message": "unknown sequence `seqinv`",
+            "place": "src/post.p:31",
+            "severity": "warning"
+          }
+        ],
+        "failed": null,
+        "path": "src/post.p"
+      },
+      {
+        "added": [
+          {
+            "code": "LINT0001",
+            "message": "undefined symbol `warehouse`",
+            "place": "src/report.p:13",
+            "severity": "error"
+          },
+          {
+            "code": "LINT0001",
+            "message": "undefined symbol `warehouse`",
+            "place": "src/report.p:26",
+            "severity": "error"
+          },
+          {
+            "code": "LINT0003",
+            "message": "unknown field `amount`",
+            "place": "src/report.p:26",
+            "severity": "warning"
+          },
+          {
+            "code": "LINT0003",
+            "message": "unknown field `WhName`",
+            "place": "src/report.p:26",
+            "severity": "warning"
+          }
+        ],
+        "failed": null,
+        "path": "src/report.p"
+      }
+    ],
+    "unanalysed": []
+  },
+  "failed": true,
+  "findings": [
+    {
+      "code": "DF009",
+      "column": 11,
+      "file": "schema/base.df",
+      "line": 110,
+      "message": "table `warehouse` has no unique index, so no index identifies one record",
+      "severity": "warning"
+    },
+    {
+      "code": "DF011",
+      "column": 21,
+      "file": "schema/base.df",
+      "line": 117,
+      "message": "the `VALEXP` of the field `WhCode` is not valid: `cust` is not a field of table `warehouse`",
+      "severity": "error"
+    },
+    {
+      "code": "DF011",
+      "column": 21,
+      "file": "schema/base.df",
+      "line": 123,
+      "message": "the `VALEXP` of the field `WhName` is not valid: `inv` is not a field of table `warehouse`",
+      "severity": "error"
+    },
+    {
+      "code": "DF009",
+      "column": 11,
+      "file": "schema/changes.df",
+      "line": 35,
+      "message": "table `custhist` has no unique index, so no index identifies one record",
+      "severity": "warning"
+    },
+    {
+      "code": "DF013",
+      "column": 12,
+      "file": "schema/changes.df",
+      "line": 43,
+      "message": "`DROP FIELD \"Phone\" OF \"customer\"` drops a field that 1 place of the code uses, such as src/names.p:37",
+      "severity": "warning"
+    },
+    {
+      "code": "DF013",
+      "column": 14,
+      "file": "schema/changes.df",
+      "line": 45,
+      "message": "`RENAME FIELD \"amount\" OF \"invline\" TO \"lineamount\"` renames a field that 2 places of the code use, such as src/post.p:22, src/report.p:26",
+      "severity": "warning"
+    },
+    {
+      "code": "DF013",
+      "column": 12,
+      "file": "schema/changes.df",
+      "line": 47,
+      "message": "`DROP FIELD \"qty\" OF \"invline\"` drops a field that 1 place of the code uses, such as src/post.p:22",
+      "severity": "warning"
+    },
+    {
+      "code": "DF013",
+      "column": 15,
+      "file": "schema/changes.df",
+      "line": 53,
+      "message": "`DROP SEQUENCE \"seqinv\"` drops a sequence that 2 files of the code use, such as src/names.p:29, src/post.p:31",
+      "severity": "warning"
+    },
+    {
+      "code": "DF013",
+      "column": 12,
+      "file": "schema/changes.df",
+      "line": 55,
+      "message": "`DROP TABLE \"warehouse\"` drops a table that 6 places of the code use, such as src/names.p:23, src/names.p:24, src/report.p:13",
+      "severity": "warning"
+    }
+  ],
+  "gaps": [
+    "dynamic: 1 place",
+    "skipped-statement: 1 place",
+    "unknown-table: 1 place"
+  ],
+  "hintProblems": [],
+  "notKnown": [
+    {
+      "field": "invline.qty",
+      "path": "src/post.p",
+      "reason": "the data type changes; oxabl does not type every expression"
+    }
+  ],
+  "uses": [
+    {
+      "change": "dropped",
+      "copies": [],
+      "count": 1,
+      "object": "field customer.Phone",
+      "places": [
+        "src/names.p:37"
+      ],
+      "state": "used"
+    },
+    {
+      "change": "renamed to lineamount",
+      "copies": [],
+      "count": 2,
+      "object": "field invline.amount",
+      "places": [
+        "src/post.p:22",
+        "src/report.p:26"
+      ],
+      "state": "used"
+    },
+    {
+      "change": "dropped",
+      "copies": [],
+      "count": 6,
+      "object": "table warehouse",
+      "places": [
+        "src/names.p:23",
+        "src/names.p:24",
+        "src/report.p:13",
+        "src/report.p:18",
+        "src/report.p:25",
+        "src/report.p:26"
+      ],
+      "state": "used"
+    },
+    {
+      "change": "dropped",
+      "copies": [],
+      "count": 2,
+      "object": "sequence seqinv",
+      "places": [
+        "src/names.p:29",
+        "src/post.p:31"
+      ],
+      "state": "used"
+    }
+  ]
+}
+
+--- stderr
+

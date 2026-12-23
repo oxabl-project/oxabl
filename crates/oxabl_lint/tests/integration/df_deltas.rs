@@ -62,15 +62,34 @@ fn key(object: &SchemaObject<'_>) -> String {
 }
 
 impl SchemaUses for Fake {
-    fn breaking_uses(&self, _: &str, _: &str, _: bool, _: usize) -> (Vec<String>, usize) {
+    fn breaking_uses(
+        &self,
+        _: Option<&str>,
+        _: &SchemaObject<'_>,
+        _: usize,
+    ) -> (Vec<String>, usize) {
         (Vec::new(), 0)
     }
 
-    fn index_chosen(&self, _: &str, _: &str) -> Option<bool> {
+    fn index_chosen(&self, _: Option<&str>, _: &str, _: &str) -> Option<bool> {
         None
     }
 
-    fn object_uses(&self, object: &SchemaObject<'_>, limit: usize) -> Option<(Vec<String>, usize)> {
+    fn object_uses(
+        &self,
+        _: Option<&str>,
+        objects: &[SchemaObject<'_>],
+        limit: usize,
+    ) -> Vec<Option<(Vec<String>, usize)>> {
+        objects
+            .iter()
+            .map(|object| self.one(object, limit))
+            .collect()
+    }
+}
+
+impl Fake {
+    fn one(&self, object: &SchemaObject<'_>, limit: usize) -> Option<(Vec<String>, usize)> {
         let key = key(object);
         self.asked.borrow_mut().push((key.clone(), limit));
         let (_, places) = self.known.iter().find(|(known, _)| *known == key)?;
@@ -89,11 +108,16 @@ impl SchemaUses for Fake {
 struct Old;
 
 impl SchemaUses for Old {
-    fn breaking_uses(&self, _: &str, _: &str, _: bool, _: usize) -> (Vec<String>, usize) {
+    fn breaking_uses(
+        &self,
+        _: Option<&str>,
+        _: &SchemaObject<'_>,
+        _: usize,
+    ) -> (Vec<String>, usize) {
         (Vec::new(), 0)
     }
 
-    fn index_chosen(&self, _: &str, _: &str) -> Option<bool> {
+    fn index_chosen(&self, _: Option<&str>, _: &str, _: &str) -> Option<bool> {
         Some(true)
     }
 }

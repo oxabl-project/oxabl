@@ -15,6 +15,7 @@ mod session;
 #[path = "../class_members_ws/mod.rs"]
 mod ws;
 
+mod bare_field_lsp;
 mod block_class_variable_lsp;
 mod builtin_members_lsp;
 mod builtin_navigation_lsp;
@@ -82,7 +83,11 @@ mod inlay_hints_lsp;
 mod lex_parse_counts_lsp;
 mod lsp_stdio_smoke;
 mod mcp_stdio;
+#[cfg(unix)]
+mod multi_database_outputs_lsp;
 mod navigation_sweep_lsp;
+#[cfg(unix)]
+mod one_database_parity_lsp;
 mod open_burst_lsp;
 mod outline_includes_lsp;
 mod outline_lsp;
@@ -95,6 +100,7 @@ mod references_lsp;
 mod related_information_lsp;
 mod rename_lsp;
 mod schema_cache_lsp;
+mod schema_layout_df_lsp;
 mod schema_lsp;
 mod schema_rename_lsp;
 mod schema_usage_hover_lsp;

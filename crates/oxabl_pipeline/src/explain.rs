@@ -178,9 +178,20 @@ struct Transitive {
 
 fn table(t: &Table) -> String {
     match t {
-        Table::Database(n) => n.clone(),
+        Table::Database {
+            name,
+            database: None,
+            ..
+        } => name.clone(),
+        Table::Database {
+            name,
+            database: Some(database),
+            ..
+        } => format!("{database}.{name}"),
         Table::TempTable { name, .. } => format!("tt:{name}"),
-        Table::Unknown(n) => format!("?:{n}"),
+        Table::Unknown(n) | Table::Ambiguous { name: n, .. } | Table::NotKnown { name: n, .. } => {
+            format!("?:{n}")
+        }
     }
 }
 
@@ -208,7 +219,7 @@ impl EffectFile {
         let Some(expanded) = expansion.expanded() else {
             return Relations::default();
         };
-        let usage = FileUsage::of(root, expanded, &self.effects, schema, &[]);
+        let usage = FileUsage::of(root, expanded, &self.effects, schema, None);
         Relations::infer_touching(
             schema,
             usage.join_evidence(0),

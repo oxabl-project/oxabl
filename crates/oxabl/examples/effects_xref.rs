@@ -264,6 +264,7 @@ fn model_searches(
     let program = oxabl_parser::Parser::new(&tokens, text).parse_program();
     let recovered = !program.errors.is_empty();
     let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
         parse_recovered: recovered,
         elided: expanded.elided_offsets(),
         elided_includes: expanded.elided_include_offsets(),
@@ -327,7 +328,7 @@ fn model_searches(
             (file.clone(), line, e.table.name().to_ascii_lowercase()),
             format!("{access:?}"),
         );
-        if let (Op::Read, Table::Database(_), Access::Index(c)) = (e.op, &e.table, access)
+        if let (Op::Read, Table::Database { .. }, Access::Index(c)) = (e.op, &e.table, access)
             && e.read.is_some()
             && c.whole
             && c.criteria

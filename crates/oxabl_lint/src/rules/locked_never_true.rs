@@ -63,7 +63,7 @@ use rustc_hash::FxHashMap;
 
 use super::LK004;
 use super::handle_support::{quote, warning};
-use super::lock_support::{no_wait, not_judged};
+use super::lock_support::{buffer_label, no_wait, not_judged};
 use super::syntactic::file_span;
 
 /// Kebab-case rule name.
@@ -217,7 +217,7 @@ fn judged(scopes: &FileScopes, tokens: &[Token], test: &Reference) -> bool {
     };
     let buffer = scopes.buffer(test.buffer);
     matches!(buffer.kind, BufferKind::Default | BufferKind::Defined)
-        && matches!(buffer.table, Table::Database(_))
+        && matches!(buffer.table, Table::Database { .. })
         && !buffer.unread
         && !scopes
             .references()
@@ -246,7 +246,7 @@ impl Finds {
         let mut finds = Finds {
             nodes: FxHashMap::default(),
             spans: Vec::new(),
-            name: scopes.buffer(test.buffer).name.to_string(),
+            name: buffer_label(scopes.buffer(test.buffer)).into_owned(),
         };
         for read in scopes.reads() {
             if read.buffer != Some(test.buffer) {

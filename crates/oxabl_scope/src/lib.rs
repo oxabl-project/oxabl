@@ -75,7 +75,7 @@ pub use model::{
 
 use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_flow::{FileInput, FlowOptions, UnitId};
-use oxabl_schema::Schema;
+use oxabl_schema::{Schema, Spelling, TableId};
 use rustc_hash::FxHashMap;
 
 /// References past this many in one file make every answer Unknown.
@@ -101,6 +101,9 @@ pub struct ScopeOptions<'a> {
     /// anywhere in a read makes its lock Unknown, because the includer's
     /// definitions are missing.
     pub fragment: bool,
+    /// The ranges the parser dropped (`Program::dropped_ranges`). A schema of
+    /// two or more databases reads them, and a debug build asserts they are set.
+    pub dropped: Option<&'a [Span]>,
 }
 
 /// The scopes, transaction blocks and record reads of one file.
@@ -113,6 +116,10 @@ pub struct FileScopes {
     updates: Vec<BlockUpdate>,
     write_unknowns: Vec<BlockUnknown>,
     unknown: Vec<Unknown>,
+    spellings: FxHashMap<u32, Spelling>,
+    likes: FxHashMap<u32, TableId>,
+    #[cfg(feature = "test-names")]
+    names: Vec<(u32, Table)>,
 }
 
 impl FileScopes {
@@ -134,6 +141,26 @@ impl FileScopes {
     /// One buffer.
     pub fn buffer(&self, id: BufferId) -> &Buffer {
         &self.buffers[id.index()]
+    }
+
+    /// How to write the full name of the table that the abbreviated table
+    /// name at byte offset `at` means, so that it means the same table there.
+    /// `None` for every other offset, and in a schema of one database.
+    pub fn spelling_at(&self, at: u32) -> Option<Spelling> {
+        self.spellings.get(&at).copied()
+    }
+
+    /// The database table of the `LIKE` of a temp-table, whose name starts at
+    /// `at`, in a schema of two or more databases.
+    pub fn like_table(&self, at: u32) -> Option<TableId> {
+        self.likes.get(&at).copied()
+    }
+
+    /// The table of each name that the binder read as a record, by the byte
+    /// offset of the name. Empty in a schema of one database.
+    #[cfg(feature = "test-names")]
+    pub fn names(&self) -> &[(u32, Table)] {
+        &self.names
     }
 
     /// Every record read, in source order.
@@ -316,7 +343,35 @@ pub fn analyze_flow_inherited(
         source,
         tokens,
     } = input;
-    let collected = collect::collect(program, pools, source, tokens, flow, options);
+    let mut events = Vec::new();
+    let multi = schema.is_some_and(|s| s.is_multi());
+    let collected = collect::collect(
+        program,
+        pools,
+        source,
+        tokens,
+        flow,
+        options,
+        multi.then_some(&mut events),
+    );
+    // The operand reader takes the tokens without the comments.
+    let comment_free: Vec<oxabl_lexer::Token> = if multi {
+        debug_assert!(options.dropped.is_some(), "set `ScopeOptions::dropped`");
+        let significant = tokens
+            .iter()
+            .filter(|t| t.kind != oxabl_lexer::Kind::Comment);
+        significant.copied().collect()
+    } else {
+        Vec::new()
+    };
+    let log = multi.then(|| resolve::Log {
+        events,
+        pools,
+        source,
+        tokens: &comment_free,
+        dropped: options.dropped.unwrap_or_default(),
+        recovered: options.parse_recovered,
+    });
     let mut file_unknown: Vec<Unknown> = Vec::new();
     if options.parse_recovered {
         file_unknown.push(Unknown {
@@ -330,8 +385,9 @@ pub fn analyze_flow_inherited(
             at: Span::DUMMY,
         });
     }
-    let mut res = resolve::resolve(&collected, flow, schema, inherited);
+    let mut res = resolve::resolve(log.as_ref(), &collected, flow, schema, inherited);
     let scope_of = scopes::assign(&mut res, flow);
+    file_unknown.append(&mut res.file_unknowns);
 
     // Unknowns: per buffer, per unit (every buffer the unit can see), file.
     for (b, u) in std::mem::take(&mut res.buffer_unknowns) {
@@ -520,5 +576,9 @@ pub fn analyze_flow_inherited(
         updates,
         write_unknowns,
         unknown: file_unknown,
+        spellings: res.spellings,
+        likes: res.likes,
+        #[cfg(feature = "test-names")]
+        names: res.names,
     }
 }

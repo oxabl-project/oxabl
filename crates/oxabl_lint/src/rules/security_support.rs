@@ -28,7 +28,7 @@ fn assigns_a_record(ctx: &AnalysisContext, effect: &Effect) -> bool {
 /// assigns a record that way, so the name is a field, of a record that the
 /// analysis did not see, and it was read as the table of the same name.
 fn names_a_value(ctx: &AnalysisContext, table: &Table, at: Span) -> bool {
-    let (Table::Database(table) | Table::Unknown(table)) = table else {
+    let (Table::Database { name: table, .. } | Table::Unknown(table)) = table else {
         return false;
     };
     let (start, end) = (at.start as usize, at.end as usize);

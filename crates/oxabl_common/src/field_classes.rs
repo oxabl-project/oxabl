@@ -93,24 +93,44 @@ impl Part {
     }
 }
 
-/// A `Table.Field` pattern, with the pattern language of the table policy in
-/// each part. It names no database.
+/// A `Table.Field` or `database.Table.Field` pattern, with the pattern language
+/// of the table policy in each part. A database may be named only where the
+/// schema has two or more.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldPattern {
+    database: Option<Part>,
     table: Part,
     field: Part,
 }
 
 impl FieldPattern {
+    /// Why a pattern that names a database is not one of a schema of one
+    /// database.
+    pub const WITHOUT_DATABASE: &str = "write the pattern as `Table.Field`, without the database";
+
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut parts = text.trim().split('.');
-        let (Some(table), Some(field), None) = (parts.next(), parts.next(), parts.next()) else {
-            return Err("write the pattern as `Table.Field`, without the database".to_string());
+        let mut parts = text.trim().rsplit('.');
+        let (Some(field), Some(table), database, None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Self::WITHOUT_DATABASE.to_string());
         };
         Ok(FieldPattern {
+            database: database.map(Part::parse).transpose()?,
             table: Part::parse(table)?,
             field: Part::parse(field)?,
         })
+    }
+
+    pub fn names_database(&self) -> bool {
+        self.database.is_some()
+    }
+
+    /// Whether the pattern takes a database that has the names `names`.
+    pub fn matches_database<'a>(&self, mut names: impl Iterator<Item = &'a str>) -> bool {
+        self.database
+            .as_ref()
+            .is_none_or(|own| names.any(|name| own.matches(name)))
     }
 
     pub fn matches_table(&self, table: &str) -> bool {
@@ -126,7 +146,8 @@ impl FieldPattern {
 /// against its tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FieldClasses {
-    /// Table, then field, both in lower case.
+    /// Table, then field, both in lower case. A table of a schema of two or
+    /// more databases is `database.table`.
     tables: BTreeMap<String, BTreeMap<String, ClassSet>>,
 }
 
@@ -145,8 +166,8 @@ impl FieldClasses {
         self.tables.is_empty()
     }
 
-    /// The classes of a field. `table` and `field` are full names with no
-    /// database, in any letter case.
+    /// The classes of a field. `table` and `field` are full names in any
+    /// letter case, and `table` is as `Schema::qualified_name` gives it.
     pub fn of(&self, table: &str, field: &str) -> ClassSet {
         self.tables
             .get(&table.to_ascii_lowercase())

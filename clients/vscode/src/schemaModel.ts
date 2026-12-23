@@ -95,6 +95,8 @@ export interface SchemaSequence {
 
 export interface SchemaDatabase {
   name: string;
+  /** The database that reads the file, with two or more databases; a shared file is listed once for each. */
+  logicalName?: string | null;
   path: string;
   uri: string | null;
   complete: boolean;
@@ -115,9 +117,59 @@ export interface SchemaAnswer {
 
 /** The answer of `oxabl/schemaTable`, or `null` for no such table. */
 export interface TableAnswer {
-  database: { name: string; path: string; uri: string | null; complete: boolean };
+  database: { name: string; logicalName?: string | null; path: string; uri: string | null; complete: boolean };
   table: SchemaTable;
 }
+
+/** One database of a project with two or more, and its `.df` files in load order. */
+export interface LogicalDatabase {
+  name: string;
+  files: SchemaDatabase[];
+}
+
+/** The files grouped by database; `undefined` with one database, where the files are the top of the tree. */
+export function logicalDatabases(databases: SchemaDatabase[]): LogicalDatabase[] | undefined {
+  const groups = new Map<string, SchemaDatabase[]>();
+  for (const database of databases) {
+    if (database.logicalName) {
+      const files = groups.get(database.logicalName) ?? [];
+      files.push(database);
+      groups.set(database.logicalName, files);
+    }
+  }
+  return groups.size ? [...groups].map(([name, files]) => ({ name, files })) : undefined;
+}
+
+/**
+ * The parts that tell one file of the tree from another: a shared file is in it
+ * once for each of its databases, and VS Code refuses two items with one id.
+ */
+export const fileKey = (database: SchemaDatabase): string[] =>
+  database.logicalName ? [database.logicalName, database.path] : [database.path];
+
+/**
+ * Where an open page of the file `uri` in the database `logicalName` is in a new
+ * answer: it stays while the name is a database, else it goes to the one
+ * database that reads the file now. `undefined`: no one database answers for it.
+ * An answer with no database says nothing, so the page stays.
+ */
+export function pageDatabase(
+  databases: SchemaDatabase[],
+  uri: string,
+  logicalName: string | undefined,
+): SchemaDatabase | "stays" | undefined {
+  if (!databases.length || databases.some((d) => (d.logicalName ?? undefined) === logicalName)) {
+    return "stays";
+  }
+  const readers = databases.filter((d) => d.uri === uri);
+  return readers.length === 1 ? readers[0] : undefined;
+}
+
+/** What a page says after a table name: the file, with its database when the two names differ. */
+export const databaseTitle = (database: { name: string; logicalName?: string | null }): string =>
+  database.logicalName && database.logicalName.toLowerCase() !== database.name.toLowerCase()
+    ? `${database.logicalName}: ${database.name}`
+    : database.name;
 
 const has = (text: string | null | undefined, query: string): boolean =>
   !!text && text.toLowerCase().includes(query);
@@ -384,7 +436,7 @@ ${fieldTriggers.map(({ field: f, trigger }) => triggerRows([trigger], `<td>${lin
       : "",
   ].join("");
   const facts = [
-    ["Database", `${database.name} (${database.path})`],
+    ["Database", `${database.logicalName ?? database.name} (${database.path})`],
     ["Label", table.label],
     ["Description", table.description],
     ["Dump name", table.dumpName],

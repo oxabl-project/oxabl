@@ -1,0 +1,146 @@
+# The change rules of docs/design/multi-database.md, "Which changes reach each kind of name".
+# `db` and `variant` as in multi_database.cases; `-seq:name` drops a sequence.
+# `change name before after`: two variants.
+# `unsure` is `db check`'s own answer: the design makes every name that a layout change can move
+# not known, and leaves open what an unknown alias or a computed database names. A new field that
+# makes a bare field name ambiguous is `unsure` with one database too. `fails/rebinds`: `db check`
+# judges names and does not check that the record that a name now means is in scope (93).
+# A name that the change makes ambiguous is `fails`: `db check` lists the new `LINT0011` error.
+# A case: name, change, effect, program. The effect of the change on the compiler is `same`,
+# `rebinds` or `fails`; `compiler/oxabl` when `db check` says another one.
+
+db dba acct(k!,ka) onlya(x) item(i!) seq:seqa
+db dbb acct(k,kb) onlyb(y) seq:seqb
+db dbc onlya(x) seq:seqa
+
+variant base dba dbb
+variant itemx dba dbb +itemx(i)
+variant add-onlya dba dbb +onlya(x)
+variant add-itemx-a dba +itemx(i) dbb
+variant add-zzz dba +zzz(z) dbb
+variant drop-onlya dba -onlya dbb
+variant drop-onlyb dba dbb -onlyb
+variant drop-acct-a dba -acct dbb
+variant drop-acct-b dba dbb -acct
+variant drop-item dba -item dbb +itemx(i)
+variant ren-onlya dba -onlya +onlyz(x) dbb
+variant ren-onlyb dba dbb -onlyb +onlya(x)
+variant seq-add-b dba dbb +seq:seqa
+variant seq-drop-a dba -seq:seqa dbb
+variant field-drop dba -acct +acct(k!) dbb
+variant field-add dba dbb -onlyb +onlyb(y,x)
+variant index-drop dba -item +item(i) dbb
+variant seq-ren-a dba -seq:seqa +seq:seqz dbb
+variant seq-ren-b dba dbb -seq:seqb +seq:seqa
+variant third dba dbb dbc
+variant meta-add dba dbb +_sequenx(z)
+variant xx dba dbb session:xx=dba
+variant xx-add dba dbb +onlya(x) session:xx=dba
+variant xx-drop dba -onlya dbb session:xx=dba
+variant app dba dbb session:app=dba declare:app=dba
+variant app-add dba dbb +onlya(x) session:app=dba declare:app=dba
+variant app-drop dba -onlya dbb session:app=dba declare:app=dba
+variant run-add dba +onlyb(y) dbb
+variant pos dba +dbb(fa) dbb
+variant pos-add dba +dbb(fa) dbb +fa(z)
+variant pos-zzz dba +dbb(fa) dbb +zzz(z)
+
+change add-other base add-onlya
+change add-abbrev-other base itemx
+change add-abbrev-own base add-itemx-a
+change add-unrelated base add-zzz
+change drop-own base drop-onlya
+change drop-other base drop-onlyb
+change drop-acct-a base drop-acct-a
+change drop-acct-b base drop-acct-b
+change drop-shadowed itemx drop-item
+change rename-own base ren-onlya
+change rename-other base ren-onlyb
+change seq-add-other base seq-add-b
+change seq-drop-own base seq-drop-a
+change seq-rename-own base seq-ren-a
+change seq-rename-other base seq-ren-b
+change field-drop base field-drop
+change field-add base field-add
+change index-drop base index-drop
+change layout base third
+change meta-add base meta-add
+change xx-add xx xx-add
+change xx-drop xx xx-drop
+change app-add app app-add
+change app-drop app app-drop
+change run-add base run-add
+change position-add pos pos-add
+change position-unrelated pos pos-zzz
+
+# An unqualified table name, exact or abbreviated, bound or not.
+exact-add add-other fails FIND FIRST onlya.
+exact-unrelated add-unrelated same FIND FIRST onlya.
+abbrev-add-other add-abbrev-other fails FIND FIRST it.
+abbrev-add-own add-abbrev-own fails FIND FIRST it.
+exact-abbrev-add add-abbrev-other same FIND FIRST item.
+exact-drop drop-own fails FIND FIRST onlya.
+exact-drop-other drop-other same FIND FIRST onlya.
+exact-rename rename-own fails FIND FIRST onlya.
+exact-rename-other rename-other fails FIND FIRST onlya.
+shadowed-drop drop-shadowed rebinds FIND FIRST item.
+bound-add add-other same FIND FIRST dba.onlya. FIND FIRST onlya.
+bound-drop-other drop-acct-b same FIND FIRST dba.acct. FIND FIRST acct.
+bound-drop-own drop-acct-a fails FIND FIRST dba.acct. FIND FIRST acct.
+bound-layout layout same/unsure FIND FIRST dba.onlya. FIND FIRST onlya.
+exact-layout layout fails FIND FIRST onlya.
+
+# A qualified name.
+qualified-add add-other same FIND FIRST dba.onlya.
+qualified-abbrev-add add-abbrev-own fails FIND FIRST dba.it.
+qualified-abbrev-other add-abbrev-other same FIND FIRST dba.it.
+qualified-drop drop-own fails FIND FIRST dba.onlya.
+qualified-drop-other drop-other same FIND FIRST dba.onlya.
+qualified-rename rename-own fails FIND FIRST dba.onlya.
+qualified-layout layout same FIND FIRST dba.onlya.
+dictdb-add add-other same FIND FIRST dictdb.onlya.
+dictdb-drop drop-own fails FIND FIRST dictdb.onlya.
+alias-add app-add same FIND FIRST app.onlya.
+alias-drop app-drop fails FIND FIRST app.onlya.
+
+# An alias that the configuration does not declare.
+unknown-add xx-add same/unsure FIND FIRST xx.onlya.
+unknown-drop xx-drop fails FIND FIRST xx.onlya.
+
+# A field position.
+position-unrelated position-unrelated same FIND FIRST dbb NO-ERROR. DISPLAY dbb.fa.
+position-add position-add fails/rebinds FIND FIRST dbb NO-ERROR. DISPLAY dbb.fa.
+
+# A name built at run time.
+runtime-add run-add rebinds DEFINE VARIABLE h AS HANDLE NO-UNDO. CREATE BUFFER h FOR TABLE "onlyb". PUT UNFORMATTED h:DBNAME.
+runtime-unrelated add-unrelated same DEFINE VARIABLE h AS HANDLE NO-UNDO. CREATE BUFFER h FOR TABLE "onlyb". PUT UNFORMATTED h:DBNAME.
+
+# A metaschema table.
+meta-add meta-add fails FIND FIRST dbb._sequen.
+meta-full meta-add same FIND FIRST dbb._sequence.
+
+# A sequence.
+seq-add seq-add-other fails DISPLAY NEXT-VALUE(seqa).
+seq-drop seq-drop-own fails DISPLAY NEXT-VALUE(seqa).
+seq-rename-own seq-rename-own fails DISPLAY NEXT-VALUE(seqa).
+seq-rename-other seq-rename-other fails DISPLAY NEXT-VALUE(seqa).
+seq-db-rename-other seq-rename-other same DISPLAY NEXT-VALUE(seqa, dba).
+seq-layout layout fails DISPLAY NEXT-VALUE(seqa).
+seq-db-add seq-add-other same DISPLAY NEXT-VALUE(seqa, dba).
+seq-db-drop seq-drop-own fails DISPLAY NEXT-VALUE(seqa, dba).
+seq-db-layout layout same DISPLAY NEXT-VALUE(seqa, dba).
+seq-computed-add seq-add-other same/unsure DEFINE VARIABLE d AS CHARACTER NO-UNDO. DISPLAY DYNAMIC-NEXT-VALUE("seqa", d).
+
+# A temp-table or buffer of the name goes through its operand.
+like-add add-other same DEFINE TEMP-TABLE tt LIKE dbb.onlyb. CREATE tt. DISPLAY tt.y.
+like-drop drop-other fails DEFINE TEMP-TABLE tt LIKE dbb.onlyb. CREATE tt. DISPLAY tt.y.
+tt-name-add add-other same DEFINE TEMP-TABLE onlya FIELD z AS INTEGER. FIND FIRST onlya.
+buffer-add add-other fails DEFINE BUFFER b FOR onlya. FIND FIRST b.
+
+# A field and an index.
+field-drop field-drop fails FIND FIRST dba.acct. DISPLAY acct.ka.
+field-like-drop field-drop fails DEFINE VARIABLE v LIKE dba.acct.ka.
+field-kept field-drop same FIND FIRST dba.acct. DISPLAY acct.k.
+field-add-bare field-add fails/unsure FIND FIRST onlya. FIND FIRST onlyb. DISPLAY x.
+field-add-qualified field-add same FIND FIRST onlya. FIND FIRST onlyb. DISPLAY onlya.x.
+index-drop index-drop fails FIND FIRST item USE-INDEX i.

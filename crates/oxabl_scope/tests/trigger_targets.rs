@@ -17,8 +17,26 @@ fn buffers(source: &str) -> Vec<(String, Table)> {
         .collect()
 }
 
+/// A table of the schema, to compare with.
+fn database(name: &str) -> Table {
+    let schema = oxabl_schema::test_support::schema_from_df("ADD TABLE \"any\"\n");
+    let any = oxabl_schema::fold_atom("any");
+    let answer = schema.lookup_table(&any, oxabl_schema::DatabaseScope::Any);
+    let oxabl_schema::Lookup::One(id) = answer.lookup else {
+        panic!("{answer:?}")
+    };
+    // Two tables of one database are equal when their names are.
+    Table::Database {
+        name: name.to_string(),
+        database: None,
+        id,
+        key: answer.key,
+        no_file: false,
+    }
+}
+
 fn acct(name: &str) -> (String, Table) {
-    (name.to_string(), Table::Database("acct".into()))
+    (name.to_string(), database("acct"))
 }
 
 #[test]

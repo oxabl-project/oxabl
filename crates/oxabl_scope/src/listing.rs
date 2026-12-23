@@ -10,6 +10,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::{Buffer, Table};
+
 /// One row of the block table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingBlock {
@@ -239,9 +241,58 @@ fn same_file(a: &str, b: &str) -> bool {
     long.ends_with(&short)
 }
 
-/// The last dotted segment of a buffer name, lowercase.
-pub fn buffer_key(name: &str) -> String {
-    name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase()
+/// Whether two table or buffer names can mean one thing: the last dotted
+/// segments are equal, and so are the databases when both names have one. The
+/// compiler names the database of a table where the model of one database does
+/// not.
+pub fn same_name(a: &str, b: &str) -> bool {
+    let split = |name| match str::rsplit_once(name, '.') {
+        Some((database, last)) => (Some(database), last),
+        None => (None, name),
+    };
+    let ((a_database, a), (b_database, b)) = (split(a), split(b));
+    a.eq_ignore_ascii_case(b)
+        && a_database
+            .zip(b_database)
+            .is_none_or(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// The name of a buffer of the model as the listing writes it: with its
+/// database in a schema of two or more, else the last segment; lowercase.
+fn model_buffer(buffer: &Buffer) -> String {
+    let name = buffer.name.as_str();
+    let name = name.rsplit('.').next().unwrap_or(name);
+    match &buffer.table {
+        Table::Database {
+            database: Some(database),
+            ..
+        } => format!("{database}.{name}").to_ascii_lowercase(),
+        _ => name.to_ascii_lowercase(),
+    }
+}
+
+/// Whether the listing and the model name the same buffers. Equal names pair
+/// first, so a name without a database does not take the place of another.
+fn same_buffers(listing: &[String], model: &[String]) -> bool {
+    let distinct = |names: &[String]| {
+        let mut names: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let mut left = distinct(listing);
+    let mut unpaired = distinct(model);
+    if left.len() != unpaired.len() {
+        return false;
+    }
+    unpaired.retain(|name| {
+        let found = left.iter().position(|other| other == name);
+        found.map(|at| left.swap_remove(at)).is_none()
+    });
+    unpaired.iter().all(|name| {
+        let found = left.iter().position(|other| same_name(other, name));
+        found.map(|at| left.swap_remove(at)).is_some()
+    })
 }
 
 /// Compare a listing with the model's blocks of the same compile. Blocks
@@ -299,13 +350,7 @@ pub fn compare(listing: &Listing, model: &[ModelBlock]) -> Comparison {
         match &m.buffers {
             None => c.buffers_unknown += 1,
             Some(bs) => {
-                let mut want: Vec<String> = l.buffers.iter().map(|b| buffer_key(b)).collect();
-                let mut have = bs.clone();
-                want.sort();
-                want.dedup();
-                have.sort();
-                have.dedup();
-                if want == have {
+                if same_buffers(&l.buffers, bs) {
                     c.buffers_agree += 1;
                 } else {
                     c.disagreements
@@ -377,7 +422,7 @@ pub fn model_blocks(
             let buffers = unit_known[u.unit.index()].then(|| {
                 b.buffers
                     .iter()
-                    .map(|&id| buffer_key(&scopes.buffer(id).name))
+                    .map(|&id| model_buffer(scopes.buffer(id)))
                     .collect()
             });
             out.push(ModelBlock {
@@ -423,7 +468,8 @@ mod tests {
     fn keys_ignore_directories_case_and_database() {
         assert_eq!(file_key(".\\src\\A.P"), "a.p");
         assert_eq!(file_key("src/inc/x.i"), "x.i");
-        assert_eq!(buffer_key("sports2000.Customer"), "customer");
+        assert!(same_name("sports2000.Customer", "customer"));
+        assert!(!same_name("dba.acct", "dbb.acct"));
     }
 
     #[test]

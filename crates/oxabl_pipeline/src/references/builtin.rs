@@ -299,6 +299,7 @@ impl Navigation<'_, '_> {
                     declaration: false,
                     abbreviated: false,
                     write: false,
+                    uncertain: false,
                     expanded: span,
                 }),
                 None => unplaced += 1,

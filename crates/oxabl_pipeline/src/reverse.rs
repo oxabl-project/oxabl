@@ -42,7 +42,7 @@
 //! with one.
 
 use oxabl_common::cmp_paths;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,9 +55,10 @@ use oxabl_analyze::{
 use oxabl_ast::Span;
 use oxabl_index::calls::DynamicCalls;
 use oxabl_index::{
-    DegradedReason, DependencyEdges, EdgeKind, EdgeTarget, UnresolvedReference,
+    DegradedReason, DependencyEdges, EdgeKind, EdgeTarget, UnresolvedReference, lookup_target,
     search::normalize_lexically,
 };
+use oxabl_schema::{KeyScope, LookupSpace, Schema};
 use oxabl_semantic::UnresolvedReason;
 
 use crate::LintPipeline;
@@ -74,6 +75,9 @@ pub fn dependency_section(edges: &DependencyEdges, index_revision: u32) -> Depen
         edges: edges
             .edges()
             .iter()
+            // A lookup key is how a schema change finds the file, not a
+            // dependency of it.
+            .filter(|edge| edge.kind != EdgeKind::SchemaLookup)
             .map(|edge| DependencyEdgeRow {
                 via: edge.kind.as_str().to_string(),
                 target: edge.target.key().to_string(),
@@ -82,7 +86,8 @@ pub fn dependency_section(edges: &DependencyEdges, index_revision: u32) -> Depen
                     // An include mints no index id, and a table has no file.
                     EdgeTarget::IncludePath(_)
                     | EdgeTarget::SchemaTable(_)
-                    | EdgeTarget::SchemaSequence(_) => None,
+                    | EdgeTarget::SchemaSequence(_)
+                    | EdgeTarget::SchemaLookup(_) => None,
                 },
                 span: edge.span.map(span_row),
                 include_site: edge.include_site.map(span_row),
@@ -123,6 +128,9 @@ pub enum Subject {
     Table(String),
     /// A schema sequence, by folded name.
     Sequence(String),
+    /// A lookup key of a schema of two or more databases, or a qualifier edge,
+    /// as [`EdgeTarget::SchemaLookup`] writes it.
+    Lookup(String),
 }
 
 impl Subject {
@@ -139,6 +147,11 @@ impl Subject {
     /// A sequence subject, name folded.
     pub fn sequence(name: &str) -> Self {
         Subject::Sequence(name.to_ascii_lowercase())
+    }
+
+    /// The subject of a name whose candidate tables were cut: any table.
+    pub fn any_table() -> Self {
+        Subject::Table(EdgeTarget::any_table().key().to_string())
     }
 
     /// The subject of the dynamic sequence calls: files that can read any
@@ -628,6 +641,9 @@ pub struct ReverseGraph {
     /// The calls that no static search follows, of every file the pass
     /// analysed.
     dynamic: DynamicCalls,
+    /// The table names of a schema of two or more databases, folded, each both
+    /// as `table` and as `db.table`. `None` with one database.
+    exact_tables: Option<Arc<FxHashSet<String>>>,
 }
 
 impl ReverseGraph {
@@ -638,7 +654,9 @@ impl ReverseGraph {
     pub fn estimated_heap_bytes(&self) -> usize {
         let subject_bytes = |subject: &Subject| match subject {
             Subject::File(path) => path.to_string_lossy().len(),
-            Subject::Table(name) | Subject::Sequence(name) => name.capacity(),
+            Subject::Table(name) | Subject::Sequence(name) | Subject::Lookup(name) => {
+                name.capacity()
+            }
         };
         let unresolved_bytes = |row: &UnresolvedEntry| row.reference.name.capacity();
 
@@ -1055,6 +1073,7 @@ impl ReverseGraph {
                 .map(|root| normalize_lexically(root))
                 .collect(),
             dynamic: DynamicCalls::default(),
+            exact_tables: exact_tables(&pipeline.config().schema),
         }
     }
 
@@ -1197,6 +1216,7 @@ impl ReverseGraph {
             EdgeTarget::IndexedFile { file, .. } => pipeline.indexed_path(*file).map(Subject::file),
             EdgeTarget::SchemaTable(name) => Some(Subject::table(name.as_str())),
             EdgeTarget::SchemaSequence(name) => Some(Subject::sequence(name.as_str())),
+            EdgeTarget::SchemaLookup(key) => Some(Subject::Lookup(key.as_str().to_string())),
         }
     }
 
@@ -1229,7 +1249,7 @@ impl ReverseGraph {
     pub fn dependents(&self, subject: &Subject) -> Dependents {
         Dependents {
             dependents: self
-                .file_edges(subject)
+                .reached_edges(&self.reached(subject))
                 .iter()
                 .map(|edge| Dependent {
                     file: self.file_path(edge.file).to_path_buf(),
@@ -1250,10 +1270,9 @@ impl ReverseGraph {
     /// `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`, which can read any
     /// sequence ([`Subject::any_sequence`]). A file in both lists has one row.
     pub fn sequence_dependents(&self, name: &str) -> Dependents {
-        let named = self.file_edges(&Subject::sequence(name));
-        let any = self.file_edges(&Subject::any_sequence());
-        let mut rows: Vec<FileEdge> = named.iter().chain(any).cloned().collect();
-        sort_dependents(&mut rows);
+        let mut subjects = self.reached(&Subject::sequence(name));
+        subjects.push(Subject::any_sequence());
+        let rows = self.reached_edges(&subjects);
         Dependents {
             dependents: rows
                 .iter()
@@ -1265,6 +1284,77 @@ impl ReverseGraph {
                 .collect(),
             unresolved: Vec::new(),
         }
+    }
+
+    /// The subjects whose files depend on `subject`: itself and, with two or
+    /// more databases, for a `db.name`, the name whose candidates were cut and
+    /// the lookup keys that a change of the name can reach.
+    ///
+    /// The probe reads each prefix of a table name, but for a strict prefix that
+    /// is the name of a table of the scope: an exact name wins over every
+    /// abbreviation, so no change of a longer name moves it. A sequence takes no
+    /// abbreviation, and a run-time literal takes exact names only.
+    fn reached(&self, subject: &Subject) -> Vec<Subject> {
+        let mut subjects = vec![subject.clone()];
+        let Some(exact) = &self.exact_tables else {
+            return subjects;
+        };
+        let lookup = |space, scope: &KeyScope, written: &str| {
+            Subject::Lookup(lookup_target(space, scope, written))
+        };
+        match subject {
+            Subject::Table(qualified) => {
+                let Some((database, name)) = qualified.split_once('.') else {
+                    return subjects;
+                };
+                subjects.push(Subject::any_table());
+                let in_database = KeyScope::In(database.into());
+                for end in (1..=name.len()).filter(|&end| name.is_char_boundary(end)) {
+                    let written = &name[..end];
+                    let full = end == name.len();
+                    if full || !exact.contains(written) {
+                        subjects.push(lookup(LookupSpace::Table, &KeyScope::Any, written));
+                    }
+                    if full || !exact.contains(&format!("{database}.{written}")) {
+                        subjects.push(lookup(LookupSpace::Table, &in_database, written));
+                    }
+                }
+                subjects.push(lookup(LookupSpace::Table, &KeyScope::Runtime, name));
+            }
+            Subject::Sequence(qualified) => {
+                let Some((database, name)) = qualified.split_once('.') else {
+                    return subjects;
+                };
+                let in_database = KeyScope::In(database.into());
+                subjects.push(lookup(LookupSpace::Sequence, &KeyScope::Any, name));
+                subjects.push(lookup(LookupSpace::Sequence, &in_database, name));
+            }
+            Subject::File(_) | Subject::Lookup(_) => {}
+        }
+        subjects
+    }
+
+    /// The edges of `subjects` together, one for each file and kind. A file
+    /// that only a lookup key finds has the kind of the name the key is for, so
+    /// no caller sees [`EdgeKind::SchemaLookup`] from a table or a sequence.
+    fn reached_edges(&self, subjects: &[Subject]) -> Vec<FileEdge> {
+        let found_as = match subjects.first() {
+            Some(Subject::Table(_)) => Some(EdgeKind::SchemaTable),
+            Some(Subject::Sequence(_)) => Some(EdgeKind::SchemaSequence),
+            _ => None,
+        };
+        let mut rows: Vec<FileEdge> = Vec::new();
+        for subject in subjects {
+            let probed = matches!(subject, Subject::Lookup(_));
+            rows.extend(self.file_edges(subject).iter().map(|edge| FileEdge {
+                kind: found_as.filter(|_| probed).unwrap_or(edge.kind),
+                ..*edge
+            }));
+        }
+        // Stable, so an edge of the object itself stays ahead of a probed one.
+        rows.sort_by(|a, b| a.file.cmp(&b.file).then(a.kind.cmp(&b.kind)));
+        rows.dedup_by(|a, b| a.file == b.file && a.kind == b.kind);
+        rows
     }
 
     /// The edges of the files that depend on `subject`, ordered by file and
@@ -1342,7 +1432,7 @@ impl ReverseGraph {
             Subject::Table(name) => vec![(name.clone(), NameShape::Table)],
             // An unresolved use of a sequence is not a row: the resolve pass
             // records no unresolved reference for a name the schema lacks.
-            Subject::Sequence(_) => Vec::new(),
+            Subject::Sequence(_) | Subject::Lookup(_) => Vec::new(),
             Subject::File(path) => {
                 let mut names = Vec::new();
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -1431,7 +1521,9 @@ impl ReverseGraph {
             }
         };
         for subject in subjects {
-            walk(self.file_edges(subject), &mut queue);
+            for reached in self.reached(subject) {
+                walk(self.file_edges(&reached), &mut queue);
+            }
         }
         while let Some(current) = queue.pop_front() {
             let owner = Subject::File(self.file_path(current).to_path_buf());
@@ -1496,6 +1588,12 @@ impl ReverseGraph {
         }
     }
 
+    /// Whether the graph is of a schema of two or more databases, whose tables
+    /// and sequences a [`Subject`] names `database.name`.
+    pub(crate) fn is_multi(&self) -> bool {
+        self.exact_tables.is_some()
+    }
+
     /// The folded names of the tables that at least one file depends on, in no
     /// order.
     pub fn table_names(&self) -> impl Iterator<Item = &str> {
@@ -1503,6 +1601,32 @@ impl ReverseGraph {
             Subject::Table(name) => Some(name.as_str()),
             _ => None,
         })
+    }
+
+    /// The files with a qualifier edge `q:x` (a field-position `x.y` whose `x`
+    /// was a record and no database), each with how many it has.
+    pub fn qualifier_files(&self) -> BTreeMap<PathBuf, usize> {
+        let mut out = BTreeMap::new();
+        for (subject, edges) in &self.dependents {
+            let Subject::Lookup(key) = subject else {
+                continue;
+            };
+            if !key.starts_with("q:") {
+                continue;
+            }
+            let files: BTreeSet<GraphFileId> = edges.iter().map(|edge| edge.file).collect();
+            for file in files {
+                *out.entry(self.file_path(file).to_path_buf()).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// Every table, sequence and lookup key that a file depends on, in no order.
+    pub fn schema_subjects(&self) -> impl Iterator<Item = &Subject> {
+        self.dependents
+            .keys()
+            .filter(|subject| !matches!(subject, Subject::File(_)))
     }
 
     /// Files the pass could not analyse. Never folded into "depends on nothing".
@@ -1674,7 +1798,7 @@ impl ReverseGraph {
             .iter()
             .chain(self.dependents.keys().filter_map(|subject| match subject {
                 Subject::File(path) => Some(path),
-                Subject::Table(_) | Subject::Sequence(_) => None,
+                Subject::Table(_) | Subject::Sequence(_) | Subject::Lookup(_) => None,
             }))
             .filter(|path| keep(path))
             .cloned()
@@ -1739,7 +1863,7 @@ impl Degraded {
     /// preprocessor dropped. A statement that the parser does not model hides no
     /// such use.
     pub fn can_hide_uses(&self) -> bool {
-        hides_calls(self)
+        hides_calls(self) || self.reasons.contains(&DegradedReason::TooManyOperands)
     }
 }
 
@@ -1785,6 +1909,18 @@ enum DegradedScope {
     Any,
 }
 
+/// The set of [`ReverseGraph::reached`]: the table names of `schema`, with and
+/// without their database. `None` with one database.
+fn exact_tables(schema: &Schema) -> Option<Arc<FxHashSet<String>>> {
+    schema.is_multi().then(|| {
+        let names = schema.tables().flat_map(|(id, table)| {
+            let qualified = schema.qualified_key(id).to_string();
+            [qualified, table.name.to_string()]
+        });
+        Arc::new(names.collect())
+    })
+}
+
 /// Plain-words reason for a degraded file, or `None` when the scope counts
 /// none of its degradations.
 fn degraded_reason(
@@ -1799,6 +1935,12 @@ fn degraded_reason(
             DegradedReason::ParseRecovered => {
                 if scope == DegradedScope::Any {
                     parts.push("parse error".to_string());
+                }
+            }
+            DegradedReason::TooManyOperands => {
+                if scope == DegradedScope::Any {
+                    let words = "a statement has more table operands than oxabl reads";
+                    parts.push(words.to_string());
                 }
             }
             DegradedReason::UnmodelledStatement => {

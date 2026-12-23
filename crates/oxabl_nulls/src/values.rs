@@ -1,4 +1,5 @@
 //! Local unknown-value facts. Low-confidence operations produce Unknown.
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use oxabl_ast::{
@@ -13,6 +14,7 @@ use oxabl_flow::{Cfg, Edge, EdgeKind, FileFlow, FileInput, NodeIx, NodeKind, Uni
 use oxabl_scope::{BufferId, ReadKind, UpdateKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::analysis::of_databases;
 use crate::fields::{self, Effects, FieldSources};
 
 #[path = "value_fact.rs"]
@@ -146,6 +148,8 @@ struct Problem<'a> {
     call_writes: Vec<usize>,
     /// Buffers named by `AVAILABLE` in the unit, for correlated tests.
     buffers: FxHashMap<String, usize>,
+    /// See [`resolved_buffers`].
+    available: &'a FxHashMap<u32, BufferId>,
     /// The header of each counted loop whose constant bounds make its body
     /// run, with the index of its [`Fact::fresh`] atom.
     counted: FxHashMap<NodeIx, usize>,
@@ -277,8 +281,34 @@ fn is_available(name: &str) -> bool {
     (5..=9).contains(&name.len()) && "AVAILABLE"[..name.len()].eq_ignore_ascii_case(name)
 }
 
-/// The buffer `AVAILABLE b` or `AVAILABLE(db.b)` tests.
-fn available_buffer(pools: &AstPools, e: ExprId) -> Option<&str> {
+/// The key of the buffer `AVAILABLE` tests: its name, or the buffer that the
+/// scope analysis resolved at the operand, where `resolved` has it.
+fn available_key<'p>(
+    pools: &'p AstPools,
+    e: ExprId,
+    resolved: &FxHashMap<u32, BufferId>,
+) -> Option<Cow<'p, str>> {
+    let (name, at) = available_buffer(pools, e)?;
+    Some(match resolved.get(&at) {
+        Some(buffer) => Cow::Owned(format!("#{}", buffer.index())),
+        None => Cow::Borrowed(name),
+    })
+}
+
+/// The buffers that `AVAILABLE` operands resolve to, by their offset. Empty
+/// where a name is one buffer, so that the name is the key.
+fn resolved_buffers(scopes: Option<&oxabl_scope::FileScopes>) -> FxHashMap<u32, BufferId> {
+    scopes
+        .filter(|s| s.buffers().iter().any(|b| of_databases(&b.table)))
+        .map(|s| {
+            let records = s.references().iter().filter(|r| !r.field);
+            records.map(|r| (r.at.start, r.buffer)).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The name in `AVAILABLE b` or `AVAILABLE(db.b)`, and where it is written.
+fn available_buffer(pools: &AstPools, e: ExprId) -> Option<(&str, u32)> {
     let E::FunctionCall { name, arguments } = &pools.expr(e).kind else {
         return None;
     };
@@ -286,11 +316,13 @@ fn available_buffer(pools: &AstPools, e: ExprId) -> Option<&str> {
     if !is_available(pools.ident(*name)) || args.len() != 1 {
         return None;
     }
-    match &pools.expr(args[0]).kind {
-        E::Identifier(i) => Some(pools.ident(*i)),
-        E::FieldAccess { field, .. } => Some(pools.ident(*field)),
-        _ => None,
-    }
+    let operand = pools.expr(args[0]);
+    let name = match &operand.kind {
+        E::Identifier(i) => pools.ident(*i),
+        E::FieldAccess { field, .. } => pools.ident(*field),
+        _ => return None,
+    };
+    Some((name, operand.span.start))
 }
 
 /// Visit `e` and every subexpression.
@@ -697,7 +729,8 @@ impl Problem<'_> {
         if let Some(i) = self.variable(e) {
             return Fact::flag(self.tracked, i).map(|a| (a, true));
         }
-        let k = lookup(&self.buffers, available_buffer(self.pools, e)?)?;
+        let key = available_key(self.pools, e, self.available)?;
+        let k = lookup(&self.buffers, &key)?;
         Some((Fact::buffer(self.tracked, self.counted.len(), k), false))
     }
     fn forget_buffers(&self, f: &mut Fact) {
@@ -2441,8 +2474,10 @@ pub(crate) fn analyze(
     input: FileInput<'_>,
     flow: &FileFlow,
     elided: &[u32],
+    scopes: Option<&oxabl_scope::FileScopes>,
 ) -> (Vec<ValueUse>, Vec<UnitValues>) {
-    analyze_inspect(input, flow, elided, None, &mut |_, _, _| {})
+    let run = Run::Locals(scopes);
+    analyze_inspect(input, flow, elided, run, &mut |_, _, _| {})
 }
 
 /// The uses of database fields that may hold `?`, and the units whose solve
@@ -2453,7 +2488,8 @@ pub(crate) fn analyze_fields(
     elided: &[u32],
     sources: &FieldSources<'_>,
 ) -> (Vec<ValueUse>, Vec<UnitId>) {
-    let (uses, facts) = analyze_inspect(input, flow, elided, Some(sources), &mut |_, _, _| {});
+    let run = Run::Fields(sources);
+    let (uses, facts) = analyze_inspect(input, flow, elided, run, &mut |_, _, _| {});
     let exhausted = facts
         .iter()
         .filter(|f| f.exhausted)
@@ -2462,12 +2498,20 @@ pub(crate) fn analyze_fields(
     (uses, exhausted)
 }
 
+/// What a solve is over: the locals, with the scope analysis where the caller
+/// has one, or the database fields.
+#[derive(Clone, Copy)]
+enum Run<'a> {
+    Locals(Option<&'a oxabl_scope::FileScopes>),
+    Fields(&'a FieldSources<'a>),
+}
+
 /// [`analyze`], showing each solved unit to `inspect`.
 fn analyze_inspect(
     input: FileInput<'_>,
     flow: &FileFlow,
     elided: &[u32],
-    fields: Option<&FieldSources<'_>>,
+    run: Run<'_>,
     inspect: &mut dyn FnMut(&Cfg, &Problem<'_>, &Solution<Fact>),
 ) -> (Vec<ValueUse>, Vec<UnitValues>) {
     let FileInput {
@@ -2476,7 +2520,12 @@ fn analyze_inspect(
         source,
         tokens,
     } = input;
+    let (scopes, fields) = match run {
+        Run::Locals(scopes) => (scopes, None),
+        Run::Fields(sources) => (Some(sources.scopes), Some(sources)),
+    };
     let unit_fields = fields.map(|input| fields::collect(source, input));
+    let available = resolved_buffers(scopes);
     let mut all = Vec::new();
     for s in pools.stmt_iter(program) {
         children(pools, s, &mut all);
@@ -2662,6 +2711,7 @@ fn analyze_inspect(
             repeat_vars: &repeat_vars,
             call_writes: Vec::new(),
             buffers: FxHashMap::default(),
+            available: &available,
             counted: FxHashMap::default(),
             tracked: 0,
             fields_only: fields.is_some(),
@@ -2817,7 +2867,7 @@ fn analyze_inspect(
         for s in p.statements.values() {
             for e in expressions(pools, s) {
                 walk(pools, e, &mut |e| {
-                    if let Some(b) = available_buffer(pools, e) {
+                    if let Some(b) = available_key(pools, e, &available) {
                         let next = buffers.len();
                         buffers.entry(b.to_ascii_lowercase()).or_insert(next);
                     }
@@ -2951,6 +3001,7 @@ mod tests {
             };
             let repeat_vars = FxHashMap::default();
             let when_values = FxHashSet::default();
+            let available = FxHashMap::default();
             let mut table = FoldedNames::from_pool(&program.pools.names);
             let (a, b) = (table.intern("a"), table.intern("b"));
             let p = Problem {
@@ -2982,6 +3033,7 @@ mod tests {
                 repeat_vars: &repeat_vars,
                 call_writes: Vec::new(),
                 buffers: FxHashMap::default(),
+                available: &available,
                 counted: FxHashMap::default(),
                 tracked: 2,
                 fields_only: false,
@@ -3030,7 +3082,7 @@ mod tests {
             let source = programs.program();
             let (tokens, program, flow) = parse(&source);
             let input = FileInput::new(program.statements, &program.pools, &source, &tokens);
-            let (_, facts) = analyze(input, &flow, &[]);
+            let (_, facts) = analyze(input, &flow, &[], None);
             assert!(
                 facts.iter().all(|f| !f.exhausted),
                 "program {k} spent its budget:\n{source}"
@@ -3045,38 +3097,44 @@ mod tests {
             let source = programs.program();
             let (tokens, program, flow) = parse(&source);
             let input = FileInput::new(program.statements, &program.pools, &source, &tokens);
-            analyze_inspect(input, &flow, &[], None, &mut |cfg, p, solution| {
-                let mut pool: Vec<&Fact> = Vec::new();
-                for (n, _) in cfg.nodes() {
-                    let f = solution.before(n);
-                    if !f.dead() && !pool.contains(&f) && pool.len() < 6 {
-                        pool.push(f);
+            analyze_inspect(
+                input,
+                &flow,
+                &[],
+                Run::Locals(None),
+                &mut |cfg, p, solution| {
+                    let mut pool: Vec<&Fact> = Vec::new();
+                    for (n, _) in cfg.nodes() {
+                        let f = solution.before(n);
+                        if !f.dead() && !pool.contains(&f) && pool.len() < 6 {
+                            pool.push(f);
+                        }
                     }
-                }
-                for (n, node) in cfg.nodes() {
-                    if !matches!(node.kind, NodeKind::Stmt | NodeKind::Head) {
-                        continue;
-                    }
-                    for e in cfg.successors(n) {
-                        for small in &pool {
-                            for other in &pool {
-                                let mut large = (*small).clone();
-                                large.join(other);
-                                let (mut a, mut b) = ((*small).clone(), large.clone());
-                                p.transfer_edge(cfg, n, e, &mut a);
-                                p.transfer_edge(cfg, n, e, &mut b);
-                                assert!(
-                                    a.leq(&b),
-                                    "program {k}, node {} {:?} by {:?}:\n{small:?}\n<= {large:?}\ngives {a:?}\nnot <= {b:?}\n{source}",
-                                    n.index(),
-                                    cfg.node(n).kind,
-                                    e.kind,
-                                );
+                    for (n, node) in cfg.nodes() {
+                        if !matches!(node.kind, NodeKind::Stmt | NodeKind::Head) {
+                            continue;
+                        }
+                        for e in cfg.successors(n) {
+                            for small in &pool {
+                                for other in &pool {
+                                    let mut large = (*small).clone();
+                                    large.join(other);
+                                    let (mut a, mut b) = ((*small).clone(), large.clone());
+                                    p.transfer_edge(cfg, n, e, &mut a);
+                                    p.transfer_edge(cfg, n, e, &mut b);
+                                    assert!(
+                                        a.leq(&b),
+                                        "program {k}, node {} {:?} by {:?}:\n{small:?}\n<= {large:?}\ngives {a:?}\nnot <= {b:?}\n{source}",
+                                        n.index(),
+                                        cfg.node(n).kind,
+                                        e.kind,
+                                    );
+                                }
                             }
                         }
                     }
-                }
-            });
+                },
+            );
         }
     }
 }

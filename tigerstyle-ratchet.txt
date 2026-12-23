@@ -105,7 +105,7 @@ oxabl_preprocessor clippy::expect_used 1
 oxabl_preprocessor clippy::let_underscore_must_use 1
 oxabl_preprocessor clippy::too_many_arguments 11
 oxabl_preprocessor clippy::too_many_lines 8
-oxabl_schema clippy::cast_possible_truncation 24
+oxabl_schema clippy::cast_possible_truncation 23
 oxabl_schema clippy::cast_sign_loss 1
 oxabl_schema clippy::expect_used 1
 oxabl_schema clippy::too_many_lines 2
@@ -115,7 +115,7 @@ oxabl_scope clippy::cast_possible_truncation 34
 oxabl_scope clippy::expect_used 2
 oxabl_scope clippy::let_underscore_must_use 20
 oxabl_scope clippy::too_many_arguments 8
-oxabl_scope clippy::too_many_lines 10
+oxabl_scope clippy::too_many_lines 9
 oxabl_semantic allow:clippy::too_many_arguments 1
 oxabl_semantic clippy::cast_possible_truncation 11
 oxabl_semantic clippy::expect_used 1

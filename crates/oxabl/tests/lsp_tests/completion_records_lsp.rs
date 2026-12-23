@@ -11,7 +11,8 @@ use crate::completion;
 use std::collections::BTreeSet;
 
 use completion::{
-    Answer, Case, FIELD, Files, List, SHOP_DF, SNIPPET, STRUCT, VARIABLE, documentation, new_text,
+    Answer, Case, FIELD, Files, List, MODULE, SHOP_DF, SNIPPET, STRUCT, VARIABLE, documentation,
+    new_text,
 };
 use serde_json::{Value, json};
 
@@ -410,4 +411,379 @@ fn the_server_snippets_offer_the_tables_up_to_thirty() {
     let text = new_text(answer.list().item(SNIPPET, "find")).to_string();
     assert!(text.contains("${1:Customer}"), "{text}");
     assert!(!text.contains("${1|"), "{text}");
+}
+
+const CRM_DF: &str = "ADD TABLE \"Customer\"
+  AREA \"Data\"
+
+ADD FIELD \"Segment\" OF \"Customer\" AS character
+
+ADD TABLE \"Lead\"
+  AREA \"Data\"
+
+ADD FIELD \"LeadNum\" OF \"Lead\" AS integer
+
+";
+
+/// Two databases that both have a table `Customer`.
+fn two_copies() -> Files {
+    Files::config_a(Case::Upper)
+        .file(
+            "oxabl.toml",
+            "[workspace]\nname = \"complete\"\n\
+             [workspace.sources]\ninclude_paths = [\".\"]\n\
+             [workspace.schema]\nfiles = [\"db/shop.df\", \"db/crm.df\"]\n\
+             [workspace.preprocessor]\ndatabases = [\"shop\", \"crm\"]\n\
+             [workspace.style]\nkeyword_case = \"Uppercase\"\n",
+        )
+        .file("db/crm.df", CRM_DF)
+}
+
+fn ask_multi(marked: &str) -> Answer {
+    two_copies().start().complete("main.p", marked)
+}
+
+/// The `(detail, inserted text)` of each table item named `label`.
+fn tables_named(list: &List, label: &str) -> BTreeSet<(String, String)> {
+    list.items
+        .iter()
+        .filter(|i| i["kind"].as_u64() == Some(STRUCT) && completion::label(i) == label)
+        .map(|i| {
+            let detail = i["detail"].as_str().unwrap_or_default().to_string();
+            (detail, new_text(i).to_string())
+        })
+        .collect()
+}
+
+fn pairs(wanted: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    wanted
+        .iter()
+        .map(|(detail, insert)| (detail.to_string(), insert.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_table_name_of_two_databases_is_two_items_that_insert_the_qualified_name() {
+    let answer = ask_multi("FIND FIRST |");
+    let list = answer.list();
+    assert_eq!(
+        tables_named(list, "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "crm.Customer"),
+        ])
+    );
+    assert_eq!(
+        tables_named(list, "Lead"),
+        pairs(&[("Database table, crm", "Lead")])
+    );
+    list.contains(MODULE, &["shop", "crm"]);
+}
+
+#[test]
+fn a_bound_table_name_is_inserted_plain_for_the_table_it_means() {
+    let answer = ask_multi("FIND FIRST crm.Customer.\nFIND NEXT |");
+    assert_eq!(
+        tables_named(answer.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "Customer"),
+        ])
+    );
+
+    let answer = ask_multi("FIND FIRST crm.Customer.\nDISPLAY Customer.|");
+    exactly(answer.list(), &[(FIELD, "Segment")]);
+
+    // The statement is after the cursor: the name is not bound yet.
+    let answer = ask_multi("FIND NEXT |.\nFIND FIRST crm.Customer.");
+    assert_eq!(
+        tables_named(answer.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "crm.Customer"),
+        ])
+    );
+}
+
+#[test]
+fn a_temp_table_of_the_name_makes_the_table_name_qualified() {
+    let answer = ask_multi("DEFINE TEMP-TABLE Lead FIELD n AS INTEGER.\nDEFINE BUFFER b FOR |");
+    assert_eq!(
+        tables_named(answer.list(), "Lead")
+            .into_iter()
+            .filter(|(detail, _)| detail.starts_with("Database"))
+            .collect::<BTreeSet<_>>(),
+        pairs(&[("Database table, crm", "crm.Lead")])
+    );
+}
+
+#[test]
+fn the_fields_after_a_table_name_of_two_databases() {
+    let answer = ask_multi("DISPLAY crm.Customer.|");
+    exactly(answer.list(), &[(FIELD, "Segment")]);
+
+    let answer = ask_multi("FIND FIRST crm.|");
+    exactly(answer.list(), &[(STRUCT, "Customer"), (STRUCT, "Lead")]);
+
+    // The plain name is ambiguous: it has no fields.
+    ask_multi("DISPLAY Customer.|").assert_null();
+}
+
+#[test]
+fn the_server_snippets_write_an_ambiguous_table_qualified() {
+    let answer = ask_multi("|");
+    let text = new_text(answer.list().item(SNIPPET, "find")).to_string();
+    assert!(
+        text.contains("${1|crm.Customer,Item,Lead,Order,shop.Customer|}"),
+        "{text}"
+    );
+}
+
+/// An unqualified metaschema name is the table of `DICTDB`, so it is never
+/// ambiguous.
+#[test]
+fn a_metaschema_table_of_two_databases_is_one_item_with_the_plain_name() {
+    let answer = ask_multi("FIND FIRST _Fil|");
+    assert_eq!(
+        tables_named(answer.list(), "_File"),
+        pairs(&[("Database table", "_File")])
+    );
+
+    let answer = ask_multi("DISPLAY crm._File.|");
+    assert!(answer.list().find(FIELD, "_File-Name").is_some());
+}
+
+/// Both databases' `Customer` in the default buffers of one procedure.
+const TWO_BUFFERS: &str = "PROCEDURE p:
+    FIND FIRST shop.Customer.
+    FIND FIRST crm.Customer.
+";
+
+#[test]
+fn two_default_buffers_of_one_name_are_two_items() {
+    for statement in ["FIND NEXT |.", "DISPLAY Cus|."] {
+        let answer = ask_multi(&format!("{TWO_BUFFERS}    {statement}\nEND PROCEDURE."));
+        assert_eq!(
+            tables_named(answer.list(), "Customer"),
+            pairs(&[
+                ("Database table, shop", "shop.Customer"),
+                ("Database table, crm", "crm.Customer"),
+                ("Buffer for shop.Customer", "shop.Customer"),
+                ("Buffer for crm.Customer", "crm.Customer"),
+            ]),
+            "{statement}"
+        );
+    }
+
+    // A `DEFINE BUFFER ... FOR` names a table, never a default buffer.
+    let answer = ask_multi(&format!(
+        "{TWO_BUFFERS}    DEFINE BUFFER b FOR |\nEND PROCEDURE."
+    ));
+    assert_eq!(
+        tables_named(answer.list(), "Customer")
+            .iter()
+            .filter(|(detail, _)| detail.starts_with("Buffer"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_buffer_item_names_the_database_of_its_table() {
+    let answer = ask_multi("DEFINE BUFFER bSeg FOR crm.Customer.\nFIND FIRST |");
+    let list = answer.list();
+    assert_eq!(
+        tables_named(list, "bSeg"),
+        pairs(&[("Buffer for crm.Customer", "bSeg")])
+    );
+
+    // The record of a `FOR` block completes plain inside it.
+    let answer = ask_multi("FOR EACH crm.Customer:\n    FIND NEXT |.\nEND.");
+    let buffers: BTreeSet<(String, String)> = answer
+        .list()
+        .items
+        .iter()
+        .filter(|i| {
+            i["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("Buffer"))
+        })
+        .map(|i| (completion::label(i).to_string(), new_text(i).to_string()))
+        .collect();
+    assert_eq!(buffers, pairs(&[("Customer", "Customer")]));
+}
+
+#[test]
+fn a_table_name_that_starts_like_another_table_is_still_qualified() {
+    let table = |name: &str| format!("ADD TABLE \"{name}\"\n  AREA \"Data\"\n\n");
+    let answer = two_copies()
+        .file("db/shop.df", &(table("wzc") + &table("wzd")))
+        .file("db/crm.df", &table("wzc"))
+        .start()
+        .complete("main.p", "FIND FIRST wz|");
+    assert_eq!(
+        tables_named(answer.list(), "wzc"),
+        pairs(&[
+            ("Database table, shop", "shop.wzc"),
+            ("Database table, crm", "crm.wzc"),
+        ])
+    );
+    assert_eq!(
+        tables_named(answer.list(), "wzd"),
+        pairs(&[("Database table, shop", "wzd")])
+    );
+}
+
+/// A database with no file could hold any name, so no plain name is certain.
+#[test]
+fn a_database_with_no_file_makes_every_table_name_qualified() {
+    let answer = two_copies()
+        .file(
+            "oxabl.toml",
+            "[workspace]\nname = \"complete\"\n\
+             [workspace.sources]\ninclude_paths = [\".\"]\n\
+             [workspace.schema]\nfiles = [\"db/shop.df\", \"db/crm.df\"]\n\
+             [workspace.preprocessor]\ndatabases = [\"shop\", \"crm\", \"audit\"]\n",
+        )
+        .start()
+        .complete("main.p", "FIND FIRST Lea|");
+    assert_eq!(
+        tables_named(answer.list(), "Lead"),
+        pairs(&[("Database table, crm", "crm.Lead")])
+    );
+}
+
+/// The base binds `Customer` to the table of `crm`, and an edit before the
+/// cursor binds it to the other one before a new analysis: the plain name
+/// would mean the other table.
+#[test]
+fn an_edit_before_the_cursor_of_a_stale_base_keeps_the_database_of_a_name() {
+    let mut ws = two_copies().start();
+    let cursor = ws.open_marked(
+        "main.p",
+        "/* OXABL-TEST-HOLD:completion.refresh */\n\
+         FIND FIRST crm.Customer.\n\
+         FIND NEXT |.\n",
+    );
+    let first = ws.complete_at("main.p", cursor, None);
+    assert_eq!(
+        tables_named(first.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "Customer"),
+        ])
+    );
+
+    // `crm` becomes `shop` on the line before the cursor.
+    ws.change("main.p", 2, (1, 11), (1, 14), "shop");
+    let stale = ws.complete_at("main.p", cursor, None);
+    assert!(stale.list().incomplete, "{}", stale.list().summary());
+    assert_eq!(
+        tables_named(stale.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "crm.Customer"),
+        ])
+    );
+    assert_eq!(
+        tables_named(stale.list(), "Lead"),
+        pairs(&[("Database table, crm", "Lead")])
+    );
+
+    // An edit after the cursor alone changes no binding at it.
+    ws.change("main.p", 3, (1, 11), (1, 15), "crm");
+    ws.change("main.p", 4, (3, 0), (3, 0), "MESSAGE 1.\n");
+    let after = ws.complete_at("main.p", cursor, None);
+    assert!(after.list().incomplete, "{}", after.list().summary());
+    assert_eq!(
+        tables_named(after.list(), "Customer"),
+        tables_named(first.list(), "Customer")
+    );
+}
+
+/// `cust` abbreviates one table of `dbb` and two of `dba`, so the analysis of
+/// the partial word binds the table of `dbb`. The word does not bind for its
+/// own spelling: with the whole name written, `Customer` is of two databases.
+#[test]
+fn the_word_under_the_cursor_binds_no_table_for_its_own_spelling() {
+    const DBA: &str = "ADD TABLE \"Customer\"\nADD FIELD \"a\" OF \"Customer\" AS integer\n\
+                       ADD TABLE \"CustOrder\"\nADD FIELD \"a\" OF \"CustOrder\" AS integer\n";
+    const DBB: &str = "ADD TABLE \"Customer\"\nADD FIELD \"b\" OF \"Customer\" AS integer\n";
+    let files = || {
+        Files::config_a(Case::Upper)
+            .file(
+                "oxabl.toml",
+                "[workspace]\nname = \"complete\"\n\
+                 [workspace.sources]\ninclude_paths = [\".\"]\n\
+                 [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+                 [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n\
+                 [workspace.style]\nkeyword_case = \"Uppercase\"\n",
+            )
+            .file("db/dba.df", DBA)
+            .file("db/dbb.df", DBB)
+    };
+    let both = pairs(&[
+        ("Database table, dba", "dba.Customer"),
+        ("Database table, dbb", "dbb.Customer"),
+    ]);
+    for marked in [
+        "FIND FIRST cust|.\n",
+        "FIND FIRST cu|st.\n",
+        "FOR EACH cust|:\nEND.\n",
+    ] {
+        let answer = files().start().complete("main.p", marked);
+        // A `FOR` header also lists the buffer that it declares.
+        let (tables, buffers): (BTreeSet<_>, BTreeSet<_>) = tables_named(answer.list(), "Customer")
+            .into_iter()
+            .partition(|(detail, _)| detail.starts_with("Database table"));
+        assert_eq!(tables, both, "{marked}");
+        assert!(
+            buffers.iter().all(|(_, insert)| insert != "Customer"),
+            "{marked}: {buffers:?}"
+        );
+    }
+
+    // An earlier statement does bind it.
+    let answer = files()
+        .start()
+        .complete("main.p", "FIND FIRST cust.\nFIND NEXT cust|.\n");
+    assert_eq!(
+        tables_named(answer.list(), "Customer"),
+        pairs(&[
+            ("Database table, dba", "dba.Customer"),
+            ("Database table, dbb", "Customer"),
+        ])
+    );
+}
+
+/// `Cust` abbreviates a table of each database. The default buffer that the
+/// first statement binds decides it, for every definition that names it.
+#[test]
+fn an_abbreviation_after_a_default_buffer_names_one_table_in_each_definition() {
+    let cases = [
+        "DEFINE BUFFER b FOR Cust.\nDISPLAY b.|\n",
+        "DEFINE TEMP-TABLE tt LIKE Cust.\nDISPLAY tt.|\n",
+        "PROCEDURE p:\nFIND FIRST crm.Customer.\n\
+         DEFINE PARAMETER BUFFER pb FOR Cust.\nDISPLAY pb.|\nEND PROCEDURE.\n",
+    ];
+    for case in cases {
+        let marked = match case.starts_with("PROCEDURE") {
+            true => case.to_string(),
+            false => format!("FIND FIRST crm.Customer.\n{case}"),
+        };
+        let answer = two_copies()
+            .file(
+                "db/shop.df",
+                "ADD TABLE \"Customer\"\nADD FIELD \"ShopOnly\" OF \"Customer\" AS integer\n",
+            )
+            .file(
+                "db/crm.df",
+                "ADD TABLE \"Customer\"\nADD FIELD \"CrmOnly\" OF \"Customer\" AS integer\n",
+            )
+            .start()
+            .complete("main.p", &marked);
+        let list = answer.list();
+        list.contains(FIELD, &["CrmOnly"]);
+        list.lacks(&["ShopOnly"]);
+    }
 }

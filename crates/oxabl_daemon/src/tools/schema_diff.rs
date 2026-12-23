@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_daemon_protocol::ToolResult;
 use oxabl_schema::{
-    RenameHints, SCHEMA0020, Schema, SchemaLoader, df_files_in_dir, diff, read_rename_hints,
+    RenameHints, SCHEMA0020, Schema, SchemaLoader, database_hint_problems, df_files_by_database,
+    df_files_in_dir, diff, diff_databases_with_hints, read_rename_hints,
 };
 
 use super::text::Report;
@@ -28,17 +29,22 @@ const MAX_BYTES_PER_SIDE: u64 = 64 * 1024 * 1024;
 /// not a rename file.
 const MAX_RENAMES_BYTES: u64 = 16 * 1024 * 1024;
 
+const CUT_HINT: &str = "The first lines are the most useful; diff one table's file to see more.";
+
 pub(super) fn schema_diff(
     unit: &Unit<'_>,
-    a: &str,
-    b: &str,
+    (a, b): (&str, &str),
     renames: Option<&str>,
+    databases: bool,
 ) -> Result<ToolResult, String> {
     let mut report = Report::new();
     let (hints, mut problems) = match renames {
         Some(path) => read_rename_hints(&rename_text(unit, path)?),
         None => (RenameHints::default(), Vec::new()),
     };
+    if databases {
+        return databases_diff(unit, (a, b), (&hints, problems), report);
+    }
     let first = load_side(unit, "a", a, &mut report)?;
     let second = load_side(unit, "b", b, &mut report)?;
     if unit.cancelled() {
@@ -64,7 +70,48 @@ pub(super) fn schema_diff(
             }
         }
     }
-    Ok(report.finish("The first lines are the most useful; diff one table's file to see more."))
+    Ok(report.finish(CUT_HINT))
+}
+
+/// The diff of two folders, a section for each database, as
+/// `db diff --databases` prints it.
+fn databases_diff(
+    unit: &Unit<'_>,
+    (a, b): (&str, &str),
+    (hints, mut problems): (&RenameHints, Vec<String>),
+    mut report: Report,
+) -> Result<ToolResult, String> {
+    let first = load_databases(unit, "a", a, &mut report)?;
+    let second = load_databases(unit, "b", b, &mut report)?;
+    if unit.cancelled() {
+        return Err(CANCELLED.to_string());
+    }
+    let diffs = diff_databases_with_hints(&first, &second, hints);
+    problems.extend(database_hint_problems(&diffs));
+    for problem in &problems {
+        report.push(&format!("warning: rename hint, {problem}"));
+    }
+    let same = diffs
+        .iter()
+        .all(|d| d.in_old && d.in_new && d.diff.is_empty());
+    if same {
+        report.push("The schemas are the same.");
+        return Ok(report.finish(CUT_HINT));
+    }
+    for database in &diffs {
+        let side = match (database.in_old, database.in_new) {
+            (false, _) => format!(" (only in `{b}`)"),
+            (_, false) => format!(" (only in `{a}`)"),
+            _ => String::new(),
+        };
+        report.push(&format!("database {}{side}:", database.name));
+        for line in database.diff.to_text().lines() {
+            if !report.push(line) {
+                return Ok(report.finish(CUT_HINT));
+            }
+        }
+    }
+    Ok(report.finish(CUT_HINT))
 }
 
 /// The text of the rename file, which must be a small file of the workspace.
@@ -89,12 +136,40 @@ fn load_side(
     report: &mut Report,
 ) -> Result<Schema, String> {
     let files = side_files(unit, side, path)?;
+    load_files(unit, path, &files, report)
+}
+
+/// The schema of each database of the folder that one side names.
+fn load_databases(
+    unit: &Unit<'_>,
+    side: &str,
+    path: &str,
+    report: &mut Report,
+) -> Result<Vec<(String, Schema)>, String> {
+    if !unit.inside(path)?.is_dir() {
+        return Err(format!(
+            "`databases` compares two folders: {path} is not one"
+        ));
+    }
+    df_files_by_database(side_files(unit, side, path)?)
+        .into_iter()
+        .map(|(name, files)| Ok((name, load_files(unit, path, &files, report)?)))
+        .collect()
+}
+
+/// The schema of `files`, which are all or some of the files of `path`.
+fn load_files(
+    unit: &Unit<'_>,
+    path: &str,
+    files: &[PathBuf],
+    report: &mut Report,
+) -> Result<Schema, String> {
     let (schema, diagnostics) =
-        SchemaLoader::load_files_without_metaschema(&files, &*unit.config.fs);
+        SchemaLoader::load_files_without_metaschema(files, &*unit.config.fs);
     let mut failed = false;
     for diagnostic in &diagnostics {
         failed |= diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020;
-        report.push(&describe(unit, diagnostic, &files));
+        report.push(&describe(unit, diagnostic, files));
     }
     if failed {
         return Err(format!(

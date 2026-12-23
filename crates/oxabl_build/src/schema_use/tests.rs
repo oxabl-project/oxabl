@@ -95,6 +95,54 @@ fn each_database_resolves_a_word_on_its_own() {
     assert_eq!(answer.tables, expected.into());
 }
 
+/// Two databases with a table `customer`, each with an expression of its own.
+fn two_customers() -> SchemaNames {
+    let database = |expression: &str, other: &str| DatabaseNames {
+        tables: vec![
+            table("customer", &["name"], &[expression]),
+            table(other, &[], &[]),
+        ],
+        sequences: Vec::new(),
+    };
+    SchemaNames::new(&[
+        database("CAN-FIND(FIRST region)", "region"),
+        database("CAN-FIND(FIRST carrier)", "carrier"),
+    ])
+    .unwrap()
+}
+
+/// Each `customer` with the table that its own expression names.
+fn both_customers() -> BTreeSet<Name> {
+    [
+        (0, "customer".into()),
+        (0, "region".into()),
+        (1, "carrier".into()),
+        (1, "customer".into()),
+    ]
+    .into()
+}
+
+#[test]
+fn a_table_name_that_two_databases_hold_uses_both_tables() {
+    for source in ["FOR EACH customer: END.", "DEFINE VARIABLE v LIKE name."] {
+        let answer = schema_use(&two_customers(), [source.as_bytes()]).unwrap();
+        assert_eq!(answer.tables, both_customers(), "{source}");
+        assert!(answer.ambiguous.is_empty(), "{source}: {answer:?}");
+    }
+}
+
+/// The qualifier can be an alias or `DICTDB`, so it never narrows the answer.
+#[test]
+fn a_name_that_carries_its_database_uses_the_tables_of_both() {
+    for source in [
+        "FIND FIRST dba.customer.",
+        "DEFINE VARIABLE v LIKE dbb.customer.name.",
+    ] {
+        let answer = schema_use(&two_customers(), [source.as_bytes()]).unwrap();
+        assert_eq!(answer.tables, both_customers(), "{source}");
+    }
+}
+
 #[test]
 fn an_escape_inside_a_name_joins_its_parts() {
     // `c` alone abbreviates three tables, so only the whole word uses one.

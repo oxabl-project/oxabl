@@ -113,6 +113,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - lob-field-misuse
     - class-name-mismatch
     - class-missing-package
+    - database-ambiguous-table
 - Transactions (strict.transactions, TX)
     - implicit-transaction
     - procedure-wide-transaction

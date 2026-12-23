@@ -99,6 +99,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("LINT0008", "lob-field-misuse", "default", error),
             ("LINT0009", "class-name-mismatch", "default", error),
             ("LINT0010", "class-missing-package", "default", warning),
+            ("LINT0011", "database-ambiguous-table", "default", error),
             ("CL001", "run-value", "strict.calls", warning),
             ("CL002", "dynamic-invoke", "strict.calls", warning),
             ("CL003", "signature-mismatch", "strict.calls", warning),

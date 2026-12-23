@@ -14,7 +14,7 @@ A name that is a file or a folder on disk is a path. Anything else is a revision
 
 The base is the configured schema of the base, not the files of today's configuration. A delta file that the change adds to `[workspace.schema].files` is not in the base, and its directives are the change. A folder in `files` is read at the revision too: its `.df` files at the revision, in the order of their names.
 
-These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a revision with no `oxabl.toml`, a schema file that the `oxabl.toml` at the revision names and the revision does not hold, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), and a configured schema that did not load whole.
+These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a revision with no `oxabl.toml`, a schema file that the `oxabl.toml` at the revision names and the revision does not hold, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), a base of two or more databases that the check reads as one (the new schema has one) and whose files add a table, a sequence or a field twice (`SCHEMA0010`, `SCHEMA0011`: the last one would replace the others), and a configured schema that did not load whole.
 
 ## What it reads
 
@@ -29,7 +29,7 @@ In this order:
 
 1. **Findings.** The `.df` lint of the configured files with the `schema` group on (DF008 to DF013 and the rest), with the uses of step 4 as `SchemaUses`, so DF012 and DF013 name their places. A finding is kept when the directive that holds it names a changed object, by any name it holds (the old and the new name of a rename). A directive of an added or removed table counts for all its fields and indexes. A finding on an object that the change leaves alone is dropped.
 2. **Uses.** For each table, field, index and sequence that the change drops or renames, under its name in the base, the places of the code that use it (`UsageUses::object_uses`, the answer DF013 reads, so the two cannot disagree). A table is used by a statement, a field or a table name (a table name is any place that binds the table, also one that reads and writes no record, `docs/design/schema-usage.md`); a field by a reference, a declaration or trigger header that names it, a statement that covers it as part of a record, an `EXCEPT` list, a `FORM`, a frame or a browse that names it, or a name through a temp-table that copies it with `LIKE` (`tt.hk`); an index by a search that chooses it (`USE-INDEX` included); a sequence by a `NEXT-VALUE` or `CURRENT-VALUE` that names it, counted by file (the graph has one edge for each file). A place is a line of a file, listed and counted one time however many names it holds. At most 20 places are listed; the count is of all of them. A name of a field through a copy is a use of its own kind, "a field that the temp-table copies": the text marks its place, and the JSON lists it in `copies` and not in `places`.
-3. **Conflicts.** For each added table and field, the uses that its name makes `ambiguous` (the written part is a prefix of the old and of the new name: the compiler refuses it), `rebinds` (the written part is the new name: it silently means the new field) or `unsure` (an unqualified use of another table that can see the new name: the compiler's answer is not known). The source is `UsageIndex::abbreviation_conflicts`.
+3. **Conflicts.** For each added table and field, the uses that its name makes `ambiguous` (the written part is a prefix of the old and of the new name: the compiler refuses it), `rebinds` (the written part is the new name: it silently means the new field) or `unsure` (an unqualified use of another table that can see the new name: the compiler's answer is not known). The source is `UsageIndex::abbreviation_conflicts`. With two or more databases, the added tables and sequences are judged by the lookup rows of the uses, and a conflict can also be `breaks`: the name means nothing after the change (`docs/design/schema-usage.md`).
 3a. **Not known.** Each program that reads a field whose data type changes (`UsageIndex::field_roots`, on the usage of the base schema), with the field and the reason `the data type changes; oxabl does not type every expression`. The type check does not judge every expression, so no program is called unaffected. The list is printed and does not fail the run.
 4. **Diagnostics.** The roots that the change can affect (`schema_impact::affected`: the dependents of each changed table and sequence, and the roots of the conflicts of step 3), each analysed twice with the same pipeline, once under the base schema and once under the new one (`what_if::compare`). The diagnostics that only the new schema gives are listed. A root whose comparison failed is listed with the reason and is never counted as unchanged. A file that the pass could not read in full is listed and is never counted as safe.
 
@@ -41,10 +41,21 @@ An object with no use found is `not used` only when the pass has no gap that can
 
 A count of uses leaves out the uses that a gap hides, so it can be too low. It can also be too high: a `USE-INDEX` that names an index with the name of a field is counted as a use of that field (see the known limits). So a count above 0 says that a place names the object, not that the place is a use.
 
+## Two or more databases
+
+A project whose schema files divide into databases (`docs/design/multi-database.md`, "The mode") is compared database by database:
+
+- The base is divided by the `oxabl.toml` at the base revision, with the overrides of the command. A base with no configuration of its own (a file or a folder) is divided as the new schema is. A base file that then maps to no database is exit 2.
+- The two schemas are paired by logical database name and diffed one database at a time. A database with files on one side only adds or removes all its objects. Every object in the report is named `database.name`.
+- The classes of `[workspace.schema].classes` are resolved against each of the two schemas, so a table has the classes of its own database on each side (`docs/design/security-lint.md`, "Field classes").
+- A change of the layout (the databases and their order, the aliases, which databases have files, the database of a file) can change what a name means with no change of an object. Each change is a `note: layout: ...` line. Every name that the layout can move is then `notKnown`, one row for each file with the reason `the database layout changed`, and each of those programs is compared. A name `db.t` is not one of them when `db` has schema files on both sides. A layout row does not fail the run.
+
+See `docs/design/multi-database.md`, "How a schema change reaches a name".
+
 ## Exit codes and output
 
 - `0`: nothing is reported.
-- `1`: a finding on a changed object, an object that the change drops or renames and that the code uses (count above 0), an `ambiguous` or `rebinds` name, a new diagnostic, or a root that could not be compared.
+- `1`: a finding on a changed object, an object that the change drops or renames and that the code uses (count above 0), an `ambiguous`, `rebinds` or `breaks` name, a new diagnostic, or a root that could not be compared.
 - `2`: a usage or configuration error, no schema, or a base problem listed above.
 
 An `unsure` conflict, a `not known` object, a program in `notKnown` (it reads a field whose data type changes), a gap and an unanalysed file are printed and do not fail the run.
@@ -85,6 +96,9 @@ Each row is a change to a base schema of `customer` and `ordhead`, with a sequen
 - A rename is only what `--renames` says. A rename with no hint is a drop and an add, and the uses of the old name are reported as uses of a dropped object.
 - A change of a data type is reported as a new diagnostic only where the type check sees a mismatch (an assignment). A program that uses the field in an expression that the compiler refuses (error 223) gets no finding, so each program that reads a field whose data type changes is listed under `notKnown` and the summary does not say that nothing breaks. The list does not fail the run, as an `unsure` conflict does not.
 - Many dropped fields of one big table walk the rows of that table once for each field.
+- With two or more databases, one name that oxabl cannot place can make every dropped or renamed object `not known`. A table name that oxabl does not know the answer of is a gap that can hide a use of any table, field or index: a name that two databases hold and that a statement before it may have bound, an abbreviation that a database with no schema file could answer, an unknown qualifier, or a name past a limit of the analysis. Only `db.t` with a `db` that has no schema file, and a name that no database with a schema file holds or abbreviates, make no gap. So such a workspace gets `not known` rows more often than one database would. The rule is coarse on purpose: a row for each candidate table missed uses, and a gap cannot (`docs/design/multi-database.md`, "What stays unknown").
+- A database that `[workspace.preprocessor] databases` lists and no file describes could hold any name. Give it a schema file to get exact answers.
+- An alias that `CREATE ALIAS` makes at run time and that `[workspace.preprocessor] aliases` does not declare is an unknown qualifier: `alias.t` gives no finding and is a gap. `DICTDB` that a program moves with `CREATE ALIAS dictdb` is read as the first database unless `aliases` says otherwise.
 
 ## Tests
 

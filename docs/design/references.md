@@ -166,6 +166,8 @@ An index has no key that a use in code resolves to. Its places are the `USE-INDE
 
 For a table or a field the answer also reads the gaps of the usage rows of the last workspace pass (a dynamic query, a field named at run time). When those rows are not available (no pass kept them yet, no schema is loaded), the answer has a gap that says so and is `volatile`: "not used" is never said while a dynamic use can be there, and a caller keeps no such answer.
 
+With two or more databases the object is that of the document's database, so a use of `dbb.acct` is no place of `dba.acct`, and the `.df` files of another database are not listed. A document that several databases load asks for the object of each. An ambiguous use, and a use whose table is not certain, is a place marked as not certain (`docs/design/multi-database.md`, "References").
+
 `includeDeclaration` adds the declarations of the `.df` files (the first column of the last table); the other names of those files are references and are always listed. The text of the open `.df` document is the text that the editor holds, so its places match what the editor shows. The other configured files are read from disk.
 
 A sequence has no usage rows. Its places are the sites of the units that depend on it (`Reach::Sequence`): the files that read it by name and the files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`. A call of those whose operand is not one string literal has a computed name and can read any sequence: it is a gap of the unit (`computed_sequence_call`), reported once with the number of units. A call with a literal name is a use and no gap. The lens of a sequence counts these places (`docs/design/reference-lenses.md`).

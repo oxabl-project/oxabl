@@ -1,13 +1,13 @@
-ADD TABLE "old"
+ADD TABLE "former"
   AREA "Data"
-  LABEL "Old"
-  DUMP-NAME "old"
+  LABEL "Former"
+  DUMP-NAME "former"
 
-ADD FIELD "amount" OF "old" AS decimal
+ADD FIELD "amount" OF "former" AS decimal
   FORMAT ">>9.99"
   DECIMALS 2
 
-ADD INDEX "pk" ON "old"
+ADD INDEX "pk" ON "former"
   AREA "Data"
   PRIMARY
   INDEX-FIELD "amount" ASCENDING

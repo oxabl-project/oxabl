@@ -44,8 +44,10 @@ use oxabl_effects::{
 };
 use oxabl_flow::{BlockId, UnitId};
 use oxabl_lexer::Kind;
-use oxabl_schema::{FieldResolution, Table as SchemaTable, fold_atom};
-use oxabl_scope::{BufferId, FileScopes, Table};
+use oxabl_schema::{
+    Candidates, DatabaseScope, FieldResolution, Lookup, Table as SchemaTable, TableId, fold_atom,
+};
+use oxabl_scope::{BufferId, BufferKind, FileScopes, Table};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -143,8 +145,8 @@ pub(super) struct Facts<'a> {
     /// the record and reads its fields from the user. Sorted.
     inserts: Vec<u32>,
     /// The session triggers of the file for a database event that can assign
-    /// a field, by the lower case name of the table they are on.
-    triggers: FxHashMap<String, Triggers>,
+    /// a field, by the table they are on.
+    triggers: FxHashMap<TableId, Triggers>,
     /// What each buffer assigns, by place. Sorted.
     writes: FxHashMap<BufferId, Vec<(u32, Write<'a>)>>,
     /// The scopes of each buffer, made on the first question about it.
@@ -319,8 +321,8 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Records `ON <event> OF <target>`: the table of the trigger is the
-    /// first part of the target (`t` of `t.f`), a buffer of the file or a
+    /// Records `ON <event> OF <target>`: the table of the trigger is the part
+    /// of the target before the field (`[db.]t`), a buffer of the file or a
     /// table of the schema, possibly written as an abbreviation.
     fn add_trigger(&mut self, event: DbTriggerEvent, target: Span) {
         let Some(text) = self
@@ -332,46 +334,62 @@ impl<'a> Facts<'a> {
         };
         let parts: Vec<&str> = text.split('.').collect();
         // `ON CREATE OF [db.]t`, `ON ASSIGN OF [db.]t.f`.
-        let (table, field) = match (event, parts.as_slice()) {
-            (DbTriggerEvent::Create, [.., t]) | (DbTriggerEvent::Assign, [t]) => (*t, None),
-            (DbTriggerEvent::Assign, [t, f]) | (DbTriggerEvent::Assign, [_, t, f, ..]) => {
-                (*t, Some(*f))
-            }
+        let (database, table, field) = match (event, parts.as_slice()) {
+            (DbTriggerEvent::Create, [.., d, t]) => (Some(*d), *t, None),
+            (DbTriggerEvent::Create, [t]) | (DbTriggerEvent::Assign, [t]) => (None, *t, None),
+            (DbTriggerEvent::Assign, [t, f]) => (None, *t, Some(*f)),
+            (DbTriggerEvent::Assign, [d, t, f, ..]) => (Some(*d), *t, Some(*f)),
             _ => return,
         };
-        let key = self.table_key(table);
-        let entry = self.triggers.entry(key).or_default();
-        match event {
-            DbTriggerEvent::Create => entry.create = true,
-            DbTriggerEvent::Assign => entry.assign.push(field.map(|f| f.to_ascii_lowercase())),
-            _ => {}
+        for id in self.trigger_tables(database, table) {
+            let entry = self.triggers.entry(id).or_default();
+            match event {
+                DbTriggerEvent::Create => entry.create = true,
+                DbTriggerEvent::Assign => entry.assign.push(field.map(|f| f.to_ascii_lowercase())),
+                _ => {}
+            }
         }
     }
 
-    /// The lower case name of the schema table that `name` stands for: a
-    /// buffer of the file, a table, or an abbreviation of one. A name that is
-    /// none of them stands for itself.
-    fn table_key(&self, name: &str) -> String {
-        let mut name = name;
-        if let Some(b) = self
-            .scopes
-            .buffers()
-            .iter()
-            .find(|b| b.name.eq_ignore_ascii_case(name))
-            && let Table::Database(table) | Table::Unknown(table) = &b.table
-        {
-            name = table;
-        }
+    /// The tables that `[database.]name` can be in a trigger: more than one
+    /// only where a schema of two or more databases does not say which, and
+    /// then the trigger counts for each.
+    fn trigger_tables(&self, database: Option<&str>, name: &str) -> Candidates<TableId> {
         let schema = &self.ctx.schema;
-        let resolved = self
-            .ctx
-            .schema_loaded
-            .then(|| schema.resolve_table(&fold_atom(name)))
-            .flatten()
-            .and_then(|id| schema.get_by_id(id));
-        resolved
-            .map_or(name, |t| t.display_name.as_str())
-            .to_ascii_lowercase()
+        if !self.ctx.schema_loaded {
+            return Candidates::new();
+        }
+        let multi = schema.is_multi();
+        // In two or more databases a default buffer and a trigger buffer have
+        // the name of one table of several, so only a definition names one.
+        let buffer = self.scopes.buffers().iter().find(|b| {
+            database.is_none()
+                && b.name.eq_ignore_ascii_case(name)
+                && !(multi && matches!(b.kind, BufferKind::Default | BufferKind::Trigger))
+        });
+        let mut name = name;
+        match buffer.map(|b| &b.table) {
+            Some(Table::Database { id, .. }) => return std::iter::once(*id).collect(),
+            Some(Table::Ambiguous { candidates, .. } | Table::NotKnown { candidates, .. }) => {
+                return candidates.clone();
+            }
+            Some(Table::Unknown(table)) => name = table,
+            Some(Table::TempTable { .. }) | None => {}
+        }
+        let folded = fold_atom(name);
+        if !multi {
+            return schema.resolve_table(&folded).into_iter().collect();
+        }
+        let scope = database
+            .and_then(|d| schema.database_named(&fold_atom(d)))
+            .map_or(DatabaseScope::Any, DatabaseScope::In);
+        match schema.lookup_table(&folded, scope).lookup {
+            Lookup::One(id) => std::iter::once(id).collect(),
+            Lookup::Ambiguous { candidates, .. } | Lookup::NotKnown { candidates, .. } => {
+                candidates
+            }
+            Lookup::None => Candidates::new(),
+        }
     }
 
     /// The buffer that a reference to a buffer name (not a field) starts at.
@@ -421,7 +439,7 @@ impl<'a> Facts<'a> {
             return None;
         }
         let table = schema_table(self.ctx, &create.table);
-        let triggers = table.and_then(|t| self.triggers.get(&t.display_name.to_ascii_lowercase()));
+        let triggers = table.and_then(|(id, _)| self.triggers.get(&id));
         // The `CREATE` runs `ON CREATE OF t`, which may assign any field.
         if triggers.is_some_and(|t| t.create) {
             return None;
@@ -452,7 +470,7 @@ impl<'a> Facts<'a> {
         };
         // An assignment of the field runs `ON ASSIGN OF t.f`, which may assign
         // any other field.
-        if let (Some(t), Some(table)) = (triggers, table)
+        if let (Some(t), Some((_, table))) = (triggers, table)
             && !t.assign.is_empty()
             && self.runs_assign_trigger(&window, t, table)
         {
@@ -572,10 +590,16 @@ impl Visitor for Checks<'_> {
     }
 }
 
-/// The table of the effect when it is a database table the schema has.
-pub(super) fn schema_table<'s>(ctx: &'s AnalysisContext, table: &Table) -> Option<&'s SchemaTable> {
+/// The table of the effect when it is a database table the schema has. A
+/// schema of two or more databases answers only by id.
+pub(super) fn schema_table<'s>(
+    ctx: &'s AnalysisContext,
+    table: &Table,
+) -> Option<(TableId, &'s SchemaTable)> {
     match table {
-        Table::Database(name) if ctx.schema_loaded => ctx.schema.table(name),
+        Table::Database { id, .. } if ctx.schema_loaded => {
+            ctx.schema.get_by_id(*id).map(|table| (*id, table))
+        }
         _ => None,
     }
 }
@@ -594,10 +618,10 @@ pub(super) fn has_create_trigger(table: &SchemaTable) -> bool {
 pub(super) fn creates<'a>(
     effects: &'a FileEffects,
     ctx: &'a AnalysisContext,
-) -> impl Iterator<Item = (&'a Effect, &'a SchemaTable)> {
+) -> impl Iterator<Item = (&'a Effect, TableId, &'a SchemaTable)> {
     effects.effects().iter().filter_map(move |e| {
-        let table = schema_table(ctx, &e.table)?;
+        let (id, table) = schema_table(ctx, &e.table)?;
         (e.op == Op::Create && e.buffer.is_some() && !has_create_trigger(table))
-            .then_some((e, table))
+            .then_some((e, id, table))
     })
 }

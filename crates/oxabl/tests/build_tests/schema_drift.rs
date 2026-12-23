@@ -91,10 +91,7 @@ fn json_of(outcome: &Outcome) -> Value {
 
 #[test]
 fn databases_that_match_the_configured_files_are_no_drift() {
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", LEDGER), ("b.df", STOCK)]);
 
     let outcome = drift(&workspace, &[]);
 
@@ -132,10 +129,7 @@ fn the_union_of_the_dumps_is_compared_with_the_union_of_the_files() {
 #[test]
 fn a_difference_in_a_logical_attribute_is_drift_with_its_line_and_database() {
     let configured = LEDGER.replace("FORMAT \"9\"", "FORMAT \"99\"");
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", &configured), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", &configured), ("b.df", STOCK)]);
 
     let outcome = drift(&workspace, &[]);
 
@@ -242,10 +236,7 @@ fn the_sequences_of_a_dump_with_no_table_are_not_compared_when_a_table_is_hidden
 #[test]
 fn a_difference_in_area_alone_is_drift_only_with_physical() {
     let configured = LEDGER.replace("Schema Area", "Customer Area");
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", &configured), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", &configured), ("b.df", STOCK)]);
 
     let logical = drift(&workspace, &[]);
     let physical = drift(&workspace, &["--physical"]);
@@ -334,10 +325,7 @@ fn a_configured_file_that_does_not_load_whole_is_a_configuration_error() {
 #[test]
 fn a_directive_that_the_loader_does_not_apply_can_hide_drift_and_stops_the_comparison() {
     let hidden = format!("{LEDGER}CHANGE TABLE \"customer\" TO \"client\"\n");
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", &hidden), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", &hidden), ("b.df", STOCK)]);
 
     let outcome = drift(&workspace, &[]);
 
@@ -348,19 +336,13 @@ fn a_directive_that_the_loader_does_not_apply_can_hide_drift_and_stops_the_compa
         outcome.err
     );
     // Control: the same file without the directive compares and matches.
-    let control = self::workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
-    );
+    let control = self::workspace([LEDGER, STOCK], &[("a.df", LEDGER), ("b.df", STOCK)]);
     assert_eq!(drift(&control, &[]).code, Some(0));
 }
 
 #[test]
 fn a_dump_that_the_worker_cannot_make_is_a_failure_of_the_workers() {
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", LEDGER), ("b.df", STOCK)]);
     workspace.env_file(
         "env.json",
         &json!({ "databases": [
@@ -384,10 +366,7 @@ fn a_dump_that_the_worker_cannot_make_is_a_failure_of_the_workers() {
 /// directory of a failed run goes only after the worker has quit.
 #[test]
 fn the_schema_directory_of_a_failed_dump_is_removed_after_the_worker_quits() {
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", LEDGER), ("b.df", STOCK)]);
     workspace.env_file(
         "env.json",
         &json!({ "databases": [
@@ -421,10 +400,7 @@ fn the_schema_directory_of_a_failed_dump_is_removed_after_the_worker_quits() {
 
 #[test]
 fn a_worker_that_ends_during_a_dump_is_a_failure_of_the_workers() {
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", LEDGER), ("b.df", STOCK)]);
     let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
     workspace.write(
         "oxabl.toml",
@@ -444,7 +420,7 @@ fn a_worker_that_ends_during_a_dump_is_a_failure_of_the_workers() {
 fn a_dump_that_does_not_load_is_not_compared() {
     let workspace = workspace(
         [LEDGER, "ADD FIELD \"x\" OF \"nosuch\" AS integer\n"],
-        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
+        &[("a.df", LEDGER), ("b.df", STOCK)],
     );
 
     let outcome = drift(&workspace, &[]);
@@ -525,6 +501,136 @@ fn drift_in_the_first_of_two_databases_with_a_table_of_one_name_is_not_hidden() 
     assert!(!outcome.out.contains("are the same"), "{}", outcome.out);
 }
 
+/// `LEDGER` with another format of `customer.Id`, so a second database can
+/// hold a table of the same name that is not the same table.
+fn wide_ledger() -> String {
+    LEDGER.replace("FORMAT \"9\"", "FORMAT \"99\"")
+}
+
+#[test]
+fn each_database_is_compared_with_its_own_files_so_one_name_in_two_is_no_refusal() {
+    let wide = wide_ledger();
+    let workspace = workspace(
+        [LEDGER, &wide],
+        &[("ledger.df", LEDGER), ("stock.df", &wide)],
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.out.contains("are the same"), "{}", outcome.out);
+}
+
+#[test]
+fn a_difference_names_the_database_and_the_files_of_another_database_do_not_hide_it() {
+    // `ledger` has the field of the `stock` files: a union of the files would
+    // hold one `customer` and could call one side the same.
+    let wide = wide_ledger();
+    let workspace = workspace(
+        [&wide, &wide],
+        &[("ledger.df", LEDGER), ("stock.df", &wide)],
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .out
+            .contains("~ field ledger.customer.Id: FORMAT \"9\" -> \"99\"\n"),
+        "{}",
+        outcome.out
+    );
+    assert!(
+        outcome.out.contains("table ledger.customer: ledger"),
+        "{}",
+        outcome.out
+    );
+    assert!(!outcome.out.contains("stock.customer"), "{}", outcome.out);
+
+    let json = json_of(&drift(&workspace, &["--json"]));
+    assert_eq!(json["tables"][0]["name"], "ledger.customer", "{json}");
+    assert_eq!(
+        json["origin"],
+        json!({ "table ledger.customer": ["ledger"] }),
+        "{json}"
+    );
+    assert_eq!(
+        json["databases"],
+        json!(["database ledger", "database stock"]),
+        "{json}"
+    );
+}
+
+#[test]
+fn a_table_that_the_files_of_a_database_have_and_its_dump_lacks_is_drift_of_that_database() {
+    let workspace = workspace(
+        [LEDGER, STOCK],
+        &[
+            ("ledger.df", LEDGER),
+            ("stock.df", &format!("{STOCK}{LEDGER}")),
+        ],
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .out
+            .contains("table stock.customer: configured files only"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn a_database_with_no_file_is_not_compared_and_is_a_note() {
+    let workspace = Workspace::new(
+        "count = 1\nenv = { FAKE_AVM_REQUEST_LOG = \"requests.log\" }\n",
+        &["--env", "{root}/env.json"],
+    );
+    workspace.declare_databases(&["ledger", "stock", "audit"]);
+    workspace.env_file(
+        "env.json",
+        &json!({ "databases": [
+            { "ldb": "ledger", "df": LEDGER },
+            { "ldb": "stock", "df": STOCK },
+            { "ldb": "audit", "df": LEDGER },
+        ] }),
+    );
+    configure(&workspace, &[("ledger.df", LEDGER), ("stock.df", STOCK)]);
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .err
+            .contains("note: the database audit has no schema file and is not compared"),
+        "{}",
+        outcome.err
+    );
+}
+
+#[test]
+fn a_database_with_files_that_the_worker_does_not_connect_is_exit_2() {
+    let workspace = workspace(
+        [LEDGER, STOCK],
+        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
+    );
+    workspace.env_file(
+        "env.json",
+        &json!({ "databases": [{ "ldb": "ledger", "df": LEDGER }] }),
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.err.contains("stock"), "{}", outcome.err);
+    assert!(outcome.out.is_empty(), "{}", outcome.out);
+}
+
 /// A field as the database dumps it: with the values that it fills in.
 fn dumped_code(initial: &str, position: u32) -> String {
     format!(
@@ -603,10 +709,7 @@ fn a_configured_file_is_read_in_the_encoding_of_the_sources_and_the_dump_as_utf8
 #[test]
 fn json_has_the_diff_the_mode_and_the_databases_of_each_object() {
     let configured = LEDGER.replace("FORMAT \"9\"", "FORMAT \"99\"");
-    let workspace = workspace(
-        [LEDGER, STOCK],
-        &[("ledger.df", &configured), ("stock.df", STOCK)],
-    );
+    let workspace = workspace([LEDGER, STOCK], &[("a.df", &configured), ("b.df", STOCK)]);
 
     let outcome = drift(&workspace, &["--json"]);
 
@@ -626,10 +729,7 @@ fn json_has_the_diff_the_mode_and_the_databases_of_each_object() {
     assert_eq!(physical["mode"], "physical");
 
     let same = {
-        let workspace = self::workspace(
-            [LEDGER, STOCK],
-            &[("ledger.df", LEDGER), ("stock.df", STOCK)],
-        );
+        let workspace = self::workspace([LEDGER, STOCK], &[("a.df", LEDGER), ("b.df", STOCK)]);
         drift(&workspace, &["--json"])
     };
     assert_eq!(same.code, Some(0), "{}", same.err);

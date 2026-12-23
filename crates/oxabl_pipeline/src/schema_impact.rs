@@ -7,6 +7,11 @@
 //! ambiguous. A file that the pass could
 //! not read in full is listed apart, and is never counted as safe.
 //!
+//! With two or more databases each name is `database.name`
+//! ([`changed_names_of_databases`]), and a new or removed name reaches the files
+//! that looked it up (`docs/design/multi-database.md`, "Lookup keys"), so no
+//! upper bound is needed.
+//!
 //! What counts as a change of a table: any difference inside it. A new field
 //! can add a finding to a file that never names it (a `CREATE` that now misses
 //! a mandatory field), so every dependent of a table with a new, removed or
@@ -18,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use oxabl_schema::{FieldDiff, ObjectChange, SchemaDiff, TableDiff};
+use oxabl_schema::{DatabaseDiff, FieldDiff, ObjectChange, SchemaDiff, TableDiff};
 
 use crate::ReverseGraph;
 use crate::reverse::Subject;
@@ -42,6 +47,10 @@ pub struct ChangedNames {
     /// schema spells their table and name. A program that reads one is not known
     /// to compile: the type check does not see every expression.
     pub retyped_fields: Vec<(String, String)>,
+    /// Sequences of the proposed schema that the current one lacks. Only
+    /// [`changed_names_of_databases`] fills it: with one database a new
+    /// sequence changes nothing that compiles today.
+    pub new_sequences: Vec<String>,
 }
 
 /// Why a program that reads a field of a changed data type is not known to be
@@ -56,6 +65,7 @@ impl ChangedNames {
             && self.new_tables.is_empty()
             && self.new_fields.is_empty()
             && self.retyped_fields.is_empty()
+            && self.new_sequences.is_empty()
     }
 
     /// The new names, for the abbreviation check of the usage index.
@@ -63,12 +73,19 @@ impl ChangedNames {
         let tables = self.new_tables.iter().map(|table| NewName {
             table: table.clone(),
             field: None,
+            sequence: false,
+        });
+        let sequences = self.new_sequences.iter().map(|sequence| NewName {
+            table: sequence.clone(),
+            field: None,
+            sequence: true,
         });
         let fields = self.new_fields.iter().map(|(table, field)| NewName {
             table: table.clone(),
             field: Some(field.clone()),
+            sequence: false,
         });
-        tables.chain(fields).collect()
+        tables.chain(sequences).chain(fields).collect()
     }
 }
 
@@ -151,6 +168,72 @@ pub fn changed_names(diff: &SchemaDiff) -> ChangedNames {
     names
 }
 
+/// [`changed_names`] of each database of two layouts, with every table and
+/// sequence named `database.name`, folded, as the edges of a schema of two or
+/// more databases name them.
+pub fn changed_names_of_databases(databases: &[DatabaseDiff]) -> ChangedNames {
+    let mut names = ChangedNames::default();
+    for database in databases {
+        let key = |name: &str| format!("{}.{}", fold(&database.name), fold(name));
+        let one = changed_names(&database.diff);
+        names.tables.extend(one.tables.iter().map(|name| key(name)));
+        names
+            .sequences
+            .extend(one.sequences.iter().map(|name| key(name)));
+        names
+            .new_tables
+            .extend(one.new_tables.iter().map(|name| key(name)));
+        let fields = one.new_fields.into_iter();
+        names
+            .new_fields
+            .extend(fields.map(|(table, field)| (key(&table), field)));
+        let fields = one.retyped_fields.into_iter();
+        names
+            .retyped_fields
+            .extend(fields.map(|(table, field)| (key(&table), field)));
+        let new = database.diff.sequences.iter().filter(|sequence| {
+            matches!(
+                sequence.change,
+                ObjectChange::Added | ObjectChange::Renamed { .. }
+            )
+        });
+        names
+            .new_sequences
+            .extend(new.map(|sequence| key(&sequence.name)));
+    }
+    names
+}
+
+/// The tables and sequences that the change of each database removes or renames,
+/// as `database.name` of the older schema, folded, for
+/// [`UsageIndex::change_conflicts`](crate::usage::UsageIndex::change_conflicts).
+pub fn removed_names_of_databases<'a>(
+    databases: impl IntoIterator<Item = (&'a str, &'a SchemaDiff)>,
+) -> Vec<NewName> {
+    let mut out = Vec::new();
+    for (database, diff) in databases {
+        let mut push = |change: &ObjectChange, name: &str, sequence: bool| {
+            let old = match change {
+                ObjectChange::Removed => name,
+                ObjectChange::Renamed { from } => from,
+                _ => return,
+            };
+            out.push(NewName {
+                table: format!("{}.{}", fold(database), fold(old)),
+                field: None,
+                sequence,
+            });
+        };
+        for table in &diff.tables {
+            push(&table.change, &table.name, false);
+        }
+        for sequence in &diff.sequences {
+            push(&sequence.change, &sequence.name, true);
+        }
+    }
+    out
+}
+
 /// The roots to analyse again, and what the answer cannot say.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Affected {
@@ -175,6 +258,9 @@ pub struct Affected {
 /// With `None`, every dependent of a table whose folded name shares its first
 /// character with a new table name is added: an upper bound, since it takes the
 /// tables that the new name could be an abbreviation of or a longer form of.
+///
+/// With two or more databases the graph has the lookup keys, so the files that
+/// looked up a new name are roots, with `conflicts` or without.
 pub fn affected(
     graph: &ReverseGraph,
     changed: &ChangedNames,
@@ -204,14 +290,16 @@ pub fn affected(
         // A computed name can read any sequence.
         subjects.push(Subject::any_sequence());
     }
-    match conflicts {
-        Some(conflicts) => subjects.extend(
-            conflicts
-                .iter()
-                .map(|conflict| Subject::File(conflict.root.clone())),
-        ),
-        None => add_first_character_subjects(graph, changed, &mut subjects),
+    if graph.is_multi() {
+        let tables = changed.new_tables.iter().map(|name| Subject::table(name));
+        subjects.extend(tables);
+        let sequences = changed.new_sequences.iter();
+        subjects.extend(sequences.map(|name| Subject::sequence(name)));
+    } else if conflicts.is_none() {
+        add_first_character_subjects(graph, changed, &mut subjects);
     }
+    let conflicts = conflicts.into_iter().flatten();
+    subjects.extend(conflicts.map(|conflict| Subject::File(conflict.root.clone())));
     Affected {
         roots: graph.rebuild_set_of(&subjects),
         unanalysed: unanalysed(graph),

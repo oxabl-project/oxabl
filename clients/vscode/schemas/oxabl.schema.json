@@ -306,7 +306,7 @@
           "properties": {
             "command": {
               "default": [],
-              "description": "The argument list that starts one worker that connects `{db}` and no other database, in single-user mode. Placeholders: `{db}`, `{root}` and `{program}`, as for `[build.workers].command`. Empty means unset.",
+              "description": "The argument list that starts one worker that connects the scratch databases and no other database, in single-user mode. Placeholders: `{db}`, `{root}` and `{program}`, as for `[build.workers].command`. With two or more databases, `{db:<name>}` is the database `<name>`, in place of `{db}`. Empty means unset.",
               "items": {
                 "type": "string"
               },
@@ -314,7 +314,7 @@
             },
             "create": {
               "default": [],
-              "description": "The argument list that makes an empty database at `{db}`, for example `[\"prodb\", \"{db}\", \"empty\"]`. `{db}` is the path of the database without `.db`, in a new directory below the build state directory. Empty means unset.",
+              "description": "The argument list that makes an empty database at `{db}`, for example `[\"prodb\", \"{db}\", \"empty\"]`. `{db}` is the path of the database without `.db`, in a new directory below the build state directory. With two or more databases it runs once for each, and `{ldb}` is the logical name. Empty means unset.",
               "items": {
                 "type": "string"
               },
@@ -715,7 +715,7 @@
                     },
                     "type": "array"
                   },
-                  "description": "For a table name or a pattern such as `Account*`, the files that may write it (`table-write-policy`). An empty list allows no file. Name the table without its database.",
+                  "description": "For a table name or a pattern such as `Account*`, the files that may write it (`table-write-policy`). An empty list allows no file. With two or more databases a key may also be `db.table`, with a logical name or an alias; a key with no database names the table of each database.",
                   "type": "object"
                 }
               },
@@ -741,6 +741,13 @@
           },
           "description": "The compile environment the preprocessor reports through its predefined names (`[workspace.preprocessor]`).",
           "properties": {
+            "aliases": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "The aliases that a session creates before it compiles, each with the logical name of its database, for example `{ app = \"ledger\" }`. `LDBNAME`, `DBTYPE` and `CONNECTED` of an alias answer for its database.",
+              "type": "object"
+            },
             "batch-mode": {
               "default": true,
               "description": "Whether the compile is a batch compile; `{&BATCH-MODE}` expands to `yes` or `no`. Default `true`.",
@@ -853,13 +860,46 @@
               ],
               "description": "The fields that hold sensitive data, for the rules of the `security` group: a table of classes, or the path of a TOML file that holds one."
             },
+            "database": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "description": "A value of `[workspace.schema.database]`: a name of `[workspace.preprocessor] databases`, or a list of them."
+              },
+              "description": "The database of a file or folder of `files`, keyed by its path as written there, for a file whose name without `.df` is not the logical name of its database. A list gives one schema to two or more databases.",
+              "type": "object"
+            },
             "delta": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "description": "`[workspace.schema].delta`: one delta file, or a list of them."
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "default": null,
-              "description": "The delta file that a rename of a table or a field appends its `RENAME` directive to. It must be one of `files`. Without it, a rename changes the `ADD` directives in place.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "description": "The delta file that a rename of a table or a field appends its `RENAME` directive to. It must be one of `files`. Without it, a rename changes the `ADD` directives in place. A project with two or more databases may give a list with one file for each database."
             },
             "files": {
               "default": [],

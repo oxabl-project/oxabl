@@ -1089,6 +1089,11 @@ enum Cli {
         #[arg(long, value_name = "DELTA", conflicts_with_all = CHECK_DELTA_CONFLICTS)]
         check_delta: Option<PathBuf>,
 
+        /// With `--check-delta`, the database that DELTA changes, when neither
+        /// its name nor `[workspace.schema.database]` says.
+        #[arg(long, value_name = "LDB", requires = "check_delta")]
+        database: Option<String>,
+
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
         #[arg(value_name = "FILE", requires = "view_choice")]
@@ -1693,6 +1698,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             schema_drift,
             physical,
             check_delta,
+            database,
             file,
         } => {
             #[cfg(windows)]
@@ -1726,6 +1732,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 schema_drift,
                 physical,
                 check_delta: check_delta.as_deref(),
+                database: database.as_deref(),
                 file: file.as_deref(),
             })
         }
@@ -3458,7 +3465,11 @@ fn included_roots(totals: &Totals) -> HashSet<PathBuf> {
         .row_files
         .iter()
         .filter_map(|(file, count)| {
-            let has_fixes = rows.by_ref().take(*count).any(|row| !row.fixes.is_empty());
+            // `fold` takes every row of the file; `any` would leave the rest to the next one.
+            let has_fixes = rows
+                .by_ref()
+                .take(*count)
+                .fold(false, |found, row| found | !row.fixes.is_empty());
             file.as_deref().filter(|_| has_fixes).map(canonical)
         })
         .collect();

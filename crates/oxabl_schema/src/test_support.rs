@@ -66,6 +66,7 @@ pub fn model_text(schema: &Schema) -> String {
             max_val,
             cycle_on_limit,
             source: _,
+            database: _,
         } = sequence;
         push_line(
             &mut out,
@@ -109,6 +110,7 @@ fn table_text(out: &mut String, table: &crate::Table) {
         encryption,
         cipher_name,
         source: _,
+        database: _,
     } = table;
     push_line(
         out,

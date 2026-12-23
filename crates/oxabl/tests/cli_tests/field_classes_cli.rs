@@ -155,6 +155,23 @@ fn a_pattern_that_matches_no_field_is_a_warning() {
 }
 
 #[test]
+fn a_pattern_that_names_a_database_needs_a_schema_of_two_or_more() {
+    let dir = workspace(
+        "\n[workspace.schema.classes]\npii = [\"sports.Customer.EmailAddr\"]",
+        &[],
+    );
+    let (code, stderr) = check(&dir);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "ignoring `[workspace.schema.classes]` `pii` pattern `sports.Customer.EmailAddr`: \
+             write the pattern as `Table.Field`, without the database"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn classify_suggests_from_names_and_descriptions_and_writes_nothing() {
     let dir = workspace("", &[]);
     let before = fs::read_to_string(dir.path().join("oxabl.toml")).unwrap();

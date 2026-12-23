@@ -93,8 +93,10 @@ impl Node {
             .unit_effects(unit.unit)
             .filter_map(|e| {
                 let table = match &e.table {
-                    Table::Database(n) => n.clone(),
-                    Table::Unknown(n) => format!("?{n}"),
+                    Table::Database { .. } => e.table.qualified_name()?.into_owned(),
+                    Table::Unknown(n)
+                    | Table::Ambiguous { name: n, .. }
+                    | Table::NotKnown { name: n, .. } => format!("?{n}"),
                     Table::TempTable { .. } => return None,
                 };
                 let lock = match e.lock {

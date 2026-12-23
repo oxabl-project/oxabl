@@ -356,6 +356,7 @@ fn every_pipeline_re_export_is_pinned_item_by_item() {
         schema_path: None,
         style: None,
         dlc_sources: None,
+        single_schema: false,
     };
     let _resolve: fn(
         &WorkspaceConfig,

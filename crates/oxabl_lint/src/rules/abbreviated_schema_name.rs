@@ -30,7 +30,10 @@
 //! a read, in `DEFINE BUFFER b FOR t`, as the qualifier of a field and in the
 //! statements that name a record (`CREATE`, `DELETE`, `RELEASE`). The fix
 //! `Write CustName` replaces the written name with the schema spelling, and is
-//! preferred, so `oxabl check --fix` applies it.
+//! preferred, so `oxabl check --fix` applies it. In a schema of two or more
+//! databases a table name that the code writes with no qualifier gets one
+//! (`Write ledger.customer`) where the plain full name would give another
+//! table or none.
 //!
 //! The fix is not offered when:
 //!
@@ -54,7 +57,8 @@
 //! - a name in a file the scope analysis cannot judge (a recovered parse, an
 //!   include that did not arrive: its text may define the name as a
 //!   temp-table);
-//! - a table that the loaded schema does not have, and a file with no schema.
+//! - a table that the loaded schema does not have, and a file with no schema;
+//! - `x.y` where `x` is a database with no file: it may be a record of it.
 //!
 //! # OpenEdge results (12.8.9)
 //!
@@ -83,6 +87,7 @@ use std::collections::HashSet;
 use oxabl_ast::{NodeId, Span, StmtList};
 use oxabl_common::{Diagnostic, Edit, Fix, Severity};
 use oxabl_effects::FileEffects;
+use oxabl_schema::{DatabaseId, DatabaseScope, Lookup, Spelling, fold_atom};
 use oxabl_scope::FileScopes;
 use oxabl_semantic::{AnalysisContext, Semantic, SymbolKind};
 
@@ -118,6 +123,9 @@ struct Written<'a> {
     at: Span,
     /// The schema spelling.
     full: &'a str,
+    /// What the fix writes: [`full`](Self::full), after its database where the
+    /// plain name would give another table or none.
+    new_text: &'a str,
     /// The statement that holds the name, for the edit.
     statement: Span,
     /// What the message calls the name.
@@ -142,19 +150,26 @@ pub fn check(
         return Vec::new();
     }
     let fields = effects.field_uses().iter().filter_map(|u| {
-        let table = schema_table(ctx, &u.table)?;
+        let (id, _) = schema_table(ctx, &u.table)?;
         u.abbreviated.then_some(Written {
             at: u.at,
             full: &u.field,
+            new_text: &u.field,
             statement: u.statement,
-            what: What::Field(&table.display_name),
+            what: What::Field(ctx.schema.qualified_name(id)),
         })
     });
     let tables = effects.table_name_uses().iter().filter_map(|u| {
-        ctx.schema.table(&u.table)?;
+        ctx.schema.get_by_id(u.id)?;
+        let qualified = u.spelling == Spelling::Qualified && !follows_qualifier(ctx, u.at);
         u.abbreviated.then_some(Written {
             at: u.at,
             full: &u.table,
+            new_text: if qualified {
+                ctx.schema.qualified_name(u.id)
+            } else {
+                &u.table
+            },
             statement: u.at,
             what: What::Table,
         })
@@ -177,6 +192,9 @@ fn finding(
     if matches!(w.what, What::Table) && declared.hides_table(w.full) {
         return None;
     }
+    if matches!(w.what, What::Field(_)) && may_be_a_record(ctx, w.at) {
+        return None;
+    }
     let message = match w.what {
         What::Field(table) => format!(
             "`{written}` is an abbreviation of `{table}.{}`: a new field or table can make it \
@@ -192,7 +210,7 @@ fn finding(
         ctx,
         ST001,
         message,
-        format!("Write `{}`, the name that the schema gives.", w.full),
+        format!("Write `{}`, the name that the schema gives.", w.new_text),
         w.at,
     );
     if let Some(fix) = fix(ctx, declared, w) {
@@ -201,24 +219,61 @@ fn finding(
     Some(diagnostic)
 }
 
+/// Whether the name at `at` is the part of a name after a `.`: a period with
+/// no blank after it ends no statement.
+fn follows_qualifier(ctx: &AnalysisContext, at: Span) -> bool {
+    ctx.source
+        .get(..at.start as usize)
+        .is_some_and(|before| before.ends_with('.'))
+}
+
 /// `Write <name>`: the written name becomes the schema spelling.
 fn fix(ctx: &AnalysisContext, declared: &mut Declared<'_>, w: &Written<'_>) -> Option<Fix> {
     if ctx.in_include(w.at) {
         return None;
     }
-    let qualified = ctx
-        .source
-        .get(..w.at.start as usize)
-        .is_some_and(|before| before.ends_with('.'));
-    if matches!(w.what, What::Field(_)) && !qualified && declared.has(w.full) {
-        return None;
+    if matches!(w.what, What::Field(_)) {
+        if !follows_qualifier(ctx, w.at) && declared.has(w.full) {
+            return None;
+        }
+        if reads_as_record(ctx, w) {
+            return None;
+        }
     }
     let edit = Edit {
         span: file_span(ctx, w.at),
-        new_text: w.full.to_string(),
+        new_text: w.new_text.to_string(),
         statement: file_span(ctx, w.statement),
     };
-    Some(Fix::new(format!("Write {}", w.full), edit, true))
+    Some(Fix::new(format!("Write {}", w.new_text), edit, true))
+}
+
+/// The database that `x` names where the name at `at` is written `x.y`.
+fn qualifying_database(ctx: &AnalysisContext, at: Span) -> Option<DatabaseId> {
+    let before = ctx.source.get(..at.start as usize)?.strip_suffix('.')?;
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '#' | '$' | '%' | '&');
+    let head = before.trim_end_matches(in_name);
+    // In `db.x.y`, `x` is a table.
+    if head.ends_with('.') {
+        return None;
+    }
+    ctx.schema.database_named(&fold_atom(&before[head.len()..]))
+}
+
+/// Whether `x.y` may be a record: `x` is a database with no file.
+fn may_be_a_record(ctx: &AnalysisContext, at: Span) -> bool {
+    qualifying_database(ctx, at).is_some_and(|id| !ctx.schema.databases()[id.index()].has_files)
+}
+
+/// Whether `x.F`, the field fix of `x.y`, would name a record: `x` is a
+/// database that has a table of the name. `x.y` can still be a field of a
+/// table `x` when `y` abbreviates several tables of the database.
+fn reads_as_record(ctx: &AnalysisContext, w: &Written<'_>) -> bool {
+    qualifying_database(ctx, w.at).is_some_and(|database| {
+        let scope = DatabaseScope::In(database);
+        let found = ctx.schema.lookup_table(&fold_atom(w.full), scope);
+        !matches!(found.lookup, Lookup::None)
+    })
 }
 
 /// The names that the file declares, found on the first question.
@@ -310,6 +365,7 @@ mod tests {
         let w = Written {
             at,
             full: "CustName",
+            new_text: "CustName",
             statement: at,
             what: What::Field("customer"),
         };

@@ -57,6 +57,8 @@ can be a class of the analysed file, also with no index, or a workspace class.
 A method resolves to the first declaration of its name, which stands for the
 overload set. The rules are in `class-members.md`.
 
+With two or more databases, a qualified name and a bound name go to the `.df` files of their database (`multi-database.md`). A record name that the compiler refuses as ambiguous goes to every candidate, and a name that a database with no file could also hold goes to the table of the known databases. A field read through such a record name goes to that field of each of those tables. References and rename do not use these answers.
+
 ## What it never does
 
 - **Guess.** A name that does not resolve has no target. A computed target

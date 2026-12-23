@@ -8,6 +8,7 @@ use oxabl_ast::{
 use oxabl_flow::FileFlow;
 use oxabl_lexer::Kind;
 use oxabl_schema::Schema;
+use oxabl_schema::Spelling;
 use oxabl_scope::{BufferId, BufferKind, FileScopes, Reference, Table, UpdateKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -771,31 +772,43 @@ fn whole_records(
     }
 }
 
-/// The schema's spelling of the database table a written name stands for: an
-/// exact name, else the one table the name abbreviates.
-fn schema_spelling(schema: Option<&Schema>, written: &str) -> Option<String> {
-    let schema = schema?;
-    let id = schema.resolve_table(&oxabl_schema::fold_atom(written))?;
-    schema.get_by_id(id).map(|t| t.display_name.clone())
-}
-
+/// The use that `text` at `at` writes of the database table of its buffer.
 fn table_name_use(
     inp: &Inputs<'_>,
     unit: oxabl_flow::UnitId,
     at: Span,
     text: &str,
+    table: &Table,
 ) -> Option<TableNameUse> {
+    let Table::Database {
+        name, database, id, ..
+    } = table
+    else {
+        return None;
+    };
     let (from, written) = written_name(text);
-    let table = schema_spelling(inp.schema, written)?;
+    // The text is the name, or an abbreviation of it.
+    if !oxabl_schema::fold_atom(name).starts_with(&*oxabl_schema::fold_atom(written)) {
+        return None;
+    }
     let start = at.start + u32::try_from(from).ok()?;
+    let abbreviated = written.len() < name.len();
+    let unsure = if abbreviated && database.is_some() {
+        Spelling::Qualified
+    } else {
+        Spelling::Plain
+    };
     Some(TableNameUse {
         unit,
         at: Span {
             start,
             end: start + u32::try_from(written.len()).ok()?,
         },
-        abbreviated: written.len() < table.len(),
-        table,
+        table: name.clone(),
+        database: database.clone(),
+        id: *id,
+        abbreviated,
+        spelling: inp.scopes.spelling_at(start).unwrap_or(unsure),
     })
 }
 
@@ -804,7 +817,7 @@ fn table_name_use(
 /// ambiguous, or not in the schema, or may be defined in a part of the file
 /// that is not shown: it is no table name of the schema.
 fn names_database_table(table: &Table) -> bool {
-    matches!(table, Table::Database(_))
+    table.is_database()
 }
 
 /// A written name that is a name of the table of its buffer: letters, digits
@@ -834,7 +847,7 @@ fn read_tables(inp: &Inputs<'_>, out: &mut Collected) {
             continue;
         };
         out.table_name_uses
-            .extend(table_name_use(inp, read.unit, read.at, text));
+            .extend(table_name_use(inp, read.unit, read.at, text, &read.table));
     }
 }
 
@@ -851,15 +864,13 @@ fn defined_table(
     let Some(unit) = crate::locate(inp.flow, table.span.start).map(|(u, _)| u) else {
         return;
     };
-    let database = defined
-        .get(&name.span.start)
-        .is_some_and(|&i| names_database_table(&inp.scopes.buffers()[i].table));
-    if !database {
+    let Some(&buffer) = defined.get(&name.span.start) else {
         return;
-    }
+    };
     let text = inp.pools.ident(table);
+    let of = &inp.scopes.buffers()[buffer].table;
     out.table_name_uses
-        .extend(table_name_use(inp, unit, table.span, text));
+        .extend(table_name_use(inp, unit, table.span, text, of));
 }
 
 /// The abbreviated table names that no read starts: the qualifier of a field
@@ -903,7 +914,7 @@ fn named_tables(inp: &Inputs<'_>, out: &mut Collected) {
         }
         // A name written in full is no use to report, and there are many.
         out.table_name_uses
-            .extend(table_name_use(inp, r.unit, at, name).filter(|t| t.abbreviated));
+            .extend(table_name_use(inp, r.unit, at, name, &buffer.table).filter(|t| t.abbreviated));
     }
 }
 

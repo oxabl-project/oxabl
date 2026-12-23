@@ -339,6 +339,7 @@ fn index_fields(fields: &[IndexField]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DatabaseId;
     use crate::schema::{FieldDetails, SchemaType};
     use oxabl_ast::Span;
     use oxabl_common::{FileId, FileSpan};
@@ -411,6 +412,8 @@ mod tests {
             encryption: _,
             cipher_name: _,
             source: _,
+            // Says which database holds the table; `diff_databases` pairs by it.
+            database: _,
         } = table.clone();
         let mutations: &[Mutation<Table>] = &[
             ("NAME", |t| t.display_name = "T".into()),
@@ -578,6 +581,7 @@ mod tests {
             max_val: None,
             cycle_on_limit: false,
             source: span(),
+            database: DatabaseId::FIRST,
         };
         let Sequence {
             name: _,
@@ -588,6 +592,7 @@ mod tests {
             max_val: _,
             cycle_on_limit: _,
             source: _,
+            database: _,
         } = sequence.clone();
         let mutations: &[Mutation<Sequence>] = &[
             ("NAME", |s| s.display_name = "S".into()),

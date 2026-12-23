@@ -37,6 +37,7 @@
 //! - a field with an `ASSIGN` schema trigger, which can change the value;
 //! - a temp-table target: it stores nothing.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
@@ -57,7 +58,7 @@ use super::ABLSEC022;
 use super::handle_support::warning;
 use super::local_values::{Entries, Locals, NOTHING, Solved, SourceId};
 use super::security_support::is_misread_record;
-use super::sensitive_support::{Classified, gives_on};
+use super::sensitive_support::{Classified, bare, gives_on, label_of};
 use super::syntactic::{Visitor, walk_block};
 use crate::groups;
 use crate::shared::RunShared;
@@ -122,8 +123,13 @@ impl<'a> Judged<'a> {
 type FieldKey = (String, String);
 
 fn key_of(table: &Table, field: &str) -> FieldKey {
-    let name = table.name();
-    let name = name.rsplit_once('.').map_or(name, |(_, t)| t);
+    // Two tables of one name in two databases are two keys.
+    let name = match table {
+        Table::Database {
+            database: Some(_), ..
+        } => table.qualified_name().unwrap_or_default(),
+        _ => Cow::Borrowed(bare(table.name())),
+    };
     (name.to_ascii_lowercase(), field.to_ascii_lowercase())
 }
 
@@ -204,8 +210,8 @@ impl Fields<'_> {
         }
         match table {
             // A field with no class may hold a digest, which nothing here says.
-            Table::Database(_) if self.data.of(table, field).is_empty() => Value::Unknown,
-            Table::Database(_) => Value::Plain(FIELD),
+            Table::Database { .. } if self.data.of(table, field).is_empty() => Value::Unknown,
+            Table::Database { .. } => Value::Plain(FIELD),
             Table::TempTable { .. } if self.incomplete || self.filled.contains(&key.0) => {
                 Value::Unknown
             }
@@ -213,7 +219,10 @@ impl Fields<'_> {
             Table::TempTable { .. } if matches!(written, Some(Value::Plain(_))) => {
                 Value::Plain(FIELD)
             }
-            _ => Value::Unknown,
+            Table::TempTable { .. }
+            | Table::Ambiguous { .. }
+            | Table::NotKnown { .. }
+            | Table::Unknown(_) => Value::Unknown,
         }
     }
 }
@@ -432,8 +441,8 @@ fn writes_of(effects: &FileEffects) -> BTreeMap<u32, Written> {
 
 /// The reads, and the temp-tables that are filled as a whole.
 fn fields_of<'a>(
-    program: StmtList,
-    ctx: &'a AnalysisContext,
+    ctx: &AnalysisContext,
+    data: Classified<'a>,
     effects: &FileEffects,
     tokens: &[Token],
     parameters: FxHashSet<String>,
@@ -468,7 +477,7 @@ fn fields_of<'a>(
         }
     }
     Fields {
-        data: Classified::declared(program, ctx),
+        data,
         reads,
         written: FxHashMap::default(),
         filled,
@@ -523,19 +532,17 @@ fn written_values(
 
 /// Whether the field stores a `credential` as the program gives it.
 fn is_stored(ctx: &AnalysisContext, data: &Classified, table: &Table, field: &str) -> bool {
-    if !matches!(table, Table::Database(_))
-        || !data.of(table, field).contains(FieldClass::Credential)
-    {
+    let Table::Database { id, .. } = table else {
+        return false;
+    };
+    if !data.of(table, field).contains(FieldClass::Credential) {
         return false;
     }
-    let name = key_of(table, field).0;
     let column = fold_atom(field);
-    // A metaschema table has no triggers to read.
     let triggers = ctx
         .schema
-        .resolve_table(&fold_atom(&name))
-        .and_then(|id| ctx.schema.tables().find(|(at, _)| *at == id))
-        .and_then(|(_, t)| t.fields.iter().find(|f| f.name == column))
+        .get_by_id(*id)
+        .and_then(|t| t.fields.iter().find(|f| f.name == column))
         .and_then(|f| f.details.as_ref());
     !triggers.is_some_and(|d| {
         d.triggers
@@ -555,7 +562,7 @@ pub fn check_shared(
     }
     let effects = shared.effects(program, ctx);
     let writes = writes_of(effects);
-    let data = Classified::declared(program, ctx);
+    let data = Classified::declared(program, ctx, shared.scopes(program, ctx));
     let inputs = effects
         .record_uses()
         .iter()
@@ -574,7 +581,8 @@ pub fn check_shared(
     walk_block(&mut stores, ctx.pools, program);
     let tokens = shared.tokens(ctx);
     let values = Values { ctx, tokens };
-    let mut fields = fields_of(program, ctx, effects, tokens, stores.parameters);
+    let data = Classified::declared(program, ctx, shared.scopes(program, ctx));
+    let mut fields = fields_of(ctx, data, effects, tokens, stores.parameters);
     let flow = shared.flow(program, ctx);
     let entries = Entries {
         parameter: PARAMETER,
@@ -672,7 +680,7 @@ fn whole_records(
     let mut out = Vec::new();
     for used in effects.record_uses() {
         if used.kind != RecordUseKind::Input
-            || !matches!(used.table, Table::Database(_))
+            || !used.table.is_database()
             || is_misread_record(ctx, &used.table, used.at, used.statement)
         {
             continue;
@@ -708,8 +716,7 @@ fn diagnostic(
         || what.to_string(),
         |v| format!("`{v}`, which holds {what},"),
     );
-    let table = write.table.name();
-    let table = table.rsplit_once('.').map_or(table, |(_, t)| t);
+    let table = label_of(ctx.schema, &write.table);
     warning(
         ctx,
         ABLSEC022,

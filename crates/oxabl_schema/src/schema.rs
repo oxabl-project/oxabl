@@ -1,12 +1,19 @@
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use oxabl_common::test_hooks::refuse_multi;
 use oxabl_common::{FileId, FileSpan};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use rustc_hash::FxHashMap;
 
 use crate::atom::fold_atom;
+use crate::database::{Database, DatabaseId};
+use crate::layout::{DatabaseFile, SchemaLayoutKey};
 
 mod codec;
+mod multi;
+
+pub(crate) use multi::Multi;
 
 /// Monotonic identifier for a `Schema` snapshot.
 ///
@@ -32,6 +39,13 @@ impl SchemaRevision {
     }
 }
 
+/// A position in a list of the schema, which the load keeps far below `u32::MAX`.
+#[inline]
+pub(crate) fn position(at: usize) -> u32 {
+    assert!(u32::try_from(at).is_ok());
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
 /// Dense identifier for a `Table` within a single `Schema`. Values are stable
 /// within one `Schema` but must not be shared across `SchemaRevision`s.
 ///
@@ -41,7 +55,10 @@ impl SchemaRevision {
 /// [`Schema::enable_metaschema`]. Both kinds resolve through
 /// [`Schema::get_by_id`], so a holder of a `TableId` never needs to know
 /// which it has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// A built-in id also holds its database: each database has the catalog, and
+/// the ids of one catalog table in two databases differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TableId(u32);
 
 impl TableId {
@@ -60,21 +77,58 @@ impl TableId {
         self.0
     }
 
-    #[inline]
-    const fn builtin(index: u32) -> Self {
-        // An index never reaches the bit, so the sum sets it.
-        TableId(index + Self::BUILTIN)
-    }
+    /// The bits of a built-in id that hold its database: bits 23 to 30.
+    const DATABASE_SHIFT: u32 = 23;
+    const DATABASE: u32 = 0xff << Self::DATABASE_SHIFT;
 
     #[inline]
-    const fn is_builtin(self) -> bool {
+    const fn builtin(index: u32, database: DatabaseId) -> Self {
+        // The three parts share no bit, so the sum sets each of them.
+        TableId(index + Self::BUILTIN + ((database.index() as u32) << Self::DATABASE_SHIFT))
+    }
+
+    /// The database bits of a built-in id. The database of any table of a
+    /// schema is [`Schema::database_of`].
+    #[inline]
+    pub const fn database(self) -> DatabaseId {
+        DatabaseId::new(((self.0 & Self::DATABASE) >> Self::DATABASE_SHIFT) as u8)
+    }
+
+    /// Whether the table is one of the metaschema that oxabl has built in.
+    #[inline]
+    pub const fn is_builtin(self) -> bool {
         self.0 & Self::BUILTIN != 0
     }
 
     /// Position within whichever arena this id addresses.
     #[inline]
     const fn index(self) -> usize {
-        (self.0 & !Self::BUILTIN) as usize
+        if self.is_builtin() {
+            (self.0 & !Self::BUILTIN & !Self::DATABASE) as usize
+        } else {
+            self.0 as usize
+        }
+    }
+}
+
+// The catalog is parsed at run time, so the bound here is by the bytes of its
+// file: each of its tables takes more than one.
+const _: () = assert!(crate::metaschema::METASCHEMA_DF.len() < 1 << TableId::DATABASE_SHIFT);
+
+/// Dense identifier of a sequence: its position in the one arena of a
+/// `Schema`, whatever its database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SequenceId(u32);
+
+impl SequenceId {
+    #[inline]
+    pub const fn new(value: u32) -> Self {
+        SequenceId(value)
+    }
+
+    #[inline]
+    const fn index(self) -> usize {
+        self.0 as usize
     }
 }
 
@@ -333,6 +387,9 @@ pub struct Table {
     /// `ENCRYPTION yes` or `no`. `None` when the `.df` does not say.
     pub encryption: Option<bool>,
     pub cipher_name: Option<String>,
+    /// The database that holds the table. A catalog table is in each one, so
+    /// this is not read for it.
+    pub database: DatabaseId,
     pub source: FileSpan,
 }
 
@@ -360,6 +417,7 @@ impl Table {
             buffer_pool: None,
             encryption: None,
             cipher_name: None,
+            database: DatabaseId::FIRST,
             source,
         }
     }
@@ -377,6 +435,7 @@ pub struct Sequence {
     pub min_val: Option<i64>,
     pub max_val: Option<i64>,
     pub cycle_on_limit: bool,
+    pub database: DatabaseId,
     pub source: FileSpan,
 }
 
@@ -393,6 +452,13 @@ pub enum FieldResolution<'a> {
     Ambiguous,
     /// No field matched, by full name or prefix.
     NotFound,
+}
+
+/// The one sort of table ids. An order with a closure of its own would add a copy of the
+/// whole sort to each binary, and the browser module has a size budget.
+#[inline(never)]
+pub(crate) fn sort_table_ids(ids: &mut [TableId], order: &dyn Fn(TableId, TableId) -> Ordering) {
+    ids.sort_by(|&a, &b| order(a, b));
 }
 
 /// The order in which OpenEdge sorts names: ASCII letters fold to upper case,
@@ -529,6 +595,12 @@ pub struct Schema {
     tombstones: Vec<TableId>,
     /// Positions in `sequences` of dropped sequences, until `compact`.
     dead_sequences: Vec<usize>,
+    /// The one database of single mode.
+    single: Database,
+    /// The databases and name maps of two or more databases. With them,
+    /// `tables`, `by_name` and `sequence_index` stay empty, so that a lookup
+    /// that reads one database answers `None` for every name.
+    multi: Option<Box<multi::Multi>>,
 }
 
 impl Schema {
@@ -548,18 +620,27 @@ impl Schema {
             databases: None,
             tombstones: Vec::new(),
             dead_sequences: Vec::new(),
+            single: Database::default(),
+            multi: None,
         }
     }
 
     /// The bytes of this schema and `diagnostics`, or `None` when they would
     /// not give the same schema back.
     pub(crate) fn encode(&self, diagnostics: &[oxabl_common::Diagnostic]) -> Option<Vec<u8>> {
+        // A browser keeps no schema cache, and its module has a size budget.
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         codec::encode(self, diagnostics)
     }
 
     /// The schema and diagnostics of bytes `encode` made, or `None` for any
     /// other bytes.
     pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<oxabl_common::Diagnostic>)> {
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         codec::decode(bytes)
     }
 
@@ -570,6 +651,18 @@ impl Schema {
             && self.source_files.iter().zip(paths).enumerate().all(
                 |(at, ((file, recorded), path))| file.raw() == at as u32 + 1 && recorded == path,
             )
+    }
+
+    /// Whether this is the schema of `layout`, loaded from exactly `files`,
+    /// given in the order of their ids.
+    pub(crate) fn has_layout(&self, layout: &SchemaLayoutKey, files: &[DatabaseFile]) -> bool {
+        layout.matches(self.multi.as_deref())
+            && self.source_files.len() == files.len()
+            && self
+                .source_files
+                .iter()
+                .zip(files)
+                .all(|((id, recorded), file)| *id == file.id && *recorded == file.path)
     }
 
     /// Feed `state` everything that decides what the schema answers: its tables
@@ -584,6 +677,10 @@ impl Schema {
         self.source_files.hash(state);
         self.databases.hash(state);
         self.metaschema.hash(state);
+        if let Some(multi) = &self.multi {
+            multi.databases.hash(state);
+            multi.aliases.hash(state);
+        }
     }
 
     /// The logical names of the connected databases, from the configuration.
@@ -597,6 +694,7 @@ impl Schema {
     pub fn names_database(&self, name: &str) -> bool {
         let is_name = |known: &str| known.eq_ignore_ascii_case(name);
         is_name("dictdb")
+            || self.database_named(&fold_atom(name)).is_some()
             || match &self.databases {
                 Some(stated) => stated.iter().any(|known| is_name(known)),
                 None => self
@@ -609,6 +707,10 @@ impl Schema {
 
     /// Record that `file` is the `.df` at `path`. The loader calls this.
     pub fn record_source_file(&mut self, file: FileId, path: PathBuf) {
+        if self.multi.is_none() {
+            self.single.files.push(file);
+            self.single.has_files = true;
+        }
         self.source_files.push((file, path));
     }
 
@@ -632,6 +734,18 @@ impl Schema {
     /// memory.
     pub fn sequence_source(&self, name: &OxablAtom) -> Option<(&Path, &Sequence)> {
         let sequence = self.get_sequence(name)?;
+        let path = self
+            .source_files
+            .iter()
+            .find(|(known, _)| *known == sequence.source.file)
+            .map(|(_, path)| path.as_path())?;
+        Some((path, sequence))
+    }
+
+    /// [`sequence_source`](Self::sequence_source) by id, which tells the
+    /// sequences of one name in two databases apart.
+    pub fn sequence_source_by_id(&self, id: SequenceId) -> Option<(&Path, &Sequence)> {
+        let sequence = self.sequence_by_id(id)?;
         let path = self
             .source_files
             .iter()
@@ -687,11 +801,14 @@ impl Schema {
     }
 
     /// Case-insensitive sequence lookup by folded atom.
+    #[track_caller]
     pub fn get_sequence(&self, name: &OxablAtom) -> Option<&Sequence> {
+        refuse_multi(self.is_multi());
         self.sequence_index.get(name).map(|&i| &self.sequences[i])
     }
 
     /// `&str` convenience for [`get_sequence`](Self::get_sequence).
+    #[track_caller]
     pub fn sequence(&self, name: &str) -> Option<&Sequence> {
         self.get_sequence(&fold_atom(name))
     }
@@ -702,6 +819,7 @@ impl Schema {
 
     /// Case-insensitive lookup by folded atom. Falls through to the built-in
     /// metaschema when [`enable_metaschema`](Self::enable_metaschema) is on.
+    #[track_caller]
     pub fn get(&self, name: &OxablAtom) -> Option<&Table> {
         self.get_by_id(self.table_id(name)?)
     }
@@ -709,6 +827,7 @@ impl Schema {
     /// `&str` convenience for [`get`](Self::get): folds `name` to an atom
     /// internally so a consumer can ask `schema.table("customer")` without
     /// reaching for [`fold_atom`](crate::fold_atom). Case-insensitive, per ABL.
+    #[track_caller]
     pub fn table(&self, name: &str) -> Option<&Table> {
         self.get(&fold_atom(name))
     }
@@ -736,8 +855,17 @@ impl Schema {
 
     /// Case-insensitive id lookup. This schema's own tables win; the built-in
     /// metaschema is consulted only on a miss, and only when enabled.
+    ///
+    /// This and the other lookups that take no database read a schema of one
+    /// database: with two or more they answer `None` for every name, because
+    /// a choice between the databases would give a wrong table. A test build
+    /// panics there instead ([`refuse_multi`]).
+    #[track_caller]
     pub fn table_id(&self, name: &OxablAtom) -> Option<TableId> {
-        if self.metaschema {
+        refuse_multi(self.is_multi());
+        if self.multi.is_some() {
+            None
+        } else if self.metaschema {
             self.table_id_with_metaschema(name)
         } else {
             self.own_table_id(name)
@@ -752,7 +880,7 @@ impl Schema {
         builtin
             .tables
             .get(name)
-            .map(|id| TableId::builtin(id.index() as u32))
+            .map(|id| TableId::builtin(id.index() as u32, DatabaseId::FIRST))
     }
 
     /// Resolve a (possibly abbreviated) table name, ABL-style: an exact
@@ -762,36 +890,24 @@ impl Schema {
     ///
     /// Only schema tables take abbreviations; a temp-table or buffer name must
     /// be written in full. `name` is expected to be case-folded.
+    #[track_caller]
     pub fn resolve_table(&self, name: &OxablAtom) -> Option<TableId> {
         self.resolve_table_inner(name, self.metaschema)
     }
 
-    /// Whether `name` is a table of this schema, or the leading part of one or
-    /// more: a written name that the compiler could read as one of its tables.
-    /// It costs one binary search for each source of tables.
-    ///
-    /// `name` is expected to be case-folded.
-    pub fn may_name_table(&self, name: &OxablAtom) -> bool {
-        if self.table_id(name).is_some() {
-            return true;
-        }
-        if !matches!(self.prefix_matches(name.as_ref()), PrefixMatch::None) {
-            return true;
-        }
-        self.metaschema
-            && !matches!(
-                crate::metaschema::metaschema().prefix_matches(name.as_ref()),
-                PrefixMatch::None
-            )
-    }
-
     /// Resolve an explicit record name or abbreviation with the metaschema
     /// available, even when no application schema is loaded.
+    #[track_caller]
     pub fn resolve_table_with_metaschema(&self, name: &OxablAtom) -> Option<TableId> {
         self.resolve_table_inner(name, true)
     }
 
+    #[track_caller]
     fn resolve_table_inner(&self, name: &OxablAtom, metaschema: bool) -> Option<TableId> {
+        refuse_multi(self.is_multi());
+        if self.multi.is_some() {
+            return None;
+        }
         let exact = if metaschema {
             self.table_id_with_metaschema(name)
         } else {
@@ -805,7 +921,7 @@ impl Schema {
             hits = hits.merge(
                 crate::metaschema::metaschema()
                     .prefix_matches(name.as_ref())
-                    .map(|id| TableId::builtin(id.index() as u32)),
+                    .map(|id| TableId::builtin(id.index() as u32, DatabaseId::FIRST)),
             );
         }
         match hits {
@@ -814,12 +930,19 @@ impl Schema {
         }
     }
 
+    /// The name of the own table `id`, as a search of a name index reads it.
+    #[inline]
+    fn indexed_name(&self, id: TableId) -> &str {
+        oxabl_common::test_tally::count(oxabl_common::test_tally::SCHEMA_NAME_READ);
+        self.arena[id.index()].name.as_str()
+    }
+
     /// The tables of this schema's own arena whose name starts with `prefix`.
     fn prefix_matches(&self, prefix: &str) -> PrefixMatch {
         let start = self.name_slot(prefix).unwrap_or_else(|at| at);
         let mut it = self.by_name[start..]
             .iter()
-            .take_while(|id| self.arena[id.index()].name.starts_with(prefix));
+            .take_while(|&&id| self.indexed_name(id).starts_with(prefix));
         match (it.next(), it.next()) {
             (Some(&id), None) => PrefixMatch::One(id),
             (Some(_), Some(_)) => PrefixMatch::Many,
@@ -877,7 +1000,7 @@ impl Schema {
     /// The position of `name` among `by_name`, or the one where it would go.
     fn name_slot(&self, name: &str) -> Result<usize, usize> {
         self.by_name
-            .binary_search_by(|id| self.arena[id.index()].name.as_str().cmp(name))
+            .binary_search_by(|&id| self.indexed_name(id).cmp(name))
     }
 
     /// The position of `id` among `by_name`. The table must still carry the

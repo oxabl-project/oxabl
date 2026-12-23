@@ -21,11 +21,12 @@ gives the same tables and fields as a load at each place, which the analysis
 did before: the last load of a file replaces what its earlier loads declared.
 
 - Each `.df` file is one database. Its name is the file name without the
-  extension. A file is read after the files before it
-  (`oxabl_pipeline::schema_database`), with the merge rules of the loader
+  extension. A file is read after the files before it (with two or more
+  databases, after the earlier files of its database,
+  `oxabl_pipeline::schema_database`), with the merge rules of the loader
   (`oxabl_schema::SchemaLoader::load_file_after`, the code that
   `SchemaLoader::load_files` runs for each file). The analysis merges all
-  files into one schema in which the last declaration of a table wins. The
+  files of a database into one schema in which the last declaration of a table wins. The
   tree shows what each file declares, so a table that two files declare shows
   in both databases. The duplicate warnings of one file are about that file
   only: a table that an earlier file also declares gives no `SCHEMA0010` in
@@ -127,8 +128,16 @@ range is on that line.
   cannot be used, or one whose `[workspace.schema] files` gives no `.df` file
   (with the warning of each directory that matched none).
 
-`oxabl/schemaTable` takes `{ database, table }`: `database` is the `uri` of a
-database in the answer above, `table` a table name (case-insensitive). It
+With two or more databases (`docs/design/multi-database.md`), the answer has
+one entry for each database of each file, and each entry has `logicalName`, the
+name of that database. A shared file is in the answer once for each of its
+databases, each time read after the earlier files of that database.
+
+`oxabl/schemaTable` takes `{ database, table, logicalName? }`: `database` is
+the `uri` of a database in the answer above, `table` a table name
+(case-insensitive), and `logicalName` that of the same entry, which chooses the
+database of a shared file. Without it the first database of the file reads it,
+and a `logicalName` that does not read the file is an `InvalidParams` error. It
 answers `{ database: { name, path, uri, complete }, table }` with the table
 node, or `null` when the database has no such table. A `database` that is not
 a configured `.df` file is an `InvalidParams` error. It reads only that file,
@@ -147,9 +156,9 @@ The language server forwards both requests to `oxabl/schemaTree` of the
 `oxabl_daemon` session (`crates/oxabl_daemon/src/schema_tree.rs`), which reads
 the configuration above the anchor and calls the same
 `oxabl_pipeline::schema_view_until` and `schema_view_table`. The contract
-version is 10: an older client is refused at the handshake.
+version is 13: an older client is refused at the handshake.
 
-A request is `{ "table": { "database": <path>, "table": <name> },
+A request is `{ "table": { "database": <path>, "table": <name>, "logicalName": <name> },
 "attributes": true }`. Both members are optional: no `table` asks for the
 whole tree, and `attributes` defaults to false. The answer is
 `{ "schema": { revision, tableCount, loaded }, "answer": ... }`, where
@@ -184,6 +193,7 @@ window that never shows it reads no `.df`.
 - Database, then table, then its fields and indexes. Sequences are in a
   **Sequences** node under the database, and the problems of a file are at
   the top of its database.
+- With two or more databases, the top of the tree is each database, by its logical name, with its `.df` files under it. A shared file is under each of its databases. The pages of a table and of a field ask about the table of that database: `oxabl/schemaTable` gets the `logicalName`, and the usage requests get it as `database`. An open page follows its database. When the name in the page is no database of a new answer (`oxabl.toml` renamed or removed it), the page moves to the one database that reads its `.df` now, and takes that title. With no such database or with several, or when the page of that database is open already, the page says that the name is gone.
 - **Filter** (`oxabl: Filter Schema`) filters as you type: a case-insensitive
   substring of a table's name, label, description or dump name keeps the whole
   table, and one of a field's name, label or description keeps that field. An
@@ -333,5 +343,6 @@ layer.
 - The loader's caps count the tables of all files; the tree counts per file,
   so past 100,000 tables in all the tree can show tables that the analysis
   refused.
-- The database name is a guess from the file name. A `.df` holds no logical
-  database name.
+- With one database, the database name is a guess from the file name. A `.df`
+  holds no logical database name. With two or more databases the names come
+  from the configuration.

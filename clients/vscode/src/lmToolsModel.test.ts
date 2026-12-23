@@ -195,6 +195,12 @@ describe("plan", () => {
     expect(plan("oxabl_what_if", { delta: "DROP TABLE \"t\"\n.\n", files: [{ path: "db/a.df", text: ".\n" }] })).toEqual({
       request: { kind: "daemon", call: { tool: "what_if", delta: "DROP TABLE \"t\"\n.\n", files: [{ path: "db/a.df", text: ".\n" }] } },
     });
+    expect(plan("oxabl_schema_diff", { a: "old", b: "new", databases: true })).toEqual({
+      request: { kind: "daemon", call: { tool: "schema_diff", a: "old", b: "new", databases: true } },
+    });
+    expect(plan("oxabl_what_if", { delta: ".\n", deltaDatabases: ["sports"] })).toEqual({
+      request: { kind: "daemon", call: { tool: "what_if", delta: ".\n", deltaDatabases: ["sports"] } },
+    });
     expect(plan("oxabl_expand", { path: "a.p" })).toEqual({ request: { kind: "daemon", call: { tool: "expand", path: "a.p" } } });
     expect(plan("oxabl_compile", { path: "a.p" })).toEqual({ request: { kind: "compile", path: "a.p" } });
   });

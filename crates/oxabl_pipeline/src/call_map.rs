@@ -3,6 +3,7 @@
 //! calls are those of the effect model and the buffers those of the scope
 //! analysis; nothing here searches other files.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 use std::path::Path;
@@ -150,7 +151,9 @@ fn note<'a>(buffers: &'a mut Buffers, name: &str, table: &Table, line: usize) ->
             } else {
                 "buffer"
             },
-            table: table.name().to_string(),
+            table: table
+                .qualified_name()
+                .map_or_else(|| table.name().to_string(), Cow::into_owned),
             access: BTreeSet::new(),
             lines: BTreeSet::new(),
         });
@@ -228,7 +231,7 @@ fn note_reads(file: &FileLevel<'_>, found: &mut [Buffers], places: &Places<'_>) 
             }
         } else if let Some(id) = read.buffer.filter(|id| file.shares(*id)) {
             let shared = file.scopes.buffer(id);
-            let buffer = note(buffers, &shared.name, &shared.table, line);
+            let buffer = note(buffers, &shared.label(), &shared.table, line);
             buffer.access.extend([Access::Position, Access::Read]);
         }
     }
@@ -263,7 +266,7 @@ fn note_references(
         let shared = file.scopes.buffer(reference.buffer);
         let line = places.line(reference.at.start);
         let buffers = &mut found[reference.unit.index()];
-        let buffer = note(buffers, &shared.name, &shared.table, line);
+        let buffer = note(buffers, &shared.label(), &shared.table, line);
         buffer.access.extend(access);
     }
 }

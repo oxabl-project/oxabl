@@ -8,7 +8,8 @@ use std::sync::{Arc, OnceLock};
 use oxabl_schema::{Schema, TableId, redundant_to};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{AccessRow, EffectRow, FileUsage, GapKind, UsagePlace};
+use super::judge::LookupKeys;
+use super::{AccessRow, Doubt, EffectRow, FileUsage, GapKind, NameHow, UsagePlace};
 
 /// The event of one row that the index reads: a row walked in the build, a use
 /// compared in an abbreviation check. A guard counts it to see that the work
@@ -87,6 +88,25 @@ pub struct EffectUsage {
     pub access: Option<AccessUsage>,
     pub fields: Option<FieldSetUsage>,
     pub place: PlaceUsage,
+    /// How the statement names the table; `None` with one database.
+    pub how: Option<&'static str>,
+    /// The written table name is a proper prefix, with two or more databases.
+    pub abbreviated: bool,
+    /// A database with no schema file could hold the name.
+    pub no_file: bool,
+    /// The name is not known to mean this table.
+    pub not_certain: bool,
+}
+
+/// The uses of names that are not sure, for an answer about one table. Both
+/// counts are zero with one database.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DoubtCounts {
+    /// Names that a database with no file could hold: those that may mean the
+    /// table, and those of the workspace that no table answers.
+    pub no_file: usize,
+    /// Names that may mean the table because of the bound buffers.
+    pub not_certain: usize,
 }
 
 /// The effects of one unit of one root file on a table.
@@ -129,6 +149,7 @@ pub struct TableUsage {
     pub table: String,
     pub units: Page<UnitUsage>,
     pub gaps: Page<UsageGap>,
+    pub doubts: DoubtCounts,
 }
 
 /// One reference to a field, or one statement that covers it as part of a
@@ -156,6 +177,7 @@ pub struct FieldUsage {
     pub named: usize,
     /// What the rows cannot show, one line for each kind.
     pub gaps: Vec<String>,
+    pub doubts: DoubtCounts,
 }
 
 /// One search of a table.
@@ -206,6 +228,7 @@ pub struct IndexUsage {
     pub truncated: bool,
     /// Searches whose access is known: the total.
     pub known_searches: usize,
+    pub doubts: DoubtCounts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +274,8 @@ pub(super) struct TableSlot {
     pub records: Vec<RowRef>,
     pub tables: Vec<RowRef>,
     pub names: Vec<RowRef>,
+    /// The doubtful names that may mean the table.
+    pub doubts: Vec<RowRef>,
     /// The units that have an effect on the table or name one of its fields.
     pub counts: UsageCounts,
     /// The units that name each field of the table (by position), counted
@@ -295,6 +320,8 @@ struct UnitGroup {
     unit: u32,
     effects: Vec<RowRef>,
     names: Vec<RowRef>,
+    /// Rows of [`FileUsage::doubts`] that are candidates.
+    candidates: Vec<RowRef>,
 }
 
 impl UnitGroup {
@@ -304,6 +331,7 @@ impl UnitGroup {
             unit,
             effects: Vec::new(),
             names: Vec::new(),
+            candidates: Vec::new(),
         }
     }
 }
@@ -318,10 +346,15 @@ pub struct UsageIndex {
     unknowns: Vec<RowRef>,
     /// Files the pass could not analyse, with the reason.
     unanalysed: Vec<(PathBuf, String)>,
+    /// The doubtful names of the workspace that no table answers.
+    tableless_no_file: usize,
     /// The table-name rows by the text that was written, folded: made on the
     /// first check of a new table name, so that the names of one document cost
     /// one walk over the rows and a lookup each.
     pub(super) table_words: OnceLock<FxHashMap<Box<str>, Vec<RowRef>>>,
+    /// The lookup rows by what they asked, made on the first check of a
+    /// changed name with two or more databases.
+    pub(super) lookup_keys: OnceLock<LookupKeys>,
     /// The gaps as searches of any index, made on the first answer about an
     /// index: every table shares them.
     gap_searches: OnceLock<GapSearches>,
@@ -338,6 +371,7 @@ impl UsageIndex {
     pub fn build(parts: Vec<Arc<FileUsage>>, unanalysed: Vec<(PathBuf, String)>) -> UsageIndex {
         let mut slots: FxHashMap<TableId, TableSlot> = FxHashMap::default();
         let mut unknowns = Vec::new();
+        let mut tableless_no_file = 0;
         for (part_at, part) in parts.iter().enumerate() {
             let part_id = at_u32(part_at);
             let at_row = |row: usize| RowRef {
@@ -378,13 +412,21 @@ impl UsageIndex {
             for (at, _) in rows(&part.unknowns) {
                 unknowns.push(at_row(at));
             }
+            for (at, row) in rows(&part.doubts) {
+                match row.table {
+                    Some(table) => slots.entry(table).or_default().doubts.push(at_row(at)),
+                    None => tableless_no_file += 1,
+                }
+            }
         }
         UsageIndex {
             parts,
             slots,
             unknowns,
             unanalysed,
+            tableless_no_file,
             table_words: OnceLock::new(),
+            lookup_keys: OnceLock::new(),
             gap_searches: OnceLock::new(),
         }
     }
@@ -439,6 +481,22 @@ impl UsageIndex {
         for at in slot.records.iter().filter(covers) {
             let row = &self.part(*at).records[at.row as usize];
             count(&mut counts, (at.part, row.unit), row.kind.writes());
+        }
+        counts
+    }
+
+    /// The counts of the doubtful names for an answer about `table`.
+    pub fn doubt_counts(&self, table: TableId) -> DoubtCounts {
+        let mut counts = DoubtCounts {
+            no_file: self.tableless_no_file,
+            not_certain: 0,
+        };
+        let rows = self.slots.get(&table).map_or(&[][..], |slot| &slot.doubts);
+        for at in rows {
+            match self.part(*at).doubts[at.row as usize].doubt {
+                Doubt::NoFile => counts.no_file += 1,
+                Doubt::NotCertain => counts.not_certain += 1,
+            }
         }
         counts
     }
@@ -574,7 +632,7 @@ impl UsageIndex {
         table: TableId,
         window: Window,
     ) -> Option<TableUsage> {
-        let def = schema.get_by_id(table)?;
+        schema.get_by_id(table)?;
         let groups = self.unit_groups(table);
         let total = groups.len();
         let units = groups
@@ -589,13 +647,15 @@ impl UsageIndex {
                     .iter()
                     .map(|row| self.effect_usage(schema, table, *row))
                     .chain(group.names.iter().map(|row| self.name_usage(*row)))
+                    .chain(group.candidates.iter().map(|row| self.doubt_usage(*row)))
                     .collect(),
             })
             .collect();
         Some(TableUsage {
-            table: def.display_name.clone(),
+            table: schema.qualified_name(table).to_owned(),
             units: Page { rows: units, total },
             gaps: self.gaps(MAX_GAPS),
+            doubts: self.doubt_counts(table),
         })
     }
 
@@ -664,11 +724,32 @@ impl UsageIndex {
             });
             groups[at].names.push(*row);
         }
+        self.group_candidates(slot, &mut groups, &mut group_of);
         for group in &mut groups {
             group.names.sort_by_key(|row| name_row(*row).place.start);
         }
         groups.sort_by(|a, b| self.compare_units((a.part, a.unit), (b.part, b.unit)));
         groups
+    }
+
+    /// Add the candidate rows of a table to the groups of their units.
+    fn group_candidates(
+        &self,
+        slot: &TableSlot,
+        groups: &mut Vec<UnitGroup>,
+        group_of: &mut FxHashMap<(u32, u32), usize>,
+    ) {
+        for &row in &slot.doubts {
+            let doubt = &self.part(row).doubts[row.row as usize];
+            if !doubt.candidate {
+                continue;
+            }
+            let at = *group_of.entry((row.part, doubt.unit)).or_insert_with(|| {
+                groups.push(UnitGroup::new(row.part, doubt.unit));
+                groups.len() - 1
+            });
+            groups[at].candidates.push(row);
+        }
     }
 
     /// A name of the table that no statement on its records holds.
@@ -682,6 +763,28 @@ impl UsageIndex {
             access: None,
             fields: None,
             place: self.place(at.part, row.place),
+            how: row.how.map(NameHow::as_str),
+            abbreviated: row.how.is_some() && row.abbreviated,
+            no_file: row.no_file,
+            not_certain: false,
+        }
+    }
+
+    /// A name that may mean the table.
+    fn doubt_usage(&self, at: RowRef) -> EffectUsage {
+        let row = &self.part(at).doubts[at.row as usize];
+        EffectUsage {
+            operation: NAMES_OPERATION,
+            lock: None,
+            read: None,
+            shape: String::new(),
+            access: None,
+            fields: None,
+            place: self.place(at.part, row.place),
+            how: Some(row.how.as_str()),
+            abbreviated: row.abbreviated,
+            no_file: row.doubt == Doubt::NoFile,
+            not_certain: row.doubt == Doubt::NotCertain,
         }
     }
 
@@ -712,6 +815,10 @@ impl UsageIndex {
                 .map(|access| access_usage(schema, table, &access)),
             fields: field_set_usage(schema, table, row),
             place: self.place(at.part, row.place),
+            how: row.how.map(NameHow::as_str),
+            abbreviated: row.abbreviated,
+            no_file: row.no_file,
+            not_certain: false,
         }
     }
 
@@ -750,11 +857,12 @@ impl UsageIndex {
             .map(|&(at, record)| self.field_row(at, record, &field_def.display_name))
             .collect();
         Some(FieldUsage {
-            table: def.display_name.clone(),
+            table: schema.qualified_name(table).to_owned(),
             field: field_def.display_name.clone(),
             rows: Page { rows, total },
             named,
             gaps: self.gap_lines(),
+            doubts: self.doubt_counts(table),
         })
     }
 
@@ -926,13 +1034,14 @@ impl UsageIndex {
         }
         let undecided = !unknown.is_empty() || self.gaps_hold_a_search();
         Some(IndexUsage {
-            table: def.display_name.clone(),
+            table: schema.qualified_name(table).to_owned(),
             indexes: index_rows(def, &counts, undecided),
             searches,
             unknown,
             gaps: Arc::clone(&gaps.rows),
             truncated: truncated || gaps.truncated,
             known_searches,
+            doubts: self.doubt_counts(table),
         })
     }
 
@@ -1099,6 +1208,7 @@ fn gap_words(kind: GapKind) -> &'static str {
         GapKind::UnknownTable => {
             "a table name the analysis could not place can be a table of the schema"
         }
+        GapKind::AmbiguousTable => "a table name that two databases hold can be either table",
         GapKind::Unplaced => "a search comes from text no file writes",
         GapKind::UnplacedName => "a name comes from text no file writes",
         GapKind::Truncated => "the file has more uses than the index keeps",

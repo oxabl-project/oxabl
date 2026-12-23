@@ -26,6 +26,8 @@ are not database facts, and they need no strict rule. See
 | `scope` | `<buffer> scope starts` before the block, `<buffer> scope ends` after it | A buffer scope that a reference outside a `FOR` block raises to the procedure | `scope-widened` (TX005) |
 | `transactions` | `transaction starts` before the block, `transaction ends` after it | A block that is a transaction block only because it updates the database, and a main block that is the transaction | `implicit-transaction` (TX001), `procedure-wide-transaction` (TX002) |
 
+In a schema of two or more databases, `<buffer>` of a default buffer is `db.table`, as the findings write it, because `dba.acct` and `dbb.acct` are two buffers.
+
 Each hint has a tooltip that says why, and names the rule. The lock tooltip
 says that oxabl does not read the `-NL` startup option. The transaction tooltip
 says that a transaction starts at the block only when none is active yet: a

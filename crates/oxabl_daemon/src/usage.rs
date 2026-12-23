@@ -24,8 +24,8 @@ use oxabl_daemon_protocol::{
     UsagePlace, UsageUnknown, method,
 };
 use oxabl_pipeline::usage as pipeline;
-use oxabl_pipeline::usage::{UsageIndex, Window};
-use oxabl_schema::{FieldResolution, Schema, TableId, fold_atom};
+use oxabl_pipeline::usage::{UsageIndex, Window, resolve_table_name};
+use oxabl_schema::{FieldResolution, Schema, TableId};
 
 use crate::dispatch::{Dispatch, MethodError};
 use crate::methods::{schema_identity, session_stamps, usage_graph};
@@ -707,10 +707,6 @@ fn page_size(asked: Option<u32>, default: u32, most: u32) -> usize {
     asked.unwrap_or(default).clamp(1, most) as usize
 }
 
-pub(crate) fn lookup_table(schema: &Schema, name: &str) -> Option<TableId> {
-    schema.resolve_table(&fold_atom(name))
-}
-
 /// Where each unit of `oxabl/tableUsage` writes its statements, as a client
 /// reads them.
 pub fn answer_table_usage(
@@ -728,7 +724,8 @@ pub fn answer_table_usage(
     let offset = read_cursor(request.cursor.as_deref(), ready.pass)?;
     let limit = page_size(request.limit, DEFAULT_UNITS, MAX_UNITS);
     let schema = &ready.workspace.config.schema;
-    let found = lookup_table(schema, &request.table).and_then(|table| {
+    let wanted = resolve_table_name(schema, request.database.as_deref(), &request.table);
+    let found = wanted.and_then(|table| {
         ready
             .index
             .table_usage(schema, table, Window { offset, limit })
@@ -743,12 +740,16 @@ pub fn answer_table_usage(
         total_unknowns: 0,
         next: None,
         total_units: 0,
+        no_file_uses: 0,
+        not_certain_uses: 0,
     };
     if let Some(usage) = found {
         let shown = offset + usage.units.rows.len();
         response.next = (shown < usage.units.total).then(|| cursor_text(ready.pass, shown));
         response.total_units = clamp_u32(usage.units.total);
         response.total_unknowns = clamp_u32(usage.gaps.total);
+        response.no_file_uses = clamp_u32(usage.doubts.no_file);
+        response.not_certain_uses = clamp_u32(usage.doubts.not_certain);
         response.table = Some(usage.table);
         response.units = usage.units.rows.into_iter().map(unit_usage).collect();
         response.unknowns = usage.gaps.rows.into_iter().map(unknown).collect();
@@ -782,8 +783,11 @@ pub fn answer_field_usage(
         gaps: Vec::new(),
         next: None,
         total_rows: 0,
+        no_file_uses: 0,
+        not_certain_uses: 0,
     };
-    let found = lookup_table(schema, &request.table).and_then(|table| {
+    let wanted = resolve_table_name(schema, request.database.as_deref(), &request.table);
+    let found = wanted.and_then(|table| {
         let position = field_position(schema, table, &request.field)?;
         ready
             .index
@@ -793,14 +797,14 @@ pub fn answer_field_usage(
         let shown = offset + usage.rows.rows.len();
         response.next = (shown < usage.rows.total).then(|| cursor_text(ready.pass, shown));
         response.total_rows = clamp_u32(usage.rows.total);
+        response.no_file_uses = clamp_u32(usage.doubts.no_file);
+        response.not_certain_uses = clamp_u32(usage.doubts.not_certain);
         response.table = Some(usage.table);
         response.field = Some(usage.field);
         response.rows = usage.rows.rows.into_iter().map(field_row).collect();
         response.gaps = usage.gaps;
-    } else if let Some(table) =
-        lookup_table(schema, &request.table).and_then(|id| schema.get_by_id(id))
-    {
-        response.table = Some(table.display_name.clone());
+    } else if let Some(table) = wanted {
+        response.table = Some(schema.qualified_name(table).to_owned());
     }
     Ok(Some(Sourced::Available { value: response }))
 }
@@ -841,10 +845,14 @@ pub fn answer_index_usage(
         searches: Vec::new(),
         unknown: Vec::new(),
         truncated: false,
+        no_file_uses: 0,
+        not_certain_uses: 0,
     };
-    let found = lookup_table(schema, &request.table)
+    let found = resolve_table_name(schema, request.database.as_deref(), &request.table)
         .and_then(|table| ready.index.index_usage(schema, table));
     if let Some(usage) = found {
+        response.no_file_uses = clamp_u32(usage.doubts.no_file);
+        response.not_certain_uses = clamp_u32(usage.doubts.not_certain);
         response.table = Some(usage.table);
         response.indexes = usage.indexes.into_iter().map(index_row).collect();
         response.searches = usage.searches.into_iter().map(search).collect();
@@ -902,6 +910,10 @@ fn unit_usage(unit: pipeline::UnitUsage) -> UnitUsage {
                 access: effect.access.map(access),
                 fields: effect.fields.map(field_set),
                 place: place(effect.place),
+                how: effect.how.map(str::to_string),
+                abbreviated: effect.abbreviated,
+                no_file: effect.no_file,
+                not_certain: effect.not_certain,
             })
             .collect(),
     }

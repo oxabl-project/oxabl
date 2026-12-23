@@ -34,7 +34,7 @@ fn an_assignment_target_is_one_write() {
     assert_eq!(uses[0].field, "CustName");
     assert_eq!(uses[0].access, FieldAccess::Write(UpdateKind::Assign));
     assert!(!uses[0].abbreviated);
-    assert_eq!(uses[0].table, Table::Database("customer".to_string()));
+    assert_eq!(uses[0].table, database("customer"));
 }
 
 #[test]
@@ -331,7 +331,20 @@ ADD FIELD \"Code\" OF \"custtype\" AS character
 ";
 
 fn database(name: &str) -> Table {
-    Table::Database(name.to_string())
+    let schema = oxabl_schema::test_support::schema_from_df("ADD TABLE \"any\"\n");
+    let any = oxabl_schema::fold_atom("any");
+    let answer = schema.lookup_table(&any, oxabl_schema::DatabaseScope::Any);
+    let oxabl_schema::Lookup::One(id) = answer.lookup else {
+        panic!("{answer:?}")
+    };
+    // Two tables of one database are equal when their names are.
+    Table::Database {
+        name: name.to_string(),
+        database: None,
+        id,
+        key: answer.key,
+        no_file: false,
+    }
 }
 
 #[test]
@@ -388,11 +401,7 @@ fn an_ambiguous_or_unknown_table_name_stays_unknown() {
     let source = "FIND FIRST cust NO-LOCK.\nFIND FIRST nosuch NO-LOCK.";
     let fe = analyze(source, Some(AMBIGUOUS_DF));
     assert!(has_unknown(&fe, EffectUnknown::UnknownTable));
-    assert!(
-        fe.effects()
-            .iter()
-            .all(|e| !matches!(e.table, Table::Database(_)))
-    );
+    assert!(fe.effects().iter().all(|e| !e.table.is_database()));
     assert!(fe.table_name_uses().is_empty());
     let fe = analyze("FIND FIRST custo NO-LOCK.", Some(AMBIGUOUS_DF));
     assert_eq!(
@@ -596,11 +605,7 @@ fn an_include_file_read_alone_has_no_table_abbreviation() {
         "{:?}",
         fe.table_name_uses()
     );
-    assert!(
-        fe.effects()
-            .iter()
-            .all(|e| !matches!(e.table, Table::Database(_)))
-    );
+    assert!(fe.effects().iter().all(|e| !e.table.is_database()));
     assert!(fe.field_uses().is_empty());
 }
 
@@ -1218,4 +1223,19 @@ fn a_can_find_word_that_a_variable_hides_is_no_field() {
          IF CAN-FIND(FIRST ordhead WHERE OrdNum = 1) THEN\n  DISPLAY 1.",
     );
     assert_eq!(read_fields_of(&fe, "ordhead"), [Vec::<String>::new()]);
+}
+
+#[test]
+fn the_query_that_get_reads_is_no_table_name() {
+    let fe = with_schema(
+        "DEFINE QUERY q FOR customer.\n\
+         OPEN QUERY q FOR EACH customer NO-LOCK.\n\
+         GET FIRST q.\n",
+    );
+    let names: Vec<_> = fe
+        .table_name_uses()
+        .iter()
+        .filter(|u| u.abbreviated)
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
 }

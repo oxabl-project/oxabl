@@ -58,7 +58,7 @@ use oxabl_semantic::AnalysisContext;
 
 use super::DB006;
 use super::handle_support::warning;
-use super::lock_support::{Unread, not_judged};
+use super::lock_support::{Unread, not_judged, table_label};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "unknown-use-index";
@@ -101,11 +101,12 @@ pub fn check(
         if unread.effect(scopes, e) {
             continue;
         }
-        let (Op::Read, Table::Database(table), Some(problem), Some(name)) =
+        let (Op::Read, table @ Table::Database { .. }, Some(problem), Some(name)) =
             (e.op, &e.table, e.use_index_fault, &e.use_index)
         else {
             continue;
         };
+        let table = table_label(table);
         let (message, help) = if problem == UseIndexFault::Inactive {
             (
                 format!(

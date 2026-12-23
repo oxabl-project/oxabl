@@ -118,7 +118,7 @@ impl<'a> LoopKeys<'a> {
         if let Some(of) = &search.phrase.of {
             let reference = search.phrase.of_at.and_then(|at| self.reference_within(at));
             add(reference.map_or(Operand::Unknown, |r| {
-                self.record(search, facts, r, of.clone())
+                self.record(search, facts, r, of.1.clone())
             }));
         }
         let mut i = search.phrase.criteria.as_ref().map_or(0, |c| c.start);
@@ -270,7 +270,7 @@ impl<'a> LoopKeys<'a> {
             .any(|u| {
                 u.update
                     .buffer
-                    .is_none_or(|b| same_table(&self.scopes.buffer(b).table, &read.table))
+                    .is_none_or(|b| may_be_the_table(&self.scopes.buffer(b).table, &read.table))
             });
         let unknown_writes = within(self.scopes.write_unknowns(), span, |w| w.unknown.at.start);
         let shared_buffer = || {
@@ -300,9 +300,12 @@ fn positions(facts: &LoopFacts, buffer: BufferId, except: u32) -> bool {
         .any(|&(b, at)| b == buffer && at != except)
 }
 
-fn same_table(a: &Table, b: &Table) -> bool {
-    match (a, b) {
-        (Table::Database(a), Table::Database(b)) => a.eq_ignore_ascii_case(b),
+/// Whether a write of `written` may change what a read of `read` finds. A table
+/// that is not known may be the one that the search reads.
+fn may_be_the_table(written: &Table, read: &Table) -> bool {
+    match (written, read) {
+        (Table::Database { id: a, .. }, Table::Database { id: b, .. }) => a == b,
+        (Table::Ambiguous { .. } | Table::NotKnown { .. }, _) => true,
         _ => false,
     }
 }

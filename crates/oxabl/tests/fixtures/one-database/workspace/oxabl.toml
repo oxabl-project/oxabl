@@ -1,0 +1,8 @@
+[workspace]
+name = "one-database"
+
+[workspace.sources]
+include_paths = ["."]
+
+[workspace.lint]
+enable = ["style", "strict", "schema"]

@@ -26,6 +26,26 @@ pub const CALLEE_READ: &str = "handles.callee_read";
 /// counted for the canonical path of the node.
 pub const BUILD_ANALYSIS: &str = "build.analysis";
 
+/// The event of one table name that a search of a name index of `oxabl_schema`
+/// reads.
+pub const SCHEMA_NAME_READ: &str = "schema.name-read";
+
+/// The event of one copy of the parsed records of a schema file, for a database
+/// of `oxabl_schema` that is not the last to hold the file.
+pub const SCHEMA_RECORDS_COPIED: &str = "schema.records-copied";
+
+/// The event of one copy of a schema with new names, under which
+/// `oxabl_pipeline` judges the uses that the names move.
+pub const SCHEMA_WITH_NAMES: &str = "usage.schema-with-names";
+
+/// The event of one walk of a unit's record names for those that several
+/// databases leave open, in a references search of `oxabl_pipeline`.
+pub const UNSETTLED_WALK: &str = "references.unsettled";
+
+/// The event of one look for the databases of a `.df` document, which reads
+/// the path of each schema file.
+pub const DOCUMENT_DATABASES: &str = "schema.document-databases";
+
 /// The event of one byte that `oxabl build` reads to find the output line of a
 /// link of an XML XREF.
 pub const XREF_LINK_BYTE: &str = "build.xref_link_byte";

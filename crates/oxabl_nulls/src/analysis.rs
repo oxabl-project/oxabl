@@ -96,7 +96,12 @@ pub(crate) fn analyze(
     let tracked: Vec<bool> = scopes
         .buffers()
         .iter()
-        .map(|b| !matches!(b.table, Table::Unknown(_)))
+        .map(|b| {
+            !matches!(
+                b.table,
+                Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. }
+            )
+        })
         .collect();
     let is_tracked = |b: BufferId| tracked[b.index()];
     let finds: Vec<usize> = scopes
@@ -173,7 +178,7 @@ pub(crate) fn analyze(
         .iter()
         .zip(&ref_owner)
         .map(|(r, o)| {
-            let database = matches!(scopes.buffer(r.buffer).table, Table::Database(_));
+            let database = scopes.buffer(r.buffer).table.is_database();
             r.field && widget(source, &toks, &intervals, *o, r, database)
         })
         .collect();
@@ -507,8 +512,22 @@ pub(crate) fn analyze(
     }
 }
 
+/// Whether only a schema of two or more databases gives `table`: there one
+/// name can be two buffers.
+pub(crate) fn of_databases(table: &Table) -> bool {
+    matches!(
+        table,
+        Table::Database {
+            database: Some(_),
+            ..
+        } | Table::Ambiguous { .. }
+            | Table::NotKnown { .. }
+    )
+}
+
 /// The buffer `name` gives in `unit`: one the unit or the closest unit around
-/// it owns, a defined buffer before a default one.
+/// it owns, a defined buffer before a default one. None where two tables of two
+/// databases have it: nothing here says which one the name means.
 fn buffer_named(
     scopes: &FileScopes,
     flow: &FileFlow,
@@ -518,7 +537,7 @@ fn buffer_named(
     let name = name.rsplit('.').next().unwrap_or(name);
     let chain: SmallVec<[UnitId; 4]> =
         std::iter::successors(Some(unit), |u| flow.unit(*u).unit().parent).collect();
-    scopes
+    let named: SmallVec<[(usize, bool, BufferId); 4]> = scopes
         .buffers()
         .iter()
         .filter(|b| b.name.eq_ignore_ascii_case(name))
@@ -526,8 +545,14 @@ fn buffer_named(
             let depth = chain.iter().position(|u| *u == b.owner)?;
             Some((depth, b.kind == BufferKind::Default, b.id))
         })
-        .min()
-        .map(|(_, _, id)| id)
+        .collect();
+    let &(depth, default, id) = named.iter().min()?;
+    let table = &scopes.buffer(id).table;
+    let two_tables = named.iter().any(|&(d, k, other)| {
+        let other = &scopes.buffer(other).table;
+        (d, k) == (depth, default) && other != table && (of_databases(table) || of_databases(other))
+    });
+    (!two_tables).then_some(id)
 }
 
 /// The `Stmt` and `Head` nodes of every unit, grouped by span and sorted by

@@ -255,10 +255,8 @@ fn prepare(host: &SessionHost, root: &Path) {
     let state = host.with(|sessions| sessions.for_root(root).tool_config_state(root));
     if let ToolConfigState::Needed { generation } = state {
         // Outside the lock: it reads `oxabl.toml` and the schema files.
-        let (config, warnings, inputs) = oxabl_pipeline::PipelineConfig::resolve_with_inputs(
-            root,
-            &oxabl_pipeline::ConfigOverrides::from_environment(),
-        );
+        let (config, warnings, inputs) =
+            oxabl_pipeline::PipelineConfig::resolve_with_inputs(root, &host.config_overrides());
         let warnings = warnings.iter().map(ToString::to_string).collect();
         let stamps = Arc::new(ConfigStamps::capture(inputs));
         host.with(|sessions| {

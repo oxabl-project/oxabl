@@ -58,7 +58,7 @@ The server answers `textDocument/semanticTokens/full`, `full/delta` and `range` 
 that advertises `textDocument.semanticTokens`. A token is given for a name that oxabl resolves to
 one thing, by what it is (`variable`, `parameter`, `property`, `function`, `method`, `class`,
 `interface`, `event`, `table`, `tempTable`, `buffer`, `dataset`, `databaseField`,
-`tempTableField`, and `index` and `sequence` for a `.df` document), with the modifiers `declaration` and `static`. Any other text has no token.
+`tempTableField`, and `index` and `sequence` for a `.df` document), with the modifiers `declaration` and `static`. In a project with two or more databases, the database of `db.table` has a `namespace` token. Any other text has no token.
 The client turns the tokens off with `semanticTokens.enable` (a boolean) in its initialization
 options or in `workspace/didChangeConfiguration` (`settings.oxabl.semanticTokens`). A request
 whose document changed answers `ContentModified`. See `docs/design/semantic-tokens.md`.
@@ -73,8 +73,10 @@ After `DEFINE` it holds the modifiers that may still come and what `DEFINE` defi
 expression it holds the names in scope and the built-in functions, with the names whose type
 fits an assignment first. After `FIND FIRST`, `FOR EACH`, `CREATE` and the other record
 positions it holds the buffers, temp-tables and tables. After `Customer.` it holds the fields of
-the record, with type and format; after a database name (the file name of its `.df`), its
-tables. In a `WHERE` the fields of the statement's records come first, with their record
+the record, with type and format; after a database name, its tables. With one database the
+name is the file name of its `.df`. With two or more databases it is a logical name of
+`[workspace.preprocessor] databases`, a declared alias or `DICTDB`, and a table that needs its
+database is inserted as `db.table`. In a `WHERE` the fields of the statement's records come first, with their record
 when another record in reach has a field of that name. After `RUN` it holds the
 internal procedures and the programs and directories on the include path; after `{` the
 include files and, in an include of a selected root, its arguments; after `{&` the

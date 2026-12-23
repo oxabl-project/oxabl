@@ -18,12 +18,13 @@ use crate::rules::{
     CL005, CL006, CL007, CL008, CL009, CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002,
     DB005, DB006, DB007, DB008, DB009, DB010, HD001, HD002, HD003, HD004, HD005, IG001, IG002,
     IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008,
-    LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005, ST001,
-    TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
-    block_var_used_outside, break_group_skipped, class_buffer_moved, class_buffer_unpositioned,
-    class_contracts, class_name, computed_event_name, condition_false, create_misses_mandatory,
-    create_misses_unique_key, credential_stored_plain, default_lock, delete_not_in_finally,
-    dynamic_invoke, extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
+    LINT0009, LINT0010, LINT0011, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005,
+    ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
+    assigned_but_never_read, block_var_used_outside, break_group_skipped, class_buffer_moved,
+    class_buffer_unpositioned, class_contracts, class_name, computed_event_name, condition_false,
+    create_misses_mandatory, create_misses_unique_key, credential_stored_plain,
+    database_ambiguous_table, default_lock, delete_not_in_finally, dynamic_invoke,
+    extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
     handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
     lock_upgrade_in_loop, locked_never_true, member_call_mismatch, memptr_not_freed,
     metaschema_write, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
@@ -749,6 +750,16 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         )
         .requiring_compilation_unit(),
         class_name::missing_package,
+    ),
+    FnRule::new(
+        RuleMeta::new(
+            LINT0011,
+            database_ambiguous_table::NAME,
+            groups::DEFAULT,
+            database_ambiguous_table::DESCRIPTION,
+        )
+        .with_default_severity(database_ambiguous_table::DEFAULT_SEVERITY),
+        database_ambiguous_table::run,
     ),
     calls_rule(
         RuleMeta::new(

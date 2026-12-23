@@ -20,7 +20,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use session::{Session, file_uri};
+use session::{Launch, Session, file_uri};
 
 const CONFIG: &str = "[workspace]\nname = \"tokens\"\n\
     [workspace.sources]\ninclude_paths = [\".\", \"lib\"]\n\
@@ -321,6 +321,21 @@ fn every_kind_of_name_has_its_token() {
         token(20, "piValue", "parameter", none),
     ];
     assert_eq!(got, want);
+}
+
+#[test]
+fn a_bare_field_after_find_has_the_token_of_a_table_field() {
+    let text = "FIND FIRST Customer NO-LOCK.\nDISPLAY Customer.Name.\nDISPLAY Name.\n";
+    let ws = Workspace::new();
+    let file = ws.path("bare.p");
+    std::fs::write(&file, text).unwrap();
+    let mut session = Session::start_with(&ws.root, capabilities());
+    session.open(&file, text);
+
+    let got = summary(&full(&mut session, &file, text));
+    let names: Vec<_> = got.iter().filter(|t| t.1 == "Name").collect();
+    assert_eq!(names.len(), 2, "{got:?}");
+    assert_eq!((&names[0].2, &names[0].3), (&names[1].2, &names[1].3));
 }
 
 #[test]
@@ -839,6 +854,7 @@ const STANDARD: &[&str] = &[
     "interface",
     "event",
     "type",
+    "namespace",
 ];
 
 #[test]
@@ -1320,4 +1336,140 @@ fn a_panic_in_the_analysis_fails_one_request_only() {
     let kinds = ws.path("kinds.p");
     session.open(&kinds, KINDS);
     assert!(!full(&mut session, &kinds, KINDS).is_empty());
+}
+
+/// Two databases with a table `acct` each, and `dbb` with no other table of
+/// its name.
+const TWO_CONFIG: &str = "[workspace]\nname = \"tokens\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n\
+    [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+
+/// The same files where the project lists one database only.
+const ONE_CONFIG: &str = "[workspace]\nname = \"tokens\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n\
+    [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\"]\n";
+
+const ACCT: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"kb\" OF \"acct\" AS integer\n\n";
+
+/// Each place that writes `db.table`, and names that have a dot and no
+/// database qualifier.
+const QUALIFIED: &str = "DEFINE BUFFER bAcct FOR dbb.acct.\n\
+    DEFINE TEMP-TABLE ttAcct NO-UNDO LIKE dba.acct.\n\
+    FOR EACH dba.acct NO-LOCK:\n\
+    \x20   DISPLAY dba.acct.kb acct.kb.\n\
+    END.\n\
+    FIND FIRST dbb.acct NO-LOCK.\n\
+    DISPLAY dbb.acct.kb bAcct.kb.\n\
+    FIND FIRST dbb.nosuch NO-LOCK.\n\
+    FIND FIRST other.acct NO-LOCK.\n";
+
+fn two_databases(multi: bool) -> Vec<(u64, String, String, Vec<String>)> {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("oxabl.toml", if multi { TWO_CONFIG } else { ONE_CONFIG }),
+        ("db/dba.df", ACCT),
+        ("db/dbb.df", ACCT),
+        ("two.p", QUALIFIED),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let params = json!({"capabilities": capabilities()});
+    let (mut session, _) =
+        Session::launch_with(dir.path(), params, Launch::default(), |_| {}).await_initialize();
+    let file = dir.path().join("two.p");
+    session.open(&file, QUALIFIED);
+    summary(&full(&mut session, &file, QUALIFIED))
+}
+
+#[test]
+fn a_database_qualifier_is_a_namespace() {
+    let got = two_databases(true);
+    let none = &[][..];
+    let qualifiers: Vec<_> = got.iter().filter(|t| t.2 == "namespace").collect();
+    let want = [
+        token(0, "dbb", "namespace", none),
+        token(1, "dba", "namespace", none),
+        token(2, "dba", "namespace", none),
+        token(3, "dba", "namespace", none),
+        token(5, "dbb", "namespace", none),
+        token(6, "dbb", "namespace", none),
+        token(7, "dbb", "namespace", none),
+    ];
+    assert_eq!(qualifiers, want.iter().collect::<Vec<_>>(), "{got:?}");
+
+    // The table part keeps its token, without the qualifier.
+    let tables: Vec<_> = got
+        .iter()
+        .filter(|t| t.2 == "table")
+        .map(|t| (t.0, t.1.as_str()))
+        .collect();
+    assert_eq!(
+        tables,
+        vec![
+            (0, "acct"),
+            (1, "acct"),
+            (2, "acct"),
+            (3, "acct"),
+            (3, "acct"),
+            (5, "acct"),
+            (6, "acct"),
+        ],
+        "{got:?}"
+    );
+}
+
+#[test]
+fn one_database_mode_has_no_namespace_token() {
+    let got = two_databases(false);
+    assert!(got.iter().all(|t| t.2 != "namespace"), "{got:?}");
+}
+
+/// `dba` has a table with the name of the database `dbb`, so `dbb.fa` is a
+/// table and its field. With a table of that name in both databases, the name
+/// is no namespace either.
+#[test]
+fn a_table_with_the_name_of_a_database_is_no_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "DISPLAY dbb.fa.\nFOR EACH dbb.acct:\nEND.\n\
+        DEFINE TEMP-TABLE dba NO-UNDO FIELD zz AS INTEGER.\nDISPLAY dba.zz.\n";
+    for (name, content) in [
+        ("oxabl.toml", TWO_CONFIG),
+        (
+            "db/dba.df",
+            "ADD TABLE \"dbb\"\n  AREA \"Data\"\n\n\
+             ADD FIELD \"fa\" OF \"dbb\" AS integer\n\n",
+        ),
+        ("db/dbb.df", ACCT),
+        ("shadow.p", text),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let params = json!({"capabilities": capabilities()});
+    let (mut session, _) =
+        Session::launch_with(dir.path(), params, Launch::default(), |_| {}).await_initialize();
+    let file = dir.path().join("shadow.p");
+    session.open(&file, text);
+    let got = summary(&full(&mut session, &file, text));
+    let none = &[][..];
+    let on_first_line: Vec<_> = got.iter().filter(|t| t.0 == 0).collect();
+    let want = [
+        token(0, "dbb", "table", none),
+        token(0, "fa", "databaseField", none),
+    ];
+    assert_eq!(on_first_line, want.iter().collect::<Vec<_>>(), "{got:?}");
+    assert!(
+        got.contains(&token(1, "dbb", "namespace", none)),
+        "the qualifier of `dbb.acct` stays one: {got:?}"
+    );
+    assert!(
+        !got.iter().any(|t| t.0 == 4 && t.2 == "namespace"),
+        "`dba` is a temp-table here: {got:?}"
+    );
 }

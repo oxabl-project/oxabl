@@ -259,6 +259,7 @@ fn scope_options<'a>(ctx: &AnalysisContext<'a>) -> ScopeOptions<'a> {
         elided: ctx.elided,
         elided_includes: ctx.elided_includes,
         fragment: ctx.source_context.is_include_fragment(),
+        dropped: ctx.dropped_ranges,
         ..ScopeOptions::default()
     }
 }

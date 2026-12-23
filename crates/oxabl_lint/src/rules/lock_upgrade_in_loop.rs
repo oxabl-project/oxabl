@@ -64,13 +64,13 @@ use oxabl_flow::{
     UnitId, dataflow::BitSet,
 };
 use oxabl_lexer::Kind;
-use oxabl_scope::{FileScopes, Lock, LockMode, ReadKind, RecordRead};
+use oxabl_scope::{BufferId, FileScopes, Lock, LockMode, ReadKind, RecordRead};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
 use super::LK003;
 use super::handle_support::{quote, warning};
-use super::lock_support::{describe_block, no_wait, not_judged, read_form, same_buffer_name};
+use super::lock_support::{describe_block, names_buffer, no_wait, not_judged, read_form};
 use super::syntactic::{Visitor, leading_tokens, walk_block};
 
 /// Kebab-case rule name.
@@ -96,8 +96,9 @@ pub fn run(
 enum Upgrade {
     /// `FIND CURRENT b`: the record already in `b`.
     Current,
-    /// `ROWID(found) = ROWID(other)` (or `RECID`): the record in `other`.
-    SameRow(String),
+    /// `ROWID(found) = ROWID(other)` (or `RECID`): the record in `other`, as
+    /// written at the offset.
+    SameRow(String, u32),
 }
 
 /// The findings over an analysed file.
@@ -105,7 +106,8 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
     if not_judged(scopes, ctx) {
         return Vec::new();
     }
-    let upgrades = upgrades(program, ctx.pools, ctx.source);
+    let multi = ctx.schema.is_multi();
+    let upgrades = upgrades(program, scopes, ctx);
     if upgrades.is_empty() {
         return Vec::new();
     }
@@ -142,7 +144,7 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
         let Some(read) = scopes.reads().iter().find(|n| {
             n.unit == x.unit
                 && n.lock == Lock::Explicit(LockMode::NoLock)
-                && same_record(n, x, upgrade)
+                && same_record(scopes, multi, n, x, upgrade)
                 && match n.kind {
                     ReadKind::For | ReadKind::Preselect => n.block == lp,
                     ReadKind::Find | ReadKind::Get => {
@@ -186,10 +188,18 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
 }
 
 /// Whether the `NO-LOCK` read `n` reads the record that `x` locks again.
-fn same_record(n: &RecordRead, x: &RecordRead, upgrade: &Upgrade) -> bool {
+fn same_record(
+    scopes: &FileScopes,
+    multi: bool,
+    n: &RecordRead,
+    x: &RecordRead,
+    upgrade: &Upgrade,
+) -> bool {
     match upgrade {
         Upgrade::Current => n.buffer.is_some() && n.buffer == x.buffer,
-        Upgrade::SameRow(other) => n.buffer.is_some() && same_buffer_name(&n.name, other),
+        Upgrade::SameRow(other, at) => n
+            .buffer
+            .is_some_and(|b| names_buffer(scopes, multi, (other, *at), (b, &n.name))),
     }
 }
 
@@ -250,86 +260,110 @@ fn every_iteration(cfg: &Cfg, lp: BlockId, stmt: NodeId) -> bool {
 }
 
 /// Every `FIND ... EXCLUSIVE-LOCK` that locks a record again, by statement.
-fn upgrades(program: StmtList, pools: &AstPools, source: &str) -> FxHashMap<NodeId, Upgrade> {
-    struct Finds<'a> {
-        pools: &'a AstPools,
-        source: &'a str,
-        out: FxHashMap<NodeId, Upgrade>,
-    }
-    impl Visitor for Finds<'_> {
-        fn statement(&mut self, stmt: &Statement) -> bool {
-            if let StatementKind::Find {
-                find_type,
-                buffer,
-                where_clause,
-                lock_type: LockType::ExclusiveLock,
-                ..
-            } = &stmt.kind
-            {
-                let upgrade = if *find_type == FindType::Current {
-                    Some(Upgrade::Current)
-                } else {
-                    where_clause
-                        .and_then(|w| {
-                            same_row(self.pools, self.source, w, self.pools.ident(*buffer))
-                        })
-                        .map(Upgrade::SameRow)
-                };
-                if let Some(u) = upgrade {
-                    self.out.insert(stmt.id, u);
-                }
-            }
-            true
-        }
-    }
+fn upgrades(
+    program: StmtList,
+    scopes: &FileScopes,
+    ctx: &AnalysisContext,
+) -> FxHashMap<NodeId, Upgrade> {
     let mut v = Finds {
-        pools,
-        source,
+        pools: ctx.pools,
+        source: ctx.source,
+        scopes,
+        multi: ctx.schema.is_multi(),
+        buffers: scopes
+            .reads()
+            .iter()
+            .filter(|r| r.kind == ReadKind::Find)
+            .filter_map(|r| Some((r.stmt, r.buffer?)))
+            .collect(),
         out: FxHashMap::default(),
     };
-    walk_block(&mut v, pools, program);
+    walk_block(&mut v, ctx.pools, program);
     v.out
 }
 
-/// In a `WHERE` of `AND`ed terms, the other buffer of a term
-/// `ROWID(found) = ROWID(other)` (or `RECID`).
-fn same_row(pools: &AstPools, source: &str, expr: ExprId, found: &str) -> Option<String> {
-    match &pools.expr(expr).kind {
-        ExpressionKind::And(a, b) => {
-            same_row(pools, source, *a, found).or_else(|| same_row(pools, source, *b, found))
-        }
-        ExpressionKind::Equal(a, b) => {
-            let (ka, na) = row_of(pools, source, *a)?;
-            let (kb, nb) = row_of(pools, source, *b)?;
-            if ka != kb {
-                return None;
-            }
-            if same_buffer_name(na, found) && !same_buffer_name(nb, found) {
-                Some(nb.to_string())
-            } else if same_buffer_name(nb, found) && !same_buffer_name(na, found) {
-                Some(na.to_string())
+struct Finds<'a> {
+    pools: &'a AstPools,
+    source: &'a str,
+    scopes: &'a FileScopes,
+    multi: bool,
+    /// The buffer of each `FIND` that reads into one.
+    buffers: FxHashMap<NodeId, BufferId>,
+    out: FxHashMap<NodeId, Upgrade>,
+}
+
+impl Visitor for Finds<'_> {
+    fn statement(&mut self, stmt: &Statement) -> bool {
+        if let StatementKind::Find {
+            find_type,
+            buffer,
+            where_clause,
+            lock_type: LockType::ExclusiveLock,
+            ..
+        } = &stmt.kind
+        {
+            let upgrade = if *find_type == FindType::Current {
+                Some(Upgrade::Current)
             } else {
-                None
+                let found = self.buffers.get(&stmt.id).copied();
+                where_clause
+                    .zip(found)
+                    .and_then(|(w, b)| self.same_row(w, (b, self.pools.ident(*buffer))))
+            };
+            if let Some(u) = upgrade {
+                self.out.insert(stmt.id, u);
             }
         }
-        _ => None,
+        true
     }
 }
 
-/// `ROWID(b)` or `RECID(b)`: the function and the buffer name.
-fn row_of<'p>(pools: &'p AstPools, source: &str, expr: ExprId) -> Option<(Kind, &'p str)> {
-    let ExpressionKind::FunctionCall { name, arguments } = &pools.expr(expr).kind else {
-        return None;
-    };
-    let kind = leading_tokens(source, name.span, 1).first()?.0.kind;
-    if !matches!(kind, Kind::Rowid | Kind::Recid) {
-        return None;
-    }
-    match pools.exprs(*arguments) {
-        [only] => match &pools.expr(*only).kind {
-            ExpressionKind::Identifier(id) => Some((kind, pools.ident(*id))),
+impl Finds<'_> {
+    /// In a `WHERE` of `AND`ed terms, the other buffer of a term
+    /// `ROWID(found) = ROWID(other)` (or `RECID`).
+    fn same_row(&self, expr: ExprId, found: (BufferId, &str)) -> Option<Upgrade> {
+        match &self.pools.expr(expr).kind {
+            ExpressionKind::And(a, b) => self
+                .same_row(*a, found)
+                .or_else(|| self.same_row(*b, found)),
+            ExpressionKind::Equal(a, b) => {
+                let (ka, na, at_a) = self.row_of(*a)?;
+                let (kb, nb, at_b) = self.row_of(*b)?;
+                if ka != kb {
+                    return None;
+                }
+                let a_found = names_buffer(self.scopes, self.multi, (na, at_a), found);
+                let b_found = names_buffer(self.scopes, self.multi, (nb, at_b), found);
+                match (a_found, b_found) {
+                    (true, false) => Some(Upgrade::SameRow(nb.to_string(), at_b)),
+                    (false, true) => Some(Upgrade::SameRow(na.to_string(), at_a)),
+                    _ => None,
+                }
+            }
             _ => None,
-        },
-        _ => None,
+        }
+    }
+
+    /// `ROWID(b)` or `RECID(b)`: the function, the buffer name and where it
+    /// is written.
+    fn row_of(&self, expr: ExprId) -> Option<(Kind, &str, u32)> {
+        let ExpressionKind::FunctionCall { name, arguments } = &self.pools.expr(expr).kind else {
+            return None;
+        };
+        let kind = leading_tokens(self.source, name.span, 1).first()?.0.kind;
+        if !matches!(kind, Kind::Rowid | Kind::Recid) {
+            return None;
+        }
+        let [only] = self.pools.exprs(*arguments) else {
+            return None;
+        };
+        let operand = self.pools.expr(*only);
+        let buffer = match &operand.kind {
+            ExpressionKind::Identifier(id) => *id,
+            // `db.table`, which one database leaves unread.
+            ExpressionKind::FieldAccess { field, .. } if self.multi => *field,
+            _ => return None,
+        };
+        Some((kind, self.pools.ident(buffer), operand.span.start))
     }
 }

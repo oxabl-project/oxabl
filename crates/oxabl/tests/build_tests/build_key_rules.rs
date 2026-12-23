@@ -1375,3 +1375,46 @@ fn an_include_that_is_degraded_in_its_includers_context_makes_it_unkeyable_k1() 
     assert_unkeyable(&plan, "src/a.p", &["degraded: src/a.p: parse-recovered"]);
     assert!(plan.key("src/ok.p").is_some());
 }
+
+// The operands that oxabl did not read are table names, which no part of the
+// compile key reads. So the store holds no reason for them.
+#[test]
+fn a_file_cut_at_the_operand_cap_keeps_its_key() {
+    let workspace = Keyed::new(
+        "include_paths = [\"src\"]",
+        "[workspace.schema]\nfiles = [\"ledger.df\", \"stock.df\"]",
+    );
+    workspace.set_preprocessor("databases = [\"ledger\", \"stock\"]");
+    workspace.edit_environment(|environment| {
+        let record = ["db", "_db-type=PROGRESS"];
+        environment["databases"] = json!([
+            { "ldb": "ledger", "schema": [record] },
+            { "ldb": "stock", "schema": [record] },
+        ]);
+    });
+    for (file, table) in [("ledger.df", "account"), ("stock.df", "item")] {
+        workspace.write(
+            file,
+            &format!(
+                "ADD TABLE \"{table}\"\n\nADD FIELD \"id\" OF \"{table}\" AS integer\n  ORDER 10\n"
+            ),
+        );
+    }
+    let columns = "ledger.account.id ".repeat(oxabl_schema::OPERANDS_MAX);
+    workspace.write(
+        "src/a.p",
+        &format!("DISPLAY 1 WITH FRAME f {columns}stock.item.id.\n"),
+    );
+    let plan = || {
+        let output = run(workspace.command(&[]));
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        common::keyed::Plan {
+            document: serde_json::from_str(&stdout(&output)).unwrap(),
+            stderr: stderr(&output),
+        }
+    };
+
+    let first = plan().key_of("src/a.p");
+    // The second plan reads the row that the first one stored.
+    assert_eq!(plan().key_of("src/a.p"), first);
+}

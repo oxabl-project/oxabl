@@ -1,0 +1,3 @@
+DEFINE VARIABLE iCount AS INTEGER NO-UNDO.
+iCount = 1.
+MESSAGE iCount.

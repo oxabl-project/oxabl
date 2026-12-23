@@ -2275,7 +2275,7 @@ pub fn collect_from_parsed(
     let include_spans = expanded.include_spans();
     let ctx = lint_context(
         expanded,
-        &program.pools,
+        program,
         tokens,
         &include_spans,
         schema,
@@ -2474,14 +2474,15 @@ fn without_findings_of_encrypted_reach(
 /// input.
 fn lint_context<'a>(
     expanded: &'a ExpandedFile,
-    pools: &'a AstPools,
+    program: &'a Program,
     tokens: &'a [oxabl_lexer::Token],
     include_spans: &'a [Span],
     schema: &'a Schema,
     schema_loaded: bool,
     source_context: SourceContext,
 ) -> AnalysisContext<'a> {
-    let mut ctx = AnalysisContext::new(expanded.root, &expanded.text, schema, pools)
+    let mut ctx = AnalysisContext::new(expanded.root, &expanded.text, schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges)
         .with_include_regions(include_spans)
         .with_included_sources(expanded)
         .with_source_context(source_context)
@@ -2557,7 +2558,7 @@ pub fn database_hints_from_parsed(
     let include_spans = expanded.include_spans();
     let ctx = lint_context(
         expanded,
-        &program.pools,
+        program,
         tokens,
         &include_spans,
         schema,
@@ -2829,7 +2830,7 @@ fn analyze_expanded(
         let include_spans = expanded.include_spans();
         let ctx = lint_context(
             expanded,
-            &program.pools,
+            &program,
             &tokens,
             &include_spans,
             schema,
@@ -2874,6 +2875,7 @@ fn analyze_program(
         .with_source_context(source_context)
         .with_sites(record_sites)
         .with_unclosed_blocks(&program.unclosed_blocks)
+        .with_dropped_ranges(&program.dropped_ranges)
         .with_elided_includes(elided_includes)
         .with_parse_recovered(!program.errors.is_empty());
     ctx.schema_loaded = schema_loaded;

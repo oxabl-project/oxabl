@@ -24,9 +24,12 @@
 //! ```
 
 mod atom;
+mod bindings;
+mod database;
 mod diagnostics;
 mod grammar;
 mod index_rules;
+mod layout;
 mod like;
 mod loader;
 mod metaschema;
@@ -34,27 +37,41 @@ mod parser;
 mod patch;
 mod progress;
 mod schema;
+mod spelling;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod token;
 mod tree;
 
 pub use atom::fold_atom;
+pub use bindings::{
+    BINDINGS_MAX, Binding, Bindings, BlockKind, BoundName, Buffer, Cell, OPERANDS_MAX, Operand,
+    Qualifier, StatementForm, StatementOperands, TableOperand, TaintAt, TriggerEvent, UnitKind,
+    Written, cell, range_operands, range_owner, record_function_operand, statement_operands,
+};
+pub use database::{
+    CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,
+    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, MULTI_DATABASE_BUILD,
+    NotKnownReason, SequenceAnswer, SequenceLookup, TableAnswer, TableLookup,
+};
 pub use diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
+    SCHEMA0040, SCHEMA0041, SCHEMA0042, SCHEMA0043, SCHEMA0044, SCHEMA0045,
 };
 pub use grammar::attribute_keywords;
+pub use layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey};
 pub use like::{EffectiveIndex, EffectiveTable, of_join_fields};
 pub use loader::{
     FileSchema, LOAD_FIELD_CAP, LOAD_TABLE_CAP, SchemaCache, SchemaLoader, SchemaSource,
-    df_files_in_dir,
+    df_files_by_database, df_files_in_dir,
 };
 pub use metaschema::{METASCHEMA_DF, metaschema};
 pub use parser::{ParseOutcome, SkippedDirective, parse_df};
 pub use schema::{
     Field, FieldDetails, FieldResolution, Index, IndexField, Schema, SchemaRevision, SchemaType,
-    Sequence, Table, TableId, Trigger,
+    Sequence, SequenceId, Table, TableId, Trigger,
 };
+pub use spelling::{InScope, Place, Spelling, spelling};
 pub use tree::{
     Attribute, AttributeValue, DfTree, Directive, IndexFieldTokens, Inventory, ObjectKind, Trailer,
     TreeToken, TreeTokenKind, TriggerTokens, Verb, inventory, parse_df_tree,
@@ -65,9 +82,10 @@ pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schem
 
 mod diff;
 pub use diff::{
-    AttrChange, AttrClass, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff, MAX_HINT_LINES,
-    NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
-    read_rename_hints, write_delta, write_delta_with,
+    AttrChange, AttrClass, DatabaseDiff, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff,
+    MAX_HINT_LINES, NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff,
+    database_hint_problems, diff, diff_databases, diff_databases_with_hints, read_rename_hints,
+    write_delta, write_delta_with,
 };
 
 mod display_format;

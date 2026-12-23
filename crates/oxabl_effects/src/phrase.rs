@@ -31,8 +31,8 @@ pub(crate) fn significant(tokens: &[Token]) -> Vec<Tok> {
 pub(crate) struct Phrase {
     /// `EACH` before the buffer name.
     pub each: bool,
-    /// The buffer name `OF` names, as written.
-    pub of: Option<String>,
+    /// The buffer name `OF` names, as written, and where it starts.
+    pub of: Option<(u32, String)>,
     /// The `OF name` phrase, from the keyword to the end of the name.
     pub of_at: Option<oxabl_ast::Span>,
     /// The `WHERE` criteria, as a range of token indexes.
@@ -204,7 +204,7 @@ impl<'a> Reader<'a> {
                 Kind::Of if where_start.is_none() => {
                     if i + 1 < self.toks.len() {
                         let (end, of) = self.name(i + 1);
-                        p.of = Some(of);
+                        p.of = Some((self.toks[i + 1].start, of));
                         p.of_at = Some(oxabl_ast::Span {
                             start: self.toks[i].start,
                             end: self.toks[end - 1].end,
@@ -288,7 +288,7 @@ impl<'a> Reader<'a> {
 
     /// The `BY` fields of a block header or `OPEN QUERY` statement, from
     /// token `from` up to `limit`.
-    pub fn by_fields(&self, from: usize, limit: u32) -> Vec<String> {
+    pub fn by_fields(&self, from: usize, limit: u32) -> Vec<(u32, String)> {
         let mut out = Vec::new();
         let mut depth = 0i32;
         let mut i = from;
@@ -320,7 +320,8 @@ impl<'a> Reader<'a> {
                                 | Kind::KwBreak
                         ) || t.start >= limit
                     });
-                    out.push(if plain { name } else { String::new() });
+                    let name = if plain { name } else { String::new() };
+                    out.push((self.toks[i + 1].start, name));
                     i = end;
                     continue;
                 }

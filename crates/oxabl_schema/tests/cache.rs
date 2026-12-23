@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use oxabl_common::Diagnostic;
-use oxabl_schema::{Schema, SchemaCache, SchemaLoader, SchemaSource, SchemaType, fold_atom};
+use oxabl_schema::{
+    Schema, SchemaCache, SchemaLayoutKey, SchemaLoader, SchemaSource, SchemaType, fold_atom,
+};
 use oxabl_workspace::InMemoryFileSystem;
 
 const SP2K: &str = include_str!("../fixtures/sp2k.df");
@@ -117,7 +119,7 @@ fn key_of(files: &[SchemaSource<'_>]) -> String {
 }
 
 impl SchemaCache for MemoryCache {
-    fn key(&self, files: &[SchemaSource<'_>]) -> String {
+    fn key(&self, files: &[SchemaSource<'_>], _: &SchemaLayoutKey) -> String {
         *self.keys.lock().unwrap() += 1;
         key_of(files)
     }
@@ -140,7 +142,7 @@ impl SchemaCache for MemoryCache {
 struct Fixed(Vec<u8>);
 
 impl SchemaCache for Fixed {
-    fn key(&self, _: &[SchemaSource<'_>]) -> String {
+    fn key(&self, _: &[SchemaSource<'_>], _: &SchemaLayoutKey) -> String {
         String::new()
     }
 
@@ -182,6 +184,7 @@ fn describe(schema: &Schema) -> String {
     for sequence in schema.sequences() {
         out += &format!("{sequence:?}\n");
     }
+    out += &format!("{:?}\n", schema.databases());
     out += &format!("{:?}\n", schema.table("_file").map(|t| t.fields.len()));
     out
 }

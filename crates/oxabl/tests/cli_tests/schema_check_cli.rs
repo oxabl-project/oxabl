@@ -172,6 +172,26 @@ fn a_dropped_field_that_the_code_uses_is_reported_with_the_use_and_the_new_diagn
 }
 
 #[test]
+fn a_bare_use_of_a_dropped_field_is_counted_and_gets_the_new_diagnostic() {
+    let ws = Workspace::two_commits(
+        &schema(REGION, "", "c"),
+        &schema("", "", "c"),
+        &[("b.p", "FIND FIRST customer NO-LOCK.\nDISPLAY Region.\n")],
+    );
+    let output = ws.check(&["--against", "HEAD~1"]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let text = out(&output);
+    assert!(
+        text.contains("field customer.Region (dropped): used in 1 place\n    b.p:2\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("b.p:2: error[LINT0001]: undefined symbol `Region`"),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_usage_is_built_against_the_base_schema() {
     // Against the new schema `customer.Region` no longer resolves, so no use of
     // it would be found: the row of the dropped field must hold its place.
@@ -1124,6 +1144,15 @@ fn an_added_table_that_makes_a_written_prefix_ambiguous_conflicts_in_every_state
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn two_new_names_that_reach_one_use_are_two_conflicts() {
+    let after = form_schema(&[KEEP, HIST, ("acct-log", &["id"]), ("acct-type", &["id"])]);
+    let (_, form, _) = TABLE_FORMS[0];
+    let ws = Workspace::form(form);
+    let (_, json) = ws.check_against_old(&after, &[]);
+    assert_eq!(json["conflicts"].as_array().unwrap().len(), 2, "{json:#}");
 }
 
 #[test]

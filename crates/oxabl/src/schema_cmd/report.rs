@@ -45,7 +45,7 @@ impl UseRow {
 pub struct ConflictRow {
     /// `customer.CustNameAlt`, or the new table.
     pub name: String,
-    /// `ambiguous`, `rebinds` or `unsure`.
+    /// `ambiguous`, `rebinds`, `breaks` or `unsure`.
     pub kind: &'static str,
     pub place: String,
     pub written: String,
@@ -60,14 +60,23 @@ impl ConflictRow {
     }
 }
 
-/// A program that reads a field whose data type changes: it is not known to
-/// compile, and the check does not fail for it (as for an `unsure` conflict).
+/// A program that is not known to compile: the check does not fail for it (as
+/// for an `unsure` conflict).
 pub struct NotKnownRow {
     /// The program, relative to the workspace root when below it.
     pub path: String,
-    /// `customer.CustNum`, as the base schema spells it.
-    pub field: String,
+    pub what: NotKnown,
     pub reason: &'static str,
+}
+
+/// What of a program is not known.
+pub enum NotKnown {
+    /// It reads this field, whose data type changes: `customer.CustNum`, as the
+    /// base schema spells it.
+    Field(String),
+    /// This many of its names can mean another object under the new layout of
+    /// the databases.
+    Names(usize),
 }
 
 /// A diagnostic that the code gets under the new schema and did not have.
@@ -105,8 +114,10 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub uses: Vec<UseRow>,
     pub conflicts: Vec<ConflictRow>,
-    /// Programs that read a field of a changed data type.
+    /// Programs that are not known to compile.
     pub not_known: Vec<NotKnownRow>,
+    /// How the base was read and what differs in the layout of the databases.
+    pub notes: Vec<String>,
     pub compared: Compared,
     /// The gaps of the pass, in words: each can hide a use.
     pub gaps: Vec<String>,
@@ -129,7 +140,7 @@ impl Report {
     }
 
     pub fn json(&self) -> Value {
-        json!({
+        let mut json = json!({
             "base": self.base,
             "changes": self.changes,
             "failed": self.fails(),
@@ -156,11 +167,18 @@ impl Report {
                 "written": c.written,
                 "resolved": c.resolved,
             })).collect::<Vec<_>>(),
-            "notKnown": self.not_known.iter().map(|row| json!({
-                "path": row.path,
-                "field": row.field,
-                "reason": row.reason,
-            })).collect::<Vec<_>>(),
+            "notKnown": self.not_known.iter().map(|row| match &row.what {
+                NotKnown::Field(field) => json!({
+                    "path": row.path,
+                    "field": field,
+                    "reason": row.reason,
+                }),
+                NotKnown::Names(names) => json!({
+                    "path": row.path,
+                    "names": names,
+                    "reason": row.reason,
+                }),
+            }).collect::<Vec<_>>(),
             "diagnostics": {
                 "affected": self.compared.affected,
                 "files": self.compared.files.iter().map(|file| json!({
@@ -180,7 +198,11 @@ impl Report {
             },
             "gaps": self.gaps,
             "hintProblems": self.hint_problems,
-        })
+        });
+        if !self.notes.is_empty() {
+            json["notes"] = json!(self.notes);
+        }
+        json
     }
 
     pub fn text(&self) -> String {
@@ -190,6 +212,9 @@ impl Report {
             self.changes,
             plural(self.changes)
         );
+        for note in &self.notes {
+            out.push_str(&format!("note: {note}\n"));
+        }
         self.findings_text(&mut out);
         self.uses_text(&mut out);
         self.conflicts_text(&mut out);
@@ -269,6 +294,7 @@ impl Report {
                     "`{}` meant `{}` and now means the new name",
                     c.written, c.resolved
                 ),
+                "breaks" => format!("`{}` names nothing after the change", c.written),
                 _ => format!(
                     "`{}` can mean `{}` or the new name: not known which",
                     c.written, c.resolved
@@ -285,13 +311,25 @@ impl Report {
         if self.not_known.is_empty() {
             return;
         }
-        out.push_str(&format!(
-            "\nPrograms that read a field whose data type changes, not known to compile ({}):\n",
-            self.not_known.len()
-        ));
+        let subject = if self.only_fields_are_not_known() {
+            "Programs that read a field whose data type changes, not known to compile"
+        } else {
+            "Programs not known to compile"
+        };
+        out.push_str(&format!("\n{subject} ({}):\n", self.not_known.len()));
         for row in &self.not_known {
-            out.push_str(&format!("  {}: {}: {}\n", row.path, row.field, row.reason));
+            let what = match &row.what {
+                NotKnown::Field(field) => field.clone(),
+                NotKnown::Names(names) => format!("{names} name{}", plural(*names)),
+            };
+            out.push_str(&format!("  {}: {what}: {}\n", row.path, row.reason));
         }
+    }
+
+    fn only_fields_are_not_known(&self) -> bool {
+        self.not_known
+            .iter()
+            .all(|row| matches!(row.what, NotKnown::Field(_)))
     }
 
     fn compared_text(&self, out: &mut String) {
@@ -341,6 +379,17 @@ impl Report {
             .filter(|f| f.failed.is_some())
             .count();
         let conflicts = self.conflicts.iter().filter(|c| c.fails()).count();
+        if !self.fails() && !self.only_fields_are_not_known() {
+            return format!(
+                "no break found, but {} program{} not known to compile",
+                self.not_known.len(),
+                if self.not_known.len() == 1 {
+                    " is"
+                } else {
+                    "s are"
+                }
+            );
+        }
         if !self.fails() && !self.not_known.is_empty() {
             return format!(
                 "no break found, but {} program{} read a field whose data type changes and are \

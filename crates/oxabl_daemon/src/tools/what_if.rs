@@ -37,6 +37,7 @@ pub(super) fn what_if(
     unit: &Unit<'_>,
     delta: Option<&str>,
     files: &[ProposedFile],
+    delta_databases: Vec<String>,
 ) -> Result<ToolResult, String> {
     if delta.is_none() && files.is_empty() {
         return Err(
@@ -54,6 +55,7 @@ pub(super) fn what_if(
     let request = WhatIfRequest {
         files: files.iter().map(|file| rooted(unit, file)).collect(),
         delta: delta.map(str::to_string),
+        delta_databases,
         limit: None,
     };
     let answer =

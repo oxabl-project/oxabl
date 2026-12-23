@@ -34,14 +34,15 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_effects::FieldList;
 use oxabl_flow::NodeIx;
 use oxabl_lexer::{Kind, Token};
-use oxabl_scope::Table;
+use oxabl_schema::TableId;
+use oxabl_scope::{FileScopes, Table};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
 use super::ABLSEC021;
 use super::handle_support::warning;
 use super::local_values::{Entries, Locals, NOTHING, Solved, SourceId};
-use super::sensitive_support::{Classified, LIKE_CHAIN_MAX, define_once};
+use super::sensitive_support::{Classified, LIKE_CHAIN_MAX, bare, define_once};
 use super::syntactic::{Visitor, walk_block};
 use crate::groups;
 use crate::shared::RunShared;
@@ -105,12 +106,13 @@ struct Call {
 
 struct Found<'a, 'c> {
     ctx: &'a AnalysisContext<'c>,
+    scopes: &'a FileScopes,
     tokens: &'a [Token],
     declared: Declared,
     calls: Vec<Call>,
     /// Each `BUFFER x`, `TEMP-TABLE x` and `DATASET x`; a [`SourceId`] is its
     /// place here, from 1.
-    named: Vec<(Object, String)>,
+    named: Vec<(Object, String, Option<TableId>)>,
     /// The source of each of those names, by where the name starts.
     named_at: FxHashMap<u32, SourceId>,
     /// The statements around the expression that is walked.
@@ -128,8 +130,34 @@ fn hidden(options: Option<&XmlSerializeOptions>) -> bool {
 impl Found<'_, '_> {
     fn folded(&self, id: oxabl_ast::NameId) -> String {
         let written = self.ctx.pools.name(id);
-        let table = written.rsplit_once('.').map_or(written, |(_, t)| t);
-        table.to_ascii_lowercase()
+        bare(written).to_ascii_lowercase()
+    }
+
+    /// The target of a buffer. Two or more databases need its database.
+    fn folded_target(&self, id: oxabl_ast::NameId) -> String {
+        if self.ctx.schema.is_multi() {
+            self.ctx.pools.name(id).to_ascii_lowercase()
+        } else {
+            self.folded(id)
+        }
+    }
+
+    /// The database table of the buffer that the name at `at` means, where the
+    /// schema has two or more databases: a default buffer may be bound.
+    fn buffer_table(&self, at: u32) -> Option<TableId> {
+        if !self.ctx.schema.is_multi() {
+            return None;
+        }
+        let references = self.scopes.references();
+        let first = references.partition_point(|r| r.at.start < at);
+        let reference = references[first..]
+            .iter()
+            .take_while(|r| r.at.start == at)
+            .find(|r| !r.field)?;
+        match self.scopes.buffer(reference.buffer).table {
+            Table::Database { id, .. } => Some(id),
+            _ => None,
+        }
     }
 
     fn tokens_in(&self, span: Span) -> &[Token] {
@@ -186,7 +214,7 @@ impl Found<'_, '_> {
             } => {
                 let (BufferTarget::Table(table) | BufferTarget::TempTable(table)) = target;
                 let buffer = BufferDef {
-                    table: self.folded(table.name),
+                    table: self.folded_target(table.name),
                     hidden: hidden(xml_options.as_deref()),
                 };
                 let name = self.folded(name.name);
@@ -197,7 +225,7 @@ impl Found<'_, '_> {
                 ..
             } => {
                 let buffer = BufferDef {
-                    table: self.folded(target.name),
+                    table: self.folded_target(target.name),
                     hidden: false,
                 };
                 let name = self.folded(name.name);
@@ -228,7 +256,8 @@ impl Found<'_, '_> {
             _ => return,
         };
         let name = self.ctx.pools.name(identifier.name).to_string();
-        self.named.push((object, name));
+        let table = self.buffer_table(identifier.span.start);
+        self.named.push((object, name, table));
         if let Ok(id) = SourceId::try_from(self.named.len()) {
             self.named_at.insert(identifier.span.start, id);
         }
@@ -343,16 +372,16 @@ impl Declared {
         let Some(hidden) = self.hidden_fields(name) else {
             return;
         };
-        let temp = self.temp_tables.contains_key(name);
-        let table = if temp {
-            Table::TempTable {
+        let ids = if self.temp_tables.contains_key(name) {
+            let table = Table::TempTable {
                 name: name.to_string(),
                 no_undo: false,
-            }
+            };
+            data.of_record(&table, &FieldList::All)
         } else {
-            Table::Database(name.to_string())
+            data.of_named_record(name)
         };
-        for id in data.of_record(&table, &FieldList::All) {
+        for id in ids {
             let written = &data.field(id).name;
             let field = written
                 .rsplit_once('.')
@@ -363,21 +392,34 @@ impl Declared {
         }
     }
 
-    fn of_buffer(&self, data: &mut Classified, name: &str, out: &mut BTreeSet<SourceId>) {
+    fn of_buffer(
+        &self,
+        data: &mut Classified,
+        name: &str,
+        bound: Option<TableId>,
+        out: &mut BTreeSet<SourceId>,
+    ) {
         match self.buffers.get(name) {
             Some(Some(buffer)) if !buffer.hidden => self.of_table(data, &buffer.table, out),
             Some(_) => {}
             // The default buffer of a table.
-            None => self.of_table(data, name, out),
+            None => match bound {
+                Some(id) => out.extend(data.of_table_record(id)),
+                None => self.of_table(data, name, out),
+            },
         }
     }
 
     /// The classified fields that a call on `name` writes.
-    fn written(&self, data: &mut Classified, object: Object, name: &str) -> BTreeSet<SourceId> {
+    fn written(
+        &self,
+        data: &mut Classified,
+        (object, name, bound): &(Object, String, Option<TableId>),
+    ) -> BTreeSet<SourceId> {
         let name = name.to_ascii_lowercase();
         let mut out = BTreeSet::new();
         match object {
-            Object::Buffer => self.of_buffer(data, &name, &mut out),
+            Object::Buffer => self.of_buffer(data, &name, *bound, &mut out),
             Object::TempTable if self.temp_tables.contains_key(&name) => {
                 self.of_table(data, &name, &mut out);
             }
@@ -385,7 +427,7 @@ impl Declared {
             Object::Dataset => {
                 if let Some((buffers, false)) = self.datasets.get(&name) {
                     for buffer in buffers {
-                        self.of_buffer(data, buffer, &mut out);
+                        self.of_buffer(data, buffer, None, &mut out);
                     }
                 }
             }
@@ -416,8 +458,10 @@ pub fn check_shared(
         return Vec::new();
     }
     let tokens = shared.tokens(ctx);
+    let scopes = shared.scopes(program, ctx);
     let mut found = Found {
         ctx,
+        scopes,
         tokens,
         declared: Declared::default(),
         calls: Vec::new(),
@@ -429,7 +473,7 @@ pub fn check_shared(
     if found.calls.is_empty() || found.named.is_empty() || hides_at_run_time(tokens) {
         return Vec::new();
     }
-    let mut data = Classified::declared(program, ctx);
+    let mut data = Classified::declared(program, ctx, scopes);
     let flow = shared.flow(program, ctx);
     let locals = Locals::new(program, ctx, flow, tokens, Entries::default());
     // A handle of data with no classified field gives nothing, so that a join
@@ -437,7 +481,7 @@ pub fn check_shared(
     let fields: Vec<BTreeSet<SourceId>> = found
         .named
         .iter()
-        .map(|(object, name)| found.declared.written(&mut data, *object, name))
+        .map(|named| found.declared.written(&mut data, named))
         .collect();
     let at = |id: SourceId| (id as usize).checked_sub(1);
     let value_of = |expr: ExprId, held: &dyn Fn(&str) -> SourceId| {
@@ -464,7 +508,8 @@ pub fn check_shared(
         let (id, variable) = source_of(ctx, &found.named_at, call.object, &|name| {
             held.borrow_mut()(name)
         });
-        let Some((i, (object, name))) = at(id).and_then(|i| Some((i, found.named.get(i)?))) else {
+        let Some((i, (object, name, _))) = at(id).and_then(|i| Some((i, found.named.get(i)?)))
+        else {
             continue;
         };
         if !fields[i].is_empty() {

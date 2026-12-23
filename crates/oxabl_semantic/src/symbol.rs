@@ -644,6 +644,9 @@ struct RecordLinks {
     /// The temp-tables and buffers whose `LIKE` or `FOR` names a record the
     /// declare pass could not resolve.
     unlinked: FxHashSet<SymbolId>,
+    /// The temp-tables and buffers whose table is one of two or more databases
+    /// and is not known.
+    not_known: FxHashSet<SymbolId>,
 }
 
 /// The built-in types and member rows that a file uses: what the resolve pass minted a symbol
@@ -2131,6 +2134,48 @@ impl SymbolTable {
         self.records
             .as_deref()
             .is_some_and(|records| records.unlinked.contains(&sym))
+    }
+
+    /// Replace the schema table that the `LIKE` of `temp_table` names, with
+    /// `None` when it is not known.
+    pub(crate) fn relink_temp_table(
+        &mut self,
+        temp_table: SymbolId,
+        table: Option<oxabl_schema::TableId>,
+    ) {
+        assert!(self.get(temp_table).kind == SymbolKind::TempTable);
+        let records = self.records_mut();
+        match table {
+            Some(table) => {
+                records.like.insert(temp_table, RecordSource::Schema(table));
+                records.unlinked.remove(&temp_table);
+                records.not_known.remove(&temp_table);
+            }
+            None => {
+                records.like.remove(&temp_table);
+                records.unlinked.insert(temp_table);
+                records.not_known.insert(temp_table);
+            }
+        }
+    }
+
+    /// Record that the table of `sym` is not known.
+    pub(crate) fn record_not_known(&mut self, sym: SymbolId) {
+        self.records_mut().not_known.insert(sym);
+    }
+
+    /// Whether the table of `sym` is not known.
+    pub(crate) fn is_not_known(&self, sym: SymbolId) -> bool {
+        self.records
+            .as_deref()
+            .is_some_and(|records| records.not_known.contains(&sym))
+    }
+
+    /// Whether any record of the file has a table that is not known.
+    pub(crate) fn has_not_known(&self) -> bool {
+        self.records
+            .as_deref()
+            .is_some_and(|records| !records.not_known.is_empty())
     }
 
     /// The record buffer-like symbol `sym` reads from: its schema table, the

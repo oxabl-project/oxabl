@@ -11,13 +11,14 @@ use oxabl_ast::{
     BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateHandle, CreateTarget,
     CreateTargetKind, DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent,
     DeleteObjectKind, DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType,
-    FrameField, HandleParamKind, HandlePassingOptions, Identifier, IndexField, Literal, LockType,
-    NameId, OnAction, OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
-    PersistentRunTarget, PreprocIf, PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail,
-    SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
-    StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
-    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeSource, UseIndex, UsingSource,
-    WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger, XmlSerializeOptions,
+    FrameField, HandleParamKind, HandlePassingOptions, HeaderRecord, HeaderStrength, Identifier,
+    IndexField, JoinRecord, Literal, LockType, NameId, OnAction, OnEventClause, OnKind,
+    ParameterDirection, ParameterType, ParentIdRelation, PersistentRunTarget, PreprocIf,
+    PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail, SortDirection, Span,
+    StatementKind, StmtId, StmtList, StreamDirection, StreamOperation, StreamTarget, StringLiteral,
+    SubscribeTarget, TempTableDef, TempTableField, TempTableIndex, TriggerAssignParam,
+    TriggerProcedureDef, TriggerReferencing, TypeSource, UseIndex, UsingSource, WhenBranch,
+    WidgetQualifier, WidgetRef, WidgetTrigger, XmlSerializeOptions,
 };
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
@@ -113,7 +114,11 @@ struct DoHeader {
     while_condition: Option<ExprId>,
     transaction: bool,
     on_actions: SmallVec<[ExprId; 8]>,
+    records: HeaderRecords,
 }
+
+/// The records of one `DO` or `REPEAT` header. Few headers name more than two.
+type HeaderRecords = SmallVec<[HeaderRecord; 2]>;
 
 impl DoHeader {
     fn take_counting(&mut self, counting: DoCountingLoop) {
@@ -2642,13 +2647,13 @@ impl Parser<'_> {
                 self.advance();
                 header.transaction = true;
             } else if self.check(Kind::KwFor) {
-                self.skip_strong_scope_buffers();
+                self.skip_strong_scope_buffers(&mut header.records);
             } else {
                 break;
             }
         }
 
-        self.skip_do_stop_after();
+        self.skip_stop_after();
 
         if let Some(counting) = self.parse_do_counting_loop()? {
             header.take_counting(counting);
@@ -2658,7 +2663,7 @@ impl Parser<'_> {
 
         // The options may follow the clause too: DO PRESELECT EACH t WHILE ok:
         while self.check(Kind::Preselect) {
-            let mut sorted = self.skip_preselect_clause()?;
+            let mut sorted = self.skip_preselect_clause(&mut header.records)?;
             loop {
                 let before = self.current;
                 self.parse_do_options(&mut header)?;
@@ -2683,6 +2688,7 @@ impl Parser<'_> {
 
         let body = self.parse_block_body()?;
         let on_actions = self.push_expr_list(&header.on_actions);
+        let records = self.stmts.push_header_records(&header.records);
 
         Ok(self.stmt(StatementKind::Do {
             loop_var: header.loop_var,
@@ -2692,6 +2698,7 @@ impl Parser<'_> {
             while_condition: header.while_condition,
             transaction: header.transaction,
             on_actions,
+            records,
             body,
         }))
     }
@@ -2722,9 +2729,9 @@ impl Parser<'_> {
         }
     }
 
-    /// Consume an optional `STOP-AFTER expr` clause on a `DO` header.
-    fn skip_do_stop_after(&mut self) {
-        // DO STOP-AFTER expr: — consume STOP-AFTER and its duration argument
+    /// Consume an optional `STOP-AFTER expr` clause on a `DO` or `REPEAT` header.
+    fn skip_stop_after(&mut self) {
+        // STOP-AFTER expr: — consume STOP-AFTER and its duration argument
         // STOP-AFTER is an identifier token (not a reserved keyword)
         if self.check(Kind::Identifier) {
             let tok = *self.peek();
@@ -2999,9 +3006,10 @@ impl Parser<'_> {
         self.advance(); // consume REPEAT
 
         // `REPEAT FOR b1, b2 [TRANSACTION]`: strongly scoped buffers.
+        let mut records = HeaderRecords::new();
         loop {
             if self.check(Kind::KwFor) {
-                self.skip_strong_scope_buffers();
+                self.skip_strong_scope_buffers(&mut records);
             } else if self.check(Kind::Transaction) && self.check_at(1, Kind::KwFor) {
                 self.advance();
             } else {
@@ -3032,13 +3040,15 @@ impl Parser<'_> {
             self.advance();
             on_actions.extend(self.parse_block_on_phrases());
         }
+        self.skip_stop_after();
+        on_actions.extend(self.parse_block_on_phrases());
 
         // Optional PRESELECT EACH/FIRST/LAST table [lock] [WHERE cond] [lock]
         // Multiple tables may be comma-joined: PRESELECT EACH t1 NO-LOCK, EACH t2 NO-LOCK
         // WHILE and the other options may follow it: REPEAT PRESELECT EACH t WHILE ok:
         let mut while_condition = while_condition;
         while self.check(Kind::Preselect) {
-            let mut sorted = self.skip_preselect_clause()?;
+            let mut sorted = self.skip_preselect_clause(&mut records)?;
             loop {
                 let before = self.current;
                 if while_condition.is_none() && self.check(Kind::KwWhile) {
@@ -3068,27 +3078,30 @@ impl Parser<'_> {
 
         let body = self.parse_block_body()?;
         let on_actions = self.push_expr_list(&on_actions);
+        let records = self.stmts.push_header_records(&records);
 
         Ok(self.stmt(StatementKind::Repeat {
             while_condition,
             on_actions,
+            records,
             body,
         }))
     }
 
     /// Skip one `PRESELECT EACH/FIRST/LAST ... [BREAK BY ...]` clause on a `DO` or `REPEAT` header.
     /// Returns whether it took the sort group, which the clause has once.
-    fn skip_preselect_clause(&mut self) -> ParseResult<bool> {
+    fn skip_preselect_clause(&mut self, records: &mut HeaderRecords) -> ParseResult<bool> {
         let preselect_start = self.current;
         self.advance(); // consume PRESELECT
         // Inner loop: handle comma-joined table entries
         loop {
+            let phrase_start = self.current;
             // optional qualifier (EACH/FIRST/LAST)
             if matches!(self.peek().kind, Kind::Each | Kind::First | Kind::Last) {
                 self.advance();
             }
             // table/buffer name
-            self.skip_record_name()?;
+            let name = self.skip_record_name()?;
             // optional OF parent-table (buffer join: EACH child OF parent)
             self.skip_of_phrase()?;
             // the record phrase options may come before and after WHERE
@@ -3099,6 +3112,14 @@ impl Parser<'_> {
                 self.parse_expression_dropped();
             }
             self.parse_record_options(&mut lock)?;
+            if let (Some(name), Some(phrase)) = (name, self.token_span(phrase_start, self.current))
+            {
+                records.push(HeaderRecord {
+                    name,
+                    strength: HeaderStrength::Preselect,
+                    phrase,
+                });
+            }
             // Comma-joined next table entry (EACH/FIRST/LAST follows the comma)?
             if self.check(Kind::Comma)
                 && matches!(self.peek_at(1).kind, Kind::Each | Kind::First | Kind::Last)
@@ -3313,7 +3334,7 @@ impl Parser<'_> {
         // Everything from here to the block opener is skipped or parsed and
         // dropped: the joined tables and the BY, WHILE and WITH clauses.
         let header_tail_start = self.current;
-        self.skip_for_each_joins()?;
+        let joins = self.skip_for_each_joins()?;
         let mut on_actions: SmallVec<[ExprId; 8]> = SmallVec::new();
         self.parse_for_each_trailing_clauses(&mut on_actions);
         self.consume_for_each_opener(buffer.span)?;
@@ -3321,6 +3342,7 @@ impl Parser<'_> {
         let tail = self.skipped_tail((header_tail_start, self.current));
         let body = self.parse_block_body()?;
         let on_actions = self.push_expr_list(&on_actions);
+        let joins = self.stmts.push_join_records(&joins);
 
         Ok(self.stmt_with_tail(
             StatementKind::ForEach {
@@ -3329,6 +3351,7 @@ impl Parser<'_> {
                 where_clause,
                 lock_type,
                 on_actions,
+                joins,
                 body,
             },
             tail,
@@ -3461,11 +3484,13 @@ impl Parser<'_> {
     }
 
     /// Skip comma-joined table phrases of `FOR EACH t1 ..., EACH t2 ...`.
-    fn skip_for_each_joins(&mut self) -> ParseResult<()> {
+    fn skip_for_each_joins(&mut self) -> ParseResult<SmallVec<[JoinRecord; 4]>> {
+        let mut joins = SmallVec::new();
         // ABL JOIN: FOR EACH t1 ..., FIRST/EACH/LAST t2 WHERE ... [, ...]
         // Consume additional joined table phrases separated by commas.
         while self.check(Kind::Comma) {
             self.advance(); // consume ','
+            let phrase_start = self.current;
             // Optional qualifier (EACH, FIRST, LAST, NEXT, PREV) for joined table
             if matches!(
                 self.peek().kind,
@@ -3474,7 +3499,7 @@ impl Parser<'_> {
                 self.advance();
             }
             // table/buffer name
-            self.skip_record_name()?;
+            let name = self.skip_record_name()?;
             self.skip_fields_phrase();
             // optional OF clause (may appear before or after lock type)
             self.skip_of_phrase()?;
@@ -3492,8 +3517,12 @@ impl Parser<'_> {
             if self.check(Kind::NoWait) {
                 self.advance();
             }
+            if let (Some(name), Some(phrase)) = (name, self.token_span(phrase_start, self.current))
+            {
+                joins.push(JoinRecord { name, phrase });
+            }
         }
-        Ok(())
+        Ok(joins)
     }
 
     /// Consume `BREAK`/`GROUP`, `BY`, `WHILE`, `TRANSACTION`, `ON`, and `WITH` on `FOR EACH`.
@@ -9217,11 +9246,11 @@ impl Parser<'_> {
 
     /// [`Self::parse_record_name`] for a record that no node holds, where the
     /// header may hold no name at all.
-    fn skip_record_name(&mut self) -> ParseResult<()> {
+    fn skip_record_name(&mut self) -> ParseResult<Option<Identifier>> {
         if Self::can_be_identifier(self.peek().kind) {
-            self.parse_record_name()?;
+            return self.parse_record_name().map(Some);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// `OF table`, when the record phrase has one.
@@ -9242,10 +9271,11 @@ impl Parser<'_> {
 
     /// Skip `FOR b1 [, b2]...` of a `DO FOR` / `REPEAT FOR` header. A name may
     /// be qualified by its database (`sports.customer`).
-    fn skip_strong_scope_buffers(&mut self) {
+    fn skip_strong_scope_buffers(&mut self, records: &mut HeaderRecords) {
         self.advance(); // consume FOR
         while Self::can_be_identifier(self.peek().kind) {
-            let mut end = self.advance().end;
+            let first = self.advance();
+            let (start, mut end) = (first.start, first.end);
             while self.check(Kind::Period)
                 && self.tokens[self.current].start == end
                 && self.peek_at(1).start == self.tokens[self.current].end
@@ -9254,6 +9284,15 @@ impl Parser<'_> {
                 self.advance();
                 end = self.advance().end;
             }
+            let span = Span { start, end };
+            // The parts of a qualified name touch, so the text is the name.
+            let text = &self.source[start as usize..end as usize];
+            let name = self.names.intern(&oxabl_lexer::normalize_identifier(text));
+            records.push(HeaderRecord {
+                name: Identifier { span, name },
+                strength: HeaderStrength::Strong,
+                phrase: span,
+            });
             if self.check(Kind::Comma) && Self::can_be_identifier(self.peek_at(1).kind) {
                 self.advance();
             } else {

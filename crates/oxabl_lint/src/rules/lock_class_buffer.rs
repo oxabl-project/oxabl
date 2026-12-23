@@ -17,7 +17,7 @@ use oxabl_semantic::AnalysisContext;
 use super::LK002;
 use super::handle_support::warning;
 use super::lock_outlives_transaction::{released_after, scope_documented, scope_of, takes_lock};
-use super::lock_support::describe_block;
+use super::lock_support::{buffer_label, describe_block, names_buffer, table_label};
 
 /// The class file under judgement.
 pub(super) struct ClassFile<'a> {
@@ -58,7 +58,7 @@ impl<'a> ClassFile<'a> {
     ) -> Option<Diagnostic> {
         let scopes = self.scopes;
         if buffer.kind != BufferKind::Default
-            || !matches!(buffer.table, Table::Database(_))
+            || !matches!(buffer.table, Table::Database { .. })
             || !matches!(unit.kind, UnitKind::Method | UnitKind::Constructor)
         {
             return None;
@@ -86,7 +86,7 @@ impl<'a> ClassFile<'a> {
             return None;
         }
         let tx_span = unit.block(tx).span;
-        if released_after(self.ctx.source, tx_span, last.at.start, &buffer.name) {
+        if released_after(self.ctx.source, tx_span, last.at.start, self.names(buffer)) {
             return None;
         }
         let clearing = self.clearing_methods(buffer);
@@ -100,6 +100,14 @@ impl<'a> ClassFile<'a> {
             return None;
         }
         Some(self.report(buffer, unit, tx, first))
+    }
+
+    /// Whether the name written at an offset is `buffer`.
+    fn names<'b>(&'b self, buffer: &'b Buffer) -> impl Fn(&str, u32) -> bool + 'b {
+        let multi = self.ctx.schema.is_multi();
+        move |written, at| {
+            names_buffer(self.scopes, multi, (written, at), (buffer.id, &buffer.name))
+        }
     }
 
     /// Whether the read moves the buffer off the locked record. What a `FOR`
@@ -122,7 +130,7 @@ impl<'a> ClassFile<'a> {
             .iter()
             .filter(|u| u.kind == UnitKind::Method)
             .filter(|u| {
-                released_after(self.ctx.source, u.span, u.span.start, &buffer.name)
+                released_after(self.ctx.source, u.span, u.span.start, self.names(buffer))
                     || scopes
                         .reads()
                         .iter()
@@ -154,7 +162,7 @@ impl<'a> ClassFile<'a> {
         for (n, node) in cfg.nodes() {
             let at = node.span;
             if node.kind == NodeKind::Stmt
-                && (released_after(self.ctx.source, at, at.start, &buffer.name)
+                && (released_after(self.ctx.source, at, at.start, self.names(buffer))
                     || calls_one(self.ctx.source, at, clearing))
             {
                 clears.insert(n.index());
@@ -181,20 +189,20 @@ impl<'a> ClassFile<'a> {
         } else {
             "until the object is deleted or the buffer moves"
         };
+        let label = buffer_label(buffer);
         warning(
             self.ctx,
             LK002,
             format!(
-                "`{}` is the class default buffer: its record stays SHARE-LOCKed after the \
+                "`{label}` is the class default buffer: its record stays SHARE-LOCKed after the \
                  transaction of {} ends, {until}",
-                buffer.name,
                 describe_block(source, unit, tx),
             ),
             format!(
                 "Define a buffer in the {routine} (`DEFINE BUFFER {name} FOR {table}.`), or \
-                 `RELEASE {name}` before the transaction ends.",
+                 `RELEASE {label}` before the transaction ends.",
                 name = buffer.name,
-                table = buffer.table.name(),
+                table = table_label(&buffer.table),
             ),
             first.at,
         )

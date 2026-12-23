@@ -16,6 +16,7 @@ pub const FUNCTION: u64 = 3;
 pub const FIELD: u64 = 5;
 pub const VARIABLE: u64 = 6;
 pub const CLASS: u64 = 7;
+pub const MODULE: u64 = 9;
 pub const PROPERTY: u64 = 10;
 pub const KEYWORD: u64 = 14;
 pub const SNIPPET: u64 = 15;
@@ -206,12 +207,17 @@ impl Files {
 
     /// Start with `options` as the initialization options (`null`: none).
     pub fn start_with_options(self, capabilities: Value, options: Value) -> Ws {
+        let dir = self.written();
+        let session = Session::start_with_options(dir.path(), capabilities, options);
+        Ws { dir, session }
+    }
+
+    fn written(&self) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in &self.0 {
             write(&dir.path().join(path), text);
         }
-        let session = Session::start_with_options(dir.path(), capabilities, options);
-        Ws { dir, session }
+        dir
     }
 }
 

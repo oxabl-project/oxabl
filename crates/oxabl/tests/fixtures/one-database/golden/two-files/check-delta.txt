@@ -1,0 +1,15 @@
+$ oxabl build --config-overlay build.toml --check-delta delta/change.df
+exit: 0
+--- stdout
+4 programs compiled against the delta (0 because oxabl could not read them in full), 0 with errors
+
+--- stderr
+
+--- fake AVM
+load db
+load db
+load db
+view listing app/Orders.cls
+view listing src/names.p
+view listing src/post.p
+view listing src/report.p

@@ -21,12 +21,15 @@
 //! reference creates no dependency edge. Member names and arity are judged by
 //! `misfit` for the opt-in rules `CL006` and `CL007`.
 
+mod binding_driver;
+mod binding_log;
 pub mod builtin;
 mod builtins;
 mod call_modes;
 mod check;
 mod class_file;
 mod coercion;
+mod database_names;
 mod diagnostics;
 mod dotnet;
 mod index;
@@ -36,6 +39,7 @@ mod misfit;
 mod namespace;
 mod operators;
 mod overload;
+mod record_scope;
 mod resolve;
 mod row_types;
 mod scope;
@@ -50,6 +54,9 @@ pub use check::check_pass;
 pub use class_file::{ClassFile, NameFit};
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
+};
+pub use database_names::{
+    QualifiedKeys, ResolveRecords, SequenceResolution, TableResolution, relookup_table,
 };
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
@@ -75,7 +82,7 @@ pub use resolve::{
 };
 pub use row_types::{RowParams, RowRef};
 pub use scope::{BindingIter, BindingMap, Scope, ScopeBindings, ScopeId, ScopeKind, ScopeTree};
-pub use sequence::{SequenceOperand, sequence_operand};
+pub use sequence::{SequenceDatabase, SequenceOperand, sequence_operand};
 pub use signature::{
     CallParam, CallParamKind, MemberParam, MemberParamShape, Param, ParamMode, ParamShape,
     ProgramSignatures, Signature, call_param_of, member_params,
@@ -94,7 +101,9 @@ pub use types::{AblType, PrimitiveTy, ResolvedType};
 
 use oxabl_ast::{AstPools, NodeId, Span};
 use oxabl_common::{Diagnostic, FileId, LintSeverityMap, VirtualSpan};
-use oxabl_schema::{Schema, SchemaRevision, TableId};
+use oxabl_lexer::oxabl_atom::OxablAtom;
+use oxabl_schema::{LookupKey, Schema, SchemaRevision, TableId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What kind of source is being analyzed as the root buffer.
 ///
@@ -207,6 +216,10 @@ pub struct AnalysisContext<'a> {
     /// (`oxabl_parser::Program::unclosed_blocks`). Their scopes run to the end
     /// of the text.
     pub unclosed_blocks: &'a [NodeId],
+    /// The ranges that the parser read and kept in no node
+    /// (`oxabl_parser::Program::dropped_ranges`). A schema of two or more
+    /// databases needs them, so `None` is not an empty list.
+    pub dropped_ranges: Option<&'a [Span]>,
     /// The catalog of .NET types, when the project configured one. With none,
     /// a .NET type name resolves as it did before the catalog existed: it is
     /// never reported as undefined, and its members are never judged.
@@ -266,6 +279,7 @@ impl<'a> AnalysisContext<'a> {
             elided_includes: &[],
             record_sites: false,
             unclosed_blocks: &[],
+            dropped_ranges: None,
             dotnet: None,
             class_file: None,
             builtin_catalog_behind: false,
@@ -283,6 +297,13 @@ impl<'a> AnalysisContext<'a> {
     /// Record the blocks that the end of the text closed (builder-style).
     pub fn with_unclosed_blocks(mut self, blocks: &'a [NodeId]) -> Self {
         self.unclosed_blocks = blocks;
+        self
+    }
+
+    /// Record the ranges that the parser kept in no node (builder-style); see
+    /// [`dropped_ranges`](Self::dropped_ranges).
+    pub fn with_dropped_ranges(mut self, ranges: &'a [Span]) -> Self {
+        self.dropped_ranges = Some(ranges);
         self
     }
 
@@ -432,6 +453,8 @@ pub struct Semantic {
     /// The names that the source writes for tables and fields of the schema,
     /// in walk order; a name that is walked twice is listed twice.
     pub lookups: Vec<SemanticLookup>,
+    /// [`ResolveRecords`], which holds the tables of several databases.
+    records: ResolveRecords,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -466,6 +489,78 @@ pub enum Named {
 }
 
 impl Semantic {
+    /// What each table name means in a schema of two or more databases, by the
+    /// span of the written name, with the key that a schema change reaches it
+    /// by. Empty with one database.
+    pub fn table_resolutions(&self) -> &FxHashMap<Span, (TableResolution, LookupKey)> {
+        &self.records.databases().table_resolutions
+    }
+
+    /// What each sequence use means in a schema of two or more databases, by
+    /// the span of the written name, with the key that a schema change reaches
+    /// it by. Empty with one database.
+    pub fn sequence_resolutions(&self) -> &FxHashMap<Span, (SequenceResolution, LookupKey)> {
+        &self.records.databases().sequence_resolutions
+    }
+
+    /// Each operand of a statement that names a table and that no node of the
+    /// AST holds, by its span. Empty with one database.
+    pub fn operand_resolutions(&self) -> &FxHashMap<Span, (TableResolution, LookupKey)> {
+        &self.records.databases().operand_resolutions
+    }
+
+    /// The operands of [`operand_resolutions`](Self::operand_resolutions) that
+    /// their statement form names as a table. The others are words that may be
+    /// a table, which only a consumer that must not miss one reads.
+    pub fn table_operands(&self) -> &FxHashSet<Span> {
+        &self.records.databases().table_operands
+    }
+
+    /// What the bound default buffers give for each unqualified table name that
+    /// one binds. When an exact table name answered first, it is what they
+    /// would give. Empty with one database.
+    pub fn table_bindings(&self) -> &FxHashMap<Span, oxabl_schema::Binding> {
+        &self.records.databases().table_bindings
+    }
+
+    /// The key of each lookup that answered no table or sequence, by the span
+    /// of the written name: a schema change may give it an answer. Empty with
+    /// one database.
+    pub fn unanswered_lookups(&self) -> &FxHashSet<(Span, LookupKey)> {
+        &self.records.databases().unanswered_lookups
+    }
+
+    /// The folded `x` of each field-position `x.y` where `x` is a record and
+    /// no database: a database or an alias `x` that a later layout adds could
+    /// take the name. Empty with one database.
+    pub fn field_qualifiers(&self) -> &FxHashSet<OxablAtom> {
+        &self.records.databases().field_qualifiers
+    }
+
+    /// A statement names more tables than oxabl reads, so the tables above are
+    /// not all that the file names. `false` with one database.
+    pub fn operands_truncated(&self) -> bool {
+        self.records.databases().operands_truncated
+    }
+
+    /// The `db.name` of each id of the tables above and of the symbols. Empty
+    /// with one database.
+    pub fn qualified_keys(&self) -> &QualifiedKeys {
+        &self.records.databases().qualified_keys
+    }
+
+    /// The bound default buffers at byte `offset` of the analyzed text, from
+    /// what the file writes before it. `schema` is the one of the analysis.
+    /// `None` with one database.
+    pub fn bindings_at(
+        &self,
+        schema: &oxabl_schema::Schema,
+        offset: u32,
+    ) -> Option<oxabl_schema::Bindings> {
+        debug_assert_eq!(schema.revision(), self.schema_revision);
+        self.records.databases().binding_log.replay(schema, offset)
+    }
+
     /// The built-in types and member rows that the file uses, each sorted by id: what find
     /// references of a built-in name reads from each file of the workspace.
     pub fn builtin_uses(&self) -> &BuiltinUses {
@@ -496,7 +591,7 @@ pub fn analyze_file_untyped(program: oxabl_ast::StmtList, ctx: &AnalysisContext)
 
 fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool) -> Semantic {
     let (scope_tree, mut symbols, mut diagnostics, declare_revision) = declare_pass(program, ctx);
-    let (mut references, mut types, resolve_diags, lookups) =
+    let (mut references, mut types, resolve_diags, mut records) =
         resolve_pass(program, ctx, &scope_tree, &mut symbols, declare_revision);
     diagnostics.extend(resolve_diags);
     if ctx.source_context.is_include_fragment() {
@@ -508,6 +603,10 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         diagnostics.extend(check_diags);
     }
     call_modes::settle(ctx.pools, &mut symbols, &references, &types);
+    if ctx.schema.is_multi() {
+        let keys = QualifiedKeys::of(ctx.schema, &records, &symbols);
+        records.databases_mut().qualified_keys = keys;
+    }
     Semantic {
         scope_tree,
         symbols,
@@ -517,7 +616,8 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         index_revision: ctx.index.revision(),
         diagnostics,
         source_context: ctx.source_context,
-        lookups,
+        lookups: std::mem::take(&mut records.lookups),
+        records,
     }
 }
 

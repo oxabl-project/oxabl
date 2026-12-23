@@ -1044,9 +1044,9 @@ fn an_index_or_a_sequence_is_not_renamed() {
 
 #[test]
 fn an_unqualified_abbreviation_that_the_search_does_not_place_refuses_the_rename() {
-    // `CustNa` of a `WHERE` is a start of `CustName` that no search resolves: a
-    // rename would leave it and the compiler would refuse it.
-    const WHERE_SHORT: &str = "FIND FIRST customer NO-LOCK WHERE CustNa = \"x\".\n";
+    // `CustNa` before any record is in scope is a start of `CustName` that no
+    // search resolves: a rename would leave it behind.
+    const WHERE_SHORT: &str = "DISPLAY CustNa.\nFIND FIRST customer NO-LOCK.\n";
     // A name that is no start of `CustName` makes no such reason.
     const WHERE_OTHER: &str = "FIND FIRST customer NO-LOCK WHERE CustNum = 1.\n";
     let ws = Workspace::new(&[("where.p", WHERE_SHORT)]);
@@ -1092,4 +1092,104 @@ fn a_field_rename_edits_the_name_that_a_trigger_statement_writes() {
             "{trigger}"
         );
     }
+}
+
+/// A bare field of the record that a `FIND` or a join puts in scope is a use of
+/// the field, so the rename changes it.
+#[test]
+fn a_bare_field_is_renamed_with_its_field() {
+    let bare = "FIND FIRST customer NO-LOCK WHERE CustNa = \"x\".\nDISPLAY CustName.\n\
+        FOR EACH ordhead NO-LOCK, EACH customer NO-LOCK:\nEND.\nDISPLAY CustName.\n";
+    let ws = Workspace::new(&[("bare.p", bare)]);
+    let mut session = start(&ws);
+    let path = ws.path("bare.p");
+    session.open(&path, bare);
+
+    let at = position(bare, "CustName", 0, 1);
+    // The abbreviated use gets the whole new name.
+    let renamed = bare.replace("CustNa =", "FullName =");
+    let answered = rename(&mut session, &file_uri(&path), at, "FullName");
+    let (files, _) = apply(&answered.answer);
+    assert_eq!(files[&path], renamed.replace("CustName", "FullName"));
+}
+
+/// A workspace of `dba` and `dbb`, each with its own `acct`, and a session of it.
+fn two_databases() -> (Workspace, Session) {
+    let config = "[workspace]\nname = \"shop\"\n\
+        [workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let ws = Workspace::configured(
+        config,
+        &[
+            ("db/dba.df", TWIN),
+            ("db/dbb.df", TWIN),
+            ("reads.p", OF_DBA),
+            ("uses-include.p", OF_DBB),
+            ("inc/name.i", ""),
+            ("other.p", ""),
+        ],
+    );
+    let params = json!({"capabilities": capabilities()});
+    let (session, _) = Session::launch_with(&ws.root, params, session::Launch::default(), |_| {})
+        .await_initialize();
+    (ws, session)
+}
+
+const TWIN: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"code\" OF \"acct\" AS character\n  ORDER 10\n\n.\n\
+    PSC\ncpstream=UTF-8\n.\n0000000100\n";
+const OF_DBA: &str = "FIND FIRST dba.acct NO-LOCK.\nDISPLAY dba.acct.code.\n";
+const OF_DBB: &str = "FIND FIRST dbb.acct NO-LOCK.\nDISPLAY dbb.acct.code.\n";
+
+#[test]
+fn a_rename_from_the_df_of_one_database_leaves_the_other_database() {
+    let (ws, mut session) = two_databases();
+    let df = open_df(&mut session, &ws.path("db/dbb.df"), TWIN);
+    let at = position(TWIN, "\"code\"", 0, 1);
+    let answered = rename(&mut session, &df, at, "kind");
+    let (files, edits) = apply(&answered.answer);
+    assert_eq!(edits, 2, "{files:?}");
+    assert_eq!(
+        text_of(&ws, &files, "uses-include.p"),
+        OF_DBB.replace("code", "kind")
+    );
+    assert_eq!(
+        text_of(&ws, &files, "db/dbb.df"),
+        TWIN.replace("\"code\"", "\"kind\"")
+    );
+}
+
+#[test]
+fn a_use_in_code_prepares_and_renames_the_table_of_its_database() {
+    let (ws, mut session) = two_databases();
+    session.open(&ws.path("reads.p"), OF_DBA);
+    let uri = file_uri(&ws.path("reads.p"));
+    let at = position(OF_DBA, "acct", 0, 1);
+    let prepared = ask(
+        &mut session,
+        "textDocument/prepareRename",
+        json!({"textDocument": {"uri": uri}, "position": at.clone()}),
+    );
+    assert_eq!(
+        prepared.answer["result"]["placeholder"],
+        json!("acct"),
+        "{}",
+        prepared.answer
+    );
+    let answered = rename(&mut session, &uri, at, "ledger");
+    let (files, _) = apply(&answered.answer);
+    assert_eq!(
+        text_of(&ws, &files, "reads.p"),
+        OF_DBA.replace("acct", "ledger")
+    );
+    assert_eq!(
+        text_of(&ws, &files, "db/dba.df"),
+        TWIN.replace("\"acct\"", "\"ledger\"")
+    );
+    assert!(
+        !files.contains_key(&ws.path("db/dbb.df"))
+            && !files.contains_key(&ws.path("uses-include.p")),
+        "{files:?}"
+    );
 }

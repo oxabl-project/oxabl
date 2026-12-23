@@ -15,6 +15,7 @@ mod stderr;
 pub mod stopwatch;
 mod system_handles;
 mod test_counts;
+pub mod test_hooks;
 #[doc(hidden)]
 pub mod test_tally;
 mod virtual_span;
@@ -40,7 +41,7 @@ pub use path::{
     strip_prefix_windows_str, strip_verbatim_prefix, strip_verbatim_prefix_str, windows_path_key,
 };
 pub use path_order::cmp_paths;
-pub use security_policy::SecurityPolicy;
+pub use security_policy::{QUALIFIED_WRITER_KEY, SecurityPolicy};
 pub use source_map::SourceMap;
 pub use stderr::stderr_line;
 pub use system_handles::SYSTEM_HANDLES;

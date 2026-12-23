@@ -83,7 +83,7 @@ use std::collections::HashMap;
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_effects::FileEffects;
-use oxabl_schema::{Field, Table as SchemaTable};
+use oxabl_schema::{Field, Table as SchemaTable, TableId};
 use oxabl_scope::FileScopes;
 use oxabl_semantic::AnalysisContext;
 
@@ -137,13 +137,11 @@ pub fn check(
 ) -> Vec<Diagnostic> {
     // A table with no such field needs no window: the common case costs a
     // pass over the creates.
-    let mut cache: HashMap<&str, Vec<&Field>> = HashMap::new();
+    let mut cache: HashMap<TableId, Vec<&Field>> = HashMap::new();
     let judged: Vec<_> = creates(effects, ctx)
-        .filter_map(|(create, table)| {
-            let fields = cache
-                .entry(&table.display_name)
-                .or_insert_with(|| unknown_mandatory(table));
-            (!fields.is_empty()).then(|| (create, table, fields.clone()))
+        .filter_map(|(create, id, table)| {
+            let fields = cache.entry(id).or_insert_with(|| unknown_mandatory(table));
+            (!fields.is_empty()).then(|| (create, id, fields.clone()))
         })
         .collect();
     if judged.is_empty() {
@@ -151,7 +149,7 @@ pub fn check(
     }
     let facts = Facts::new(effects, scopes, program, ctx);
     let mut diags = Vec::new();
-    for (create, table, fields) in judged {
+    for (create, id, fields) in judged {
         let Some(window) = facts.window(create) else {
             continue;
         };
@@ -164,6 +162,7 @@ pub fn check(
         if missed.is_empty() {
             continue;
         }
+        let table = ctx.schema.qualified_name(id);
         diags.push(finding(ctx, table, window.verb, &missed, create.statement));
     }
     diags
@@ -171,12 +170,11 @@ pub fn check(
 
 fn finding(
     ctx: &AnalysisContext,
-    table: &SchemaTable,
+    t: &str,
     form: &str,
     missed: &[&str],
     at: oxabl_ast::Span,
 ) -> Diagnostic {
-    let t = &table.display_name;
     let names = list(t, missed);
     let (noun, verb) = if missed.len() == 1 {
         ("the mandatory field", "starts")

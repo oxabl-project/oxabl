@@ -73,7 +73,7 @@ use oxabl_semantic::AnalysisContext;
 
 use super::DB002;
 use super::handle_support::{quote, warning};
-use super::lock_support::{not_judged, read_form};
+use super::lock_support::{not_judged, read_form, table_label};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "whole-index-scan";
@@ -103,8 +103,8 @@ pub fn run(
 /// The read the rule reports for `e`: its form, its table and its index
 /// choice. The inlay hints use it too, so a hint that names this rule and a
 /// finding never disagree.
-pub(crate) fn whole_scan(e: &Effect) -> Option<(ReadKind, &str, &IndexChoice)> {
-    let (Op::Read, Some(kind), Table::Database(table), Some(Access::Index(c))) =
+pub(crate) fn whole_scan(e: &Effect) -> Option<(ReadKind, &Table, &IndexChoice)> {
+    let (Op::Read, Some(kind), table @ Table::Database { .. }, Some(Access::Index(c))) =
         (e.op, e.read, &e.table, &e.access)
     else {
         return None;
@@ -129,6 +129,7 @@ pub fn check(
         };
         let at = quote(ctx.source, e.at);
         let form = read_form(kind);
+        let table = table_label(table);
         let message = if c.reason == IndexReason::UseIndex {
             format!(
                 "{form} of `{at}` is forced to the index `{}` by `USE-INDEX`, and no condition \

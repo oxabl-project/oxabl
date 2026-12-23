@@ -26,6 +26,7 @@ use oxabl_ast::Span;
 use oxabl_common::{FileId, FileSpan};
 
 use crate::atom::fold_atom;
+use crate::database::DatabaseId;
 use crate::diagnostics::SCHEMA0001;
 use crate::edit::file_line_end;
 use crate::grammar::ObjectKind;
@@ -333,6 +334,7 @@ fn probe_sequence() -> Sequence {
         min_val: Some(1),
         max_val: Some(1),
         cycle_on_limit: true,
+        database: DatabaseId::FIRST,
         source: zero(),
     }
 }

@@ -116,40 +116,69 @@ pub struct DfInput<'a> {
     /// What the workspace does with the names of the schema, from a workspace
     /// pass. `None` when there is no pass: a rule then gives the plain message.
     pub uses: Option<&'a dyn SchemaUses>,
+    /// The database that [`Self::schema`] is of. `None` with one database.
+    pub database: Option<&'a str>,
+    /// Every database of the project, for a name that a program or a `VALEXP`
+    /// reaches in any of them. With one database, [`Self::schema`].
+    pub all_databases: &'a Schema,
 }
 
 /// The uses of the schema in the programs of the workspace, for a rule that
 /// says what a change would break. Each answer is from the last workspace pass
 /// and is never waited for.
+///
+/// `database` is the database of the document, as [`DfInput::database`].
 pub trait SchemaUses {
-    /// The places (already formatted `path:line`) of the uses that the new name
-    /// `name` (a field of `table`, or a table when `field` is false) would make
-    /// ambiguous or rebind, at most `limit`, and their count.
+    /// The places (already formatted `path:line`) of the uses that the name of
+    /// `new`, a table or a field that the file adds, would make ambiguous or
+    /// rebind, at most `limit`, and their count.
     fn breaking_uses(
         &self,
-        table: &str,
-        name: &str,
-        field: bool,
+        database: Option<&str>,
+        new: &SchemaObject<'_>,
         limit: usize,
     ) -> (Vec<String>, usize);
 
+    /// The [`Self::breaking_uses`] of each of `new`, in order. `new` holds all
+    /// the names that one file adds, so an implementation can judge them under
+    /// one copy of the schema.
+    fn breaking_uses_of_each(
+        &self,
+        database: Option<&str>,
+        new: &[SchemaObject<'_>],
+        limit: usize,
+    ) -> Vec<(Vec<String>, usize)> {
+        new.iter()
+            .map(|object| self.breaking_uses(database, object, limit))
+            .collect()
+    }
+
     /// Whether some search of the workspace chooses the index; `None` when it
     /// is not known.
-    fn index_chosen(&self, table: &str, index: &str) -> Option<bool>;
+    fn index_chosen(&self, database: Option<&str>, table: &str, index: &str) -> Option<bool>;
 
-    /// The places (already formatted `path:line`) that use `object`, at most
-    /// `limit`, and their count; `None` when they are not known: no pass has
-    /// run, or the pass does not have the object. A use that a gap of the pass
-    /// may hide is not counted, so the count can be too low, and a count of 0
-    /// does not say that nothing uses the object. A `USE-INDEX` operand with the
-    /// name of a field is counted as a use of that field, so the count can be
-    /// too high.
+    /// For each of `objects`, which one file removes or renames as one change:
+    /// the places (already formatted `path:line`) that use it, at most `limit`,
+    /// and their count; `None` when they are not known: no pass has run, or the
+    /// pass does not have the object. A use that a gap of the pass may hide is
+    /// not counted, so the count can be too low, and a count of 0 does not say
+    /// that nothing uses the object. A `USE-INDEX` operand with the name of a
+    /// field is counted as a use of that field, so the count can be too high.
+    /// With two or more databases, a place that is not certain to use the
+    /// object, or whose meaning the change may move, ends with
+    /// ` (not certain)`.
     ///
-    /// The provided body says "not known", so an implementation that predates
-    /// the method keeps compiling and the rules that need it stay silent.
-    fn object_uses(&self, object: &SchemaObject<'_>, limit: usize) -> Option<(Vec<String>, usize)> {
-        let _ = (object, limit);
-        None
+    /// The answers are in the order of `objects`. The provided body says "not
+    /// known", so an implementation that predates the method keeps compiling
+    /// and the rules that need it stay silent.
+    fn object_uses(
+        &self,
+        database: Option<&str>,
+        objects: &[SchemaObject<'_>],
+        limit: usize,
+    ) -> Vec<Option<(Vec<String>, usize)>> {
+        let _ = (database, limit);
+        vec![None; objects.len()]
     }
 }
 

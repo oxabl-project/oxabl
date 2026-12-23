@@ -36,12 +36,23 @@ credential = ["*.Password"]
 ```
 
 - The classes are `pii`, `secret`, `financial` and `credential`. A field can have more than one. Any other key is a configuration error with its line.
-- A pattern is `Table.Field`, with no database. Each part is a name or a glob, as a key of `writers` is, and letter case does not matter. A pattern of another form gives a warning and is ignored.
+- A pattern is `Table.Field`. Each part is a name or a glob, as a key of `writers` is, and letter case does not matter. A pattern of another form gives a warning and is ignored. With two or more databases a pattern can also be `db.Table.Field`, with a logical name or a declared alias ("Two or more databases" below); with one database that form is ignored with the same warning.
 - A pattern is matched against the fields of the loaded schema and of the metaschema, so `_User._Password` can be named. A pattern that matches no field gives a warning. With no schema nothing is classified, with one warning.
 - The key can instead name a TOML file that holds the same keys at its top: `classes = "classes.toml"`, relative to `oxabl.toml`. A file that is missing, is not valid TOML, or holds an unknown key or a value of the wrong type is a configuration error: the command line stops with exit code 2, and `oxabl lsp` shows a warning, judges no field and applies the rest of the configuration. The message gives the place and the kind of the error and quotes nothing from the file, because the path can name any file. `oxabl lsp` reads the configuration again when the file changes; its client watches `*.toml`, so keep that ending. A client watches the files of its workspace folders only: after a change to a classes file outside them, restart the server.
 - The patterns are resolved once, when the schema is loaded, into one table of field to classes. Every rule reads that table.
 
 `oxabl db classify` prints a `classes` table of the fields whose name or description suggests a class (a `Password`, `CreditCardNo` or `EmailAddr`), leaving out the logical fields, the names that describe a value (`PasswordRequired`, `EmailFormat`) and the fields that already have that class. It writes nothing: a person checks each entry.
+
+### Two or more databases
+
+Each table has its own classes. Two tables of one name in two databases are never one table.
+
+- `Table.Field` classifies the field in each database that has it. `db.Table.Field` classifies it in that database only. Each database has a metaschema, so both forms reach `_User._Password`.
+- A record has the classes of the table that its name resolves to, a default buffer that a statement bound included. A temp-table `LIKE` a table, and a field `LIKE` a field of a table, take the classes of that table.
+- A name that two databases hold and that nothing bound, and a name whose table is not known, have no class.
+- A field trigger of a `credential` field counts for the table that the statement writes.
+- A finding names `db.table.field`.
+- `oxabl db classify` writes `Table.Field` where each table of that name has the field with the class or gets it, and `db.Table.Field` where one of them does not.
 
 ## Include files
 
@@ -61,9 +72,12 @@ It reports the statement when the loaded schema gives the table a trigger that t
 | `FOR LOAD OF` | `CREATE`, `WRITE`, `DELETE`, `ASSIGN` of a field, `REPLICATION-CREATE`, `REPLICATION-WRITE`, `REPLICATION-DELETE` |
 | `FOR LOAD OF ... ALLOW-REPLICATION` | `CREATE`, `WRITE`, `ASSIGN` of a field |
 
+With two or more databases the name is looked up as a record name is: `db.table` (a logical name, an alias or `DICTDB`) in that database, and a bare name in each of them. The finding names `db.table`. A default buffer does not decide a bare name.
+
 It is silent:
 
 - with no schema, and for a table that the schema does not show;
+- with two or more databases, for a name that is ambiguous or that names no table of its database, and beside a database with no `.df`, for an abbreviation without its database;
 - for a table with no trigger that the statement switches off;
 - in a file that the policy allows.
 
@@ -80,7 +94,11 @@ A glob is relative to the `oxabl.toml` directory, `*` stays in one directory, `*
 
 It reports a statement that creates, updates or deletes a record of a table of the OpenEdge metaschema (`crates/oxabl_schema/METASCHEMA.md`), such as `_User` or `_File`. The writes come from `oxabl_effects`, so a buffer, a `db._User` name, `BUFFER-COPY`, `IMPORT` and field assignment are all covered by one analysis. The finding is on the statement, one for each statement, operation and table.
 
-It needs no schema of the project, because the metaschema is built in. It is silent:
+It needs no schema of the project, because the metaschema is built in.
+
+With two or more databases each one has a metaschema, and the finding names the database (`dba._User`). A bare `_User` is the table of `DICTDB`, as the compiler reads it (MB13 and MB30 of `multi-database.md`). Where oxabl cannot say which database a bare name means, the finding names `_User`: each table that the name may be is a metaschema table, so the write is one in every case. One statement that writes `_User` of two databases has two findings.
+
+It is silent:
 
 - for a temp-table, also one that is `LIKE _User`;
 - for a table of the loaded schema that has the name of a metaschema table, which is the project's own table;
@@ -107,12 +125,16 @@ The decisions:
 | Case | Decision | Reason |
 |---|---|---|
 | An include file that holds the write | The include is judged, by its own path, not the root that includes it | The statement has one verdict, whichever program includes it. An include alone, in `oxabl check` and `oxabl lsp`, has no root. |
-| A table named with its database (`db.AccountEntry`) | It is the table `AccountEntry`. A key names no database: a key with a `.` is rejected with a warning | The effects give a table with no database, so a key with one could not be judged. Two databases with a table of one name share the entry. |
+| A table named with its database (`db.AccountEntry`), one database | It is the table `AccountEntry`. A key with a `.` is rejected with a warning | The effects give a table with no database, so a key with one could not be judged |
+| Two or more databases | A key is `table`, the table of that name in each database, or `db.table`, that one, with a logical name or a declared alias. A key with a `.`, a pattern included, is matched against `db.table`; one without against the table name. The finding names `db.table` | Two databases can hold one name, with different programs that may write each |
+| An alias and the logical name both as keys | The lists are joined | They name one table |
+| `dictdb.table` as a key | It matches no table and gives the warning, unless the project declares `dictdb` as an alias | What `DICTDB` is can change in a session |
+| Two or more databases, a name that is ambiguous or whose table is not known | Silent | The statement may write a table that the list does not cover |
 | Letter case | It does not matter, in a key, in the code and in a path | ABL names are not case sensitive |
 | A key that matches no table of the schema | One warning when the configuration is loaded with a schema. No warning with no schema | A misspelled name protects nothing, and only a schema can tell |
 | A table with an empty list | No file may write it | It freezes a table. A table with no entry is the one that every file may write |
 | A trigger procedure | It is a file like any other. A write of the trigger's own record is judged too | A trigger that writes is code that writes. A project adds its trigger directory to the list |
-| A table with a name entry and a pattern entry | The name entry replaces the patterns. Without one, the lists of the matching patterns are joined | One table can be closed inside an open family, and the result does not depend on the order of the keys |
+| A table with a name entry and a pattern entry | The name entry replaces the patterns, and a `db.table` entry replaces a `table` entry. Without one, the lists of the matching patterns are joined | One table can be closed inside an open family, and the result does not depend on the order of the keys |
 
 It is silent:
 

@@ -113,6 +113,7 @@ mod hierarchy;
 mod hints;
 mod includers;
 mod keyword_docs;
+mod layout;
 mod lint;
 mod navigate;
 mod outline;
@@ -143,7 +144,8 @@ pub mod what_if;
 pub use builtin_source::{ClassSource, class_path as builtin_class_path};
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
-    configured_schema_files, resolve_from_config, resolve_from_config_deferred, set_schema_cache,
+    configured_schema_files, configured_schema_layout, layout_of_files, resolve_from_config,
+    resolve_from_config_deferred, set_schema_cache,
 };
 pub use declared::{Declared, DeclaredKind};
 pub use dotnet::DotnetTypes;
@@ -154,6 +156,7 @@ pub use hierarchy::{
 };
 pub use hints::{FactsWanted, HintKinds, InlayHint, InlayKind};
 pub use includers::{IncluderPools, PoolVerdict};
+pub use layout::{MultiLayout, SchemaLayout, database_names, layout_changes, layout_of_base_files};
 pub use lint::{
     Expansion, LintPipeline, LintResult, NotObserving, ObservedEdges, SharedRun,
     encrypted_root_diagnostics,

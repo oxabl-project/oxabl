@@ -1,7 +1,9 @@
 //! The lint of `.df` files (`docs/design/schema-rules.md`).
 //!
 //! A `.df` rule reads one file of the configured schema with the schema that the
-//! files before it fold into. [`lint_df_text`] lints one text, and
+//! files before it fold into. In multi-database mode those are the earlier files
+//! of its own database. A file of two databases is read once after each, and a
+//! finding that not all of them give names its database. [`lint_df_text`] lints one text, and
 //! [`lint_df_files`] lints several configured files with one fold. Each gives the
 //! loader's own diagnostics apart from the findings of the rules, because the
 //! loader's diagnostics are the `SCHEMA*` codes that `oxabl check` reports as
@@ -24,6 +26,7 @@ use oxabl_workspace::FileSystem;
 
 use crate::ROOT_FILE_ID;
 use crate::config::PipelineConfig;
+use crate::layout::{Earlier, earlier_files_of, file_id};
 use crate::lint::batch_index;
 use crate::schema_valexp::{ValexpProblemKind, check_tree_valexps};
 
@@ -31,7 +34,8 @@ use crate::schema_valexp::{ValexpProblemKind, check_tree_valexps};
 /// only when this rule is enabled: each one parses an expression.
 const VALEXP_RULE: &str = "DF011";
 
-/// What the lint of one `.df` file found.
+/// What the lint of one `.df` file found. For a file of two databases, `tree`
+/// and `file` are those of the first one.
 #[derive(Debug)]
 pub struct DfLint {
     /// The text read into a tree.
@@ -51,14 +55,17 @@ pub struct DfLint {
     pub folded_files: usize,
 }
 
-/// The most folds that a [`FoldCache`] keeps. A fold holds the whole schema that
-/// the files before a document make, which can be large.
+/// The folds that a [`FoldCache`] keeps, or one for each database of the
+/// document when that is more. A fold holds the whole schema that the files
+/// before a document make, which can be large.
 const MAX_FOLDS: usize = 2;
 
 /// What identifies a file that went into a fold: its path and what it held.
 #[derive(Clone, PartialEq, Eq)]
 struct FileKey {
     path: PathBuf,
+    /// The fold holds spans with this id.
+    id: FileId,
     /// `None` for a file that could not be read: the fold skips it.
     content: Option<(usize, u64)>,
 }
@@ -73,7 +80,8 @@ struct Fold {
 ///
 /// A fold is found by the paths and the bytes of the files it was made from, so
 /// a file that changed on disk never gives an old fold. [`FoldCache::forget`]
-/// only frees what a changed file made useless. At most two folds are kept.
+/// only frees what a changed file made useless. At most two folds are kept, or
+/// one for each database of the linted document when that is more.
 #[derive(Default)]
 pub struct FoldCache {
     folds: Mutex<VecDeque<Fold>>,
@@ -123,11 +131,11 @@ impl FoldCache {
             .map(|fold| Arc::clone(&fold.schema))
     }
 
-    fn put(&self, key: Vec<FileKey>, schema: Arc<Schema>) {
+    fn put(&self, key: Vec<FileKey>, schema: Arc<Schema>, kept: usize) {
         let mut folds = self.lock();
         folds.retain(|fold| fold.key != key);
         folds.push_back(Fold { key, schema });
-        while folds.len() > MAX_FOLDS {
+        while folds.len() > kept {
             folds.pop_front();
         }
     }
@@ -186,32 +194,85 @@ pub fn lint_df_text_with(
     text: &str,
     aids: &LintAids<'_>,
 ) -> DfLint {
-    let (cache, uses) = (aids.cache, aids.uses);
     let place = place_of(config, path);
-    let (earlier, at, folded_files) = match place {
-        Some(place) => {
-            let (schema, folded) = earlier_fold(fs, &config.schema_files[..place], cache);
-            (schema, place, folded)
-        }
-        None => (Schema::empty(), 0, 0),
-    };
-    let id = file_id(at);
-    let file = SchemaLoader::load_file_after(text, id, earlier);
+    let id = file_id(place.unwrap_or(0));
+    let mut histories = place.map_or_else(Vec::new, |place| {
+        earlier_files_of(place, &config.schema_files, &config.schema_layout)
+    });
+    // A file that is not configured is read after nothing.
+    if histories.is_empty() {
+        histories.push(Earlier::default());
+    }
     let index = batch_index(config, fs);
-    let mut lint = lint_loaded(
-        &Run {
-            config,
-            fs,
-            index: &index,
-            uses,
-        },
-        path,
-        text,
-        id,
-        file,
-    );
+    let run = Run {
+        config,
+        fs,
+        index: &index,
+        uses: aids.uses,
+    };
+    let kept = MAX_FOLDS.max(histories.len());
+    let mut folded_files = 0;
+    let lints = histories
+        .iter()
+        .map(|history| {
+            let (earlier, folded) = earlier_fold(fs, &history.files, aids.cache, kept);
+            folded_files += folded;
+            let file = SchemaLoader::load_file_after(text, id, earlier);
+            let database = history.database;
+            (
+                database,
+                lint_loaded(&run, path, text, id, (file, database)),
+            )
+        })
+        .collect();
+    let mut lint = merged(lints);
     lint.folded_files = folded_files;
     lint
+}
+
+/// The one lint of a file, from its lint in each database that holds it.
+fn merged(mut lints: Vec<(Option<&str>, DfLint)>) -> DfLint {
+    if lints.len() == 1 {
+        return lints.swap_remove(0).1;
+    }
+    let loader = merged_diagnostics(&lints, |lint| &lint.loader);
+    let findings = merged_diagnostics(&lints, |lint| &lint.findings);
+    let mut lint = lints.swap_remove(0).1;
+    lint.loader = loader;
+    lint.findings = findings;
+    lint
+}
+
+/// Each diagnostic once when every database gives it, and otherwise once for
+/// each database that does, with its name.
+fn merged_diagnostics(
+    lints: &[(Option<&str>, DfLint)],
+    of: fn(&DfLint) -> &Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    let same = |a: &Diagnostic, b: &Diagnostic| {
+        a.code == b.code && a.span == b.span && a.message == b.message
+    };
+    let gives = |lint: &DfLint, wanted: &Diagnostic| of(lint).iter().any(|d| same(d, wanted));
+    let mut out = Vec::new();
+    for (at, (_, lint)) in lints.iter().enumerate() {
+        for diagnostic in of(lint) {
+            if lints[..at].iter().any(|(_, lint)| gives(lint, diagnostic)) {
+                continue;
+            }
+            if lints.iter().all(|(_, lint)| gives(lint, diagnostic)) {
+                out.push(diagnostic.clone());
+                continue;
+            }
+            for (database, _) in lints.iter().filter(|(_, lint)| gives(lint, diagnostic)) {
+                let mut named = diagnostic.clone();
+                if let Some(database) = database {
+                    named.message = format!("{} (database `{database}`)", named.message);
+                }
+                out.push(named);
+            }
+        }
+    }
+    out
 }
 
 /// Lint each configured file that `select` accepts, in the order of
@@ -247,7 +308,9 @@ pub fn lint_df_files_with(
         index: &index,
         uses,
     };
-    let mut earlier = Schema::empty();
+    // One running fold for each database: single mode has one.
+    let count = config.schema_layout.database_count();
+    let mut folds: Vec<Schema> = (0..count).map(|_| Schema::empty()).collect();
     let mut out = Vec::new();
     for (at, path) in config.schema_files[..=last].iter().enumerate() {
         let selected = select(path);
@@ -261,18 +324,21 @@ pub fn lint_df_files_with(
             }
         };
         let id = file_id(at);
-        let file = SchemaLoader::load_file_after(
-            &text,
-            id,
-            std::mem::replace(&mut earlier, Schema::empty()),
-        );
-        if !selected {
-            earlier = file.folded;
-            continue;
+        let mut lints = Vec::new();
+        for (database, name) in config.schema_layout.holders(id) {
+            let earlier = std::mem::replace(&mut folds[database], Schema::empty());
+            let file = SchemaLoader::load_file_after(&text, id, earlier);
+            if !selected {
+                folds[database] = file.folded;
+                continue;
+            }
+            let mut lint = lint_loaded(&run, path, &text, id, (file, name));
+            folds[database] = std::mem::replace(&mut lint.file.folded, Schema::empty());
+            lints.push((name, lint));
         }
-        let mut lint = lint_loaded(&run, path, &text, id, file);
-        earlier = std::mem::replace(&mut lint.file.folded, Schema::empty());
-        out.push((path.clone(), Ok((text.to_string(), lint))));
+        if !lints.is_empty() {
+            out.push((path.clone(), Ok((text.to_string(), merged(lints)))));
+        }
     }
     out
 }
@@ -286,7 +352,13 @@ struct Run<'a> {
 }
 
 /// Run the rules over one file that the loader has read.
-fn lint_loaded(run: &Run<'_>, path: &Path, text: &str, id: FileId, file: FileSchema) -> DfLint {
+fn lint_loaded(
+    run: &Run<'_>,
+    path: &Path,
+    text: &str,
+    id: FileId,
+    (file, database): (FileSchema, Option<&str>),
+) -> DfLint {
     let tree = parse_df_tree(text, id);
     let loader = file
         .diagnostics
@@ -295,7 +367,7 @@ fn lint_loaded(run: &Run<'_>, path: &Path, text: &str, id: FileId, file: FileSch
         .map(|diagnostic| at_root(diagnostic, id))
         .collect();
     let findings = if run.config.features.diagnostics {
-        run_rules(run, path, id, &tree, &file)
+        run_rules(run, path, id, &tree, (&file, database))
     } else {
         Vec::new()
     };
@@ -313,12 +385,19 @@ fn run_rules(
     path: &Path,
     id: FileId,
     tree: &DfTree,
-    file: &FileSchema,
+    (file, database): (&FileSchema, Option<&str>),
 ) -> Vec<Diagnostic> {
     let registry = Registry::builtin_shared();
     let severities = run.config.lint_severities.for_path(path);
+    // The fold has the database of the file as the document writes it, and the
+    // workspace schema has the other databases.
+    let all_databases = if database.is_some() && run.config.schema.is_multi() {
+        &run.config.schema
+    } else {
+        &file.folded
+    };
     let valexp = if valexp_wanted(registry, &severities) {
-        valexp_problems(tree, &file.folded)
+        valexp_problems(tree, &file.folded, all_databases)
     } else {
         Vec::new()
     };
@@ -338,6 +417,8 @@ fn run_rules(
         rcode: Some(&rcode),
         valexp: &valexp,
         uses: run.uses,
+        database,
+        all_databases,
     };
     registry
         .run_df(&input, &severities)
@@ -352,8 +433,8 @@ fn valexp_wanted(registry: &Registry, severities: &LintSeverityMap) -> bool {
         .is_some_and(|rule| registry.severity_for(rule, severities).is_some())
 }
 
-fn valexp_problems(tree: &DfTree, schema: &Schema) -> Vec<DfProblem> {
-    check_tree_valexps(tree, schema)
+fn valexp_problems(tree: &DfTree, schema: &Schema, all_databases: &Schema) -> Vec<DfProblem> {
+    check_tree_valexps(tree, schema, all_databases)
         .into_iter()
         .map(|problem| DfProblem {
             span: problem.span,
@@ -376,7 +457,7 @@ fn at_root(mut diagnostic: Diagnostic, id: FileId) -> Diagnostic {
 
 /// The place of `path` in the configured list, compared as written first and
 /// then by canonical path.
-fn place_of(config: &PipelineConfig, path: &Path) -> Option<usize> {
+pub(crate) fn place_of(config: &PipelineConfig, path: &Path) -> Option<usize> {
     if let Some(place) = config.schema_files.iter().position(|file| file == path) {
         return Some(place);
     }
@@ -388,24 +469,30 @@ fn place_of(config: &PipelineConfig, path: &Path) -> Option<usize> {
 
 /// The schema that `files` fold into, each read after the ones before it, and
 /// how many files were folded for it. A file that cannot be read is skipped. With
-/// a `cache`, a fold of the same files is taken from it, and a new one is kept.
+/// a `cache`, a fold of the same files is taken from it, and a new one is kept
+/// among at most `kept`.
 fn earlier_fold(
     fs: &dyn FileSystem,
-    files: &[PathBuf],
+    files: &[(FileId, &Path)],
     cache: Option<&FoldCache>,
+    kept: usize,
 ) -> (Schema, usize) {
     if files.is_empty() {
         return (Schema::empty(), 0);
     }
-    let texts: Vec<Option<Arc<str>>> = files.iter().map(|path| fs.read(path).ok()).collect();
+    let texts: Vec<(FileId, Option<Arc<str>>)> = files
+        .iter()
+        .map(|&(id, path)| (id, fs.read(path).ok()))
+        .collect();
     let Some(cache) = cache else {
         return fold_texts(&texts);
     };
     let key: Vec<FileKey> = files
         .iter()
         .zip(&texts)
-        .map(|(path, text)| FileKey {
-            path: path.clone(),
+        .map(|(&(id, path), (_, text))| FileKey {
+            path: path.to_path_buf(),
+            id,
             content: text.as_deref().map(|text| (text.len(), content_hash(text))),
         })
         .collect();
@@ -413,18 +500,18 @@ fn earlier_fold(
         return (Schema::clone(&schema), 0);
     }
     let (schema, folded) = fold_texts(&texts);
-    cache.put(key, Arc::new(schema.clone()));
+    cache.put(key, Arc::new(schema.clone()), kept);
     (schema, folded)
 }
 
 /// The fold of `texts`, in order, and how many it read.
-fn fold_texts(texts: &[Option<Arc<str>>]) -> (Schema, usize) {
+fn fold_texts(texts: &[(FileId, Option<Arc<str>>)]) -> (Schema, usize) {
     let mut earlier = Schema::empty();
     let mut folded = 0;
-    for (at, text) in texts.iter().enumerate() {
+    for (id, text) in texts {
         if let Some(text) = text {
             let held = std::mem::replace(&mut earlier, Schema::empty());
-            earlier = SchemaLoader::load_file_after(text, file_id(at), held).folded;
+            earlier = SchemaLoader::load_file_after(text, *id, held).folded;
             folded += 1;
         }
     }
@@ -437,8 +524,22 @@ fn content_hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// The id of the file at place `at` of the configured list. It differs from the
-/// id of every other file of the list.
-fn file_id(at: usize) -> FileId {
-    FileId::new(u32::try_from(at + 1).unwrap_or(u32::MAX))
+#[cfg(test)]
+mod tests {
+    use oxabl_workspace::InMemoryFileSystem;
+
+    use super::*;
+
+    /// A file that moves in the list keeps its bytes and gets another id.
+    #[test]
+    fn a_fold_is_not_used_for_the_same_file_under_another_id() {
+        let mut fs = InMemoryFileSystem::new();
+        let path = Path::new("/p/a.df");
+        fs.insert(path.to_path_buf(), "ADD TABLE \"a\"\n");
+        let cache = FoldCache::new();
+        let folded = |id| earlier_fold(&fs, &[(file_id(id), path)], Some(&cache), MAX_FOLDS).1;
+        assert_eq!(folded(1), 1);
+        assert_eq!(folded(1), 0);
+        assert_eq!(folded(0), 1);
+    }
 }

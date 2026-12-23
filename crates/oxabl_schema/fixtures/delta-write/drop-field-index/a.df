@@ -3,12 +3,18 @@ ADD TABLE "t"
 
 ADD FIELD "f1" OF "t" AS integer
   FORMAT ">>9"
+  POSITION 2
+  ORDER 10
 
 ADD FIELD "f2" OF "t" AS character
   FORMAT "x(8)"
+  POSITION 3
+  ORDER 20
 
 ADD FIELD "f3" OF "t" AS character
   FORMAT "x(8)"
+  POSITION 4
+  ORDER 30
 
 ADD INDEX "i1" ON "t"
   AREA "Data"

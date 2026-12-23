@@ -72,6 +72,8 @@ pub const SCAN_SOURCE_DIRECTORIES_MAX: u32 = 32;
 pub const SCAN_SCHEMA_FILES_MAX: u32 = 8;
 /// Maximum `.df` files retained during the plain scan.
 pub const SCAN_SCHEMA_FILES_KEPT_MAX: u32 = 64;
+/// The largest dump that is read to see whether it is a delta.
+pub const SCAN_DUMP_BYTES_MAX: u64 = 64 * 1024 * 1024;
 /// Maximum `PATH` entries checked for `_progres` / `prowin`.
 pub const PATH_ENTRIES_MAX: u32 = 256;
 /// Maximum child entries inspected under an `InstallRoot::Children` directory.
@@ -126,9 +128,32 @@ pub struct Plan {
     pub root_extensions: Option<Vec<String>>,
     pub encoding: Option<SourceEncoding>,
     pub schema_files: Vec<Entry>,
+    /// `[workspace.schema.database]`: a file of `schema_files` and the names of
+    /// its databases.
+    pub schema_databases: Vec<(String, Vec<String>)>,
     pub preprocessor: Environment,
     pub build: BuildSuggestion,
     pub report: Vec<Line>,
+}
+
+impl Plan {
+    /// The plan of a directory that no source says anything about yet.
+    fn empty(name: String) -> Self {
+        Self {
+            origin: Origin::Scan,
+            name,
+            directories: Vec::new(),
+            include_paths: Vec::new(),
+            exclude: Vec::new(),
+            root_extensions: None,
+            encoding: None,
+            schema_files: Vec::new(),
+            schema_databases: Vec::new(),
+            preprocessor: Environment::default(),
+            build: BuildSuggestion::default(),
+            report: Vec::new(),
+        }
+    }
 }
 
 /// Which source produced the [`Plan`].
@@ -178,6 +203,10 @@ pub struct Environment {
     pub batch_mode: Option<bool>,
     pub process_architecture: Option<u32>,
     pub databases: Option<Vec<String>>,
+    /// `databases` as a comment, because the order of connection is not known.
+    pub databases_hint: Option<Vec<String>>,
+    /// Each alias and the database it names.
+    pub aliases: Vec<(String, String)>,
 }
 
 /// Commented suggestions for the `[build]` template.
@@ -330,19 +359,7 @@ pub fn plan(host: &dyn Host, request: &Request<'_>) -> Result<Plan, InitError> {
     }
     let resolved = pick_source(host, request)?;
     let default_name = directory_name(host, request.dir);
-    let mut plan = Plan {
-        origin: Origin::Scan,
-        name: default_name,
-        directories: Vec::new(),
-        include_paths: Vec::new(),
-        exclude: Vec::new(),
-        root_extensions: None,
-        encoding: None,
-        schema_files: Vec::new(),
-        preprocessor: Environment::default(),
-        build: BuildSuggestion::default(),
-        report: Vec::new(),
-    };
+    let mut plan = Plan::empty(default_name);
 
     let (source_line, imported_from_project) = match resolved {
         ResolvedSource::ProjectJson {
@@ -387,7 +404,7 @@ pub fn plan(host: &dyn Host, request: &Request<'_>) -> Result<Plan, InitError> {
                 return Err(InitError::ProfileWithoutProject(request.dir.to_path_buf()));
             }
             let scan_result = scan::scan(host, request.dir);
-            scan::apply_full_scan(&mut plan, request.dir, &scan_result);
+            scan::apply_full_scan(host, &mut plan, request.dir, &scan_result);
             (format!("scan of {}", request.dir.display()), false)
         }
     };
@@ -531,7 +548,7 @@ fn run_project_json_input(
     };
     if result.run_schema_scan {
         let scan_result = scan::scan(host, request.dir);
-        scan::apply_schema_scan(plan, &scan_result, true);
+        scan::apply_schema_scan(host, plan, request.dir, &scan_result, true);
     }
     Ok(format!(
         "{} (profile \"{}\")",
@@ -569,7 +586,7 @@ fn run_propath_xml_input(
         .to_string();
     plan.origin = Origin::PropathXml { file: file_name };
     let scan_result = scan::scan(host, request.dir);
-    scan::apply_schema_scan(plan, &scan_result, true);
+    scan::apply_schema_scan(host, plan, request.dir, &scan_result, true);
     Ok(input.display_label.to_string())
 }
 
@@ -808,6 +825,15 @@ fn prepend_summary_lines(plan: &mut Plan, source_line: String, proversion_from_r
         });
     }
     push_count_line(&mut head, "workspace.schema.files", &plan.schema_files);
+    if !plan.schema_databases.is_empty() {
+        head.push(Line {
+            kind: LineKind::Imported,
+            text: format!(
+                "workspace.schema.database = {}",
+                format_count(plan.schema_databases.len())
+            ),
+        });
+    }
     push_preprocessor_summary(&mut head, plan, proversion_from_runtime);
     head.append(&mut plan.report);
     plan.report = head;
@@ -865,6 +891,15 @@ fn push_preprocessor_summary(head: &mut Vec<Line>, plan: &Plan, proversion_from_
             text: format!(
                 "workspace.preprocessor.databases = {}",
                 format_count(dbs.len())
+            ),
+        });
+    }
+    if !env.aliases.is_empty() {
+        head.push(Line {
+            kind: LineKind::Imported,
+            text: format!(
+                "workspace.preprocessor.aliases = {}",
+                format_count(env.aliases.len())
             ),
         });
     }

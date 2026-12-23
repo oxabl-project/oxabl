@@ -80,7 +80,7 @@
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_effects::{Access, FileEffects, LoopKey, Op, RowidKey};
-use oxabl_scope::{FileScopes, ReadKind, Table};
+use oxabl_scope::{FileScopes, ReadKind};
 use oxabl_semantic::AnalysisContext;
 
 use super::DB001;
@@ -138,7 +138,7 @@ pub fn check(
         // record, mostly to lock it again (LK003). A find whose record id is a
         // field of another table follows a reference: it is a join.
         if matches!(e.access, None | Some(Access::Rowid(RowidKey::Record)))
-            || !matches!(e.table, Table::Database(_))
+            || !e.table.is_database()
         {
             continue;
         }

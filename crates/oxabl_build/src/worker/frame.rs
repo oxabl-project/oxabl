@@ -121,12 +121,12 @@ pub enum Request<'a> {
     },
     Compile(&'a CompileRequest<'a>),
     View(&'a ViewRequest<'a>),
-    /// Names the one scratch database this worker may load a `.df` file into.
-    /// Only a worker that `oxabl build` started with the scratch command gets
-    /// it.
+    /// Names the scratch databases this worker may load a `.df` file into,
+    /// each by its logical name and path. Only a worker that `oxabl build`
+    /// started with the scratch command gets it.
     Scratch {
         id: u64,
-        path: &'a str,
+        pairs: &'a [(String, String)],
     },
     /// Dumps the schema of one connected database to a worker-side `.df` file.
     DumpDf {
@@ -246,13 +246,16 @@ fn hash_set_lines(id: u64, paths: &[String], codec: &Codec) -> Result<Vec<Vec<u8
     Ok(lines)
 }
 
+/// The version of the protocol that oxabl and its worker program speak.
+pub(super) const PROTOCOL_VERSION: &str = "2";
+
 /// The line of a `HELLO` request.
 fn hello_lines(
     token: &str,
     startup: Option<&StartupSpec>,
     codec: &Codec,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let mut fields = vec![b"1".to_vec(), codec.encode(token)?];
+    let mut fields = vec![PROTOCOL_VERSION.as_bytes().to_vec(), codec.encode(token)?];
     if let Some(startup) = startup {
         fields.push(codec.encode(&startup.path)?);
         fields.push(codec.encode(&startup.dir)?);
@@ -314,8 +317,13 @@ impl Request<'_> {
             }
             Request::Compile(request) => compile_lines(request, codec),
             Request::View(request) => view_lines(request, codec),
-            Request::Scratch { id, path } => {
-                Ok(vec![line("SCRATCH", &[number(*id), text(path)?])?])
+            Request::Scratch { id, pairs } => {
+                let mut fields = vec![number(*id)];
+                for (ldb, path) in pairs.iter() {
+                    fields.push(text(ldb)?);
+                    fields.push(text(path)?);
+                }
+                Ok(vec![line("SCRATCH", &fields)?])
             }
             Request::DumpDf { req, ldb, file } => Ok(vec![line(
                 "DUMPDF",

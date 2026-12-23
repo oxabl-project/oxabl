@@ -21,9 +21,7 @@ pub(super) enum Choice {
 impl ResolveWalker<'_> {
     /// Note the fields that `stmt` names and no reference stands for.
     pub(super) fn note_named_fields(&mut self, stmt: &Statement, scope: ScopeId) {
-        if !self.ctx.schema_loaded {
-            return;
-        }
+        debug_assert!(self.ctx.schema_loaded);
         let names_a_list = matches!(
             stmt.kind,
             StatementKind::Export { .. }
@@ -100,17 +98,15 @@ impl ResolveWalker<'_> {
             let Some(name) = record.take() else {
                 continue;
             };
-            let Some(source) = self.record_named(&text[name.clone()], scope) else {
+            let record_at = Span {
+                start: span.start + byte_count(name.start),
+                end: span.start + byte_count(name.end),
+            };
+            let Some(source) = self.record_named(&text[name], scope) else {
                 continue;
             };
             if place_record && let RecordSource::Schema(table) = source {
-                self.note_written_table(
-                    table,
-                    Span {
-                        start: span.start + byte_count(name.start),
-                        end: span.start + byte_count(name.end),
-                    },
-                );
+                self.note_written_table(table, record_at);
             }
             loop {
                 tokens.next_if(|t| t.kind == Kind::LeftParen);
@@ -154,10 +150,13 @@ impl ResolveWalker<'_> {
 
     /// The record that `written` names: a local buffer or temp-table, or a
     /// table of the schema.
-    pub(super) fn record_named(&self, written: &str, scope: ScopeId) -> Option<RecordSource> {
+    pub(super) fn record_named(&mut self, written: &str, scope: ScopeId) -> Option<RecordSource> {
         let records = [NamespaceId::Buffers, NamespaceId::Tables];
         if let Some(sym) = self.lookup_name(written, scope, &records) {
             return self.symbols.record_source(sym);
+        }
+        if self.ctx.schema.is_multi() {
+            return self.certain_table(written).map(RecordSource::Schema);
         }
         [Some(written), strip_db_qualifier(written)]
             .into_iter()

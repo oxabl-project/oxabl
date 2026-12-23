@@ -36,13 +36,16 @@
 //! Not reported:
 //!
 //! - a table with none of those triggers in the schema;
+//! - with two or more databases, a name that has no one table: an ambiguous
+//!   one, or one that names no table of its database. The finding names
+//!   `db.table`.
 //! - a table that the schema does not have, and a file with no schema: nothing
 //!   shows that the table has a trigger.
 
 use oxabl_ast::{Span, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::{Kind, Token, tokenize};
-use oxabl_schema::{Table, fold_atom};
+use oxabl_schema::{DatabaseScope, Lookup, Schema, Table, fold_atom};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::ABLSEC017;
@@ -174,12 +177,7 @@ fn text<'s>(source: &'s str, token: &Token) -> Option<&'s str> {
 }
 
 fn judge(ctx: &AnalysisContext, statement: &Disable<'_>) -> Option<Diagnostic> {
-    let name = statement
-        .table
-        .rsplit_once('.')
-        .map_or(statement.table, |(_, table)| table);
-    let id = ctx.schema.resolve_table(&fold_atom(name))?;
-    let table = ctx.schema.tables().find(|(at, _)| *at == id)?.1;
+    let (table, shown) = named_table(ctx.schema, statement.table)?;
     let off = switched_off(table, statement.events);
     let (last, rest) = off.split_last()?;
     let file = security_support::file_of(ctx, statement.span);
@@ -197,13 +195,40 @@ fn judge(ctx: &AnalysisContext, statement: &Disable<'_>) -> Option<Diagnostic> {
     Some(warning(
         ctx,
         ABLSEC017,
-        format!(
-            "`DISABLE TRIGGERS` switches off the {events} of `{}`",
-            table.display_name
-        ),
+        format!("`DISABLE TRIGGERS` switches off the {events} of `{shown}`"),
         HELP.to_string(),
         statement.span,
     ))
+}
+
+/// The table that `written` names, and its name as the finding writes it.
+/// `None` when the schema does not say which table it is.
+fn named_table<'a>(schema: &'a Schema, written: &str) -> Option<(&'a Table, &'a str)> {
+    let (database, name) = match written.rsplit_once('.') {
+        Some((database, name)) => (Some(database), name),
+        None => (None, written),
+    };
+    let folded = fold_atom(name);
+    let id = if schema.is_multi() {
+        let scope = match database {
+            Some(database) => DatabaseScope::In(schema.database_named(&fold_atom(database))?),
+            None => DatabaseScope::Any,
+        };
+        let answer = schema.lookup_table(&folded, scope);
+        let Lookup::One(id) = answer.lookup else {
+            return None;
+        };
+        // A database with no file may hold a table of that very name, which
+        // the abbreviation would then mean.
+        if answer.no_file && schema.get_by_id(id)?.name != folded {
+            return None;
+        }
+        id
+    } else {
+        schema.resolve_table(&folded)?
+    };
+    let table = schema.get_by_id(id)?;
+    Some((table, schema.qualified_name(id)))
 }
 
 /// The events of `events` that `table` has a trigger for, in that order.

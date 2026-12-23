@@ -6,6 +6,7 @@
 //! other block that may be a transaction block is
 //! [`Unknown`](ViewKind::Unknown) with the reason.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -160,6 +161,7 @@ pub(crate) fn analyse(
         &program.pools,
     )
     .with_include_regions(&include_spans)
+    .with_dropped_ranges(&program.dropped_ranges)
     .with_source_context(input.source_context)
     .with_tokens(tokens)
     .with_elided(expanded.elided_offsets())
@@ -254,12 +256,12 @@ impl<'a> Builder<'a> {
             Some((r.unit, r.block, &r.table, lock))
         });
         for (unit, block, table, lock) in writes.chain(reads) {
-            let Table::Database(name) = table else {
+            let Some(name) = table.qualified_name() else {
                 continue;
             };
             for id in ancestors(self.scopes.unit(unit), block) {
                 let held = self.locks.entry((unit.index(), id)).or_default();
-                let now = held.entry(name.clone()).or_insert(lock);
+                let now = held.entry(name.to_string()).or_insert(lock);
                 *now = (*now).max(lock);
             }
         }
@@ -437,9 +439,9 @@ impl<'a> Builder<'a> {
 
     /// Why `update` makes its block a transaction, as TX001 words it.
     fn update_phrase(&self, update: Update) -> String {
-        let table = update
-            .buffer
-            .map_or("a database table", |b| self.scopes.buffer(b).table.name());
+        let table = update.buffer.map_or("a database table".into(), |b| {
+            table_name(&self.scopes.buffer(b).table)
+        });
         match update.kind {
             UpdateKind::Create => format!("it creates a record of `{table}`"),
             UpdateKind::Delete => format!("it deletes a record of `{table}`"),
@@ -628,8 +630,8 @@ impl<'a> Builder<'a> {
             .filter_map(|buffer| {
                 let why = self.scopes_of(buffer, class, entries)?;
                 Some(ViewUnknownScope {
-                    buffer: buffer.name.clone(),
-                    table: buffer.table.name().to_string(),
+                    buffer: buffer.label().into_owned(),
+                    table: table_name(&buffer.table).into_owned(),
                     temp_table: buffer.table.is_temp_table(),
                     reason: format!("Not known: {why}."),
                 })
@@ -675,8 +677,8 @@ impl<'a> Builder<'a> {
             let unit = self.scopes.unit(scope.unit);
             let found = (kind, why.to_string(), false);
             if let Some(mut entry) = self.entry(scope.unit.index(), unit, scope.block, found) {
-                entry.block.buffer = Some(buffer.name.clone());
-                entry.block.table = Some(buffer.table.name().to_string());
+                entry.block.buffer = Some(buffer.label().into_owned());
+                entry.block.table = Some(table_name(&buffer.table).into_owned());
                 entries.push(entry);
             }
         }
@@ -818,6 +820,13 @@ fn ancestors(unit: &UnitScopes, block: BlockId) -> impl Iterator<Item = BlockId>
 
 /// The implicit block of a function, method, property accessor or `ON ... DO`
 /// trigger, whose transaction the rules infer and do not judge.
+/// The name of `table`, with its database in a schema of two or more.
+fn table_name(table: &Table) -> Cow<'_, str> {
+    table
+        .qualified_name()
+        .unwrap_or_else(|| Cow::Borrowed(table.name()))
+}
+
 fn inferred_routine(block: &BlockScopes) -> bool {
     matches!(
         block.kind,

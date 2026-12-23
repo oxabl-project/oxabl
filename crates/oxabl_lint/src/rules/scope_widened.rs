@@ -74,13 +74,15 @@ use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_flow::{BlockId, UnitId};
 use oxabl_scope::{
-    Buffer, BufferKind, FileScopes, ReadKind, RecordRead, Scope, ScopeKind, Table, UnitScopes,
+    Buffer, BufferKind, FileScopes, ReadKind, RecordRead, Scope, ScopeKind, UnitScopes,
 };
 use oxabl_semantic::AnalysisContext;
 
 use super::TX005;
 use super::handle_support::{quote, warning};
-use super::lock_support::{describe_block, header, is_class, locate, not_judged, unit_within};
+use super::lock_support::{
+    buffer_label, describe_block, header, is_class, locate, not_judged, table_label, unit_within,
+};
 use super::syntactic::{Visitor, walk_block};
 
 /// Kebab-case rule name.
@@ -164,8 +166,7 @@ pub(crate) fn reports(
 }
 
 fn judged_buffer(buffer: &Buffer) -> bool {
-    matches!(buffer.table, Table::Database(_))
-        && matches!(buffer.kind, BufferKind::Default | BufferKind::Defined)
+    buffer.table.is_database() && matches!(buffer.kind, BufferKind::Default | BufferKind::Defined)
 }
 
 fn in_skipped(skipped: &[Span], scope: &Scope) -> bool {
@@ -240,17 +241,18 @@ fn finding(scopes: &FileScopes, ctx: &AnalysisContext, w: &Widened) -> Diagnosti
             "`{}` scopes `{}` to {}{used_in}, outside {}{block_in}: the scope of that block{more} \
              is raised to it",
             quote(ctx.source, scope.at),
-            buffer.name,
+            buffer_label(buffer),
             describe_block(ctx.source, scope_unit, scope.block),
             describe_block(ctx.source, for_unit, first.block),
         ),
         format!(
             "Give the reference a buffer of its own (`DEFINE BUFFER b{name} FOR {table}.`), or \
-             scope it to a block (`DO FOR {name}:`). Until {end} ends, the buffer keeps the last \
+             scope it to a block (`DO FOR {label}:`). Until {end} ends, the buffer keeps the last \
              record the block read, and any lock on it (lock-outlives-transaction, LK002, \
              reports the locks that outlive a transaction).",
             name = buffer.name,
-            table = buffer.table.name(),
+            label = buffer_label(buffer),
+            table = table_label(&buffer.table),
             end = describe_block(ctx.source, scope_unit, scope.block),
         ),
         scope.at,

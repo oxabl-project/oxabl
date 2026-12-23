@@ -11,6 +11,7 @@ use oxabl_daemon_protocol::{
     ImpactResponse, IndexState, Provenance, ReindexRequest, ReindexResponse, Sourced,
     StalenessCause, Subject, SymbolSearchRequest, SymbolSearchResponse, method,
 };
+use oxabl_pipeline::ConfigOverrides;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -1195,6 +1196,7 @@ fn impact_of_a_sequence_lists_its_readers_and_every_dynamic_call() {
         &mut client,
         Subject::Sequence {
             name: "CUST-SEQ".to_string(),
+            database: None,
         },
     );
 
@@ -1217,4 +1219,204 @@ fn impact_of_a_sequence_lists_its_readers_and_every_dynamic_call() {
     // `order.p` reads another sequence by name and is not in the answer.
     assert_eq!(files, vec!["computed.p", "cust.p"]);
     assert_eq!(answer.direct_reference_count, 2);
+}
+
+/// `dba` has the tables `acct`, `wza` and `wzb`, `dbb` has `acct` and `wzc`,
+/// and both have the sequence `seqab`.
+fn two_database_workspace() -> tempfile::TempDir {
+    two_database_workspace_of("\"dba\", \"dbb\"")
+}
+
+/// `databases` are the logical names of the connections, in their order. A name
+/// with no schema file is a database whose tables are not known.
+fn two_database_workspace_of(databases: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("a workspace");
+    let schema = |tables: &[&str]| -> String {
+        let tables: String = tables
+            .iter()
+            .map(|table| {
+                format!("ADD TABLE \"{table}\"\n\nADD FIELD \"k\" OF \"{table}\" AS integer\n\n")
+            })
+            .collect();
+        format!("{tables}ADD SEQUENCE \"seqab\"\n\n")
+    };
+    let config = format!(
+        "[workspace]\nname = \"two\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+         [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+         [workspace.preprocessor]\ndatabases = [{databases}]\n"
+    );
+    for (name, text) in [
+        ("oxabl.toml", config),
+        ("dba.df", schema(&["acct", "wza", "wzb"])),
+        ("dbb.df", schema(&["acct", "wzc"])),
+        ("dba.p", "FIND FIRST dba.acct.\n".to_string()),
+        ("dbb.p", "FIND FIRST dbb.acct.\n".to_string()),
+        ("xx.p", "FIND FIRST xx.acct.\n".to_string()),
+        ("wz.p", "FIND FIRST wz.\n".to_string()),
+        (
+            "runtime.p",
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE BUFFER h FOR TABLE \"acct\".\n"
+                .to_string(),
+        ),
+        (
+            "next.p",
+            "DEFINE VARIABLE i AS INTEGER NO-UNDO.\ni = NEXT-VALUE(seqab, dbb).\n".to_string(),
+        ),
+    ] {
+        fs::write(root.path().join(name), text).unwrap();
+    }
+    root
+}
+
+fn two_database_host() -> SessionHost {
+    SessionHost::with_overrides(ConfigOverrides::default())
+}
+
+fn table(name: &str, database: Option<&str>) -> Subject {
+    Subject::Table {
+        name: name.to_string(),
+        database: database.map(str::to_string),
+    }
+}
+
+fn sequence(name: &str, database: Option<&str>) -> Subject {
+    Subject::Sequence {
+        name: name.to_string(),
+        database: database.map(str::to_string),
+    }
+}
+
+fn affected(response: &ImpactResponse) -> Vec<String> {
+    let mut files: Vec<String> = response
+        .groups
+        .iter()
+        .flat_map(|group| &group.files)
+        .map(|file| {
+            Path::new(&file.path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn impact_with_two_databases_takes_the_table_of_the_named_one() {
+    let root = two_database_workspace();
+    let dispatch = default_dispatch();
+    let host = two_database_host();
+    let mut client = handshake(&dispatch, &host, root.path(), ClientKind::Desktop);
+    let mut files = |subject: Subject| affected(&impact(&dispatch, &host, &mut client, subject));
+
+    // `xx` is no database, and the run-time name is the first database's today.
+    assert_eq!(
+        files(table("acct", Some("dbb"))),
+        ["dbb.p", "runtime.p", "xx.p"]
+    );
+    assert_eq!(
+        files(table("ACCT", Some("DBA"))),
+        ["dba.p", "runtime.p", "xx.p"]
+    );
+    // `dictdb` is the first database.
+    assert_eq!(
+        files(table("acct", Some("dictdb"))),
+        ["dba.p", "runtime.p", "xx.p"]
+    );
+    // `wz` is `dbb.wzc` today: a drop of `dba.wzb` makes it ambiguous.
+    assert_eq!(files(table("wzb", Some("dba"))), ["wz.p"]);
+    // One database holds the name, so it needs no database.
+    assert_eq!(files(table("wzb", None)), ["wz.p"]);
+    assert_eq!(files(sequence("seqab", Some("dbb"))), ["next.p"]);
+    assert_eq!(files(sequence("seqab", Some("dba"))), Vec::<String>::new());
+}
+
+// The first database has no schema file, so it may hold `acct` too.
+#[test]
+fn impact_reaches_a_run_time_name_behind_a_database_with_no_file() {
+    let root = two_database_workspace_of("\"audit\", \"dba\", \"dbb\"");
+    let dispatch = default_dispatch();
+    let host = two_database_host();
+    let mut client = handshake(&dispatch, &host, root.path(), ClientKind::Desktop);
+    let files = affected(&impact(
+        &dispatch,
+        &host,
+        &mut client,
+        table("acct", Some("dbb")),
+    ));
+    assert_eq!(files, ["dbb.p", "runtime.p", "xx.p"]);
+}
+
+#[test]
+fn impact_refuses_a_name_that_does_not_tell_which_object_it_means() {
+    let root = two_database_workspace();
+    let dispatch = default_dispatch();
+    let host = two_database_host();
+    let mut client = handshake(&dispatch, &host, root.path(), ClientKind::Desktop);
+    for (subject, expected) in [
+        (table("acct", None), "dba.acct, dbb.acct"),
+        (sequence("seqab", None), "dba.seqab, dbb.seqab"),
+        // A name is never split at its dot.
+        (table("dbb.acct", None), "no database holds a table"),
+        (table("acct", Some("dbx")), "no database named `dbx`"),
+    ] {
+        match impact_answer(&dispatch, &host, &mut client, subject.clone()) {
+            Sourced::Unavailable { reason } => {
+                assert!(reason.contains(expected), "{subject:?}: {reason}")
+            }
+            Sourced::Available { value } => panic!("{subject:?} was answered: {value:?}"),
+        }
+    }
+}
+
+#[test]
+fn impact_with_one_database_refuses_a_database() {
+    let root = sequence_workspace();
+    let dispatch = default_dispatch();
+    let host = SessionHost::new();
+    let mut client = handshake(&dispatch, &host, root.path(), ClientKind::Desktop);
+    let answer = impact_answer(
+        &dispatch,
+        &host,
+        &mut client,
+        sequence("CUST-SEQ", Some("sports")),
+    );
+    assert!(
+        matches!(answer, Sourced::Unavailable { .. }),
+        "answered: {answer:?}"
+    );
+}
+
+#[test]
+fn the_tables_of_two_databases_are_two_workspace_symbols() {
+    let root = two_database_workspace();
+    let dispatch = default_dispatch();
+    let host = two_database_host();
+    let mut client = handshake(&dispatch, &host, root.path(), ClientKind::Desktop);
+    let answer: SymbolSearchResponse = call(
+        &dispatch,
+        &host,
+        &mut client,
+        method::SYMBOL_SEARCH,
+        &SymbolSearchRequest {
+            query: "acct".to_string(),
+            limit: 10,
+        },
+    );
+    let rows: Vec<(&str, &str, &Subject)> = answer
+        .symbols
+        .iter()
+        .map(|row| (row.id.as_str(), row.name.as_str(), &row.subject))
+        .collect();
+    let dba = table("acct", Some("dba"));
+    let dbb = table("acct", Some("dbb"));
+    assert_eq!(
+        rows,
+        [
+            ("table:dba.acct", "dba.acct", &dba),
+            ("table:dbb.acct", "dbb.acct", &dbb),
+        ]
+    );
 }

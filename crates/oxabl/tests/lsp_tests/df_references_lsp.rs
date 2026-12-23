@@ -873,3 +873,293 @@ fn a_references_request_that_waits_for_the_index_of_another_reads_its_cancel() {
     let answer = session.wait_for(|m| m["id"] == json!(builder) && m.get("method").is_none());
     assert!(answer["result"].is_array(), "{answer}");
 }
+
+/// A table `acct` with the field `ka`, as both databases declare it.
+const ACCT: &str = "ADD TABLE \"acct\"\n\nADD FIELD \"ka\" OF \"acct\" AS integer\n  ORDER 10\n\n";
+const OF_DBA: &str = "FIND FIRST dba.acct NO-LOCK.\nDISPLAY dba.acct.ka.\n";
+const OF_DBB: &str = "FIND FIRST dbb.acct NO-LOCK.\nDISPLAY dbb.acct.ka.\n";
+/// A name that two databases hold: compile error 425.
+const OF_EITHER: &str = "FIND FIRST acct NO-LOCK.\n";
+
+/// A workspace of the databases that `config` declares, and a session of it.
+fn databases(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    std::fs::write(root.join("oxabl.toml"), config).unwrap();
+    for (name, text) in files {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    let launch = session::Launch {
+        env: &[("OXABL_TEST_TALLY", "1")],
+        ..session::Launch::default()
+    };
+    let params = json!({
+        "capabilities": capabilities(),
+        "initializationOptions": {"referenceLenses": {"enable": true}}
+    });
+    let (session, _) = Session::launch_with(&root, params, launch, |_| {}).await_initialize();
+    (dir, root, session)
+}
+
+#[test]
+fn with_two_databases_the_references_of_a_df_name_are_the_uses_of_its_database() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[
+            ("dba.df", ACCT),
+            ("dbb.df", ACCT),
+            ("a.p", OF_DBA),
+            ("b.p", OF_DBB),
+            ("either.p", OF_EITHER),
+        ],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+
+    let at = position(ACCT, "\"acct\"", 0, 1);
+    let (found, logged) = references(&mut session, &root, &df, at, false);
+    assert_eq!(
+        only_code(&found),
+        [pair("a.p", 0), pair("a.p", 1), pair("either.p", 0)],
+        "no use of `dbb.acct`, and the ambiguous use is a place"
+    );
+    assert!(
+        found.iter().all(|(file, _)| file != "dbb.df"),
+        "the names of the other database's file are not places: {found:?}"
+    );
+    assert!(
+        logged.iter().any(|line| line.contains("not certain")),
+        "{logged:?}"
+    );
+
+    let at = position(ACCT, "\"ka\"", 0, 1);
+    let (found, _) = references(&mut session, &root, &df, at, true);
+    assert_eq!(found, [pair("a.p", 1), pair("dba.df", 2)]);
+}
+
+#[test]
+fn the_references_of_a_table_of_a_shared_file_are_the_uses_of_each_database() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"shared.df\"]\n\
+        [workspace.schema.database]\n\"shared.df\" = [\"dba\", \"dbb\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[("shared.df", ACCT), ("a.p", OF_DBA), ("b.p", OF_DBB)],
+    );
+    let df = open_df(&mut session, &root.join("shared.df"), ACCT);
+    let at = position(ACCT, "\"ka\"", 0, 1);
+    let (found, _) = references(&mut session, &root, &df, at, false);
+    assert_eq!(found, [pair("a.p", 1), pair("b.p", 1)]);
+}
+
+/// [`ACCT`] with a sequence.
+const COUNTED: &str = "ADD SEQUENCE \"seqx\"\n  INITIAL 0\n\n\
+    ADD TABLE \"acct\"\n\nADD FIELD \"ka\" OF \"acct\" AS integer\n  ORDER 10\n\n";
+/// `dba.acct` is read by one unit, `dbb.acct` by two, one of which writes it
+/// and takes a value of the sequence of `dbb`.
+const READS_DBB: &str = "FIND FIRST dbb.acct NO-LOCK.\nDISPLAY dbb.acct.ka.\n";
+const WRITES_DBB: &str = "FIND FIRST dbb.acct EXCLUSIVE-LOCK.\n\
+    dbb.acct.ka = NEXT-VALUE(seqx, dbb).\n";
+
+fn counted_workspace(config: &str, schema: &[&str]) -> (tempfile::TempDir, PathBuf, Session) {
+    let mut files: Vec<(&str, &str)> =
+        vec![("a.p", OF_DBA), ("b.p", READS_DBB), ("c.p", WRITES_DBB)];
+    files.extend(schema.iter().map(|&name| (name, COUNTED)));
+    databases(config, &files)
+}
+
+/// The hover of `needle` in the document `df`, after a usage request.
+fn hover_after_usage(session: &mut Session, df: &str, needle: &str) -> String {
+    let asked = session.request(
+        "oxabl/tableUsage",
+        json!({"table": "acct", "database": "dba"}),
+    );
+    assert!(asked.get("error").is_none(), "{asked}");
+    let answer = session.request(
+        "textDocument/hover",
+        json!({"textDocument": {"uri": df}, "position": position(COUNTED, needle, 0, 1)}),
+    );
+    answer["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no hover: {answer}"))
+        .to_string()
+}
+
+#[test]
+fn with_two_databases_a_df_document_counts_the_uses_of_its_database() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = counted_workspace(config, &["dba.df", "dbb.df"]);
+    let df = open_df(&mut session, &root.join("dbb.df"), COUNTED);
+
+    let hovered = hover_after_usage(&mut session, &df, "\"ka\"");
+    assert!(
+        hovered.ends_with("\n\nUsed in 2 units: 1 read, 1 write (last workspace pass)"),
+        "{hovered}"
+    );
+
+    let titles = settled_titles(&mut session, &df, COUNTED);
+    assert_eq!(
+        title_of(&titles, "ADD TABLE \"acct\""),
+        "used in 2 units, 1 writing"
+    );
+    assert_eq!(title_of(&titles, "ADD SEQUENCE \"seqx\""), "1 reference");
+}
+
+#[test]
+fn a_df_file_of_two_databases_counts_each_of_them() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"shared.df\"]\n\
+        [workspace.schema.database]\n\"shared.df\" = [\"dba\", \"dbb\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = counted_workspace(config, &["shared.df"]);
+    let df = open_df(&mut session, &root.join("shared.df"), COUNTED);
+
+    let hovered = hover_after_usage(&mut session, &df, "\"acct\"");
+    assert!(
+        hovered.ends_with(
+            "`dba`: Used in 1 unit: 1 read, 0 write (last workspace pass)\n\n\
+             `dbb`: Used in 2 units: 2 read, 1 write (last workspace pass)"
+        ),
+        "{hovered}"
+    );
+
+    let titles = settled_titles(&mut session, &df, COUNTED);
+    assert_eq!(
+        title_of(&titles, "ADD TABLE \"acct\""),
+        "dba: used in 1 unit, 0 writing; dbb: used in 2 units, 1 writing"
+    );
+}
+
+/// `audit` has no schema file, so it may hold any name.
+#[test]
+fn a_name_that_a_database_with_no_file_leaves_open_is_still_a_reference() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\", \"audit\"]\n";
+    let other = "ADD TABLE \"other\"\n\nADD FIELD \"kz\" OF \"other\" AS integer\n  ORDER 10\n\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[
+            ("dba.df", ACCT),
+            ("dbb.df", other),
+            ("a.p", "FIND FIRST acct NO-LOCK.\nDISPLAY acct.ka.\n"),
+        ],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+
+    for needle in ["\"acct\"", "\"ka\""] {
+        let at = position(ACCT, needle, 0, 1);
+        let (found, logged) = references(&mut session, &root, &df, at, false);
+        let line = u64::from(needle == "\"ka\"");
+        assert!(
+            found.contains(&pair("a.p", line)),
+            "{needle}: the use of the known table is a place: {found:?}"
+        );
+        assert!(
+            logged.iter().any(|line| line.contains("not certain")),
+            "{needle}: {logged:?}"
+        );
+    }
+}
+
+#[test]
+fn a_variable_after_an_uncertain_record_name_is_no_use_of_its_field() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\", \"audit\"]\n";
+    let other = "ADD TABLE \"other\"\n\nADD FIELD \"kz\" OF \"other\" AS integer\n  ORDER 10\n\n";
+    let program = "DEFINE VARIABLE ka AS CHARACTER NO-UNDO.\nDISPLAY acct ka.\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[("dba.df", ACCT), ("dbb.df", other), ("a.p", program)],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+    let at = position(ACCT, "\"ka\"", 0, 1);
+    let (found, _) = references(&mut session, &root, &df, at, false);
+    assert_eq!(only_code(&found), [], "the variable of line 2 is no field");
+}
+
+/// One place of an include is a name that two databases hold in the first
+/// expansion, and `dba.acct` in the second.
+#[test]
+fn a_place_that_one_expansion_leaves_uncertain_stays_uncertain() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[
+            ("dba.df", ACCT),
+            ("dbb.df", ACCT),
+            ("f.i", "FIND FIRST {1}acct NO-LOCK.\n"),
+            ("a.p", "{f.i}\n{f.i dba.}\n"),
+        ],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+    let at = position(ACCT, "\"acct\"", 0, 1);
+    let (found, logged) = references(&mut session, &root, &df, at, false);
+    assert_eq!(only_code(&found), [pair("f.i", 0)]);
+    assert!(
+        logged.iter().any(|line| line.contains("not certain")),
+        "{logged:?}"
+    );
+}
+
+/// The last count of `event` that the server reported for work whose label
+/// starts with `work`.
+fn tally(session: &Session, event: &str, work: &str) -> usize {
+    let prefix = format!("oxabl-test: tally {event} ");
+    session
+        .stderr()
+        .lines()
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .filter_map(|rest| rest.split_once(' '))
+        .filter(|(_, label)| label.starts_with(work))
+        .map(|(count, _)| count.parse().unwrap())
+        .next_back()
+        .unwrap_or(0)
+}
+
+const TWO_DATABASES: &str = "[workspace]\nname = \"p\"\n[workspace.sources]\n\
+    include_paths = [\".\"]\n[workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+
+/// Only the search of a schema object looks for the names that the databases
+/// leave open.
+#[test]
+fn the_references_of_a_variable_do_not_walk_the_record_names() {
+    let program = "DEFINE VARIABLE n AS INTEGER NO-UNDO.\nFIND FIRST dba.acct NO-LOCK.\n\
+        n = dba.acct.ka.\n";
+    let (_dir, root, mut session) = databases(
+        TWO_DATABASES,
+        &[("dba.df", ACCT), ("dbb.df", ACCT), ("a.p", program)],
+    );
+    let path = root.join("a.p");
+    session.open(&path, program);
+    let uri = file_uri(&path);
+    let at = position(program, "n AS", 0, 0);
+    let (found, _) = references(&mut session, &root, &uri, at, false);
+    assert_eq!(found, [pair("a.p", 2)]);
+    assert_eq!(tally(&session, "references.unsettled", "references "), 0);
+    // The control: a field is a schema object.
+    let at = position(program, "ka.", 0, 0);
+    references(&mut session, &root, &uri, at, false);
+    assert!(tally(&session, "references.unsettled", "references ") > 0);
+}
+
+#[test]
+fn the_databases_of_a_df_document_are_looked_up_once_for_its_lenses() {
+    let (_dir, root, mut session) = databases(
+        TWO_DATABASES,
+        &[("dba.df", ACCT), ("dbb.df", ACCT), ("a.p", OF_DBA)],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+    let titles = settled_titles(&mut session, &df, ACCT);
+    assert!(titles.len() > 1, "{titles:?}");
+    assert_eq!(tally(&session, "schema.document-databases", "df-lens "), 1);
+}

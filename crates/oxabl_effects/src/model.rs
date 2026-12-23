@@ -3,6 +3,7 @@
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, UnitId, UnitKind};
 use oxabl_index::calls::{CallKind, CallTarget};
+use oxabl_schema::{Spelling, TableId};
 use oxabl_scope::{BufferId, Lock, ReadKind, Table, UpdateKind};
 
 /// What an effect does to a table.
@@ -446,8 +447,25 @@ pub struct TableNameUse {
     pub at: Span,
     /// The schema's spelling of the table.
     pub table: String,
+    /// The display name of its database, in a schema of two or more
+    /// databases.
+    pub database: Option<String>,
+    pub id: TableId,
     /// The written name is shorter than the schema name.
     pub abbreviated: bool,
+    /// How to write the full name at `at`, for an abbreviated name.
+    pub spelling: Spelling,
+}
+
+/// A use of a table that no one name answers: its table is
+/// [`Table::Ambiguous`] or [`Table::NotKnown`]. Only a schema of two or more
+/// databases gives one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnansweredUse {
+    pub unit: UnitId,
+    /// The reference, the read or the name of the defined buffer.
+    pub at: Span,
+    pub table: Table,
 }
 
 /// Where a join condition comes from.

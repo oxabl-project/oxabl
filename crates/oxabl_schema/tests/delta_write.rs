@@ -122,7 +122,7 @@ fn every_fixture_pair_loads_to_the_second_schema_and_back() {
         .chain(pairs("delta-write"))
         .collect();
     // A directory that goes missing must not pass as "no pair".
-    assert!(all.len() >= 17, "{} pairs", all.len());
+    assert!(all.len() >= 19, "{} pairs", all.len());
     for pair in &all {
         eprintln!("pair {}", pair.name);
         let refused = REVERSE_REFUSED
@@ -209,12 +209,59 @@ fn the_new_primary_index_is_set_before_the_old_one_is_dropped() {
     let text = delta_text(NEW_PRIMARY_A, NEW_PRIMARY_B, "");
     assert!(
         at(&text, "UPDATE PRIMARY INDEX \"mid\" ON \"t\"")
-            < at(&text, "DROP INDEX \"old\" ON \"t\""),
+            < at(&text, "DROP INDEX \"former\" ON \"t\""),
         "{text}"
     );
     // The new index is added with no `PRIMARY` and made primary after.
     assert!(at(&text, "ADD INDEX \"fresh\"") < at(&text, "UPDATE PRIMARY INDEX"));
     assert!(!text.contains("  PRIMARY\n"), "{text}");
+}
+
+const CASE_FLAG_A: &str = include_str!("../fixtures/delta-write/case-flag/a.df");
+const CASE_FLAG_B: &str = include_str!("../fixtures/delta-write/case-flag/b.df");
+
+// OpenEdge refuses an `UPDATE FIELD` that changes `CASE-SENSITIVE` while an
+// index holds the field, an inactive one too (step DL16).
+#[test]
+fn an_index_of_a_field_whose_case_changes_is_dropped_first_and_added_after() {
+    for (a, b) in [(CASE_FLAG_A, CASE_FLAG_B), (CASE_FLAG_B, CASE_FLAG_A)] {
+        let text = delta_text(a, b, "");
+        for (index, field) in [("pk", "f2"), ("byf3", "f3")] {
+            let drop = at(&text, &format!("DROP INDEX \"{index}\" ON \"t\""));
+            let update = at(&text, &format!("UPDATE FIELD \"{field}\" OF \"t\""));
+            let add = at(&text, &format!("ADD INDEX \"{index}\""));
+            assert!(drop < update && update < add, "{text}");
+        }
+        assert!(at(&text, "ADD INDEX \"pk\"") < at(&text, "UPDATE PRIMARY INDEX \"pk\""));
+        assert!(!text.contains("\"byf1\""), "{text}");
+        assert_applies(a, &text, b);
+    }
+    // An index that only the first schema has goes before the field changes.
+    let text = delta_text(CASE_FLAG_A, CASE_FLAG_B, "");
+    assert!(
+        at(&text, "DROP INDEX \"gone\" ON \"t\"") < at(&text, "UPDATE FIELD \"f2\""),
+        "{text}"
+    );
+}
+
+// OpenEdge refuses to drop the last index that is not a word index, so no
+// order of directives changes the case of its field (step DL16).
+#[test]
+fn a_case_change_of_a_field_that_every_index_holds_is_refused() {
+    let table = |flag: &str| {
+        format!(
+            "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS character\n{flag}\
+             ADD INDEX \"pk\" ON \"t\"\n  PRIMARY\n  INDEX-FIELD \"f\" ASCENDING\n"
+        )
+    };
+    let refused = delta_of(&table("  CASE-SENSITIVE\n"), &table(""), "");
+    let Err(DeltaError::NotWritable(lines)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        lines.iter().any(|line| line.contains("last index")),
+        "{lines:?}"
+    );
 }
 
 // OpenEdge refuses a `DROP FIELD` that comes before the `DROP INDEX` of an index
@@ -237,17 +284,17 @@ fn an_index_is_dropped_before_the_field_it_uses() {
 fn a_renamed_table_is_named_by_its_new_name_after_the_rename() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let text = delta_text(a, b, "T,old,renamed\n");
+    let text = delta_text(a, b, "T,former,renamed\n");
     assert!(
-        text.starts_with("RENAME TABLE \"old\" TO \"renamed\"\n"),
+        text.starts_with("RENAME TABLE \"former\" TO \"renamed\"\n"),
         "{text}"
     );
     assert!(
         text.contains("UPDATE FIELD \"amount\" OF \"renamed\""),
         "{text}"
     );
-    assert!(!text.contains("OF \"old\""), "{text}");
-    assert!(!text.contains("ON \"old\""), "{text}");
+    assert!(!text.contains("OF \"former\""), "{text}");
+    assert!(!text.contains("ON \"former\""), "{text}");
 }
 
 // `UPDATE INDEX` cannot change the fields of an index ("Cannot add index field to
@@ -748,11 +795,12 @@ fn strip_hidden(text: &str) -> String {
 fn the_reverse_delta_with_reversed_hints_renames_and_without_them_drops() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let (hints, _) = read_rename_hints("T,old,renamed\n");
+    let (hints, _) = read_rename_hints("T,former,renamed\n");
     let (sa, sb) = (load(&strip_hidden(a)), load(&strip_hidden(b)));
     let with = write_delta(&diff(&sb, &sa, &hints.reversed()), &sb, &sa, &options()).unwrap();
     assert!(
-        with.text.starts_with("RENAME TABLE \"renamed\" TO \"old\""),
+        with.text
+            .starts_with("RENAME TABLE \"renamed\" TO \"former\""),
         "{}",
         with.text
     );
@@ -882,7 +930,7 @@ fn a_long_chain_of_renames_is_ordered_from_its_end() {
 fn a_changed_area_is_not_written_unless_the_delta_is_physical() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let text = delta_text(a, b, "T,old,renamed\n");
+    let text = delta_text(a, b, "T,former,renamed\n");
     assert!(!text.contains("AREA"), "{text}");
     assert!(text.contains("UPDATE FIELD \"amount\""), "{text}");
     assert_applies(a, &text, b);
@@ -892,7 +940,7 @@ fn a_changed_area_is_not_written_unless_the_delta_is_physical() {
 fn with_the_physical_option_a_changed_area_is_updated() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let (hints, _) = read_rename_hints("T,old,renamed\n");
+    let (hints, _) = read_rename_hints("T,former,renamed\n");
     let (schema_a, schema_b) = (load(a), load(b));
     let text = write_delta_with(
         &diff(&schema_a, &schema_b, &hints),
@@ -905,7 +953,7 @@ fn with_the_physical_option_a_changed_area_is_updated() {
     .text;
     assert!(
         text.contains(
-            "UPDATE INDEX \"pk\" ON \"renamed\"\n  AREA \"Archive\"\n  DESCRIPTION \"the key\"\n"
+            "UPDATE INDEX \"pk\" ON \"renamed\"\n  AREA \"Schema Area\"\n  DESCRIPTION \"the key\"\n"
         ),
         "{text}"
     );

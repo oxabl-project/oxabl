@@ -53,7 +53,7 @@ pub fn run(
     // analysis uses the same directory.
     let overrides = ConfigOverrides {
         dlc_sources: settings.dlc.clone(),
-        ..ConfigOverrides::default()
+        ..ConfigOverrides::from_environment()
     };
     let (mut pipeline, config_warnings) =
         resolve_from_config_deferred(config, &settings.root, &overrides);
@@ -75,7 +75,8 @@ pub fn run(
         .map(ToString::to_string)
         .collect();
     let (binary, binary_row) = executable_hash(loaded.binary.as_ref(), observed_ns);
-    let identity = analysis_identity(&binary, config, settings, &schema_files);
+    let layout = &pipeline.schema_layout;
+    let identity = analysis_identity(&binary, config, settings, &schema_files, layout);
     let identity_changed = loaded.identity != Some(identity);
 
     let interner = Interner::from_names(loaded.paths);

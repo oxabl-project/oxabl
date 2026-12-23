@@ -697,3 +697,174 @@ fn bare_from_filename_non_ascii_files_and_error_sanitization() {
         );
     }
 }
+
+// ===========================================================================
+// Two or more databases (`docs/design/multi-database.md`, "The configuration")
+// ===========================================================================
+
+fn stdout_of_init(dir: &Path) -> (String, String) {
+    let (code, stdout, stderr) = run_text(init(dir).args(["--stdout", "--no-runtime-scan"]));
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    (stdout, stderr)
+}
+
+fn dump(table: &str) -> String {
+    format!(
+        "ADD TABLE \"{table}\"\n  LABEL \"Update\"\n\n\
+         ADD FIELD \"id\" OF \"{table}\" AS integer\n  ORDER 10\n\n"
+    )
+}
+
+#[test]
+fn two_dumps_give_a_commented_databases_line() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_file(&root.join("schema/stock.df"), &dump("item"));
+    write_file(&root.join("schema/Ledger.df"), &dump("account"));
+
+    let (stdout, _) = stdout_of_init(root);
+    let line = "# databases = [\"Ledger\", \"stock\"]  # in connection order\n";
+    assert!(stdout.contains(line), "{stdout}");
+    let config = WorkspaceConfig::from_toml(&stdout).unwrap();
+    assert_eq!(config.workspace.preprocessor.databases, None);
+
+    // A stem that is no logical name would make the line wrong.
+    write_file(&root.join("schema/old.stock.df"), &dump("item"));
+    let (stdout_dotted, _) = stdout_of_init(root);
+    assert!(!stdout_dotted.contains("databases ="), "{stdout_dotted}");
+
+    // Removing the `#` is all that states the databases.
+    let stated = stdout.replace(line, line.strip_prefix("# ").unwrap());
+    let config = WorkspaceConfig::from_toml(&stated).unwrap();
+    assert_eq!(
+        config.workspace.preprocessor.databases,
+        Some(vec!["Ledger".to_string(), "stock".to_string()])
+    );
+}
+
+#[test]
+fn a_delta_among_the_dumps_gives_no_databases_line() {
+    for directive in [
+        "UPDATE TABLE \"account\"\n  LABEL \"a\"\n",
+        "rename FIELD \"id\" OF \"account\" TO \"key\"\n",
+        "\u{feff}RENAME TABLE \"account\" TO \"ledger\"\n",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write_file(&root.join("schema/base.df"), &dump("account"));
+        write_file(&root.join("schema/changes.df"), directive);
+        let (stdout, _) = stdout_of_init(root);
+        assert!(stdout.contains("schema/changes.df"), "{stdout}");
+        assert!(!stdout.contains("databases ="), "{directive}: {stdout}");
+    }
+}
+
+/// A project file with one `dbConnections` entry for each `(name, schema, aliases)`.
+fn project_with_connections(root: &Path, connections: &[(&str, &str, &str)]) {
+    let entries: Vec<String> = connections
+        .iter()
+        .map(|(name, schema, aliases)| {
+            format!(r#"{{"name": "{name}", "schemaFile": "{schema}", "aliases": [{aliases}]}}"#)
+        })
+        .collect();
+    for (_, schema, _) in connections {
+        write_file(&root.join(schema), &dump("item"));
+    }
+    write_file(
+        &root.join("openedge-project.json"),
+        &format!(
+            r#"{{"name": "p", "version": "1.0", "dbConnections": [{}]}}"#,
+            entries.join(",")
+        ),
+    );
+}
+
+#[test]
+fn two_schema_files_give_the_database_of_each_file_and_the_aliases() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    project_with_connections(
+        root,
+        &[
+            ("ledger", "db/Ledger.df", r#""app", "stock", "a.b""#),
+            ("stock", "db/st.df", r#""APP""#),
+            ("a/b", "db/bad.df", r#""lost""#),
+        ],
+    );
+
+    let (stdout, stderr) = stdout_of_init(root);
+    let config = WorkspaceConfig::from_toml(&stdout).unwrap();
+    assert_eq!(
+        config.workspace.preprocessor.databases,
+        Some(vec!["ledger".to_string(), "stock".to_string()])
+    );
+    assert!(
+        stdout.contains("[workspace.schema.database]\n\"db/st.df\" = \"stock\"\n\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("aliases = { app = \"ledger\" }\n"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("dbConnections[2].name \"a/b\" is not a logical database name"),
+        "{stderr}"
+    );
+    for (idx, alias) in [(0, "stock"), (0, "a.b"), (1, "APP")] {
+        let refused = format!("dbConnections[{idx}].aliases \"{alias}\" is not written");
+        assert!(stderr.contains(&refused), "{stderr}");
+    }
+    // The compile still needs the startup program that makes the aliases.
+    assert!(stderr.contains("CREATE ALIAS"), "{stderr}");
+
+    write_file(&root.join("oxabl.toml"), &stdout);
+    let (code, _, stderr) = run_text(oxabl(root).args(["check", "."]));
+    assert_ne!(code, Some(2), "{stderr}");
+    // `db/bad.df` is the file of the refused connection, so it has no database.
+    let layout: Vec<&str> = (stderr.lines())
+        .filter(|line| line.contains("SCHEMA004"))
+        .collect();
+    assert_eq!(layout.len(), 1, "{stderr}");
+    assert!(
+        layout[0].contains("[SCHEMA0040] `db/bad.df` maps to no database"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn two_connections_of_one_schema_file_give_one_entry_with_both_names() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    project_with_connections(
+        root,
+        &[("app", "db/app.df", ""), ("archive", "db/app.df", "")],
+    );
+
+    let (stdout, _) = stdout_of_init(root);
+    assert!(
+        stdout.contains("[workspace.schema.database]\n\"db/app.df\" = [\"app\", \"archive\"]\n"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("\"db/app.df\"").count(), 2, "{stdout}");
+    WorkspaceConfig::from_toml(&stdout).unwrap();
+}
+
+#[test]
+fn one_schema_file_of_one_connection_gives_no_new_key() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    project_with_connections(root, &[("sports", "db/other.df", r#""app""#)]);
+
+    let (stdout, _) = stdout_of_init(root);
+    assert!(!stdout.contains("aliases"), "{stdout}");
+    assert!(!stdout.contains("[workspace.schema.database]"), "{stdout}");
+    assert!(
+        stdout.contains("databases = [\n    \"sports\",\n]"),
+        "{stdout}"
+    );
+
+    // Without one name that is a logical name, `databases` is not set.
+    project_with_connections(root, &[("a/b", "db/other.df", "")]);
+    let (stdout, _) = stdout_of_init(root);
+    assert!(!stdout.contains("databases ="), "{stdout}");
+}

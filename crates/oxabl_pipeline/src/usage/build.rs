@@ -9,21 +9,24 @@ use oxabl_effects::{
     Access, Effect, EffectUnknown, FieldAccess, FieldList, FieldSet, FileEffects, IndexChoice,
 };
 use oxabl_index::search::normalize_lexically;
-use oxabl_schema::{Schema, TableId, fold_atom};
+use oxabl_schema::{
+    Binding, KeyScope, LookupKey, LookupKind, NotKnownReason, Schema, SequenceId, TableId,
+};
 use oxabl_scope::{Lock, Table};
-use oxabl_semantic::{Named, SemanticLookup};
+use oxabl_semantic::{Named, Semantic, SemanticLookup, SequenceResolution, TableResolution};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    AccessRow, EffectRow, FieldListRow, FieldRow, FieldSetRow, FileUsage, GapKind, JoinRow,
-    MAX_FILES_PER_ROOT, MAX_ROWS_PER_FILE, NameRow, RecordRow, Spelling, TableNameRow, UnitRow,
-    UnknownRow, UsagePlace, row_id,
+    AccessRow, Answered, Doubt, DoubtRow, EffectRow, FieldListRow, FieldRow, FieldSetRow,
+    FileUsage, GapKind, JoinRow, LookupRow, MAX_FILES_PER_ROOT, MAX_ROWS_PER_FILE, NameHow,
+    NameRow, RecordRow, SchemaName, Spelling, TableNameRow, UnitRow, UnknownRow, UsagePlace,
+    row_id,
 };
 
 impl FileUsage {
     /// The rows of the file at `root`, from `effects` (made over the expansion
-    /// of the file's text), the written names `lookups` of its semantic pass,
-    /// which add the names that no effect reports, and `expanded`, which places
+    /// of the file's text), the written names of its `semantic` pass, which add
+    /// the names that no effect reports, and `expanded`, which places
     /// each span in the file that wrote it. An include whose text is missing from the expansion makes
     /// a gap of the file: the missing text can use any table. A parse that
     /// recovered from an error is the same, and the caller who knows it says
@@ -33,8 +36,9 @@ impl FileUsage {
         expanded: &ExpandedFile,
         effects: &FileEffects,
         schema: &Schema,
-        lookups: &[SemanticLookup],
+        semantic: Option<&Semantic>,
     ) -> FileUsage {
+        let lookups = semantic.map_or(&[][..], |semantic| &semantic.lookups);
         let out = FileUsage {
             files: vec![root.to_path_buf()],
             ..FileUsage::default()
@@ -44,15 +48,31 @@ impl FileUsage {
             schema,
             out,
             file_ids: FxHashMap::default(),
-            tables: FxHashMap::default(),
+            table_gaps: FxHashSet::default(),
             maps: FxHashMap::default(),
+            names: Vec::new(),
         };
+        if let Some(semantic) = semantic {
+            builder.resolve_names(semantic);
+        }
+        // The one-database pass fills none of the side tables.
+        let multi = semantic.filter(|_| schema.is_multi());
+        // First, so that a gap takes the place of the first use in the source.
+        builder.unanswered(effects);
         builder.units(effects);
         builder.file_gaps();
         builder.fields(effects, lookups);
         builder.records(effects);
         builder.table_names(effects, lookups);
         builder.name_rows(effects, lookups);
+        builder.resolved_names(effects);
+        if let Some(semantic) = multi {
+            for at in 0..builder.names.len() {
+                let name = builder.names[at];
+                builder.table_lookups(effects, semantic, &name);
+            }
+            builder.other_lookups(effects, semantic);
+        }
         builder.skipped_names(effects, lookups);
         builder.out
     }
@@ -78,6 +98,43 @@ impl FileUsage {
     }
 }
 
+/// What a resolved table name is to the rows.
+enum Answer {
+    Table(TableId),
+    Gap(GapKind),
+    Nothing,
+}
+
+/// One name of the semantic pass of a schema of two or more databases.
+#[derive(Clone, Copy)]
+struct Name<'a> {
+    /// The whole name, `t` or `db.t`.
+    span: Span,
+    /// The table part.
+    part: Span,
+    resolution: &'a TableResolution,
+    key: &'a LookupKey,
+    how: NameHow,
+}
+
+/// The gap of a name that is not known; none when no file of the layout can
+/// change what it means.
+fn not_known_gap(reason: NotKnownReason, no_candidate: bool) -> Option<GapKind> {
+    match reason {
+        NotKnownReason::NoFileQualifier => None,
+        NotKnownReason::NoFile if no_candidate => None,
+        NotKnownReason::NoFile
+        | NotKnownReason::UnknownQualifier
+        | NotKnownReason::Binding
+        | NotKnownReason::Fragment
+        | NotKnownReason::UnreadBase
+        | NotKnownReason::MetaschemaAbbreviation
+        | NotKnownReason::TooManyCandidates
+        | NotKnownReason::FieldPositionAbbreviation
+        | NotKnownReason::UnknownSequenceDatabase => Some(GapKind::UnknownTable),
+    }
+}
+
 /// The positions of the fields and indexes of one table, by the schema's own
 /// spelling.
 struct TableMaps<'s> {
@@ -90,28 +147,44 @@ struct Builder<'a> {
     schema: &'a Schema,
     out: FileUsage,
     file_ids: FxHashMap<PathBuf, u16>,
-    /// The id of each table name the effects use, resolved once.
-    tables: FxHashMap<String, Option<TableId>>,
+    /// The gaps of a table with no one answer, one for each unit and kind.
+    table_gaps: FxHashSet<(u32, GapKind)>,
     maps: FxHashMap<TableId, TableMaps<'a>>,
+    /// Sorted by the span.
+    names: Vec<Name<'a>>,
 }
 
 impl<'a> Builder<'a> {
-    /// The id of a database table, by its name as the effects give it. A
-    /// temp-table, and a table the schema does not have, have none.
-    fn table_id(&mut self, table: &Table) -> Option<TableId> {
-        let Table::Database(name) = table else {
-            return None;
+    /// The id of a database table that `unit` uses at `at`; a temp-table and a
+    /// table the schema does not have have none. A name with no one answer is
+    /// a gap of the unit where it can hide a use.
+    fn table_id(&mut self, unit: u32, at: Span, table: &Table) -> Option<TableId> {
+        let kind = match table {
+            Table::Database { id, .. } => return Some(*id),
+            Table::Ambiguous { .. } => GapKind::AmbiguousTable,
+            Table::NotKnown {
+                reason, candidates, ..
+            } => not_known_gap(*reason, candidates.is_empty())?,
+            Table::TempTable { .. } | Table::Unknown(_) => return None,
         };
-        self.named_table(name)
+        self.table_gap(unit, at, kind);
+        None
     }
 
-    fn named_table(&mut self, name: &str) -> Option<TableId> {
-        if let Some(known) = self.tables.get(name) {
-            return *known;
+    /// The gap of a table with no one answer, once for each unit and kind.
+    fn table_gap(&mut self, unit: u32, at: Span, kind: GapKind) {
+        if self.table_gaps.insert((unit, kind)) {
+            let place = self.place(at).unwrap_or(UsagePlace::NONE);
+            self.out.unknowns.push(UnknownRow { unit, kind, place });
         }
-        let found = self.schema.resolve_table(&fold_atom(name));
-        self.tables.insert(name.to_string(), found);
-        found
+    }
+
+    /// The uses that may show in no row of the effects, for their gaps.
+    fn unanswered(&mut self, effects: &FileEffects) {
+        for found in effects.unanswered_uses() {
+            let unit = u32::try_from(found.unit.index()).unwrap_or(u32::MAX);
+            let _ = self.table_id(unit, found.at, &found.table);
+        }
     }
 
     fn maps(&mut self, id: TableId) -> Option<&TableMaps<'a>> {
@@ -262,7 +335,7 @@ impl<'a> Builder<'a> {
     }
 
     fn effect(&mut self, unit: u32, effect: &Effect) {
-        let Some(table) = self.table_id(&effect.table) else {
+        let Some(table) = self.table_id(unit, effect.statement, &effect.table) else {
             return;
         };
         let Some(place) = self.place_or_gap(unit, effect.statement, GapKind::Unplaced) else {
@@ -270,6 +343,7 @@ impl<'a> Builder<'a> {
         };
         let fields = self.field_set(table, &effect.fields);
         let access = self.access(table, effect.access.as_ref());
+        let (how, abbreviated) = self.how_of(effect.at, table);
         self.out.effects.push(EffectRow {
             unit,
             table,
@@ -280,6 +354,9 @@ impl<'a> Builder<'a> {
             access,
             fields,
             place,
+            how,
+            abbreviated,
+            no_file: no_file(&effect.table),
         });
         let search = row_id(self.out.effects.len() - 1);
         self.joins(unit, search, table, effect);
@@ -322,7 +399,7 @@ impl<'a> Builder<'a> {
 
     fn joins(&mut self, unit: u32, search: u32, table: TableId, effect: &Effect) {
         for join in &effect.joins {
-            let Some(other_table) = self.table_id(&join.other_table) else {
+            let Some(other_table) = self.table_id(unit, join.at, &join.other_table) else {
                 continue;
             };
             let (Some(field), Some(other_field)) = (
@@ -364,7 +441,7 @@ impl<'a> Builder<'a> {
             if field_use.unread {
                 continue;
             }
-            let Some(table) = self.table_id(&field_use.table) else {
+            let Some(table) = self.table_id(unit, field_use.at, &field_use.table) else {
                 continue;
             };
             let Some(field) = self.field_at(table, &field_use.field) else {
@@ -391,6 +468,7 @@ impl<'a> Builder<'a> {
                 abbreviated: field_use.abbreviated,
                 qualified,
                 written_len: u16::try_from(written.len()).unwrap_or(u16::MAX),
+                no_file: no_file(&field_use.table),
             });
         }
         self.field_names(effects, lookups, &mut found, &mut spellings);
@@ -443,6 +521,7 @@ impl<'a> Builder<'a> {
                 abbreviated: written.len() < row.display_name.len(),
                 qualified: place_text_before(self.expanded.text.as_bytes(), lookup.span) == b'.',
                 written_len: u16::try_from(written.len()).unwrap_or(u16::MAX),
+                no_file: false,
             });
         }
     }
@@ -501,7 +580,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let unit = u32::try_from(record.unit.index()).unwrap_or(u32::MAX);
-            let Some(table) = self.table_id(&record.table) else {
+            let Some(table) = self.table_id(unit, record.at, &record.table) else {
                 continue;
             };
             if !self.room() {
@@ -528,56 +607,367 @@ impl<'a> Builder<'a> {
     fn table_names(&mut self, effects: &FileEffects, lookups: &[SemanticLookup]) {
         for name in effects.table_name_uses() {
             let unit = u32::try_from(name.unit.index()).unwrap_or(u32::MAX);
-            let Some(table) = self.named_table(&name.table) else {
-                continue;
-            };
             if !self.room() {
                 return;
             }
             let Some(place) = self.place_or_gap(unit, name.at, GapKind::UnplacedName) else {
                 continue;
             };
-            self.table_name((unit, table, place), name.at, &name.table, name.abbreviated);
+            let named = (unit, name.id, place);
+            self.table_name(named, name.at, &name.table, name.abbreviated);
         }
         // The names that no effect reports, one row for each place.
-        let mut seen: FxHashSet<(u32, u32)> = self
-            .out
-            .tables
-            .iter()
-            .map(|row| (row.place.file.into(), row.place.start))
-            .collect();
-        let schema = self.schema;
+        // With two or more databases, `resolved_names` gives these.
+        let one_database = !self.schema.is_multi();
+        let mut seen = self.named_places();
         for lookup in lookups {
-            if lookup.named == Named::UnplacedTable && self.room() {
-                let place = self.place(lookup.span).unwrap_or(UsagePlace::NONE);
-                self.out.unknowns.push(UnknownRow {
-                    unit: unit_at(effects, lookup.span),
-                    kind: GapKind::UnknownTable,
-                    place,
-                });
+            match lookup.named {
+                Named::UnplacedTable if self.room() => {
+                    let place = self.place(lookup.span).unwrap_or(UsagePlace::NONE);
+                    self.out.unknowns.push(UnknownRow {
+                        unit: unit_at(effects, lookup.span),
+                        kind: GapKind::UnknownTable,
+                        place,
+                    });
+                }
+                Named::Table if one_database => {
+                    self.written_name(effects, &mut seen, lookup.table, lookup.span);
+                }
+                _ => {}
             }
-            let Named::Table = lookup.named else {
-                continue;
+        }
+        self.out.spellings.sort();
+    }
+
+    /// Keep the names of a schema of two or more databases that the semantic
+    /// pass resolved, in the order of the source.
+    fn resolve_names(&mut self, semantic: &'a Semantic) {
+        let resolutions = semantic
+            .table_resolutions()
+            .iter()
+            .chain(semantic.operand_resolutions());
+        for (&span, (resolution, key)) in resolutions {
+            let part = self.name_part(span, key);
+            let dot = self.text(span).contains('.');
+            let how = match (semantic.table_bindings().get(&span), resolution) {
+                (Some(binding), TableResolution::One(id)) if binds(binding, *id) => NameHow::Bound,
+                _ if dot => NameHow::Qualified,
+                _ => NameHow::Unqualified,
             };
-            let Some(row) = schema.get_by_id(lookup.table) else {
-                continue;
-            };
+            self.names.push(Name {
+                span,
+                part,
+                resolution,
+                key,
+                how,
+            });
+        }
+        self.names
+            .sort_unstable_by_key(|name| (name.span.start, name.span.end));
+        // An operand that a node of the tree holds too has one row.
+        self.names
+            .dedup_by(|a, b| a.span == b.span && a.key == b.key);
+    }
+
+    /// The table or sequence part of the name at `span`: what follows the
+    /// last `.`, and the name inside the quotes of a run-time literal.
+    fn name_part(&self, span: Span, key: &LookupKey) -> Span {
+        let text = self.text(span);
+        if key.kind == LookupKind::Runtime {
+            let name: &str = &key.written;
+            if let Some(at) = text.to_ascii_lowercase().rfind(name) {
+                let start = span.start + u32::try_from(at).unwrap_or(0);
+                let end = start + u32::try_from(name.len()).unwrap_or(0);
+                return Span { start, end };
+            }
+        }
+        let dot = text.rfind('.');
+        Span {
+            start: span.start + dot.map_or(0, |at| u32::try_from(at + 1).unwrap_or(0)),
+            end: span.end,
+        }
+    }
+
+    /// One lookup row for `key` at `part`.
+    fn lookup_row(
+        &mut self,
+        effects: &FileEffects,
+        (span, part): (Span, Span),
+        key: &LookupKey,
+        (answered, binding): (Answered, Binding),
+    ) {
+        if !self.room() {
+            return;
+        }
+        let unit = unit_at(effects, span);
+        let Some(place) = self.place_or_gap(unit, part, GapKind::UnplacedName) else {
+            return;
+        };
+        let written = Box::from(self.text(part));
+        self.out.lookups.push(LookupRow {
+            unit,
+            place,
+            key: key.clone(),
+            answered,
+            binding,
+            written,
+        });
+    }
+
+    /// The lookup rows of a table name: its key, and that of the database a
+    /// later layout may add for a qualifier that names none.
+    fn table_lookups(&mut self, effects: &FileEffects, semantic: &Semantic, name: &Name<'_>) {
+        let answered = answered_table(name.resolution);
+        let binding = semantic.table_bindings().get(&name.span);
+        let binding = binding.cloned().unwrap_or(Binding::None);
+        let at = (name.span, name.part);
+        if let TableResolution::NotKnown {
+            qualifier_key: Some(qualifier_key),
+            ..
+        } = name.resolution
+        {
+            let answer = (answered.clone(), binding.clone());
+            self.lookup_row(effects, at, qualifier_key, answer);
+        }
+        self.lookup_row(effects, at, name.key, (answered, binding));
+    }
+
+    /// The lookup rows of the sequence names and of the names that nothing
+    /// answered, and the doubts of the sequence names.
+    fn other_lookups(&mut self, effects: &FileEffects, semantic: &Semantic) {
+        let mut sequences: Vec<_> = semantic.sequence_resolutions().iter().collect();
+        sequences.sort_unstable_by_key(|(span, _)| (span.start, span.end));
+        for (&span, (resolution, key)) in sequences {
+            let part = self.name_part(span, key);
+            let answered = answered_sequence(resolution);
+            self.lookup_row(effects, (span, part), key, (answered, Binding::None));
+            self.sequence_doubt(effects, (span, part), resolution);
+        }
+        let mut unanswered: Vec<_> = semantic.unanswered_lookups().iter().collect();
+        // One span can ask in two scopes.
+        unanswered.sort_unstable_by(|(a, x), (b, y)| {
+            (a.start, a.end, key_order(x)).cmp(&(b.start, b.end, key_order(y)))
+        });
+        for (span, key) in unanswered {
+            let part = self.name_part(*span, key);
+            self.lookup_row(effects, (*span, part), key, (Answered::None, Binding::None));
+        }
+    }
+
+    /// A sequence name that no database with a file can change is a use that
+    /// no list holds.
+    fn sequence_doubt(
+        &mut self,
+        effects: &FileEffects,
+        (span, part): (Span, Span),
+        resolution: &SequenceResolution,
+    ) {
+        let SequenceResolution::NotKnown {
+            candidates, reason, ..
+        } = resolution
+        else {
+            return;
+        };
+        let counted = match reason {
+            NotKnownReason::NoFileQualifier => true,
+            NotKnownReason::NoFile => candidates.is_empty(),
+            NotKnownReason::UnknownQualifier
+            | NotKnownReason::Binding
+            | NotKnownReason::Fragment
+            | NotKnownReason::UnreadBase
+            | NotKnownReason::MetaschemaAbbreviation
+            | NotKnownReason::TooManyCandidates
+            | NotKnownReason::FieldPositionAbbreviation
+            | NotKnownReason::UnknownSequenceDatabase => false,
+        };
+        if !counted || !self.room() {
+            return;
+        }
+        let unit = unit_at(effects, span);
+        let Some(place) = self.place(part) else {
+            return;
+        };
+        self.out.doubts.push(DoubtRow {
+            unit,
+            table: None,
+            place,
+            candidate: false,
+            doubt: Doubt::NoFile,
+            how: NameHow::Unqualified,
+            abbreviated: false,
+        });
+    }
+
+    /// How the statement whose effect is `at` names `table`: the name at
+    /// `at`, in it, or before the `.` of a field.
+    fn how_of(&self, at: Span, table: TableId) -> (Option<NameHow>, bool) {
+        let next = self
+            .names
+            .partition_point(|name| name.span.start < at.start);
+        let inside = self.names.get(next).filter(|name| name.span.end <= at.end);
+        let qualifier = next
+            .checked_sub(1)
+            .and_then(|before| self.names.get(before))
+            .filter(|name| {
+                name.span.end >= at.start
+                    || (name.span.end + 1 == at.start
+                        && place_text_before(self.expanded.text.as_bytes(), at) == b'.')
+            });
+        match inside.or(qualifier) {
+            Some(name) => (Some(name.how), self.abbreviates(name.part, table)),
+            None => (None, false),
+        }
+    }
+
+    /// Whether the text at `part` is a proper prefix of the name of `table`.
+    fn abbreviates(&self, part: Span, table: TableId) -> bool {
+        let written = (part.end - part.start) as usize;
+        self.schema
+            .get_by_id(table)
+            .is_some_and(|row| written < row.display_name.len())
+    }
+
+    /// A table-name row for a name with one answer that no effect reports, the
+    /// gap of a name with none, and the doubt of each name that is not sure. A
+    /// `LIKE`, a data source and a trigger header show in no other input.
+    fn resolved_names(&mut self, effects: &FileEffects) {
+        if self.names.is_empty() {
+            return;
+        }
+        let mut seen = self.named_places();
+        for at in 0..self.names.len() {
+            let name = self.names[at];
+            let unit = unit_at(effects, name.span);
+            match self.answer(name.part, name.resolution) {
+                // A literal is no place that a rename of the table edits.
+                Answer::Table(table) if name.key.kind != LookupKind::Runtime => {
+                    self.written_name(effects, &mut seen, table, name.part);
+                }
+                Answer::Table(_) => {}
+                Answer::Gap(kind) => self.table_gap(unit, name.part, kind),
+                Answer::Nothing => {}
+            }
+            self.doubts(unit, &name);
+        }
+        self.out.spellings.sort();
+    }
+
+    /// The rows that say that `name` is not sure to mean its table: one for
+    /// each table it may be, when a database with no file or the bound names
+    /// leave that open.
+    fn doubts(&mut self, unit: u32, name: &Name<'_>) {
+        let (tables, doubt, exact): (&[TableId], Doubt, bool) = match name.resolution {
+            TableResolution::One(_) | TableResolution::Ambiguous { .. } => return,
+            TableResolution::Uncertain { best, reason } => match reason {
+                NotKnownReason::NoFile => (
+                    std::slice::from_ref(best),
+                    Doubt::NoFile,
+                    matches!(self.answer(name.part, name.resolution), Answer::Table(_)),
+                ),
+                _ => return,
+            },
+            TableResolution::NotKnown {
+                reason, candidates, ..
+            } => match reason {
+                NotKnownReason::NoFile | NotKnownReason::NoFileQualifier => {
+                    (candidates, Doubt::NoFile, false)
+                }
+                NotKnownReason::Binding => (candidates, Doubt::NotCertain, false),
+                NotKnownReason::UnknownQualifier
+                | NotKnownReason::Fragment
+                | NotKnownReason::UnreadBase
+                | NotKnownReason::MetaschemaAbbreviation
+                | NotKnownReason::TooManyCandidates
+                | NotKnownReason::FieldPositionAbbreviation
+                | NotKnownReason::UnknownSequenceDatabase => return,
+            },
+        };
+        if tables.is_empty() && doubt == Doubt::NotCertain {
+            return;
+        }
+        let Some(place) = self.place(name.part) else {
+            return;
+        };
+        let row = |table: Option<TableId>, abbreviated: bool| DoubtRow {
+            unit,
+            table,
+            place,
+            candidate: table.is_some() && !exact,
+            doubt,
+            how: name.how,
+            abbreviated,
+        };
+        if tables.is_empty() && self.room() {
+            self.out.doubts.push(row(None, false));
+        }
+        for &table in tables {
             if !self.room() {
                 return;
             }
-            let unit = unit_at(effects, lookup.span);
-            let Some(place) = self.place_or_gap(unit, lookup.span, GapKind::UnplacedName) else {
-                continue;
-            };
-            if !seen.insert((place.file.into(), place.start)) {
-                continue;
-            }
-            let written = usize::try_from(lookup.span.end - lookup.span.start).unwrap_or(0);
-            let abbreviated = written < row.display_name.len();
-            let named = (unit, lookup.table, place);
-            self.table_name(named, lookup.span, &row.display_name, abbreviated);
+            let abbreviated = self.abbreviates(name.part, table);
+            self.out.doubts.push(row(Some(table), abbreviated));
         }
-        self.out.spellings.sort();
+    }
+
+    /// What a resolved name, written `part` with no database, is to the rows.
+    fn answer(&self, part: Span, resolution: &TableResolution) -> Answer {
+        match resolution {
+            TableResolution::One(id) => Answer::Table(*id),
+            TableResolution::Uncertain { best, reason } => {
+                // An abbreviation may be the name of a table that no file
+                // describes.
+                let exact = self
+                    .schema
+                    .get_by_id(*best)
+                    .is_some_and(|table| table.display_name.eq_ignore_ascii_case(self.text(part)));
+                if exact && *reason == NotKnownReason::NoFile {
+                    Answer::Table(*best)
+                } else {
+                    Answer::Gap(GapKind::UnknownTable)
+                }
+            }
+            TableResolution::Ambiguous { .. } => Answer::Gap(GapKind::AmbiguousTable),
+            TableResolution::NotKnown {
+                reason, candidates, ..
+            } => match not_known_gap(*reason, candidates.is_empty()) {
+                Some(kind) => Answer::Gap(kind),
+                None => Answer::Nothing,
+            },
+        }
+    }
+
+    /// The `(file, start)` of each table-name row.
+    fn named_places(&self) -> FxHashSet<(u32, u32)> {
+        let rows = self.out.tables.iter();
+        rows.map(|row| (row.place.file.into(), row.place.start))
+            .collect()
+    }
+
+    /// The row of the table name at `at`, unless its place has one.
+    fn written_name(
+        &mut self,
+        effects: &FileEffects,
+        seen: &mut FxHashSet<(u32, u32)>,
+        table: TableId,
+        at: Span,
+    ) {
+        let schema = self.schema;
+        let Some(row) = schema.get_by_id(table) else {
+            return;
+        };
+        if !self.room() {
+            return;
+        }
+        let unit = unit_at(effects, at);
+        let Some(place) = self.place_or_gap(unit, at, GapKind::UnplacedName) else {
+            return;
+        };
+        if !seen.insert((place.file.into(), place.start)) {
+            return;
+        }
+        let written = usize::try_from(at.end - at.start).unwrap_or(0);
+        let abbreviated = written < row.display_name.len();
+        self.table_name((unit, table, place), at, &row.display_name, abbreviated);
     }
 
     fn table_name(
@@ -593,12 +983,27 @@ impl<'a> Builder<'a> {
             let row = row_id(self.out.tables.len());
             self.out.spellings.push((Spelling::Table(row), written));
         }
+        // The names do not overlap, so their ends are in order too.
+        let found = self.names.partition_point(|name| name.span.end < at.end);
+        let name = self.names.get(found).filter(|name| name.span.end == at.end);
+        let how = name.map(|name| name.how);
+        let no_file = name.is_some_and(|name| {
+            matches!(
+                name.resolution,
+                TableResolution::Uncertain {
+                    reason: NotKnownReason::NoFile,
+                    ..
+                }
+            )
+        });
         self.out.tables.push(TableNameRow {
             unit,
             table,
             place,
             abbreviated,
             written_len,
+            how,
+            no_file,
         });
     }
 
@@ -662,6 +1067,58 @@ impl<'a> Builder<'a> {
                 place: place.unwrap_or(UsagePlace::NONE),
             });
         }
+    }
+}
+
+/// Whether the bound names give `id`.
+fn binds(binding: &Binding, id: TableId) -> bool {
+    match binding {
+        Binding::Bound(bound) => *bound == id,
+        Binding::Many(candidates) => candidates.contains(&id),
+        Binding::None | Binding::Unknown => false,
+    }
+}
+
+/// Whether a database with no schema file could hold the name of `table`.
+fn no_file(table: &Table) -> bool {
+    matches!(table, Table::Database { no_file: true, .. })
+}
+
+/// A total order of the keys of one span, for a stable order of the rows.
+fn key_order(key: &LookupKey) -> (&str, &str, u8) {
+    let scope = match &key.scope {
+        KeyScope::Any => "",
+        KeyScope::In(database) => database,
+        KeyScope::Runtime => ".",
+    };
+    (&key.written, scope, key.kind as u8)
+}
+
+/// What a table name meant, for its lookup row.
+fn answered_table(resolution: &TableResolution) -> Answered {
+    let tables = |ids: &[TableId]| ids.iter().map(|&id| SchemaName::Table(id)).collect();
+    match resolution {
+        TableResolution::One(id) => Answered::One(SchemaName::Table(*id)),
+        TableResolution::Uncertain { best, .. } => {
+            Answered::Unsure(tables(std::slice::from_ref(best)))
+        }
+        TableResolution::Ambiguous { candidates, .. } => Answered::Ambiguous(tables(candidates)),
+        TableResolution::NotKnown { candidates, .. } => Answered::Unsure(tables(candidates)),
+    }
+}
+
+/// What a sequence name meant, for its lookup row.
+fn answered_sequence(resolution: &SequenceResolution) -> Answered {
+    let sequences = |ids: &[SequenceId]| ids.iter().map(|&id| SchemaName::Sequence(id)).collect();
+    match resolution {
+        SequenceResolution::One(id) => Answered::One(SchemaName::Sequence(*id)),
+        SequenceResolution::Uncertain { best, .. } => {
+            Answered::Unsure(sequences(std::slice::from_ref(best)))
+        }
+        SequenceResolution::Ambiguous { candidates, .. } => {
+            Answered::Ambiguous(sequences(candidates))
+        }
+        SequenceResolution::NotKnown { candidates, .. } => Answered::Unsure(sequences(candidates)),
     }
 }
 

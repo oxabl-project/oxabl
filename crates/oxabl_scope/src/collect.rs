@@ -3,17 +3,21 @@
 //! ([`crate::resolve`]), once every definition of the file is known.
 
 use oxabl_ast::{
-    AstPools, BufferTarget, CreateTarget, DbTriggerEvent, ExprId, ExpressionKind as EK, NodeId,
-    OnAction, OnKind, ParameterType, RunTarget, Span, Statement, StatementKind as SK, StmtList,
-    StreamOperation, StreamTarget, TriggerReferencing,
+    AstPools, BufferTarget, CreateTarget, DbTriggerEvent, ExprId, ExpressionKind as EK,
+    HeaderStrength, NodeId, OnAction, OnKind, ParameterType, RunTarget, Span, Statement,
+    StatementKind as SK, StmtList, StreamOperation, StreamTarget, TriggerReferencing,
 };
 use oxabl_flow::{BlockId, BlockKind, Cfg, FileFlow, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Token as LexToken, is_callable_kind};
+use oxabl_schema::{
+    BlockKind as Binder, Operand, StatementForm, TriggerEvent, record_function_operand,
+};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::ScopeOptions;
 use crate::model::{BufferKind, LockMode, ReadKind, UnknownReason, UpdateKind};
+use crate::resolve::Event;
 
 /// Lowercase ASCII copy of a name, the key of every lookup.
 pub(crate) fn fold(s: &str) -> String {
@@ -164,6 +168,7 @@ pub(crate) struct DefBuffer {
     /// `FOR TEMP-TABLE tt`.
     pub temp_table: bool,
     pub at: Span,
+    pub table_at: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +180,8 @@ pub(crate) struct DefTempTable {
     pub fields: Vec<String>,
     /// `LIKE t`, folded.
     pub like: Option<String>,
+    /// Where the name after `LIKE` starts.
+    pub like_at: u32,
 }
 
 /// A query and the buffers it reads, by name.
@@ -240,13 +247,15 @@ fn significant(tokens: &[LexToken]) -> Vec<Token> {
     out
 }
 
-pub(crate) fn collect(
+/// `events` gets the log of a schema of two or more databases.
+pub(crate) fn collect<'a>(
     program: StmtList,
-    pools: &AstPools,
-    source: &str,
+    pools: &'a AstPools,
+    source: &'a str,
     tokens: &[LexToken],
-    flow: &FileFlow,
-    options: &ScopeOptions<'_>,
+    flow: &'a FileFlow,
+    options: &ScopeOptions<'a>,
+    events: Option<&mut Vec<Event<'a>>>,
 ) -> Collected {
     let mut units_of: FxHashMap<NodeId, SmallVec<[UnitId; 2]>> = FxHashMap::default();
     for cfg in flow.units().iter().skip(1) {
@@ -260,6 +269,9 @@ pub(crate) fn collect(
         units_of,
         elided: options.elided,
         fragment: options.fragment,
+        events: events.is_some().then(Vec::new),
+        where_span: None,
+        run_target_span: None,
         out: Collected {
             fragment: options.fragment,
             lost_include: !options.elided_includes.is_empty(),
@@ -269,6 +281,9 @@ pub(crate) fn collect(
     };
     let main = UnitId::from_index(0);
     c.list(program, main, BlockId::ROUTINE, &mut SmallVec::new());
+    if let (Some(events), Some(log)) = (events, c.events) {
+        *events = log;
+    }
     c.out
 }
 
@@ -282,6 +297,11 @@ struct Collector<'a> {
     elided: &'a [u32],
     /// An include file checked alone.
     fragment: bool,
+    events: Option<Vec<Event<'a>>>,
+    /// The `WHERE` of the `FIND` being read.
+    where_span: Option<Span>,
+    /// The target of the `RUN VALUE(...)` being read, which is no argument.
+    run_target_span: Option<Span>,
     out: Collected,
 }
 
@@ -323,6 +343,28 @@ struct Scan<'c> {
     /// `h::f` write.
     targets: &'c [Span],
     context: u32,
+    /// Log the names for the bound buffers, and make no reference.
+    names_only: bool,
+}
+
+impl Scan<'static> {
+    /// The scan that logs the names of `s` and makes no reference.
+    fn names(s: &Statement, unit: UnitId, block: BlockId, context: u32) -> Self {
+        Self {
+            unit,
+            block,
+            header_of: None,
+            stmt: s.id,
+            origin: s.span.start,
+            form: Form::Known,
+            write: None,
+            writes: &[],
+            consumed: &[],
+            targets: &[],
+            context,
+            names_only: true,
+        }
+    }
 }
 
 impl<'a> Collector<'a> {
@@ -343,6 +385,12 @@ impl<'a> Collector<'a> {
         lo..hi.max(lo)
     }
 
+    fn log(&mut self, event: Event<'a>) {
+        if let Some(events) = &mut self.events {
+            events.push(event);
+        }
+    }
+
     fn list(
         &mut self,
         stmts: StmtList,
@@ -358,12 +406,13 @@ impl<'a> Collector<'a> {
 
     fn stmt(
         &mut self,
-        s: &Statement,
+        s: &'a Statement,
         unit: UnitId,
         block: BlockId,
         enclosing: &mut SmallVec<[BlockId; 4]>,
     ) {
         let pools = self.pools;
+        self.log(Event::Statement(s));
         let place = Place {
             unit,
             block,
@@ -376,27 +425,17 @@ impl<'a> Collector<'a> {
                 body, is_prototype, ..
             } => {
                 if !*is_prototype {
-                    self.unit_body(s, *body);
+                    self.unit_body(s, *body, None);
                 }
             }
-            SK::Function { body, .. } => self.unit_body(s, *body),
+            SK::Function { body, .. } => self.unit_body(s, *body, None),
             SK::Method {
                 body, parameters, ..
-            } => {
-                if let Some(&u) = self.units_of.get(&s.id).and_then(|v| v.first()) {
-                    self.declare_list(*parameters, u);
-                }
-                self.unit_body(s, *body);
-            }
+            } => self.unit_body(s, *body, Some(*parameters)),
             SK::Constructor {
                 body, parameters, ..
-            } => {
-                if let Some(&u) = self.units_of.get(&s.id).and_then(|v| v.first()) {
-                    self.declare_list(*parameters, u);
-                }
-                self.unit_body(s, *body);
-            }
-            SK::Destructor { body } => self.unit_body(s, *body),
+            } => self.unit_body(s, *body, Some(*parameters)),
+            SK::Destructor { body } => self.unit_body(s, *body, None),
             SK::Property(def) => {
                 self.out
                     .variables
@@ -404,23 +443,27 @@ impl<'a> Collector<'a> {
                 let units: SmallVec<[UnitId; 2]> =
                     self.units_of.get(&s.id).cloned().unwrap_or_default();
                 for u in units {
-                    let body = match self.cfg(u).unit().kind {
-                        UnitKind::PropertyGet => def.get_body,
-                        _ => {
-                            self.declare_list(def.set_parameters, u);
-                            def.set_body
-                        }
+                    let (body, parameters) = match self.cfg(u).unit().kind {
+                        UnitKind::PropertyGet => (def.get_body, None),
+                        _ => (def.set_body, Some(def.set_parameters)),
                     };
+                    self.log(Event::EnterUnit(u));
+                    if let Some(parameters) = parameters {
+                        self.declare_list(parameters, u);
+                    }
                     if let Some(body) = body {
                         self.list(body, u, BlockId::ROUTINE, &mut SmallVec::new());
                     }
+                    self.log(Event::LeaveUnit);
                 }
             }
             SK::Class { body, .. } => self.list(*body, unit, block, enclosing),
             SK::Interface { .. } => {}
             SK::On { kind } => self.on(s, kind, unit),
             SK::TriggerProcedure(def) => {
-                let table = trigger_table(def.event, self.pools.ident(def.target));
+                let table = trigger_table(def.event, pools.ident(def.target));
+                let event = event_of(def.event);
+                self.log(Event::OpenTrigger { event, table });
                 self.trigger_buffers(unit, table, &def.referencing, def.target.span);
             }
             SK::Do { body, .. } | SK::Repeat { body, .. } | SK::ForEach { body, .. } => {
@@ -434,11 +477,15 @@ impl<'a> Collector<'a> {
                     .variables
                     .push((unit, fold(self.pools.ident(*error_var))));
                 let b = self.cfg(unit).block_of(s.id).unwrap_or(block);
+                self.log(Event::EnterBlock(Binder::Plain));
                 self.list(*body, unit, b, enclosing);
+                self.log(Event::LeaveBlock);
             }
             SK::Finally { body } => {
                 let b = self.cfg(unit).block_of(s.id).unwrap_or(block);
+                self.log(Event::EnterBlock(Binder::Plain));
                 self.list(*body, unit, b, enclosing);
+                self.log(Event::LeaveBlock);
             }
             SK::If {
                 then_branch,
@@ -475,6 +522,7 @@ impl<'a> Collector<'a> {
                 }
             }
             SK::PreprocIf(p) => {
+                self.log(Event::EnterPreprocIf);
                 self.list(p.then_branch, unit, block, enclosing);
                 for (_, b) in &p.elseif_branches {
                     self.list(*b, unit, block, enclosing);
@@ -482,6 +530,7 @@ impl<'a> Collector<'a> {
                 if let Some(e) = &p.else_branch {
                     self.list(*e, unit, block, enclosing);
                 }
+                self.log(Event::LeavePreprocIf);
             }
             SK::Block(list) => self.list(*list, unit, block, enclosing),
             SK::VariableDeclarationList(list) => {
@@ -493,8 +542,17 @@ impl<'a> Collector<'a> {
             | SK::DefineParameter { .. }
             | SK::DefineBuffer { .. }
             | SK::DefineTempTable { .. } => self.declare(s, unit),
+            SK::DefineDataSource { source_buffers, .. } => {
+                for buffer in source_buffers {
+                    let at = buffer.name.span;
+                    self.log(Event::Name {
+                        name: &self.src[at.start as usize..at.end as usize],
+                        at,
+                        place: Operand::Record,
+                    });
+                }
+            }
             SK::DefineDataset { .. }
-            | SK::DefineDataSource { .. }
             | SK::DefineStream { .. }
             | SK::DefineFrame { .. }
             | SK::DefineEvent { .. }
@@ -546,7 +604,11 @@ impl<'a> Collector<'a> {
             | SK::Down { .. }
             | SK::Up { .. }
             | SK::WaitFor { .. } => self.skipped(s, unit, block, enclosing),
-            SK::Find { buffer, .. } => {
+            SK::Find {
+                buffer,
+                where_clause,
+                ..
+            } => {
                 let context = self.context(enclosing);
                 let lock = self.lock_in(s.span, Some(buffer.span));
                 let end = self.phrase_end(self.range(s.span), s.span.end);
@@ -566,6 +628,9 @@ impl<'a> Collector<'a> {
                 self.out.contexts[context as usize]
                     .phrase
                     .push(Phrase::Ref(r));
+                if let Some(where_clause) = where_clause {
+                    self.where_span = Some(self.pools.expr(*where_clause).span);
+                }
                 self.out.reads.push(RawRead {
                     unit,
                     block,
@@ -584,6 +649,7 @@ impl<'a> Collector<'a> {
                     ..Spans::default()
                 };
                 self.scan_stmt(s.span, place, spans, context);
+                self.where_span = None;
             }
             SK::Create {
                 target: CreateTarget::Name(name),
@@ -619,8 +685,10 @@ impl<'a> Collector<'a> {
                 ..
             } => {
                 let context = self.context(enclosing);
-                self.buffer_ref(unit, block, from, None, context);
+                let r = self.buffer_ref(unit, block, from, None, context);
+                self.place_last(r, Operand::Source);
                 let r = self.buffer_ref(unit, block, target, Some(UpdateKind::BufferCopy), context);
+                self.place_last(r, Operand::Target);
                 self.out.contexts[context as usize]
                     .phrase
                     .push(Phrase::Ref(r));
@@ -638,8 +706,10 @@ impl<'a> Collector<'a> {
                 ..
             } => {
                 let context = self.context(enclosing);
-                self.buffer_ref(unit, block, from, None, context);
-                self.buffer_ref(unit, block, target, None, context);
+                let r = self.buffer_ref(unit, block, from, None, context);
+                self.place_last(r, Operand::Source);
+                let r = self.buffer_ref(unit, block, target, None, context);
+                self.place_last(r, Operand::Target);
                 let spans = Spans {
                     consumed: &[from.span.cover(target.span)],
                     ..Spans::default()
@@ -667,11 +737,15 @@ impl<'a> Collector<'a> {
                     RunTarget::Literal { name_span, .. } => smallvec::smallvec![*name_span],
                     RunTarget::Dynamic(_) => SmallVec::new(),
                 };
+                if let RunTarget::Dynamic(target) = target {
+                    self.run_target_span = Some(self.pools.expr(*target).span);
+                }
                 let spans = Spans {
                     consumed: &name,
                     ..Spans::default()
                 };
                 self.scan_stmt(s.span, place, spans, context);
+                self.run_target_span = None;
             }
             SK::StreamIo { operation, .. } => {
                 let context = self.context(enclosing);
@@ -919,16 +993,23 @@ impl<'a> Collector<'a> {
             .any(|t| !matches!(t.kind, Kind::Period | Kind::NoError))
     }
 
-    fn unit_body(&mut self, s: &Statement, body: StmtList) {
+    /// The `parameters` of a method or constructor header are definitions of
+    /// its unit.
+    fn unit_body(&mut self, s: &'a Statement, body: StmtList, mut parameters: Option<StmtList>) {
         let Some(units) = self.units_of.get(&s.id).cloned() else {
             return;
         };
         for u in units {
+            self.log(Event::EnterUnit(u));
+            if let Some(parameters) = parameters.take() {
+                self.declare_list(parameters, u);
+            }
             self.list(body, u, BlockId::ROUTINE, &mut SmallVec::new());
+            self.log(Event::LeaveUnit);
         }
     }
 
-    fn on(&mut self, s: &Statement, kind: &OnKind, unit: UnitId) {
+    fn on(&mut self, s: &'a Statement, kind: &'a OnKind, unit: UnitId) {
         let body = match kind {
             OnKind::UiEvent {
                 action: OnAction::Block(b),
@@ -943,22 +1024,52 @@ impl<'a> Collector<'a> {
         let Some(&u) = self.units_of.get(&s.id).and_then(|v| v.first()) else {
             return;
         };
-        if let OnKind::DbEvent {
-            event,
-            target,
-            referencing,
-            ..
-        } = kind
-        {
-            let table = trigger_table(*event, self.pools.ident(*target));
-            self.trigger_buffers(u, table, referencing, target.span);
+        let pools = self.pools;
+        let db_event = match kind {
+            OnKind::DbEvent {
+                event,
+                target,
+                referencing,
+                ..
+            } => {
+                let table = trigger_table(*event, pools.ident(*target));
+                Some((event_of(*event), table, referencing, target.span))
+            }
+            _ => None,
+        };
+        if let Some((event, table, ..)) = db_event {
+            self.log(Event::OnTable { event, table });
+        }
+        match db_event {
+            Some((event, ..)) => self.log(Event::EnterTrigger(u, event)),
+            None => self.log(Event::EnterUnit(u)),
+        }
+        if let Some((event, table, referencing, at)) = db_event {
+            self.log(Event::OpenTrigger { event, table });
+            self.trigger_buffers(u, table, referencing, at);
         }
         let _ = unit;
-        let body = self.pools.stmt(*body);
+        let body = pools.stmt(*body);
         match &body.kind {
-            SK::Do { body, .. } => self.list(*body, u, BlockId::ROUTINE, &mut SmallVec::new()),
+            // The `DO` of the trigger block has no flow block of its own.
+            SK::Do {
+                body: inner,
+                records,
+                ..
+            } => {
+                self.log(Event::Statement(body));
+                self.log(Event::EnterBlock(self.binder(body)));
+                for record in pools.stmts.header_records(*records) {
+                    let name = pools.ident(record.name);
+                    let form = StatementForm::of_header(&body.kind, record.strength);
+                    self.log(Event::HeaderName { name, form });
+                }
+                self.list(*inner, u, BlockId::ROUTINE, &mut SmallVec::new());
+                self.log(Event::LeaveBlock);
+            }
             _ => self.stmt(body, u, BlockId::ROUTINE, &mut SmallVec::new()),
         }
+        self.log(Event::LeaveUnit);
     }
 
     fn trigger_buffers(&mut self, unit: UnitId, table: &str, r: &TriggerReferencing, at: Span) {
@@ -968,15 +1079,29 @@ impl<'a> Collector<'a> {
             names.push((self.pools.ident(*b), b.span));
         }
         for (name, span) in names {
-            self.out.buffers.push(DefBuffer {
+            self.define(DefBuffer {
                 name: name.to_string(),
                 unit,
                 kind: BufferKind::Trigger,
                 table: table.to_string(),
                 temp_table: false,
                 at: span,
+                table_at: at,
             });
         }
+    }
+
+    fn temp_table(&mut self, temp_table: DefTempTable) {
+        let like = temp_table.like.is_some();
+        self.out.temp_tables.push(temp_table);
+        if like {
+            self.log(Event::Like(self.out.temp_tables.len() - 1));
+        }
+    }
+
+    fn define(&mut self, buffer: DefBuffer) {
+        self.out.buffers.push(buffer);
+        self.log(Event::Definition(self.out.buffers.len() - 1));
     }
 
     fn declare_list(&mut self, stmts: StmtList, unit: UnitId) {
@@ -997,13 +1122,14 @@ impl<'a> Collector<'a> {
                 ParameterType::Variable { name, .. } => {
                     self.out.variables.push((unit, fold(pools.ident(*name))));
                 }
-                ParameterType::Buffer { name, target } => self.out.buffers.push(DefBuffer {
+                ParameterType::Buffer { name, target } => self.define(DefBuffer {
                     name: pools.ident(*name).to_string(),
                     unit,
                     kind: BufferKind::Parameter,
                     table: pools.ident(*target).to_string(),
                     temp_table: false,
                     at: name.span,
+                    table_at: target.span,
                 }),
                 ParameterType::Handle { .. } => {}
             },
@@ -1015,10 +1141,11 @@ impl<'a> Collector<'a> {
                 is_new_global_shared,
                 ..
             } => {
-                let (table, temp_table) = match target {
-                    BufferTarget::Table(t) => (pools.ident(*t).to_string(), false),
-                    BufferTarget::TempTable(t) => (pools.ident(*t).to_string(), true),
+                let (table_at, temp_table) = match target {
+                    BufferTarget::Table(t) => (*t, false),
+                    BufferTarget::TempTable(t) => (*t, true),
                 };
+                let table = pools.ident(table_at).to_string();
                 let kind = if *is_new_shared || *is_new_global_shared {
                     BufferKind::NewShared
                 } else if *is_shared {
@@ -1026,16 +1153,17 @@ impl<'a> Collector<'a> {
                 } else {
                     BufferKind::Defined
                 };
-                self.out.buffers.push(DefBuffer {
+                self.define(DefBuffer {
                     name: pools.ident(*name).to_string(),
                     unit,
                     kind,
                     table,
                     temp_table,
                     at: name.span,
+                    table_at: table_at.span,
                 });
             }
-            SK::DefineTempTable(def) => self.out.temp_tables.push(DefTempTable {
+            SK::DefineTempTable(def) => self.temp_table(DefTempTable {
                 name: pools.ident(def.name).to_string(),
                 unit,
                 no_undo: def.no_undo,
@@ -1044,10 +1172,8 @@ impl<'a> Collector<'a> {
                     .iter()
                     .map(|f| fold(pools.ident(f.name)))
                     .collect(),
-                like: def
-                    .like_table
-                    .as_ref()
-                    .map(|l| fold(last_segment(pools.ident(*l)))),
+                like: def.like_table.as_ref().map(|l| fold(pools.ident(*l))),
+                like_at: def.like_table.map_or(0, |l| l.span.start),
             }),
             _ => {}
         }
@@ -1066,6 +1192,16 @@ impl<'a> Collector<'a> {
         (self.out.refs.len() - 1) as u32
     }
 
+    /// Set the position of the reference `index`, which was logged last.
+    fn place_last(&mut self, index: u32, operand: Operand) {
+        if let Some(Event::Reference { index: last, place }) =
+            self.events.as_mut().and_then(|e| e.last_mut())
+        {
+            assert!(*last == index, "the reference was logged last");
+            *place = Some(operand);
+        }
+    }
+
     fn buffer_ref(
         &mut self,
         unit: UnitId,
@@ -1074,7 +1210,7 @@ impl<'a> Collector<'a> {
         write: Option<UpdateKind>,
         context: u32,
     ) -> u32 {
-        self.push_ref(RawRef {
+        let index = self.push_ref(RawRef {
             unit,
             block,
             header_of: None,
@@ -1088,7 +1224,9 @@ impl<'a> Collector<'a> {
             form: Form::Known,
             context,
             stmt: None,
-        })
+        });
+        self.log(Event::Reference { index, place: None });
+        index
     }
 
     /// Whether text the file does not show may stand in a read from `start`
@@ -1206,7 +1344,7 @@ impl<'a> Collector<'a> {
 
     fn block_stmt(
         &mut self,
-        s: &Statement,
+        s: &'a Statement,
         body: StmtList,
         unit: UnitId,
         parent: BlockId,
@@ -1225,7 +1363,16 @@ impl<'a> Collector<'a> {
                 .filter(|&e| e >= s.span.start && e <= s.span.end)
                 .unwrap_or(s.span.end),
         };
+        self.log(Event::EnterBlock(self.binder(s)));
+        if let SK::ForEach {
+            where_clause: Some(where_clause),
+            ..
+        } = &s.kind
+        {
+            self.where_span = Some(self.pools.expr(*where_clause).span);
+        }
         let phrases = self.header(s, header, unit, parent, b, kind, enclosing);
+        self.where_span = None;
         let pushed = !phrases.is_empty();
         if pushed {
             self.out.block_phrases.insert((unit, b), phrases);
@@ -1234,6 +1381,22 @@ impl<'a> Collector<'a> {
         self.list(body, unit, b, enclosing);
         if pushed {
             enclosing.pop();
+        }
+        self.log(Event::LeaveBlock);
+    }
+
+    /// The kind of the block of `s` for the default buffers.
+    fn binder(&self, s: &Statement) -> Binder {
+        let records = match &s.kind {
+            SK::ForEach { .. } => return Binder::For,
+            SK::Repeat { .. } => return Binder::Repeat,
+            SK::Do { records, .. } => self.pools.stmts.header_records(*records),
+            _ => &[],
+        };
+        match records.first().map(|r| r.strength) {
+            Some(HeaderStrength::Strong) => Binder::DoFor,
+            Some(HeaderStrength::Preselect) => Binder::DoPreselect,
+            None => Binder::Plain,
         }
     }
 
@@ -1345,6 +1508,8 @@ impl<'a> Collector<'a> {
                 stmt: None,
             });
             own.push(r);
+            let form = StatementForm::of_header(&s.kind, HeaderStrength::Strong);
+            self.log(Event::Header { index: r, form });
         }
         for (j, rk, prange) in &phrases {
             let (name, span) = self.name_text(toks, *j);
@@ -1366,6 +1531,12 @@ impl<'a> Collector<'a> {
                 stmt: None,
             });
             own.push(r);
+            let form = if is_for {
+                StatementForm::ForEach
+            } else {
+                StatementForm::of_header(&s.kind, HeaderStrength::Preselect)
+            };
+            self.log(Event::Header { index: r, form });
             let end = match toks.get(prange.end) {
                 Some(t) => t.start as u32,
                 None => self.phrase_end(range.clone(), header.end),
@@ -1412,6 +1583,7 @@ impl<'a> Collector<'a> {
             consumed: &consumed,
             targets: &[],
             context,
+            names_only: false,
         };
         self.scan(range, &scan);
         own
@@ -1436,14 +1608,10 @@ impl<'a> Collector<'a> {
 
     fn name_text(&self, toks: &[Token], i: usize) -> (String, Span) {
         let end = self.skip_name(toks, i);
-        let start = toks[i].start;
-        let stop = toks[end - 1].end;
+        let span = token_span(toks, i, end);
         (
-            self.src[start..stop].to_string(),
-            Span {
-                start: start as u32,
-                end: stop as u32,
-            },
+            self.src[span.start as usize..span.end as usize].to_string(),
+            span,
         )
     }
 
@@ -1465,6 +1633,7 @@ impl<'a> Collector<'a> {
         let first = toks[0].kind;
         let second = toks.get(1).map(|t| t.kind);
         let context = self.context(enclosing);
+        self.bound_names(first, range.clone(), &Scan::names(s, unit, block, context));
         let (form, write) = match first {
             Kind::Define | Kind::Form => {
                 self.skipped_definition(toks, unit);
@@ -1526,8 +1695,34 @@ impl<'a> Collector<'a> {
             consumed: except.as_slice(),
             targets: &[],
             context,
+            names_only: false,
         };
         self.scan(range, &scan);
+    }
+
+    /// The names that bind with two databases and are no references: those of
+    /// a `FORM`, which displays no record until a later statement, and the
+    /// records of the functions of a `REPOSITION`, as in `ROWID(t)`.
+    fn bound_names(&mut self, first: Kind, range: std::ops::Range<usize>, names: &Scan) {
+        if self.events.is_none() {
+            return;
+        }
+        if first == Kind::Form {
+            return self.scan(range, names);
+        }
+        if first != Kind::Reposition {
+            return;
+        }
+        for i in range.clone() {
+            let prev = (i > range.start).then(|| self.tokens[i - 1].kind);
+            if self.record_function(i, prev).is_none() {
+                continue;
+            }
+            let end = (i..range.end)
+                .find(|&at| self.tokens[at].kind == Kind::RightParen)
+                .unwrap_or(range.end);
+            self.scan(i..end, names);
+        }
     }
 
     /// The span of each name of the `EXCEPT` list of an `UPDATE`, `SET`,
@@ -1610,24 +1805,28 @@ impl<'a> Collector<'a> {
                 name,
                 buffers,
             });
+            self.log(Event::Query(self.out.queries.len() - 1));
             return;
         }
         let mut fields = Vec::new();
         let mut like = None;
+        let mut like_at = 0;
         for (j, t) in toks.iter().enumerate() {
             if t.kind == Kind::Field && self.name_at(toks, j + 1) {
                 fields.push(fold(self.text(&toks[j + 1])));
             }
             if t.kind == Kind::Like && j == at + 2 && self.name_at(toks, j + 1) {
-                like = Some(fold(last_segment(&self.name_text(toks, j + 1).0)));
+                like = Some(fold(&self.name_text(toks, j + 1).0));
+                like_at = u32::try_from(toks[j + 1].start).unwrap_or(u32::MAX);
             }
         }
-        self.out.temp_tables.push(DefTempTable {
+        self.temp_table(DefTempTable {
             name,
             unit,
             no_undo: true,
             fields,
             like,
+            like_at,
         });
     }
 
@@ -1686,6 +1885,10 @@ impl<'a> Collector<'a> {
                 context,
                 stmt: None,
             });
+            self.log(Event::Reference {
+                index: r,
+                place: None,
+            });
             self.out.contexts[context as usize]
                 .phrase
                 .push(Phrase::Ref(r));
@@ -1724,6 +1927,7 @@ impl<'a> Collector<'a> {
                 name,
                 buffers,
             });
+            self.log(Event::Query(self.out.queries.len() - 1));
         }
         let scan = Scan {
             unit,
@@ -1737,6 +1941,7 @@ impl<'a> Collector<'a> {
             consumed: &consumed,
             targets: &[],
             context,
+            names_only: false,
         };
         self.scan(base..base + toks.len(), &scan);
     }
@@ -1827,6 +2032,7 @@ impl<'a> Collector<'a> {
             consumed: spans.consumed,
             targets: spans.targets,
             context,
+            names_only: false,
         };
         self.scan(range, &scan);
     }
@@ -1883,7 +2089,18 @@ impl<'a> Collector<'a> {
                 .filter(|&p| p >= range.start)
                 .map(|p| self.tokens[p].kind);
             if prev.is_some_and(names_no_record) {
-                i = self.skip_name(&self.tokens, i);
+                let end = self.skip_name(&self.tokens, i);
+                if prev == Some(Kind::New)
+                    && self.tokens.get(end).map(|t| t.kind) != Some(Kind::LeftParen)
+                    && let Some(name) = self.src.get(t.start..self.tokens[end - 1].end)
+                {
+                    self.log(Event::Name {
+                        name,
+                        at: token_span(&self.tokens, i, end),
+                        place: Operand::MarkedFunction,
+                    });
+                }
+                i = end;
                 continue;
             }
             let end = self.skip_name(&self.tokens, i);
@@ -1932,6 +2149,17 @@ impl<'a> Collector<'a> {
                 i = end;
                 continue;
             };
+            if sc.names_only {
+                if let Some(name) = self.src.get(span.start as usize..span.end as usize) {
+                    self.log(Event::Name {
+                        name,
+                        at: span,
+                        place: self.record_function(i, prev).unwrap_or(Operand::Field),
+                    });
+                }
+                i = end;
+                continue;
+            }
             let passed = prev == Some(Kind::Buffer)
                 && self.tokens.get(end).map(|t| t.kind) != Some(Kind::Colon);
             // `AVAILABLE(db.t)` as much as `AVAILABLE db.t`.
@@ -1952,7 +2180,8 @@ impl<'a> Collector<'a> {
                         | Kind::Rowid
                 )
             );
-            self.out.refs.push(RawRef {
+            let place = self.events.is_some().then(|| self.place(i, end, prev));
+            let index = self.push_ref(RawRef {
                 unit: sc.unit,
                 block: sc.block,
                 header_of: sc.header_of,
@@ -1967,8 +2196,52 @@ impl<'a> Collector<'a> {
                 context: sc.context,
                 stmt: Some(sc.stmt),
             });
+            let place = place.flatten();
+            self.log(Event::Reference { index, place });
             i = end;
         }
+    }
+
+    /// The position of the name from the token `i` to `end`, where its words
+    /// show it: a record function, `BUFFER t` or a `WHERE` of `FIND`.
+    fn place(&self, i: usize, end: usize, prev: Option<Kind>) -> Option<Operand> {
+        if prev == Some(Kind::Buffer) {
+            let attribute = self.tokens.get(end).map(|t| t.kind) == Some(Kind::Colon);
+            return Some(if attribute {
+                Operand::BufferAttribute
+            } else {
+                Operand::BufferArgument
+            });
+        }
+        if let Some(operand) = self.record_function(i, prev) {
+            return Some(operand);
+        }
+        let at = self.tokens[i].start;
+        if self.run_target_span.is_some_and(|t| inside(t, at)) {
+            return Some(Operand::Tail);
+        }
+        self.where_span
+            .is_some_and(|w| inside(w, at))
+            .then_some(Operand::Where)
+    }
+
+    /// The operand kind that the built-in before the name at `i` gives it.
+    fn record_function(&self, i: usize, prev: Option<Kind>) -> Option<Operand> {
+        let parenthesized = prev == Some(Kind::LeftParen);
+        let at = i.checked_sub(if parenthesized { 2 } else { 1 })?;
+        let function = self.tokens[at];
+        // `h:ERROR` is an attribute, and only some functions go without
+        // parentheses: `RETURN ERROR x` calls none.
+        if at > 0 && self.tokens[at - 1].kind == Kind::Colon {
+            return None;
+        }
+        let bare = matches!(
+            function.kind,
+            Kind::Available | Kind::Ambiguous | Kind::Locked | Kind::CurrentChanged | Kind::New
+        );
+        (parenthesized || bare)
+            .then(|| record_function_operand(self.text(&function)))
+            .flatten()
     }
 
     /// Whether the token at `i` starts an aggregate phrase: `TOTAL`, `COUNT`,
@@ -2059,6 +2332,10 @@ impl<'a> Collector<'a> {
             hidden,
             false,
         );
+        self.log(Event::CanFind {
+            read: self.out.reads.len(),
+            private: private as usize,
+        });
         self.out.reads.push(RawRead {
             unit: sc.unit,
             block: sc.block,
@@ -2088,6 +2365,7 @@ impl<'a> Collector<'a> {
             consumed: sc.consumed,
             targets: sc.targets,
             context,
+            names_only: sc.names_only,
         };
         self.scan(after..close.saturating_sub(1).max(after), &scan);
         close
@@ -2105,6 +2383,14 @@ impl Cover for Span {
             start: self.start.min(other.start),
             end: self.end.max(other.end),
         }
+    }
+}
+
+/// The span of the tokens `start..end`.
+fn token_span(toks: &[Token], start: usize, end: usize) -> Span {
+    Span {
+        start: toks[start].start as u32,
+        end: toks[end - 1].end as u32,
     }
 }
 
@@ -2130,6 +2416,18 @@ fn trigger_table(event: DbTriggerEvent, target: &str) -> &str {
     match event {
         DbTriggerEvent::Assign => target.rsplit_once('.').map_or(target, |(table, _)| table),
         _ => target,
+    }
+}
+
+fn event_of(event: DbTriggerEvent) -> TriggerEvent {
+    match event {
+        DbTriggerEvent::Write => TriggerEvent::Write,
+        DbTriggerEvent::Create => TriggerEvent::Create,
+        DbTriggerEvent::Delete => TriggerEvent::Delete,
+        DbTriggerEvent::Find => TriggerEvent::Find,
+        DbTriggerEvent::Assign => TriggerEvent::Assign,
+        DbTriggerEvent::ReplicationCreate => TriggerEvent::ReplicationCreate,
+        DbTriggerEvent::ReplicationDelete | DbTriggerEvent::ReplicationWrite => TriggerEvent::Other,
     }
 }
 

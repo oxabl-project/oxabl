@@ -35,7 +35,7 @@ env:
 
 jobs:
   nightly:
-    name: Mutants ${{ matrix.package }} (${{ matrix.shard }}/12)
+    name: Mutants ${{ matrix.package }} (${{ matrix.shard }}/16)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.package == '')
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         package: [oxabl_schema, oxabl_preprocessor]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
@@ -56,7 +56,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           rc=0
-          cargo xtask mutants -p "$PACKAGE" --shard "$SHARD/12" --sharding round-robin -j 2 || rc=$?
+          cargo xtask mutants -p "$PACKAGE" --shard "$SHARD/16" --sharding round-robin -j 2 || rc=$?
           # 0: every mutant was caught. 2: some survived and 3: some timed out;
           # the next step judges both against the baseline. Any other status
           # (a failed baseline test run) fails the job.
@@ -69,7 +69,7 @@ jobs:
           PACKAGE: ${{ matrix.package }}
           SHARD: ${{ matrix.shard }}
         run: |
-          echo "### Mutants: \`$PACKAGE\` (shard $SHARD/12)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Mutants: \`$PACKAGE\` (shard $SHARD/16)" >> "$GITHUB_STEP_SUMMARY"
           cargo xtask mutants --check-baseline mutants.out | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
