@@ -156,6 +156,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
 - Statements that do not do what they show (strict.pitfalls, PF)
     - assign-when-order
     - empty-then
+    - run-surplus-parenthesis
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)

@@ -43,6 +43,7 @@ pub mod output_overwritten;
 pub mod persistent_procedure_leak;
 pub(crate) mod pitfall_support;
 pub mod procedure_wide_transaction;
+pub mod run_surplus_parenthesis;
 pub mod run_value;
 pub mod scope_widened;
 mod security_support;
@@ -246,3 +247,6 @@ pub const PF001: &str = "PF001";
 
 /// Diagnostic code for `empty-then` (PF003).
 pub const PF003: &str = "PF003";
+
+/// Diagnostic code for `run-surplus-parenthesis` (PF004).
+pub const PF004: &str = "PF004";

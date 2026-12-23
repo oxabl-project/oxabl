@@ -36,7 +36,7 @@ use crate::rules::{
     unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
     whole_index_scan,
 };
-use crate::rules::{PF001, PF003, assign_when_order, empty_then};
+use crate::rules::{PF001, PF003, PF004, assign_when_order, empty_then, run_surplus_parenthesis};
 use crate::shared::RunShared;
 
 /// Names of the built-in rule groups.
@@ -1337,6 +1337,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         empty_then::DESCRIPTION,
         empty_then::DEFAULT_SEVERITY,
         empty_then::run,
+    ),    strict_rule(
+        PF004,
+        run_surplus_parenthesis::NAME,
+        run_surplus_parenthesis::GROUP,
+        run_surplus_parenthesis::DESCRIPTION,
+        run_surplus_parenthesis::DEFAULT_SEVERITY,
+        run_surplus_parenthesis::run,
     ),];
 
 /// A syntactic strict rule: context-free, and in preview until its

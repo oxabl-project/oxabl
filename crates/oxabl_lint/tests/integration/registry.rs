@@ -205,6 +205,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("ABLSEC022", "credential-stored-plain", "security", warning),
             ("PF001", "assign-when-order", "strict.pitfalls", warning),
             ("PF003", "empty-then", "strict.pitfalls", warning),
+            ("PF004", "run-surplus-parenthesis", "strict.pitfalls", error),
         ]
     );
     for rule in registry
