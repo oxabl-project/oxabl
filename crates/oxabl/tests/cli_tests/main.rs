@@ -103,6 +103,7 @@ mod panic_containment_cli;
 mod parity_cli;
 mod preprocessor_limits;
 mod publish_from_cli;
+mod qualified_buffer_cli;
 mod qualified_record_cli;
 mod quick_fix_cli;
 #[cfg(unix)]

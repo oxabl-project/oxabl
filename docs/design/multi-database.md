@@ -727,6 +727,14 @@ In single mode the order of today stays (`strip_db_qualifier`). A field use foun
 
 A use found by step 2 depends on the tables of a database named `x` too: a new table of `x` that `y` names or abbreviates turns it into the record `x.y` (93, MN18). So the key follows `database_named`, the lookup of step 1, and not the spelling of `x`. When `database_named(x)` answers (a name of `databases` with or without a file, `DICTDB` or a declared alias), the use records `In(<the logical name it gives>)`, `y` (kind `field-position`, with its lookup row), with `via` `dictdb` or `alias` when `x` is one: the key that a record-position `dictdb.t` or `app.t` records. A new table `cust` of `ledger` then reaches `IF AVAILABLE dictdb.cust`, and a reorder or an alias change reaches it through the layout rule of `db check`. When `database_named(x)` does not answer and `x` is a record (`customer.name`, where `customer` is a table or a buffer, the case of most two-part names), the file records one qualifier edge `q:x` (the folded `x`, deduplicated per file) and no field-position row (its table part `x` still records its own key, `Any`, `customer`, so a new `customer` in another database reaches it): only a layout that adds a database or an alias `x` can move them, and the layout rule of `db check` lists each file that has one ("How each consumer sees a use"). The cost: a key row and an edge for every `x.y` would about double the usage rows of a file and add an edge for each distinct qualified field; one edge for each distinct qualifier is a few tens per file, the tables and buffers it names, as many as its `SchemaTable` edges ("How a schema change reaches a name").
 
+### A database name in front of a named buffer
+
+`db.b` and `db.b.f` name the buffer `b` and its field when `b` is a buffer of the file for a table of a database, in both modes. OpenEdge 12.8 compiles them in expressions, `WHERE`, `BY`, the left side of `ASSIGN` and record phrases. It refuses a database that is not connected (855) and a database name in front of a temp-table (1832).
+
+- In multi mode `db` must name the database of the table. Any other qualifier keeps the reading of the sections above. The buffer binds no default buffer, so there is no new binding rule.
+- In single mode oxabl does not check `db`, as for `db.t`. A qualifier that names no known database takes `db.b.f` only when `f` is a field of the table, because a package-qualified type has the same shape.
+- A buffer that has the name of its table keeps the reading of the table.
+
 ### What stays unknown
 
 - An alias that `CREATE ALIAS` makes at run time (MA02) and that `aliases` does not declare. `q.t` with an unknown `q` resolves to nothing and gives no finding, and a statement that opens it taints by written name (MB45). It is a gap of the usage index for every table that `t` names or abbreviates, and it has a dependency edge to each (see `oxabl_index` above).

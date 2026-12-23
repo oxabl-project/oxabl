@@ -1059,11 +1059,19 @@ impl<'a> Walker<'a> {
                 // to this block, so bind that same symbol here. Only a name no
                 // buffer answers to is a schema table's default buffer, which is
                 // minted at block scope.
-                if let Some((folded, existing)) = self.lookup_fid(buffer).and_then(|folded| {
+                let in_scope = self.lookup_fid(buffer).and_then(|folded| {
                     self.tree
                         .resolve(scope, NamespaceId::Buffers, folded)
                         .map(|sym| (folded, sym))
-                }) {
+                });
+                let in_scope = in_scope.or_else(|| {
+                    let written = self.ctx.pools.ident(*buffer);
+                    let declared = (&self.tree, &self.symbols);
+                    let sym = qualified_record(self.ctx.schema, declared, written, scope)?;
+                    let folded = self.tree.names().lookup(&self.symbols.get(sym).name)?;
+                    Some((folded, sym))
+                });
+                if let Some((folded, existing)) = in_scope {
                     self.tree
                         .get_mut(bs)
                         .bind(NamespaceId::Buffers, folded, existing);
@@ -9416,10 +9424,18 @@ impl<'a> ResolveWalker<'a> {
         scope: ScopeId,
         namespaces: &[NamespaceId],
     ) -> Option<SymbolId> {
-        let name = self.fid(id)?;
-        namespaces
-            .iter()
-            .find_map(|&ns| self.tree.resolve(scope, ns, name))
+        self.fid(id)
+            .and_then(|name| {
+                namespaces
+                    .iter()
+                    .find_map(|&ns| self.tree.resolve(scope, ns, name))
+            })
+            .or_else(|| {
+                let record = namespaces.contains(&NamespaceId::Buffers);
+                let written = record.then(|| self.ctx.pools.ident(*id))?;
+                let declared = (self.tree, &*self.symbols);
+                qualified_record(self.ctx.schema, declared, written, scope)
+            })
     }
 
     fn lookup_name(
@@ -9961,6 +9977,27 @@ impl<'a> ResolveWalker<'a> {
             return false;
         }
 
+        // `database.buffer.field`. Where no database name is known for the qualifier, the
+        // field must be real: a package-qualified type has the same shape.
+        if let Some((buffer, record)) = qualified_buffer(
+            self.ctx.schema,
+            (self.tree, &*self.symbols),
+            (self.ctx.pools.ident(*db), self.ctx.pools.ident(*table)),
+            scope,
+        ) && (self.ctx.schema.is_multi()
+            || self.ctx.schema.names_database(self.ctx.pools.ident(*db))
+            || self.table_has_field(record, field))
+        {
+            self.soften_database_name(db_expr.id, db);
+            self.references
+                .insert(qualifier.id, Resolution::Resolved(buffer));
+            self.note_site_as(table.span, SiteTarget::Symbol(buffer), AccessMode::Read);
+            self.bump_count(buffer, AccessMode::Read);
+            let resolution = self.field_resolution(buffer, field, mode);
+            self.references.insert(expr_id, resolution);
+            return true;
+        }
+
         let table_atom = self.atom_of(table);
         if self.ctx.schema.is_multi() {
             return self.resolve_multi_field_access(
@@ -10021,6 +10058,49 @@ impl<'a> ResolveWalker<'a> {
         let resolution = self.field_resolution(bsym, field, mode);
         self.references.insert(expr_id, resolution);
         self.open_record_of_field(tid);
+        true
+    }
+
+    fn table_has_field(&self, table: TableId, field: &Identifier) -> bool {
+        self.ctx.schema.get_by_id(table).is_some_and(|row| {
+            matches!(
+                row.resolve_field(&fold_atom(self.ctx.pools.ident(*field))),
+                FieldResolution::Unique(_)
+            )
+        })
+    }
+
+    /// The database name in front of a record: oxabl does not check it.
+    fn soften_database_name(&mut self, node: NodeId, db: &Identifier) {
+        let name = self.fid(db);
+        let name = self.atom_of_ident(db, name);
+        self.references.insert(
+            node,
+            Resolution::Unresolved {
+                name,
+                reason: UnresolvedReason::External,
+            },
+        );
+    }
+
+    /// `database.buffer` where only a record can stand.
+    fn take_qualified_buffer(
+        &mut self,
+        operand: NodeId,
+        (db_node, db): (NodeId, &Identifier),
+        name: &Identifier,
+        scope: ScopeId,
+    ) -> bool {
+        let written = (self.ctx.pools.ident(*db), self.ctx.pools.ident(*name));
+        let declared = (self.tree, &*self.symbols);
+        let Some((buffer, _)) = qualified_buffer(self.ctx.schema, declared, written, scope) else {
+            return false;
+        };
+        self.soften_database_name(db_node, db);
+        self.references
+            .insert(operand, Resolution::Resolved(buffer));
+        self.note_site_as(name.span, SiteTarget::Symbol(buffer), AccessMode::Read);
+        self.bump_count(buffer, AccessMode::Read);
         true
     }
 
@@ -10732,6 +10812,9 @@ impl<'a> ResolveWalker<'a> {
         if !self.ctx.schema_loaded || self.is_local_name(db_text, scope) {
             return false;
         }
+        if self.take_qualified_buffer(operand.id, (db_expr.id, db), table, scope) {
+            return true;
+        }
         let schema = self.ctx.schema;
         let table_atom = self.atom_of(table);
         let is_field = schema
@@ -10770,6 +10853,9 @@ impl<'a> ResolveWalker<'a> {
         table: &Identifier,
         scope: ScopeId,
     ) -> bool {
+        if self.take_qualified_buffer(operand, (db_node, db), table, scope) {
+            return true;
+        }
         let schema = self.ctx.schema;
         let db_text = self.ctx.pools.ident(*db);
         let table_atom = self.atom_of(table);
@@ -12392,6 +12478,43 @@ impl<'a> ResolveWalker<'a> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// The named buffer that `db.name` reads: a buffer for a table of a database. With two or
+/// more databases, `db` must name the database of that table. A buffer that has the name of
+/// its table stays with the table: the qualified name can bind the default buffer.
+fn qualified_buffer(
+    schema: &oxabl_schema::Schema,
+    (tree, symbols): (&ScopeTree, &SymbolTable),
+    (db, name): (&str, &str),
+    scope: ScopeId,
+) -> Option<(SymbolId, TableId)> {
+    let folded = tree.names().lookup(name)?;
+    let buffer = tree.resolve(scope, NamespaceId::Buffers, folded)?;
+    let symbol = symbols.get(buffer);
+    let table = symbol.table_id?;
+    if schema
+        .get_by_id(table)
+        .is_none_or(|row| row.name == symbol.name)
+    {
+        return None;
+    }
+    if schema.is_multi() && schema.database_named(&fold_atom(db))? != table.database() {
+        return None;
+    }
+    Some((buffer, table))
+}
+
+/// The named buffer of a record name that is written `database.buffer`.
+#[inline(never)]
+fn qualified_record(
+    schema: &oxabl_schema::Schema,
+    declared: (&ScopeTree, &SymbolTable),
+    written: &str,
+    scope: ScopeId,
+) -> Option<SymbolId> {
+    let (db, name) = written.split_once('.')?;
+    Some(qualified_buffer(schema, declared, (db, name), scope)?.0)
+}
 
 /// Case-insensitive lookup of an already folded table name, or of its
 /// unique leading abbreviation, in the application schema and the built-in
