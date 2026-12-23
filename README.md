@@ -202,7 +202,7 @@ LSP features:
 - Workspace symbols
 - Go to definition
 - Find references and call hierarchy
-- Rename symbol, also classes, class members and programs with their files, which refuses when the list of uses can be short and warns of calls with a computed name
+- Rename symbol, also classes, class members and programs with their files, which refuses when the list of uses can be short and warns of calls with a computed name and of strings that can name it at run time
 - Go to implementation, go to super method and type hierarchy (classes and interfaces, across files that are not open; an answer that can be short says so)
 - Signature help and parameter-name inlay hints
 - Clickable links on {includes}, RUN targets, and USING

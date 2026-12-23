@@ -582,9 +582,10 @@ enum Cli {
     /// stderr. When a use may hide in a file that oxabl reads, the new name is
     /// not a name or is a keyword, or it clashes with a declared name, nothing is
     /// written and each reason is printed. A call with a computed name (`RUN
-    /// VALUE`, `DYNAMIC-INVOKE`, `DYNAMIC-NEW` and the like) does not stop the
-    /// rename: the command prints on stderr how many calls can reach the name
-    /// and the first of their places. The command writes every
+    /// VALUE`, `DYNAMIC-INVOKE`, `DYNAMIC-NEW` and the like) and a string that
+    /// can name the renamed thing do not stop the rename: the command prints
+    /// one warning on stderr, with how many there are and the first of their
+    /// places. The command writes every
     /// new file next to its old one first and then renames them one after
     /// another. A write that fails puts the files already renamed back. A crash
     /// during the renames can leave some files renamed, and a crash before them
