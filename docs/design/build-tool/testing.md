@@ -704,6 +704,9 @@ fails; it never skips.
   `OXABL_OPENEDGE_WORKERS` (worker counts for the timing test, default `1,4,8`). That two
   databases loaded from one `.df` give one identity is proven by the scratch suite, so no
   variable names such databases.
+  Its modules `signature_campaign` and `signature_build` prove the class signature of the
+  compile key on a real AVM; [compile-key.md](compile-key.md#the-mutation-campaign) has
+  their variables.
 - `crates/oxabl/tests/build_openedge_scratch.rs` creates scratch databases from the empty
   database of the installation and loads `.df` edits into them, never touching existing
   databases. Variables: `OXABL_OPENEDGE_EXEC` (the exec prefix as a JSON array with

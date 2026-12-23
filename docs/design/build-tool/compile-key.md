@@ -1796,6 +1796,20 @@ Seeds 2 and 3, 500 edits that keep the signature each: no counterexample.
 
 The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
 
+### Builds compared with clean builds
+
+`crates/oxabl/tests/build_openedge/signature_build.rs` (opt-in) runs `oxabl build` over a chain of classes, with one worker and `[build.verify].sample = 1.0`, and compares each r-code file with the one of a clean build. One test edits a method body at the foot of the chain. The other makes a series of random edits, some that keep a signature, some that change or remove it and some that do not compile, and builds after each: `OXABL_SIGNATURE_BUILD_EDITS` (default 100), `OXABL_SIGNATURE_BUILD_EVERY` (default 10, the edits between two comparisons) and `OXABL_SIGNATURE_SEED` (default 1).
+
+On OpenEdge 12.8.9, Linux x86-64, seeds 1 and 2 with 100 edits each and a comparison after every fifth: 560 r-code files compared, no difference. The sample check compared all 586 units that a signature kept: none differed.
+
+### Measured: what a class signature saves
+
+One application of a large real-world codebase kept outside the repository: 2,329 units, of them 493 classes.
+
+- 485 classes have a signature. Of the 8 without one, 5 have conditional code, 2 do not parse and 1 has a body that the body guard refuses: it refuses a body with the word `METHOD`, also as the name of a field.
+- One body edit in each of the 20 classes with the most users (a class with no method body is passed over): 2,121 units compiled and 2,679 kept by a signature (56%). 14 of the 20 classes kept units. The other 6 have no signature, and two of them are among the four with the most users.
+- The signatures take under 1% of the CPU time of a refresh that reads every file.
+
 
 ## Follow-up: a schema key per unit
 
