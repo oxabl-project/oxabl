@@ -304,6 +304,8 @@ impl Definitions<'_> {
 }
 
 impl Visitor for Definitions<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             // Nothing declared in an interface has storage.

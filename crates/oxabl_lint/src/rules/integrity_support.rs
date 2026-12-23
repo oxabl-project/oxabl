@@ -573,6 +573,8 @@ struct Checks<'f> {
 }
 
 impl Visitor for Checks<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if let StatementKind::Release { buffer, .. } | StatementKind::Validate { buffer, .. } =
             &stmt.kind

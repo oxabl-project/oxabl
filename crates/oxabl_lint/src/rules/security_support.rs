@@ -88,6 +88,8 @@ fn lost_qualifier(ctx: &AnalysisContext, statement: Span) -> bool {
 struct Statements(Vec<Span>);
 
 impl Visitor for Statements {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         self.0.push(stmt.span);
         true

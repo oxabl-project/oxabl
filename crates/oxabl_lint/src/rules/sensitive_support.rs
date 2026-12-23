@@ -80,6 +80,8 @@ impl Declarations<'_> {
 }
 
 impl Visitor for Declarations<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if let StatementKind::DefineTempTable(def) = &stmt.kind {
             let name = |id| self.pools.name(id).to_ascii_lowercase();

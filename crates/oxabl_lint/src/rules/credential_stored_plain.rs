@@ -149,6 +149,8 @@ struct Stores<'a> {
 }
 
 impl Visitor for Stores<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.pools;
         let pairs = |list| pools.assigns(list).iter().map(|a| (a.target, a.value));

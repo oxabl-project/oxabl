@@ -181,6 +181,8 @@ impl Targets<'_> {
 }
 
 impl Visitor for Targets<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::Assignment { target, value } => {

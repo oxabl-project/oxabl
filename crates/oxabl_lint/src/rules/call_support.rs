@@ -20,6 +20,8 @@ pub(super) fn for_each_run(
         f: F,
     }
     impl<F: FnMut(&Statement, &CallSite)> Visitor for Runs<'_, F> {
+        const EXPRESSIONS: bool = false;
+
         fn statement(&mut self, stmt: &Statement) -> bool {
             if matches!(stmt.kind, StatementKind::Run { .. })
                 && let Ok(i) = self
@@ -48,4 +50,45 @@ pub(super) fn holds_elided(ctx: &AnalysisContext, span: Span) -> bool {
 /// that the file's includer or a super procedure supplies.
 pub(super) fn is_bare(name: &str) -> bool {
     !name.contains(['.', '/', '\\'])
+}
+
+#[cfg(test)]
+mod tests {
+    use oxabl_common::test_tally;
+    use oxabl_index::calls::FileCalls;
+    use oxabl_lexer::tokenize;
+    use oxabl_parser::Parser;
+
+    use super::for_each_run;
+
+    #[test]
+    fn the_runs_of_a_file_are_found_without_a_walk_of_its_expressions() {
+        let source = "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n\
+                      IF a + 1 > 2 THEN RUN one.p (a + 3).\n\
+                      DO WHILE a < 4: RUN two.p. a = a + 5. END.\n";
+        let tokens = tokenize(source);
+        let program = Parser::new(&tokens, source).parse_program();
+        assert!(program.errors.is_empty(), "{:?}", program.errors);
+        let calls = FileCalls::extract(program.statements, &program.pools, source, &tokens);
+        let label = "the runs of a file";
+
+        let mut found = 0;
+        test_tally::within(
+            || label.to_string(),
+            || {
+                for_each_run(program.statements, &program.pools, &calls, |_, _| {
+                    found += 1
+                })
+            },
+        );
+
+        assert_eq!(found, 2);
+        let walked: usize = test_tally::counts()
+            .expect("a test build counts")
+            .into_iter()
+            .filter(|(of, event, _)| of == label && *event == "lint.expression_walked")
+            .map(|(_, _, n)| n)
+            .sum();
+        assert_eq!(walked, 0);
+    }
 }
