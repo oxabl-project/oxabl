@@ -1523,11 +1523,12 @@ fn mb62_mb63_the_find_in_a_second_repeat_ends_with_it() {
 fn mb64_an_entry_at_the_main_level_is_the_buffer_of_the_name() {
     let schema = pair(true);
     for alias in ["dictdb.acct", "app.acct"] {
-        for read in [false, true] {
+        // An abbreviation of the name reads the buffer of the alias too.
+        for read in [None, Some("acct"), Some("acc")] {
             let mut s = Script::new(&schema);
             s.find(alias);
-            if read {
-                s.find("acct");
+            if let Some(name) = read {
+                s.find(name);
             }
             s.repeat().find("dbb.acct").find("dba.acct");
             s.is("acct", "many").end().is("acct", "dba.acct");
