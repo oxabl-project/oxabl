@@ -46,6 +46,10 @@ pub const UNSETTLED_WALK: &str = "references.unsettled";
 /// the path of each schema file.
 pub const DOCUMENT_DATABASES: &str = "schema.document-databases";
 
+/// The event of one byte of skipped `&IF` text that `oxabl_analyze` reads to ask
+/// whether it holds a word.
+pub const SKIPPED_TEXT_BYTE: &str = "analyze.skipped_text_byte";
+
 /// The event of one file that the walk of a workspace pass of the daemon
 /// lists. A pass counts its events on the thread that asks for it.
 pub const PASS_WALKED: &str = "pass.walked";

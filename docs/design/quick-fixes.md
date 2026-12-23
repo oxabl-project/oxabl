@@ -89,6 +89,8 @@ pub enum FixCondition {
 }
 ```
 
+A file asks `NotInSkippedText` once for each finding and each fix that needs it. The collector reads the words of the skipped text once, on the first question, so the cost grows with the text plus the questions and not with their product. A word with a byte that is no part of a name is searched for in the text.
+
 `Diagnostic::with_fix(fix)` adds a fix. A rule makes its fixes when it makes
 the finding. Its edits are in the expanded text, as the span of the finding
 is. A rule that cannot place an edit makes no fix. It never makes a fix with an
