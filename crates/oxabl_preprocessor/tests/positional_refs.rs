@@ -18,7 +18,7 @@ fn preprocess(source: &str, include: &str) -> PreprocessedFile {
 }
 
 fn text(source: &str, include: &str) -> String {
-    preprocess(source, include).to_text().to_string()
+    preprocess(source, include).to_text()
 }
 
 fn empty_chunks(nodes: &[SpanNode]) -> usize {

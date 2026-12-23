@@ -20,7 +20,7 @@ fn preprocess(source: &str) -> PreprocessedFile {
 }
 
 fn text(source: &str) -> String {
-    preprocess(source).to_text().to_string()
+    preprocess(source).to_text()
 }
 
 #[test]

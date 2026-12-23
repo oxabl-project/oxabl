@@ -1575,7 +1575,7 @@ pub fn expand_source_recording(
                     && only.real_start == 0
                     && only.len as usize == source.len()
             ) || (chunks.is_empty() && source.is_empty());
-            let text = pf.to_text().to_string();
+            let text = pf.to_text();
             debug_assert!(
                 !identity || text == source,
                 "an identity expansion differs from its source"

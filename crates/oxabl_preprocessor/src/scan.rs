@@ -354,7 +354,7 @@ mod tests {
             let processed = crate::Preprocessor::new(&fs, &include_paths)
                 .process(oxabl_common::FileId::UNKNOWN, &source)
                 .expect("process");
-            let expanded = processed.to_text().to_string();
+            let expanded = processed.to_text();
             let written = source.split_once('\n').unwrap().1;
             let changed = !expanded.ends_with(written);
             assert!(

@@ -480,7 +480,7 @@ fn expand(source: &str, includes: &IncludeContext<'_>) -> Option<Expansion> {
     let guessed = !processed.diagnostics.is_empty()
         || !processed.unresolved_includes.is_empty()
         || !processed.unreadable_includes.is_empty();
-    let text = (!guessed).then(|| processed.to_text().to_string());
+    let text = (!guessed).then(|| processed.to_text());
     Some(Expansion { processed, text })
 }
 

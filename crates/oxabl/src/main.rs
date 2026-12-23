@@ -5660,7 +5660,7 @@ fn run_debug_parse(path: &Path, preprocess: bool, fs: &EncodedFileSystem, config
                     }
                     println!();
                 }
-                pf.to_text().to_string()
+                pf.to_text()
             }
             Err(diags) => {
                 eprintln!(

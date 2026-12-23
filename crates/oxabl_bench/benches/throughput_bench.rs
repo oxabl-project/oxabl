@@ -26,7 +26,7 @@ use oxabl_workspace::FileSystem;
 
 fn expand(fs: &dyn FileSystem, include_paths: &[std::path::PathBuf], source: &str) -> String {
     match Preprocessor::new(fs, include_paths).process(FileId::new(1), source) {
-        Ok(preprocessed) => preprocessed.to_text().to_string(),
+        Ok(preprocessed) => preprocessed.to_text(),
         Err(err) => panic!("lsp_bench.p does not preprocess: {err:?}"),
     }
 }
