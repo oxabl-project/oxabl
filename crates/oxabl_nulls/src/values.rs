@@ -1449,6 +1449,10 @@ impl Problem<'_> {
             S::Close {
                 status: Some(target),
                 ..
+            }
+            | S::Operands {
+                write: Some(target),
+                ..
             } => {
                 if let Some(i) = self.variable(*target) {
                     f.forget(i, UNKNOWN);
@@ -2568,7 +2572,8 @@ fn analyze_inspect(
             }
             S::Close {
                 status: Some(t), ..
-            } => write(*t),
+            }
+            | S::Operands { write: Some(t), .. } => write(*t),
             S::CopyLob {
                 target,
                 target_file: false,
@@ -2665,7 +2670,8 @@ fn analyze_inspect(
             }
             S::Close {
                 status: Some(t), ..
-            } => record(*t),
+            }
+            | S::Operands { write: Some(t), .. } => record(*t),
             S::CopyLob {
                 target,
                 target_file: false,

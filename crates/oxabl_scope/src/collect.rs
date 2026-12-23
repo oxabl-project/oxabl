@@ -590,6 +590,7 @@ impl<'a> Collector<'a> {
             | SK::Clear { .. }
             | SK::Accumulate { .. }
             | SK::Color { .. }
+            | SK::Operands { .. }
             | SK::CopyLob { .. }
             | SK::Import { .. }
             | SK::Export { .. }

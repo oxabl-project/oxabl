@@ -368,13 +368,18 @@ fn touches_reference(a: &Token, b: &Token) -> bool {
 }
 
 /// The sorted byte ranges of the statements, and the statement tails, that the
-/// parser read without modelling them.
+/// parser read without modelling them. The option words of an `Operands`
+/// statement are not modelled either.
 fn unmodelled_spans(program: &Program) -> Vec<(usize, usize)> {
     use oxabl_ast::{Span, StatementKind};
     let mut spans = Vec::new();
     let mut work: Vec<_> = program.top_level().collect();
     while let Some(stmt) = work.pop() {
-        if matches!(stmt.kind, StatementKind::Skipped { .. }) && stmt.span != Span::DUMMY {
+        if matches!(
+            stmt.kind,
+            StatementKind::Skipped { .. } | StatementKind::Operands { .. }
+        ) && stmt.span != Span::DUMMY
+        {
             spans.push((stmt.span.start as usize, stmt.span.end as usize));
         }
         if let Some(tail) = &stmt.skipped_tail {

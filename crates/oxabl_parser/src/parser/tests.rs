@@ -13084,7 +13084,6 @@ fn skipped_output_to_path_harvests_nothing() {
 /// rule cannot drift, and the filter yields little or nothing there regardless.
 #[test]
 fn skipped_forms_without_identifier_content_harvest_almost_nothing() {
-    assert!(harvest("PAGE.").is_empty());
     // A directive has no operand, so `ERROR` is not a candidate either.
     assert!(harvest("BLOCK-LEVEL ON ERROR UNDO, THROW.").is_empty());
     assert!(harvest("ROUTINE-LEVEL ON ERROR UNDO, THROW.").is_empty());
@@ -14373,7 +14372,7 @@ fn seek_statement_parses_with_end_operand() {
     assert_eq!(program.statements.len(), 2);
     assert!(matches!(
         stmts_of(&program, program.statements)[0].kind,
-        StatementKind::Skipped { .. }
+        StatementKind::Operands { .. }
     ));
 }
 
@@ -17332,5 +17331,94 @@ fn every_binary_form_goes_on_after_its_first_operand() {
                 "{source:?} from {name} stops before its end"
             );
         }
+    }
+}
+
+#[test]
+fn statements_with_value_operands_name_their_stream_reads_and_target() {
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+    let cases: &[Case] = &[
+        (
+            "GET-KEY-VALUE SECTION s KEY k VALUE v.",
+            None,
+            &["s", "k"],
+            Some("v"),
+        ),
+        (
+            "GET-KEY-VALUE SECTION \"a\" KEY DEFAULT VALUE v.",
+            None,
+            &["\"a\""],
+            Some("v"),
+        ),
+        (
+            "PUT-KEY-VALUE SECTION s KEY k VALUE v NO-ERROR.",
+            None,
+            &["s", "k", "v"],
+            None,
+        ),
+        ("PUT-KEY-VALUE COLOR n.", None, &["n"], None),
+        ("PUT-KEY-VALUE FONT ALL.", None, &[], None),
+        ("STATUS DEFAULT v.", None, &["v"], None),
+        ("STATUS DEFAULT.", None, &[], None),
+        ("STATUS INPUT v IN WINDOW w.", None, &["v"], None),
+        ("STATUS INPUT OFF.", None, &[], None),
+        ("SEEK INPUT TO n.", None, &["n"], None),
+        ("SEEK STREAM rpt TO END.", Some("rpt"), &[], None),
+        ("SEEK STREAM-HANDLE h TO 0.", None, &["h", "0"], None),
+        ("PAGE.", None, &[], None),
+        ("PAGE STREAM rpt.", Some("rpt"), &[], None),
+        ("READKEY.", None, &[], None),
+        ("READKEY STREAM keys PAUSE n.", Some("keys"), &["n"], None),
+    ];
+    for &(source, stream, reads, write) in cases {
+        let stmts = assert_parses_clean(source);
+        let StatementKind::Operands {
+            stream_name,
+            reads: found,
+            write: target,
+        } = &stmts[0].kind
+        else {
+            panic!("{source}: {:?}", stmts[0].kind);
+        };
+        let text = |id: ExprId| {
+            let span = stmts.expr(id).span;
+            &source[span.start as usize..span.end as usize]
+        };
+        let found: Vec<&str> = stmts
+            .0
+            .pools
+            .exprs(*found)
+            .iter()
+            .map(|&e| text(e))
+            .collect();
+        assert_eq!(stream_name.map(|s| stmts.ident(s)), stream, "{source}");
+        assert_eq!(found, reads, "{source}");
+        assert_eq!(target.map(text), write, "{source}");
+    }
+}
+
+/// A head outside these grammars keeps the statement skipped, with its names.
+#[test]
+fn an_unknown_head_of_a_value_operand_statement_stays_skipped() {
+    for source in [
+        "GET-KEY-VALUE SECTION s VALUE v.",
+        "PUT-KEY-VALUE SECTION s KEY k.",
+        "STATUS v.",
+        "SEEK INPUT n.",
+        "PAGE v.",
+        "READKEY v.",
+    ] {
+        let stmts = assert_parses_clean(source);
+        assert_eq!(stmts.len(), 1, "{source}");
+        assert!(
+            matches!(stmts[0].kind, StatementKind::Skipped { .. }),
+            "{source}: {:?}",
+            stmts[0].kind
+        );
     }
 }

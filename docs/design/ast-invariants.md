@@ -233,7 +233,7 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
 - Around thirty statement forms are matched by their leading keyword and then skipped
   wholesale by one of the four skip helpers (`skip_to_period`, `skip_to_statement_end`,
   `skip_to_statement_end_editing_aware`, `skip_to_statement_end_triggers_aware`):
-  `READKEY`, `NEXT-PROMPT`, `STATUS`, embedded SQL, and the rest.
+  `CHOOSE`, `NEXT-PROMPT`, embedded SQL, and the rest.
 - **Invariant:** these emit `Statement::Skipped`, never `Empty`. The distinction is
   load-bearing — these forms carry real variable traffic in both directions, so a consumer
   that reasons about whether a variable was touched must not read them as "nothing happened".
@@ -325,6 +325,14 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   **Invariant:** an `IMPORT` or `SET` target is credited as a write, an `UPDATE` target as
   a read and a write, and every other head operand (a `PROMPT-FOR` target too) as a read. The query of `GET` and `REPOSITION` and the target of `CLOSE QUERY` or `CLOSE STORED-PROCEDURE` are reads that make no diagnostic on a miss, because a static query or stored procedure name is not a declared symbol. The source of `COPY-LOB` is a read and its target, when it is not `FILE`, a read and a write (an `APPEND` or `OVERLAY` reads it). The color words of `COLOR` are not symbols and are dropped; a `DISPLAY` and a `PROMPT` phrase may both be given. A `COLOR` that is not `COLOR [STREAM s] DISPLAY | PROMPT`, or whose color does not parse, stays `Skipped`. The fields of `COLOR` name widgets: the null analysis does not count them as record reads, but a `VALUE(...)` color is one. An `ACCUMULATE` whose expression is not one name or an expression that ends before the parenthesis stays `Skipped`. The frame of `CLEAR FRAME f` is a read in the frame name space. The `field = PROC-STATUS` of `CLOSE STORED-PROCEDURE` is a write. A head the parser cannot model (`STREAM-HANDLE h`) leaves the rest of the statement
   in the tail; such a form does not fall back to `Skipped` (the `GET`, `CLOSE`, `REPOSITION`, `ACCUMULATE`, `COLOR` and `COPY-LOB` cases above do).
+
+- **`GET-KEY-VALUE`, `PUT-KEY-VALUE`, `STATUS`, `SEEK`, `PAGE` and `READKEY` are
+  head-parsed** into `Operands { stream_name, reads, write }`. The stream is a read in the
+  stream name space, and each value expression is a read. The option words are not kept.
+  **Invariant:** the `VALUE` target of `GET-KEY-VALUE` is credited as a read and a write,
+  because no recorded fact says that a missing key replaces its old value. A head outside
+  these grammars stays `Skipped`. `READKEY` still waits for input in `oxabl_flow` and
+  `oxabl_lint`. The formatter does not respell the keywords of these statements, as before.
 
 - **Frame fields are declarations.** The `name AS type` / `name LIKE field` items of a
   `FORM` and of a `DEFINE FRAME` body are `FrameField`s in the variant's `fields`. The

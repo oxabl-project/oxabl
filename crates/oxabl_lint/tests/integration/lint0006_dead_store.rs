@@ -270,11 +270,13 @@ END PROCEDURE.
 
 #[test]
 fn a_write_inside_a_skipped_statement_is_unknown_not_dead() {
-    // `PROMPT-FOR` and `GET-KEY-VALUE` are not modelled: the rule cannot tell
-    // what they do to `v-x`, so it stays silent.
+    // `PROMPT-FOR` shows `v-x`, and a missing key may leave the old value in
+    // the target of `GET-KEY-VALUE`. `CALL` is not modelled: the rule cannot
+    // tell what it does to `v-x`. All stay silent.
     for form in [
         "PROMPT-FOR v-x.",
         "GET-KEY-VALUE SECTION \"s\" KEY \"k\" VALUE v-x.",
+        "CALL host-routine v-x.",
     ] {
         let src = format!("DEFINE VARIABLE v-x AS INTEGER NO-UNDO.\nv-x = 1.\n{form}\n");
         let found = dead_store_lines(&src);

@@ -114,7 +114,7 @@ fn ae3_skipped_write_outside_block_is_not_a_block_var_hazard() {
     let diags = lint_all(AE3_SRC, LintSeverityMap::new());
     assert!(
         of_code(&diags, LINT0005).is_empty(),
-        "GET-KEY-VALUE write outside the block must suppress the hazard: {diags:?}"
+        "CALL write outside the block must suppress the hazard: {diags:?}"
     );
 }
 
@@ -123,7 +123,7 @@ DO:
   DEFINE VARIABLE v-choice AS CHARACTER NO-UNDO.
   v-choice = \"a\".
 END.
-GET-KEY-VALUE SECTION \"s\" KEY \"k\" VALUE v-choice.
+CALL host-routine v-choice.
 DISPLAY v-choice.
 ";
 
@@ -156,15 +156,15 @@ fn ae3_fixture_is_non_vacuous() {
     );
     assert!(
         !sym.flags.contains(SymbolFlags::WRITE_OUTSIDE_BLOCK),
-        "the GET-KEY-VALUE write must remain invisible to the counts — that is \
-         the whole premise; if the parser started modelling GET-KEY-VALUE this \
-         fixture is obsolete"
+        "the CALL write must remain invisible to the counts — that is the \
+         whole premise; if the parser started modelling CALL this fixture is \
+         obsolete"
     );
     assert!(
         sym.flags
             .contains(SymbolFlags::TOUCHED_BY_UNMODELLED_STATEMENT),
-        "the GET-KEY-VALUE must mark the symbol — otherwise AE3 passes for the \
-         wrong reason"
+        "the CALL must mark the symbol — otherwise AE3 passes for the wrong \
+         reason"
     );
 }
 
@@ -218,17 +218,17 @@ EXPORT v-line.
     );
 }
 
-/// `GET-KEY-VALUE ... VALUE v` writes its target. Nothing reads it afterwards,
-/// so without the flag LINT0002 would report it as never referenced.
+/// `SELECT ... INTO v` writes its target. Nothing reads it afterwards, so
+/// without the flag LINT0002 would report it as never referenced.
 #[test]
-fn write_only_form_get_key_value_suppresses_unused() {
+fn write_only_form_select_into_suppresses_unused() {
     let src = "\
 DEFINE VARIABLE v-reg AS CHARACTER NO-UNDO.
-GET-KEY-VALUE SECTION \"app\" KEY \"path\" VALUE v-reg.
+SELECT app-path INTO v-reg FROM app-settings.
 ";
     assert!(
         of_code(&lint_all(src, LintSeverityMap::new()), LINT0002).is_empty(),
-        "GET-KEY-VALUE write must suppress LINT0002"
+        "SELECT INTO write must suppress LINT0002"
     );
 }
 
@@ -511,4 +511,32 @@ COMPILE some/path.p SAVE.
         "zero unjudged symbols: {:?}",
         flagged_variables(src)
     );
+}
+
+/// The operands of a head-parsed statement are ordinary references.
+#[test]
+fn an_undeclared_value_operand_is_an_undefined_symbol() {
+    for source in [
+        "GET-KEY-VALUE SECTION \"s\" KEY \"k\" VALUE v-nope.\n",
+        "PUT-KEY-VALUE SECTION \"s\" KEY \"k\" VALUE v-nope.\n",
+        "STATUS DEFAULT v-nope.\n",
+        "SEEK INPUT TO v-nope.\n",
+        "READKEY PAUSE v-nope.\n",
+    ] {
+        let diags = lint_all(source, LintSeverityMap::new());
+        assert_eq!(of_code(&diags, LINT0001).len(), 1, "{source}: {diags:?}");
+    }
+}
+
+/// `PUT-KEY-VALUE` reads its value, so the assignment before it is not dead.
+#[test]
+fn put_key_value_reads_its_value() {
+    let src = "\
+DEFINE VARIABLE v-path AS CHARACTER NO-UNDO.
+v-path = \"x\".
+PUT-KEY-VALUE SECTION \"app\" KEY \"path\" VALUE v-path NO-ERROR.
+";
+    let diags = lint_all(src, LintSeverityMap::new());
+    assert!(diags.is_empty(), "{diags:?}");
+    assert!(flagged_variables(src).is_empty());
 }
