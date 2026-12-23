@@ -579,8 +579,11 @@ impl<'a> Collector<'a> {
                 scopes: true,
             }),
             // Statements the parser head-parses but whose options it skips are
-            // read from their tokens, like a skipped statement.
+            // read from their tokens, like a skipped statement. So is `OPEN
+            // QUERY`: a head that the parser does not model is a skipped one,
+            // and both must record the same reads.
             SK::Skipped { .. }
+            | SK::OpenQuery { .. }
             | SK::Update { .. }
             | SK::Set { .. }
             | SK::PromptFor { .. }

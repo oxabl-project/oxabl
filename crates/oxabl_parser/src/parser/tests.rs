@@ -13174,10 +13174,13 @@ fn skipped_define_query_is_a_table_candidate() {
     assert!(names.iter().any(|n| n == "ttItem"), "got {names:?}");
 }
 
+/// A head that the parser does not model stays `Skipped`, so its tables must
+/// still be candidates.
 #[test]
 fn skipped_open_query_is_a_table_candidate() {
-    assert!(marks_tables("OPEN QUERY q FOR EACH ttItem."));
-    let names = harvest("OPEN QUERY q FOR EACH ttItem.");
+    let source = "OPEN QUERY q FOR EACH ttItem SOMETHING-NEW.";
+    assert!(marks_tables(source));
+    let names = harvest(source);
     assert!(names.iter().any(|n| n == "ttItem"), "got {names:?}");
 }
 
@@ -13194,7 +13197,9 @@ fn skipped_non_query_open_stays_unmarked() {
 /// see the comment, skip the marker, and hand the table back its false positive.
 #[test]
 fn skipped_open_query_is_marked_across_an_interleaved_comment() {
-    assert!(marks_tables("OPEN /* which */ QUERY q FOR EACH ttItem."));
+    assert!(marks_tables(
+        "OPEN /* which */ QUERY q FOR EACH ttItem SOMETHING-NEW."
+    ));
 }
 
 /// `EMPTY TEMP-TABLE` is the one #130 form whose table name the parser knows

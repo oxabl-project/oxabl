@@ -34,8 +34,8 @@ use oxabl_ast::{
     ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, HeaderRecordList,
     HeaderStrength, Identifier, JoinRecordList, Literal, NodeId, OnAction, OnKind,
     ParameterDirection, ParameterExtent, ParameterType, ParentIdRelation, PersistentRunTarget,
-    RunTarget, Span, Statement, StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget,
-    TempTableIndex, TypeArguments, TypeSource, UsingSource,
+    QueryRecordList, RunTarget, Span, Statement, StatementKind, StmtId, StmtList, StreamOperation,
+    SubscribeTarget, TempTableIndex, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -2048,6 +2048,9 @@ struct ResolveWalker<'a> {
     /// the harvest is lexical, so crediting it as a read or a write would make
     /// the counts lie about what the code does.
     unmodelled_touch: FxHashSet<SymbolId>,
+    /// The `OPEN QUERY` being walked names a record that is not known, so any
+    /// bare name in it could be a field of that record.
+    in_unknown_query: bool,
     /// True only when the declare pass hoisted at least one `DEFINE VARIABLE`
     /// out of a block (`SymbolTable::has_block_scoped_var`). The vast majority
     /// of files have none, so callers skip [`Self::note_block_var_use`]
@@ -2902,6 +2905,7 @@ impl<'a> ResolveWalker<'a> {
             block_var_outside: FxHashMap::default(),
             output_args: FxHashSet::default(),
             unmodelled_touch: FxHashSet::default(),
+            in_unknown_query: false,
             track_block_vars: false,
             track_default_records: false,
             buffer_phrase: None,
@@ -5381,6 +5385,21 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*options) {
                     self.walk_expression(e, scope, AccessMode::Read);
                 }
+            }
+            StatementKind::OpenQuery {
+                query,
+                records,
+                by,
+                max_rows,
+            } => {
+                // With two or more databases the table operands of the text
+                // alone say what each name binds.
+                self.in_place(Place::Unread, |walker| {
+                    // A query name is not a declared symbol, as for `GET`.
+                    let namespaces = [NamespaceId::Values];
+                    walker.resolve_statement_ident(query, scope, &namespaces, AccessMode::Read);
+                    walker.walk_query(*records, *by, *max_rows, scope);
+                });
             }
             // A bare query name is not a declared symbol.
             StatementKind::Get { query, .. } => self.walk_lenient_operand(*query, scope),
@@ -7936,6 +7955,41 @@ impl<'a> ResolveWalker<'a> {
         self.records_in_scope().leave_strong(depth);
     }
 
+    /// The record phrases and the clauses of an `OPEN QUERY`. Each phrase puts
+    /// its record in scope for its own `WHERE` and for what follows it.
+    fn walk_query(
+        &mut self,
+        records: QueryRecordList,
+        by: ExprList,
+        max_rows: Option<ExprId>,
+        scope: ScopeId,
+    ) {
+        let pools = self.ctx.pools;
+        let outer = self.in_unknown_query;
+        let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+        for record in pools.stmts.query_records(records) {
+            for name in std::iter::once(&record.name).chain(record.of.as_ref()) {
+                self.resolve_record_ident(name, scope, &namespaces, AccessMode::Read);
+                self.in_unknown_query |= !self.is_known_record(name, scope);
+            }
+            if let Some(w) = record.where_clause {
+                self.walk_expression(w, scope, AccessMode::Read);
+            }
+        }
+        for &e in pools.exprs(by).iter().chain(max_rows.iter()) {
+            self.walk_expression(e, scope, AccessMode::Read);
+        }
+        self.in_unknown_query = outer;
+    }
+
+    fn is_known_record(&mut self, name: &Identifier, scope: ScopeId) -> bool {
+        let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+        match self.lookup_statement_ident(name, scope, &namespaces) {
+            Some(sym) => !self.symbols.is_not_known(sym),
+            None => self.scoped_table(self.ctx.pools.ident(*name)).is_some(),
+        }
+    }
+
     /// The records of a `FOR` header stay in scope after its block.
     fn scope_for_records(&mut self, buffer: &Identifier, joins: JoinRecordList, block: ScopeId) {
         if !self.ctx.schema_loaded {
@@ -7988,6 +8042,9 @@ impl<'a> ResolveWalker<'a> {
     /// any name could be a field of it. A temp-table that is `LIKE` such a one
     /// has it in scope too.
     fn under_not_known_record(&self, scope: ScopeId) -> bool {
+        if self.in_unknown_query {
+            return true;
+        }
         if !self.symbols.has_not_known() {
             return false;
         }

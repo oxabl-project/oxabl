@@ -111,6 +111,18 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
             walk_list(v, p, *on_actions);
             walk_block(v, p, *body);
         }
+        StatementKind::OpenQuery {
+            records,
+            by,
+            max_rows,
+            ..
+        } => {
+            for record in p.stmts.query_records(*records) {
+                walk_opt(v, p, record.where_clause);
+            }
+            walk_list(v, p, *by);
+            walk_opt(v, p, *max_rows);
+        }
         StatementKind::Find {
             key_value,
             where_clause,
