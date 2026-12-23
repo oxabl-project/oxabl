@@ -24,6 +24,8 @@ pub mod extent_out_of_range;
 pub mod field_after_failed_find;
 pub mod find_in_loop;
 pub mod find_not_unique;
+pub mod first_with_by;
+mod for_phrase;
 pub mod handle_not_deleted;
 pub mod implicit_transaction;
 pub mod lob_field_misuse;
@@ -194,6 +196,8 @@ pub const DB008: &str = "DB008";
 pub const DB009: &str = "DB009";
 /// Diagnostic code for `condition-always-false` (DB010).
 pub const DB010: &str = "DB010";
+/// Diagnostic code for `first-with-by` (DB011).
+pub const DB011: &str = "DB011";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

@@ -204,6 +204,18 @@ fn db010_with_an_unread_base_class() {
     silent_with_an_unread_base_class(oxabl_lint::condition_false::run, DB010);
 }
 
+const DB011: &str = "FOR FIRST Customer NO-LOCK BY Customer.Name:\nEND.\n";
+
+#[test]
+fn db011_after_a_lost_include() {
+    silent_after_a_lost_include(oxabl_lint::first_with_by::run, DB011);
+}
+
+#[test]
+fn db011_with_an_unread_base_class() {
+    silent_with_an_unread_base_class(oxabl_lint::first_with_by::run, DB011);
+}
+
 #[test]
 fn db006_after_a_lost_include() {
     silent_after_a_lost_include(oxabl_lint::unknown_use_index::run, DB006);

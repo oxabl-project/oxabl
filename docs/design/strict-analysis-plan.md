@@ -102,6 +102,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | DB008 | class-buffer-moved | A class default buffer used after a call of a method of the class that positions it | No |
 | DB009 | class-buffer-unpositioned | A class default buffer tested or read before the method positions it | No |
 | DB010 | condition-always-false | A condition that is never true: AVAILABLE after RELEASE, or a literal FALSE | No |
+| DB011 | first-with-by | FOR FIRST or FOR LAST with a BY that its index does not give | No |
 | DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
 | DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |

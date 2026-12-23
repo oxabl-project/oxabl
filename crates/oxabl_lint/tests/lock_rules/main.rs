@@ -20,6 +20,7 @@ mod db007_break_group_skipped;
 mod db008_class_buffer_moved;
 mod db009_class_buffer_unpositioned;
 mod db010_condition_always_false;
+mod db011_first_with_by;
 mod doc_examples;
 mod gate;
 mod lk001_default_lock;

@@ -1,6 +1,6 @@
 /* A bare logical field is a condition on that field: it brackets the index
-   that starts with it. NOT of a bare field may bracket it too; the model does
-   not know. */
+   that starts with it. NOT of a bare field brackets nothing: OpenEdge 12.8.9
+   reads the whole index. */
 DEFINE TEMP-TABLE tt NO-UNDO
     FIELD ok AS LOGICAL
     FIELD n AS INTEGER

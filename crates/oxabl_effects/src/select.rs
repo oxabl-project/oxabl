@@ -8,7 +8,8 @@ use oxabl_lexer::Kind;
 use oxabl_schema::{EffectiveIndex, EffectiveTable};
 
 use crate::model::{
-    Access, IndexChoice, IndexReason, IndexUnknown, RowidKey, TieBreak, UseIndexFault,
+    Access, IndexChoice, IndexPart, IndexReason, IndexUnknown, Negation, NegationGain,
+    NegationKind, RowidKey, SortKey, TieBreak, UseIndexFault,
 };
 use crate::phrase::{Phrase, Reader};
 
@@ -21,6 +22,8 @@ pub(crate) struct Idx {
     pub word: bool,
     pub inactive: bool,
     pub components: Vec<String>,
+    /// Whether each component sorts descending, in the order of `components`.
+    pub descending: Vec<bool>,
 }
 
 /// The fields and indexes of a table, folded.
@@ -92,6 +95,7 @@ impl From<EffectiveTable> for TableInfo {
                     word: i.word,
                     inactive: i.inactive,
                     components: i.fields.iter().map(|f| f.to_ascii_lowercase()).collect(),
+                    descending: i.descending,
                 })
                 .collect(),
         }
@@ -112,6 +116,7 @@ impl From<TableInfo> for EffectiveTable {
                     word: i.word,
                     inactive: i.inactive,
                     fields: i.components,
+                    descending: i.descending,
                 })
                 .collect(),
         }
@@ -135,9 +140,10 @@ enum Tree {
     Leaf(String, Match),
     /// `ROWID(b) = ...` or `RECID(b) = ...`.
     Rowid(RowidKey),
-    /// `NOT f` for a field `f` of the phrase's table: it may bracket an index
-    /// that starts with `f`, which the model cannot tell.
-    NotField,
+    /// `NOT f` or `f <> c` for a field `f` of the phrase's table and a logical
+    /// constant `c`: it brackets nothing (OpenEdge 12.8.9 reads the whole
+    /// index, `WHOLE-INDEX` of the XREF).
+    Negated(Negation),
     /// Anything else: brackets nothing.
     Other,
 }
@@ -386,7 +392,12 @@ impl Context<'_> {
         }
         if toks[r.start].kind == Kind::Not {
             return match self.own_field(r.start + 1..r.end) {
-                Some(_) => Tree::NotField,
+                Some(field) => Tree::Negated(Negation {
+                    kind: NegationKind::Not,
+                    field,
+                    at: self.span_of(r),
+                    gain: None,
+                }),
                 None => Tree::Other,
             };
         }
@@ -500,6 +511,11 @@ impl Context<'_> {
                 }
             }
         }
+        if matches!(k, Kind::NotEqual | Kind::Ne)
+            && let Some(negation) = self.negation(lhs.clone(), rhs.clone(), r.clone())
+        {
+            return Tree::Negated(negation);
+        }
         let m = match k {
             Kind::Equals | Kind::Eq => Some(Match::Equality),
             Kind::LessThan
@@ -534,6 +550,40 @@ impl Context<'_> {
             }
         }
         Tree::Other
+    }
+
+    /// The text of the tokens `r`, as a span.
+    fn span_of(&self, r: Range<usize>) -> oxabl_ast::Span {
+        oxabl_ast::Span {
+            start: self.reader.toks[r.start].start,
+            end: self.reader.toks[r.end - 1].end,
+        }
+    }
+
+    /// `f <> c` or `c <> f`, in which `f` is a field of the phrase's table and
+    /// `c` a logical constant: the tokens `lhs` and `rhs` of the term `r`.
+    fn negation(&self, lhs: Range<usize>, rhs: Range<usize>, r: Range<usize>) -> Option<Negation> {
+        let constant = |side: &Range<usize>| -> Option<bool> {
+            if side.len() != 1 {
+                return None;
+            }
+            match self.reader.toks[side.start].kind {
+                Kind::Yes | Kind::KwTrue => Some(true),
+                Kind::No | Kind::KwFalse => Some(false),
+                _ => None,
+            }
+        };
+        let (field, value) = match (constant(&lhs), constant(&rhs)) {
+            (None, Some(v)) => (self.own_field(lhs)?, v),
+            (Some(v), None) => (self.own_field(rhs)?, v),
+            _ => return None,
+        };
+        Some(Negation {
+            kind: NegationKind::NotEqual(value),
+            field,
+            at: self.span_of(r),
+            gain: None,
+        })
     }
 
     /// Where the value that a `ROWID`/`RECID` search compares with comes
@@ -604,6 +654,39 @@ fn brackets_any(t: &Tree, table: &TableInfo) -> bool {
     })
 }
 
+/// The index that an equality match on `field` would bracket with more equality
+/// matches than `best`, the most that any index gets now.
+fn negation_gain(active: &[&Idx], eq: &[&str], field: &str, best: u8) -> Option<NegationGain> {
+    if eq.contains(&field) {
+        return None;
+    }
+    let mut found: Option<(&Idx, u8)> = None;
+    for idx in active.iter().filter(|i| !i.word) {
+        let lead = idx
+            .components
+            .iter()
+            .take_while(|c| c.as_str() == field || eq.contains(&c.as_str()))
+            .count();
+        let lead = u8::try_from(lead).unwrap_or(u8::MAX);
+        let better =
+            found.is_none_or(|(held, n)| lead > n || (lead == n && idx.primary && !held.primary));
+        if idx
+            .components
+            .iter()
+            .take(usize::from(lead))
+            .any(|c| c == field)
+            && lead > best
+            && better
+        {
+            found = Some((idx, lead));
+        }
+    }
+    found.map(|(idx, equality)| NegationGain {
+        index: idx.name.clone(),
+        equality,
+    })
+}
+
 /// What one index gets from the active criteria.
 #[derive(Debug, Clone, Copy, Default)]
 struct Score {
@@ -642,7 +725,22 @@ struct Facts {
     unique_match: bool,
 }
 
-fn choice(idx: &Idx, s: Score, reason: IndexReason, tie: TieBreak, facts: Facts) -> IndexChoice {
+/// What the search says about its criteria and its sort, besides the facts of
+/// the choice.
+struct Extras {
+    fixed: Vec<String>,
+    sort: Vec<SortKey>,
+    negated: Vec<Negation>,
+}
+
+fn choice(
+    idx: &Idx,
+    s: Score,
+    reason: IndexReason,
+    tie: TieBreak,
+    facts: Facts,
+    extras: &Extras,
+) -> IndexChoice {
     IndexChoice {
         name: idx.name.clone(),
         reason,
@@ -652,6 +750,18 @@ fn choice(idx: &Idx, s: Score, reason: IndexReason, tie: TieBreak, facts: Facts)
         whole: s.equality == 0 && !s.range,
         criteria: facts.criteria,
         unique_match: facts.unique_match,
+        parts: idx
+            .components
+            .iter()
+            .zip(&idx.descending)
+            .map(|(field, &descending)| IndexPart {
+                field: field.clone(),
+                descending,
+            })
+            .collect(),
+        fixed: extras.fixed.clone(),
+        sort: extras.sort.clone(),
+        negated: extras.negated.clone(),
     }
 }
 
@@ -715,9 +825,11 @@ pub(crate) struct Search<'a> {
     /// A `FOR`, `PRESELECT` or `OPEN QUERY` phrase: the compiler may use
     /// several indexes.
     pub multi: bool,
-    /// The `BY` fields, folded fields of the table (empty for a `BY` on
-    /// something else).
+    /// The `BY` fields, folded fields of the table, up to the first `BY` on
+    /// something else.
     pub by: Vec<String>,
+    /// Every `BY` item.
+    pub sort: Vec<SortKey>,
     /// Equality matches an `OF` join gives (folded fields).
     pub of_fields: Vec<String>,
 }
@@ -762,21 +874,36 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
     if ctx.unresolved.get() {
         return Access::Unknown(IndexUnknown::UnresolvedName);
     }
-    if top.iter().any(|t| matches!(t, Tree::NotField)) {
-        return Access::Unknown(IndexUnknown::LogicalField);
-    }
     let mut eq: Vec<&str> = search.of_fields.iter().map(String::as_str).collect();
     let mut range: Vec<&str> = Vec::new();
     let mut contains: Vec<&str> = Vec::new();
+    let mut negated: Vec<Negation> = Vec::new();
     for t in &top {
         match t {
             Tree::Leaf(f, Match::Equality) => eq.push(f),
             Tree::Leaf(f, Match::Range) => range.push(f),
             Tree::Leaf(f, Match::Contains) => contains.push(f),
+            Tree::Negated(n) => negated.push(n.clone()),
             _ => {}
         }
     }
     let active: Vec<&Idx> = table.indexes.iter().filter(|i| !i.inactive).collect();
+    if p.use_index.is_none() {
+        let best = active
+            .iter()
+            .filter(|i| !i.word)
+            .map(|i| score(i, &eq, &[], &[]).equality)
+            .max()
+            .unwrap_or(0);
+        for n in &mut negated {
+            n.gain = negation_gain(&active, &eq, &n.field, best);
+        }
+    }
+    let extras = Extras {
+        fixed: eq.iter().map(|f| (*f).to_string()).collect(),
+        sort: search.sort.clone(),
+        negated,
+    };
     let by: Vec<String> = search.by.clone();
     let facts = Facts {
         criteria: p.criteria.is_some() || p.of.is_some() || p.key_value,
@@ -793,7 +920,14 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             return Access::Unknown(IndexUnknown::InactiveIndex);
         }
         let s = score(idx, &eq, &range, &by);
-        return Access::Index(choice(idx, s, IndexReason::UseIndex, TieBreak::None, facts));
+        return Access::Index(choice(
+            idx,
+            s,
+            IndexReason::UseIndex,
+            TieBreak::None,
+            facts,
+            &extras,
+        ));
     }
     if p.key_value {
         let Some(idx) = active.iter().find(|i| i.primary) else {
@@ -808,23 +942,35 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             unique_match: idx.unique && idx.components.len() == 1,
             ..facts
         };
-        return Access::Index(choice(idx, s, IndexReason::KeyValue, TieBreak::None, facts));
+        return Access::Index(choice(
+            idx,
+            s,
+            IndexReason::KeyValue,
+            TieBreak::None,
+            facts,
+            &extras,
+        ));
     }
     if let Some(f) = contains.first() {
         return match active
             .iter()
             .find(|i| i.word && i.components.first().is_some_and(|c| c == f))
         {
-            Some(idx) => Access::Index(IndexChoice {
-                name: idx.name.clone(),
-                reason: IndexReason::Contains,
-                tie: TieBreak::None,
-                equality: 0,
-                range: true,
-                whole: false,
-                criteria: facts.criteria,
-                unique_match: facts.unique_match,
-            }),
+            Some(idx) => {
+                let s = Score {
+                    equality: 0,
+                    range: true,
+                    sort: 0,
+                };
+                Access::Index(choice(
+                    idx,
+                    s,
+                    IndexReason::Contains,
+                    TieBreak::None,
+                    facts,
+                    &extras,
+                ))
+            }
             None => Access::Unknown(IndexUnknown::NoWordIndex),
         };
     }
@@ -853,7 +999,7 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
         .copied()
         .collect();
     if !unique_full.is_empty() {
-        return pick(unique_full, IndexReason::UniqueEquality, facts);
+        return pick(unique_full, IndexReason::UniqueEquality, facts, &extras);
     }
     if search.multi && candidates.iter().filter(|c| full(c)).count() > 1 {
         return Access::Unknown(IndexUnknown::MultiIndex);
@@ -865,11 +1011,11 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             .filter(|c| c.1.equality == best_eq)
             .copied()
             .collect();
-        return pick(top, IndexReason::Equality, facts);
+        return pick(top, IndexReason::Equality, facts, &extras);
     }
     let ranged: Vec<(&Idx, Score)> = candidates.iter().filter(|c| c.1.range).copied().collect();
     if !ranged.is_empty() {
-        return pick(ranged, IndexReason::Range, facts);
+        return pick(ranged, IndexReason::Range, facts, &extras);
     }
     let best_sort = candidates.iter().map(|c| c.1.sort).max().unwrap_or(0);
     if search.multi && best_sort > 0 {
@@ -878,19 +1024,24 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             .filter(|c| c.1.sort == best_sort)
             .copied()
             .collect();
-        return pick(sorted, IndexReason::Sort, facts);
+        return pick(sorted, IndexReason::Sort, facts, &extras);
     }
     match candidates.iter().find(|c| c.0.primary) {
-        Some(&(idx, s)) => {
-            Access::Index(choice(idx, s, IndexReason::Primary, TieBreak::None, facts))
-        }
-        None => pick(candidates, IndexReason::Primary, facts),
+        Some(&(idx, s)) => Access::Index(choice(
+            idx,
+            s,
+            IndexReason::Primary,
+            TieBreak::None,
+            facts,
+            &extras,
+        )),
+        None => pick(candidates, IndexReason::Primary, facts, &extras),
     }
 }
 
 /// Break a tie among candidates with the same main score: range, then sort,
 /// then the primary index, then the first by name.
-fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason, facts: Facts) -> Access {
+fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason, facts: Facts, extras: &Extras) -> Access {
     let mut tie = TieBreak::None;
     if c.len() > 1 && reason == IndexReason::Equality && c.iter().any(|x| x.1.range) {
         c.retain(|x| x.1.range);
@@ -918,5 +1069,5 @@ fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason, facts: Facts) -> Access 
         }
     }
     let (idx, s) = c[0];
-    Access::Index(choice(idx, s, reason, tie, facts))
+    Access::Index(choice(idx, s, reason, tie, facts, extras))
 }
