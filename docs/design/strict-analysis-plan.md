@@ -116,6 +116,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | HD003 | persistent-procedure-leak | `RUN PERSISTENT` without a matching `DELETE PROCEDURE` or owner | No |
 | HD004 | memptr-not-freed | `SET-SIZE` greater than zero without `SET-SIZE` 0 | No |
 | HD005 | missing-widget-pool | Dynamic objects created with no widget pool scoped to the procedure | Yes |
+| HD006 | memptr-not-resized | `SET-SIZE(m) = n` on a local MEMPTR that every path reaches already sized and not set to 0 | No |
 | NL001 | unknown-in-comparison | Possibly-unknown value in a comparison or `IF` condition | No |
 | NL002 | unknown-propagation | Possibly-unknown value in arithmetic or string concatenation | No |
 | NL003 | field-after-failed-find | Buffer field used after `FIND NO-ERROR` without an `AVAILABLE` check | No |
@@ -127,6 +128,16 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | CL004 | unresolved-call | `RUN` target not found on PROPATH | No |
 | CL005 | shared-state | `NEW SHARED` or `SHARED` variables, buffers, frames, streams | No |
 | CL015 | output-overwritten | An OUTPUT argument overwritten on every path before it is read | No |
+| PF001 | assign-when-order | A `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets | No |
+| PF003 | empty-then | A `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block | No |
+| PF004 | run-surplus-parenthesis | A `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument | No |
+| PF002 | json-write-output | `Write(OUTPUT lc)` of a JSON object, array or construct, which fails for a long document | No |
+| PF005 | app-error-without-number | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message | No |
+| PF006 | buffer-compare-mode | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out | No |
+| PF007 | set-parameter-output | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable | No |
+| PF008 | find-next-not-caught | `FIND NEXT` or `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, which raises ENDKEY that no `CATCH` sees | No |
+| PF009 | import-dynamic-extent | `IMPORT` of a whole array declared with `EXTENT` and no number, which gives every element the first value | No |
+| PF010 | time-format-decimal | `STRING` of a `DECIMAL` with a time format such as `HH:MM:SS`, which raises error 148 | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.

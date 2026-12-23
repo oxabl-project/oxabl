@@ -38,6 +38,12 @@ use crate::rules::{
     unresolved_call, unused_variable, valexp_bypassed, walked_index_changed, where_fails_early,
     whole_index_scan,
 };
+use crate::rules::{
+    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
+    run_surplus_parenthesis, set_parameter_output, time_format_decimal,
+};
 use crate::shared::RunShared;
 
 /// Names of the built-in rule groups.
@@ -63,6 +69,8 @@ pub mod groups {
     pub const SCHEMA: &str = "schema";
     /// Records that break mandatory fields, unique keys and validation (`IG`).
     pub const STRICT_INTEGRITY: &str = "strict.integrity";
+    /// Statements that compile and do not do what they show (`PF`).
+    pub const STRICT_PITFALLS: &str = "strict.pitfalls";
     /// How database names are written (`ST`).
     pub const STYLE: &str = "style";
     /// What a program may do to the database and its sensitive data (`ABLSEC`).
@@ -627,6 +635,10 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
     RuleGroup::opt_in(
         groups::STRICT_INTEGRITY,
         "Records that break mandatory fields, unique keys and validation.",
+    ),
+    RuleGroup::opt_in(
+        groups::STRICT_PITFALLS,
+        "Statements that compile and do not do what they show.",
     ),
     RuleGroup::opt_in(groups::SCHEMA, "Design rules for .df schema files."),
     RuleGroup::opt_in(groups::STYLE, "How database names are written."),
@@ -1409,6 +1421,90 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .context_free()
         .reported_at_use_site(),
         body: Body::FieldShared(credential_stored_plain::check_shared),
+    },
+    strict_rule(
+        PF001,
+        assign_when_order::NAME,
+        assign_when_order::GROUP,
+        assign_when_order::DESCRIPTION,
+        assign_when_order::DEFAULT_SEVERITY,
+        assign_when_order::run,
+    ),
+    strict_rule(
+        PF003,
+        empty_then::NAME,
+        empty_then::GROUP,
+        empty_then::DESCRIPTION,
+        empty_then::DEFAULT_SEVERITY,
+        empty_then::run,
+    ),    strict_rule(
+        PF004,
+        run_surplus_parenthesis::NAME,
+        run_surplus_parenthesis::GROUP,
+        run_surplus_parenthesis::DESCRIPTION,
+        run_surplus_parenthesis::DEFAULT_SEVERITY,
+        run_surplus_parenthesis::run,
+    ),    strict_rule(
+        PF002,
+        json_write_output::NAME,
+        json_write_output::GROUP,
+        json_write_output::DESCRIPTION,
+        json_write_output::DEFAULT_SEVERITY,
+        json_write_output::run,
+    ),    strict_rule(
+        PF005,
+        app_error_without_number::NAME,
+        app_error_without_number::GROUP,
+        app_error_without_number::DESCRIPTION,
+        app_error_without_number::DEFAULT_SEVERITY,
+        app_error_without_number::run,
+    ),    strict_rule(
+        PF006,
+        buffer_compare_mode::NAME,
+        buffer_compare_mode::GROUP,
+        buffer_compare_mode::DESCRIPTION,
+        buffer_compare_mode::DEFAULT_SEVERITY,
+        buffer_compare_mode::run,
+    ),    strict_rule(
+        PF007,
+        set_parameter_output::NAME,
+        set_parameter_output::GROUP,
+        set_parameter_output::DESCRIPTION,
+        set_parameter_output::DEFAULT_SEVERITY,
+        set_parameter_output::run,
+    ),    strict_rule(
+        PF008,
+        find_next_not_caught::NAME,
+        find_next_not_caught::GROUP,
+        find_next_not_caught::DESCRIPTION,
+        find_next_not_caught::DEFAULT_SEVERITY,
+        find_next_not_caught::run,
+    ),    strict_rule(
+        PF009,
+        import_dynamic_extent::NAME,
+        import_dynamic_extent::GROUP,
+        import_dynamic_extent::DESCRIPTION,
+        import_dynamic_extent::DEFAULT_SEVERITY,
+        import_dynamic_extent::run,
+    ),    strict_rule(
+        PF010,
+        time_format_decimal::NAME,
+        time_format_decimal::GROUP,
+        time_format_decimal::DESCRIPTION,
+        time_format_decimal::DEFAULT_SEVERITY,
+        time_format_decimal::run,
+    ),    FnRule {
+        meta: RuleMeta::new(
+            HD006,
+            memptr_not_resized::NAME,
+            memptr_not_resized::GROUP,
+            memptr_not_resized::DESCRIPTION,
+        )
+        .with_default_severity(memptr_not_resized::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(memptr_not_resized::check_shared),
     },
 ];
 

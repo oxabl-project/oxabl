@@ -780,6 +780,7 @@ fn class_facts(text: &ClassText<'_>, stmt: &Statement) -> Option<ClassFacts> {
             name,
             inherits,
             body,
+            ..
         } => {
             let members = declared_members(*body, pools, tokens, source);
             let descriptor = ClassDescriptor {

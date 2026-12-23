@@ -60,7 +60,10 @@ fn the_rules_are_preview_context_free_warnings() {
         .filter(|m| m.group == groups::STRICT_HANDLES)
         .collect();
     let codes: Vec<_> = found.iter().map(|m| m.code).collect();
-    assert_eq!(codes, ["HD001", "HD002", "HD003", "HD004", "HD005"]);
+    assert_eq!(
+        codes,
+        ["HD001", "HD002", "HD003", "HD004", "HD005", "HD006"]
+    );
     for m in found {
         assert_eq!(m.default_severity, Severity::Warning, "{}", m.code);
         assert_eq!(m.stability, Stability::Preview, "{}", m.code);

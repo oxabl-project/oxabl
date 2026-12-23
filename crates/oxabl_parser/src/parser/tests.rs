@@ -7445,10 +7445,14 @@ fn parse_simple_class() {
             is_abstract,
             is_final,
             use_widget_pool,
+            type_parameters,
+            supertype_arguments,
             body,
         } => {
             assert_eq!(parser.name(name.name), "MyClass");
+            assert!(supertype_arguments.is_none());
             assert!(!use_widget_pool);
+            assert!(type_parameters.is_none());
             assert!(inherits.is_none());
             assert!(implements.is_empty());
             assert!(!is_abstract);
@@ -7506,6 +7510,206 @@ fn parse_class_with_implements() {
         }
         _ => panic!("Expected Class statement"),
     }
+}
+
+/// The names of the type parameters that a header declares.
+fn declared_parameters(program: &Program, id: Option<oxabl_ast::TypeArgsId>) -> Vec<&str> {
+    id.map(|id| program.pools.type_args(id))
+        .into_iter()
+        .flat_map(|arguments| &arguments.0)
+        .map(|parameter| program.name(parameter.name.name))
+        .collect()
+}
+
+/// The class names of `arguments`, each with its nested arguments in brackets.
+fn rendered_arguments(program: &Program, id: Option<oxabl_ast::TypeArgsId>) -> String {
+    fn render(program: &Program, arguments: &oxabl_ast::TypeArguments, out: &mut Vec<String>) {
+        for argument in &arguments.0 {
+            let mut text = program.name(argument.name.name).to_string();
+            if !argument.arguments.0.is_empty() {
+                let mut inner = Vec::new();
+                render(program, &argument.arguments, &mut inner);
+                text.push_str(&format!("[{}]", inner.join(" ")));
+            }
+            out.push(text);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(id) = id {
+        render(program, program.pools.type_args(id), &mut out);
+    }
+    out.join(" ")
+}
+
+/// OpenEdge 12.8.9 refuses a user-defined generic declaration ("User-defined
+/// generic type declaration is not supported"), but a later release takes it,
+/// so the parser reads every form and the header keeps the bare names.
+#[test]
+fn class_header_with_type_arguments_keeps_the_bare_names() {
+    let source = "CLASS app.G<T AS Progress.Lang.Object> INHERITS app.Base<app.Target> \
+                  IMPLEMENTS app.I<app.Target>, app.J<K, V<W>> FINAL:\n\
+                  DEFINE VARIABLE v AS T NO-UNDO.\n\
+                  END CLASS.";
+    let parsed = parse_clean(source);
+    let StatementKind::Class {
+        name,
+        inherits,
+        implements,
+        is_final,
+        type_parameters,
+        supertype_arguments,
+        body,
+        ..
+    } = &parsed[0].kind
+    else {
+        panic!("Expected Class statement");
+    };
+    assert_eq!(parsed.0.name(name.name), "app.G");
+    assert_eq!(declared_parameters(&parsed.0, *type_parameters), ["T"]);
+    assert_eq!(
+        rendered_arguments(&parsed.0, *type_parameters),
+        "T[Progress.Lang.Object]"
+    );
+    assert_eq!(
+        rendered_arguments(&parsed.0, *supertype_arguments),
+        "app.Target app.Target K V[W]"
+    );
+    assert_eq!(
+        &source[name.span.start as usize..name.span.end as usize],
+        "app.G"
+    );
+    assert_eq!(parsed.0.name(inherits.unwrap().name), "app.Base");
+    let implemented: Vec<_> = implements.iter().map(|i| parsed.0.name(i.name)).collect();
+    assert_eq!(implemented, ["app.I", "app.J"]);
+    assert!(is_final, "the modifier after the arguments is read");
+    assert_eq!(stmts_of(&parsed.0, *body).len(), 1, "the body is kept");
+}
+
+#[test]
+fn class_header_declares_several_type_parameters() {
+    for (header, expected) in [
+        (
+            "CLASS M<K AS Progress.Lang.Object, V AS Progress.Lang.Object>:",
+            vec!["K", "V"],
+        ),
+        ("CLASS M<K, V>:", vec!["K", "V"]),
+        ("CLASS M<K AS List<Item>, V>:", vec!["K", "V"]),
+        ("CLASS M<K> ABSTRACT USE-WIDGET-POOL:", vec!["K"]),
+        ("CLASS M:", vec![]),
+    ] {
+        let source = format!("{header}\nEND CLASS.");
+        let parsed = parse_clean(&source);
+        let StatementKind::Class {
+            name,
+            type_parameters,
+            ..
+        } = &parsed[0].kind
+        else {
+            panic!("{source}: Expected Class statement");
+        };
+        assert_eq!(parsed.0.name(name.name), "M", "{source}");
+        assert_eq!(
+            declared_parameters(&parsed.0, *type_parameters),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_type_parameter_keeps_the_classes_of_its_constraint() {
+    let parsed = parse_clean("CLASS M<K AS pkg.Key<Item>, V, W AS A.B>:\nEND CLASS.");
+    let StatementKind::Class {
+        type_parameters, ..
+    } = &parsed[0].kind
+    else {
+        panic!("Expected Class statement");
+    };
+    assert_eq!(
+        rendered_arguments(&parsed.0, *type_parameters),
+        "K[pkg.Key[Item]] V W[A.B]"
+    );
+}
+
+#[test]
+fn interface_header_with_type_arguments_keeps_the_bare_names() {
+    let source = "INTERFACE app.I<T AS Progress.Lang.Object> INHERITS app.J<app.Target>, app.K:\n\
+                  END INTERFACE.";
+    let parsed = parse_clean(source);
+    let StatementKind::Interface {
+        name,
+        inherits,
+        type_parameters,
+        supertype_arguments,
+        ..
+    } = &parsed[0].kind
+    else {
+        panic!("Expected Interface statement");
+    };
+    assert_eq!(parsed.0.name(name.name), "app.I");
+    assert_eq!(declared_parameters(&parsed.0, *type_parameters), ["T"]);
+    assert_eq!(
+        rendered_arguments(&parsed.0, *supertype_arguments),
+        "app.Target"
+    );
+    let inherited: Vec<_> = inherits.iter().map(|i| parsed.0.name(i.name)).collect();
+    assert_eq!(inherited, ["app.J", "app.K"]);
+}
+
+/// A damaged header ends, and says so: no loop of the header reader waits for
+/// a token that does not come.
+#[test]
+fn a_damaged_class_header_ends_with_an_error() {
+    for source in [
+        "CLASS G<T AS .>:\nEND CLASS.",
+        "CLASS G<T AS a.>:\nEND CLASS.",
+        "CLASS G<T AS .a>:\nEND CLASS.",
+        "CLASS G<<<",
+        "CLASS G<<<:\nEND CLASS.",
+        "CLASS G<T AS",
+        "CLASS G<T AS>:\nEND CLASS.",
+        "CLASS G<,,>:\nEND CLASS.",
+        "CLASS G<T AS pkg.Item<:\nEND CLASS.",
+        "CLASS G INHERITS B<:\nEND CLASS.",
+        "CLASS G IMPLEMENTS I<X, :\nEND CLASS.",
+        "INTERFACE I<T AS .>:\nEND INTERFACE.",
+        "INTERFACE I INHERITS J<",
+    ] {
+        let program = Parser::new(&tokenize(source), source).parse_program();
+        assert!(!program.errors.is_empty(), "{source:?}");
+    }
+}
+
+/// The header cut after each of its tokens: every prefix ends, and says that the
+/// text is not a class.
+#[test]
+fn a_class_header_cut_at_any_token_ends_with_an_error() {
+    let class = "CLASS app.G<T AS pkg.Item<U>, V> INHERITS app.B<app.X<Y>> \
+                 IMPLEMENTS app.I<K>, app.J FINAL:\nEND CLASS.";
+    let interface =
+        "INTERFACE app.I<T AS pkg.Item<U>> INHERITS app.J<app.X<Y>>, app.K:\nEND INTERFACE.";
+    for full in [class, interface] {
+        let tokens = tokenize(full);
+        // A header that ends in its colon is whole: the class lacks its end.
+        let colon = tokens
+            .iter()
+            .find(|t| t.kind == oxabl_lexer::Kind::Colon)
+            .map(|t| t.start)
+            .unwrap();
+        for token in tokens.iter().filter(|t| t.end <= colon) {
+            let source = &full[..token.end as usize];
+            let program = Parser::new(&tokenize(source), source).parse_program();
+            assert!(!program.errors.is_empty(), "{source:?}");
+        }
+        parse_clean(full);
+    }
+}
+
+#[test]
+fn an_unclosed_type_argument_list_in_a_class_header_is_an_error() {
+    let source = "CLASS G<T:\nEND CLASS.";
+    let program = Parser::new(&tokenize(source), source).parse_program();
+    assert!(!program.errors.is_empty());
 }
 
 #[test]
@@ -8201,6 +8405,7 @@ fn parse_interface_with_method_signatures() {
             name,
             inherits,
             body,
+            ..
         } => {
             assert_eq!(parser.name(name.name), "IService");
             assert!(inherits.is_empty());

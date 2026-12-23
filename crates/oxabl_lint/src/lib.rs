@@ -73,6 +73,7 @@
 //! | HD003 | [`persistent_procedure_leak`] | `strict.handles`    | `RUN ... PERSISTENT SET h` that nothing deletes           |
 //! | HD004 | [`memptr_not_freed`]        | `strict.handles`      | `SET-SIZE(m) = n` with no `SET-SIZE(m) = 0`               |
 //! | HD005 | [`missing_widget_pool`]     | `strict.handles`      | dynamic objects with no widget pool scoped to the procedure |
+//! | HD006 | [`memptr_not_resized`]      | `strict.handles`      | `SET-SIZE(m) = n` on a MEMPTR that every path reaches already sized, which does nothing |
 //! | LK001 | [`default_lock`]            | `strict.locks`        | a database read with no lock phrase (`SHARE-LOCK`)        |
 //! | LK002 | [`lock_outlives_transaction`] | `strict.locks`      | a record still locked after its transaction, because the buffer scope is wider |
 //! | LK003 | [`lock_upgrade_in_loop`]    | `strict.locks`        | a `NO-LOCK` read upgraded to `EXCLUSIVE-LOCK` on every iteration |
@@ -105,6 +106,16 @@
 //! | IG001 | [`create_misses_mandatory`] | `strict.integrity`    | a `CREATE` that leaves a mandatory field at its unknown initial value (error 110) |
 //! | IG002 | [`create_misses_unique_key`] | `strict.integrity`   | a `CREATE` that leaves every field of a unique index at its initial value (error 132 at the second record) |
 //! | IG003 | [`valexp_bypassed`]         | `strict.integrity`    | an assignment, `BUFFER-COPY` or `IMPORT` of a field with a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
+//! | PF001 | [`assign_when_order`]       | `strict.pitfalls`     | a `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets |
+//! | PF003 | [`empty_then`] | `strict.pitfalls` | a `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block |
+//! | PF004 | [`run_surplus_parenthesis`] | `strict.pitfalls` | a `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument |
+//! | PF002 | [`json_write_output`] | `strict.pitfalls` | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct`, which fails for a long document |
+//! | PF005 | [`app_error_without_number`] | `strict.pitfalls` | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message |
+//! | PF006 | [`buffer_compare_mode`] | `strict.pitfalls` | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out |
+//! | PF007 | [`set_parameter_output`] | `strict.pitfalls` | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable |
+//! | PF008 | [`find_next_not_caught`] | `strict.pitfalls` | `FIND NEXT` or `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, which raises ENDKEY that no `CATCH` sees |
+//! | PF009 | [`import_dynamic_extent`] | `strict.pitfalls` | `IMPORT` of a whole array declared with `EXTENT` and no number, which gives every element the first value |
+//! | PF010 | [`time_format_decimal`] | `strict.pitfalls` | `STRING` of a `DECIMAL` with a time format such as `HH:MM:SS`, which raises error 148 |
 //! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
 //! | ABLSEC017 | [`triggers_disabled`]   | `security`            | `DISABLE TRIGGERS` for a table that has a schema trigger which the statement switches off |
 //! | ABLSEC018 | [`metaschema_write`]    | `security`            | a create, update or delete of a record of `_User` or another metaschema table |
@@ -178,6 +189,12 @@ pub use rules::{
     unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
     unresolved_call, unused_variable, valexp_bypassed, walked_index_changed, where_fails_early,
     whole_index_scan,
+};
+pub use rules::{
+    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
+    run_surplus_parenthesis, set_parameter_output, time_format_decimal,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

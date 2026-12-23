@@ -74,6 +74,7 @@ mod fix_cli;
 mod format_cli;
 mod format_df_cli;
 mod format_stability;
+mod generic_header_cli;
 mod handles_recovered_cli;
 mod head_parse_forms_cli;
 mod hints_cli;

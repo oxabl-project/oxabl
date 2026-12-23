@@ -21,6 +21,7 @@ fn main() {
         "strict.handles",
         "strict.calls",
         "strict.nulls",
+        "strict.pitfalls",
     ] {
         config.lint_severities.base_mut().enable_group(group);
     }

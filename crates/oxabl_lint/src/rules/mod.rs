@@ -4,9 +4,12 @@
 //! registers and runs them.
 
 pub mod abbreviated_schema_name;
+pub mod app_error_without_number;
+pub mod assign_when_order;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
+pub mod buffer_compare_mode;
 pub mod class_buffer_moved;
 pub mod class_buffer_unpositioned;
 pub mod class_contracts;
@@ -21,21 +24,26 @@ pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod descending_inherited;
 pub mod dynamic_invoke;
+pub mod empty_then;
 pub mod extent_out_of_range;
 pub mod field_after_failed_find;
 pub mod find_in_loop;
+pub mod find_next_not_caught;
 pub mod find_not_unique;
 pub mod first_with_by;
 mod for_phrase;
 pub mod for_without_each;
 pub mod handle_not_deleted;
 pub mod implicit_transaction;
+pub mod import_dynamic_extent;
+pub mod json_write_output;
 pub mod lob_field_misuse;
 pub mod lock_outlives_transaction;
 pub mod lock_upgrade_in_loop;
 pub mod locked_never_true;
 pub mod member_call_mismatch;
 pub mod memptr_not_freed;
+pub mod memptr_not_resized;
 pub mod metaschema_write;
 pub mod missing_no_undo;
 pub mod missing_return;
@@ -44,17 +52,21 @@ pub mod not_on_indexed_logical;
 pub mod nullable_db_field;
 pub mod output_overwritten;
 pub mod persistent_procedure_leak;
+pub(crate) mod pitfall_support;
 pub mod preselect_never_ends;
 pub mod procedure_wide_transaction;
+pub mod run_surplus_parenthesis;
 pub mod run_value;
 pub mod scope_widened;
 mod security_support;
 pub mod sensitive_field_logged;
 pub mod sensitive_field_serialized;
+pub mod set_parameter_output;
 pub mod shared_state;
 pub mod signature_mismatch;
 pub mod super_procedure;
 pub mod table_write_policy;
+pub mod time_format_decimal;
 // Facts shared by the security rules about classified fields.
 mod local_values;
 mod sensitive_support;
@@ -259,3 +271,36 @@ pub const ABLSEC022: &str = "ABLSEC022";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";
+
+/// Diagnostic code for `assign-when-order` (PF001).
+pub const PF001: &str = "PF001";
+
+/// Diagnostic code for `empty-then` (PF003).
+pub const PF003: &str = "PF003";
+
+/// Diagnostic code for `run-surplus-parenthesis` (PF004).
+pub const PF004: &str = "PF004";
+
+/// Diagnostic code for `json-write-output` (PF002).
+pub const PF002: &str = "PF002";
+
+/// Diagnostic code for `app-error-without-number` (PF005).
+pub const PF005: &str = "PF005";
+
+/// Diagnostic code for `buffer-compare-mode` (PF006).
+pub const PF006: &str = "PF006";
+
+/// Diagnostic code for `set-parameter-output` (PF007).
+pub const PF007: &str = "PF007";
+
+/// Diagnostic code for `find-next-not-caught` (PF008).
+pub const PF008: &str = "PF008";
+
+/// Diagnostic code for `import-dynamic-extent` (PF009).
+pub const PF009: &str = "PF009";
+
+/// Diagnostic code for `time-format-decimal` (PF010).
+pub const PF010: &str = "PF010";
+
+/// Diagnostic code for `memptr-not-resized` (HD006).
+pub const HD006: &str = "HD006";

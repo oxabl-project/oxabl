@@ -1,6 +1,6 @@
 use crate::{
     Annotation, AssignList, ExprId, ExprList, HeaderRecordList, Identifier, JoinRecordList, NameId,
-    NodeId, RunArgList, Span, StmtId, StmtList,
+    NodeId, RunArgList, Span, StmtId, StmtList, TypeArgsId,
 };
 
 /// Preprocessor conditional block, generic over the content type.
@@ -23,8 +23,9 @@ pub struct PreprocIf<T> {
 // (`DefineTempTable`, `DefineDataset`, `TriggerProcedure`, `Property`, the
 // handle form of `Create`, the `REFERENCING` phrase of a database trigger) are
 // boxed, so `StatementKind` fits within 72 bytes. `Method` sets that size
-// (68 bytes of fields); `Class`, `DefineBuffer` and `DefineParameter` come next
-// at 67, 66 and 65, and `Display`, `Message` and `On` at 64. A variant of 64
+// (68 bytes of fields); `DefineBuffer` and `DefineParameter` come next at 66
+// and 65, and `Display`, `Message` and `On` at 64. `Class` holds two 4-byte
+// handles of header type arguments and still fits. A variant of 64
 // bytes or less gives 64 for the whole enum. The check runs on 64-bit targets
 // only. Raise the bound only when a variant must grow.
 #[cfg(target_pointer_width = "64")]
@@ -662,6 +663,16 @@ pub enum StatementKind {
         is_final: bool,
         /// Whether `USE-WIDGET-POOL` was specified.
         use_widget_pool: bool,
+        /// The names between the angle brackets of the declaration (`T` in
+        /// `CLASS G<T AS Progress.Lang.Object>`). The arguments of a parameter
+        /// are the classes of its constraint. OpenEdge 12.8.9 refuses the
+        /// form.
+        type_parameters: Option<TypeArgsId>,
+        /// The class names between the angle brackets that follow the
+        /// supertypes (`Target` in `INHERITS G<Target>`), in the order written
+        /// and with the nesting of the source. The names of `inherits` and
+        /// `implements` stay bare.
+        supertype_arguments: Option<TypeArgsId>,
         /// Class body statements (methods, properties, variables, constructors).
         body: StmtList,
     },
@@ -731,6 +742,12 @@ pub enum StatementKind {
         name: Identifier,
         /// Interfaces this interface inherits from.
         inherits: Vec<Identifier>,
+        /// The names between the angle brackets of the declaration, as for
+        /// [`StatementKind::Class`].
+        type_parameters: Option<TypeArgsId>,
+        /// The class names between the angle brackets that follow the
+        /// inherited interfaces, as for [`StatementKind::Class`].
+        supertype_arguments: Option<TypeArgsId>,
         /// Interface body (method signatures, property signatures).
         body: StmtList,
     },
