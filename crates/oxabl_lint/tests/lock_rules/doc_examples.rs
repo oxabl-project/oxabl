@@ -55,7 +55,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         "{name}: the bad example gives no finding\n{}",
         blocks[0]
     );
-    let rules: [(&str, RuleFn); 27] = [
+    let rules: [(&str, RuleFn); 28] = [
         ("LK001", default_lock::run),
         ("LK002", lock_outlives_transaction::run),
         ("LK003", lock_upgrade_in_loop::run),
@@ -83,6 +83,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         ("PF005", oxabl_lint::app_error_without_number::run),
         ("PF006", oxabl_lint::buffer_compare_mode::run),
         ("PF007", oxabl_lint::set_parameter_output::run),
+        ("PF008", oxabl_lint::find_next_not_caught::run),
     ];
     for (other, f) in rules {
         let fixed = run(f, &blocks[1]);
@@ -341,5 +342,14 @@ fn pf007_examples() {
         "PF007",
         oxabl_lint::set_parameter_output::run,
         include_str!("../../src/rules/set_parameter_output.rs"),
+    );
+}
+
+#[test]
+fn pf008_examples() {
+    examples(
+        "PF008",
+        oxabl_lint::find_next_not_caught::run,
+        include_str!("../../src/rules/find_next_not_caught.rs"),
     );
 }

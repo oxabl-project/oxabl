@@ -161,6 +161,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - app-error-without-number
     - buffer-compare-mode
     - set-parameter-output
+    - find-next-not-caught
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)

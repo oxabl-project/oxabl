@@ -127,6 +127,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | PF005 | app-error-without-number | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message | No |
 | PF006 | buffer-compare-mode | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out | No |
 | PF007 | set-parameter-output | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable | No |
+| PF008 | find-next-not-caught | `FIND NEXT` or `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, which raises ENDKEY that no `CATCH` sees | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.

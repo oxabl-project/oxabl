@@ -27,6 +27,7 @@ pub mod empty_then;
 pub mod extent_out_of_range;
 pub mod field_after_failed_find;
 pub mod find_in_loop;
+pub mod find_next_not_caught;
 pub mod find_not_unique;
 pub mod handle_not_deleted;
 pub mod implicit_transaction;
@@ -266,3 +267,6 @@ pub const PF006: &str = "PF006";
 
 /// Diagnostic code for `set-parameter-output` (PF007).
 pub const PF007: &str = "PF007";
+
+/// Diagnostic code for `find-next-not-caught` (PF008).
+pub const PF008: &str = "PF008";

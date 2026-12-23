@@ -36,6 +36,7 @@ mod pf004_run_surplus_parenthesis;
 mod pf005_app_error_without_number;
 mod pf006_buffer_compare_mode;
 mod pf007_set_parameter_output;
+mod pf008_find_next_not_caught;
 mod registry_run;
 mod tx001_implicit_transaction;
 mod tx002_procedure_wide_transaction;

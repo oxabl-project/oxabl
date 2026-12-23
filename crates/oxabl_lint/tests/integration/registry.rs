@@ -211,6 +211,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("PF005", "app-error-without-number", "strict.pitfalls", info),
             ("PF006", "buffer-compare-mode", "strict.pitfalls", warning),
             ("PF007", "set-parameter-output", "strict.pitfalls", error),
+            ("PF008", "find-next-not-caught", "strict.pitfalls", warning),
         ]
     );
     for rule in registry
