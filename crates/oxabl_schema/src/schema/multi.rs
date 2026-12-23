@@ -107,9 +107,9 @@ impl Multi {
                 .get(database.index())
                 .is_some_and(|database| database.has_files)
         };
-        if !arena.iter().all(|table| holds(table.database))
-            || !sequences.iter().all(|sequence| holds(sequence.database))
-        {
+        let tables = arena.iter().map(|table| table.database);
+        let mut owners = tables.chain(sequences.iter().map(|sequence| sequence.database));
+        if !owners.all(holds) {
             return None;
         }
 
@@ -172,16 +172,28 @@ impl Multi {
             [self.runs[database.index()] as usize..self.runs[database.index() + 1] as usize]
     }
 
-    /// The tables of `database` that `prefix` abbreviates. It reads the run of
-    /// that database only.
-    fn prefix_in(&self, schema: &Schema, prefix: &str, database: DatabaseId) -> PrefixMatch {
+    /// The tables of `database` whose name starts with `prefix`, in name order.
+    /// It reads the run of that database only.
+    fn starting_with<'a>(
+        &'a self,
+        schema: &'a Schema,
+        prefix: &'a str,
+        database: DatabaseId,
+    ) -> impl Iterator<Item = TableId> + 'a {
         let run = self.run(database);
-        let start = run.partition_point(|&id| schema.indexed_name(id) < prefix);
-        let mut hits = run[start..]
+        let found = run.binary_search_by(|&id| schema.indexed_name(id).cmp(prefix));
+        let start = found.unwrap_or_else(|at| at);
+        run[start..]
             .iter()
-            .take_while(|&&id| schema.indexed_name(id).starts_with(prefix));
+            .copied()
+            .take_while(move |&id| schema.indexed_name(id).starts_with(prefix))
+    }
+
+    /// The tables of `database` that `prefix` abbreviates.
+    fn prefix_in(&self, schema: &Schema, prefix: &str, database: DatabaseId) -> PrefixMatch {
+        let mut hits = self.starting_with(schema, prefix, database);
         match (hits.next(), hits.next()) {
-            (Some(&id), None) => PrefixMatch::One(id),
+            (Some(id), None) => PrefixMatch::One(id),
             (Some(_), Some(_)) => PrefixMatch::Many,
             _ => PrefixMatch::None,
         }
@@ -214,15 +226,8 @@ impl Multi {
             }
         }
         if found.total == 1 && catalog_given && !dictdb_gives_catalog {
-            let run = self.run(self.dictdb);
-            let at = run.partition_point(|&id| schema.indexed_name(id) < name);
-            for &id in run[at..]
-                .iter()
-                .take_while(|&&id| schema.indexed_name(id).starts_with(name))
-                .take(CANDIDATES_MAX)
-            {
-                found.push(id);
-            }
+            let own = self.starting_with(schema, name, self.dictdb);
+            own.take(CANDIDATES_MAX).for_each(|id| found.push(id));
             return found.not_known(NotKnownReason::MetaschemaAbbreviation);
         }
         found.lookup()
@@ -317,14 +322,11 @@ fn sequence_names(sequences: &[Sequence]) -> Option<FxHashMap<OxablAtom, Candida
     let mut names: FxHashMap<OxablAtom, Candidates<SequenceId>> = FxHashMap::default();
     for (at, sequence) in sequences.iter().enumerate() {
         let ids = names.entry(sequence.name.clone()).or_default();
-        if ids
-            .iter()
-            .any(|id| sequences[id.index()].database == sequence.database)
-        {
-            return None;
+        let database_of = |id: &SequenceId| sequences[id.index()].database;
+        match ids.binary_search_by_key(&sequence.database, database_of) {
+            Ok(_) => return None,
+            Err(before) => ids.insert(before, SequenceId::new(position(at))),
         }
-        let before = ids.partition_point(|id| sequences[id.index()].database < sequence.database);
-        ids.insert(before, SequenceId::new(position(at)));
     }
     Some(names)
 }

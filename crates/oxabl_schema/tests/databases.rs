@@ -10,9 +10,9 @@ use std::sync::Mutex;
 use oxabl_common::{FileId, test_tally};
 use oxabl_schema::{
     CANDIDATES_MAX, DATABASES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, DatabaseScope,
-    KeyScope, Lookup, LookupKind, Schema, SchemaCache, SchemaLayoutKey, SchemaLoader, SchemaSource,
-    TableId, database_hint_problems, df_files_by_database, diff_databases,
-    diff_databases_with_hints, fold_atom, read_rename_hints,
+    KeyScope, Lookup, LookupKind, LookupVia, NotKnownReason, Schema, SchemaCache, SchemaLayoutKey,
+    SchemaLoader, SchemaSource, TableId, database_hint_problems, df_files_by_database,
+    diff_databases, diff_databases_with_hints, fold_atom, read_rename_hints,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -895,6 +895,189 @@ fn a_hint_that_one_database_applies_is_no_problem() {
     // With no database on both sides there is none to say it of.
     let added = diff_databases_with_hints(&[], &new, &hints);
     assert_eq!(database_hint_problems(&added), [] as [String; 0]);
+}
+
+#[test]
+fn a_catalog_name_and_its_candidates_are_those_of_dictdb() {
+    let layout = layout(&[
+        ("dba", &[("a.df", tables(&["t"]))]),
+        ("dbb", &[("b.df", tables(&["u"]))]),
+    ]);
+    let aliases = [("dictdb".to_owned(), DatabaseId::new(1))];
+    let (schema, _) = SchemaLoader::load_databases(&layout.databases, &aliases, &layout.fs);
+    let (exact, truncated) = schema.table_candidates(&fold_atom("_file"));
+    let names: Vec<&str> = exact.iter().map(|&id| name(&schema, id)).collect();
+    assert_eq!(names.first(), Some(&"dbb._File"), "{names:?}");
+    assert!(!truncated);
+    // The catalog alone has more names that start so than the list holds.
+    let (all, truncated) = schema.table_candidates(&fold_atom("_"));
+    assert_eq!(all.len(), CANDIDATES_MAX);
+    assert!(truncated);
+}
+
+#[test]
+fn the_candidates_of_an_undecided_catalog_abbreviation_are_cut() {
+    let many: Vec<String> = (0..CANDIDATES_MAX)
+        .map(|i| format!("_sequence-{i:02}"))
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let schema = two(&many, &["u"]);
+    let lookup = schema.lookup_table(&fold_atom("_sequen"), ANY).lookup;
+    let Lookup::NotKnown {
+        candidates,
+        truncated,
+        reason: NotKnownReason::MetaschemaAbbreviation,
+    } = lookup
+    else {
+        panic!("{lookup:?}");
+    };
+    assert_eq!(candidates.len(), CANDIDATES_MAX);
+    assert!(truncated);
+}
+
+#[test]
+fn a_prefix_of_several_tables_of_a_database_abbreviates_many() {
+    let schema = two(&["order", "order-line", "item"], &["ledger"]);
+    let many = |written: &str, database: u8| {
+        schema.abbreviates_many(&fold_atom(written), DatabaseId::new(database.into()))
+    };
+    assert!(many("ord", 0));
+    assert!(!many("order", 0), "the name of one");
+    assert!(!many("order-l", 0), "one table");
+    assert!(!many("ite", 0));
+    assert!(!many("ord", 1), "of the other database");
+    assert!(!many("zz", 0));
+    // The catalog tables count in each database.
+    assert!(many("_fi", 1));
+    assert!(!many("_file", 1));
+}
+
+#[test]
+fn a_database_is_declared_by_its_name_and_its_aliases() {
+    let layout = layout(&[("Ledger", &[("a.df", tables(&["t"]))]), ("audit", &[])]);
+    let second = DatabaseId::new(1);
+    let aliases = [
+        ("old".to_owned(), second),
+        ("main".to_owned(), DatabaseId::FIRST),
+    ];
+    let (schema, _) = SchemaLoader::load_databases(&layout.databases, &aliases, &layout.fs);
+    let declared = |database| schema.declared_names(database).collect::<Vec<_>>();
+    assert_eq!(declared(DatabaseId::FIRST), ["Ledger", "main"]);
+    assert_eq!(declared(second), ["audit", "old"]);
+    assert!(schema.a_database_has_no_file());
+    assert!(!two(&["t"], &["u"]).a_database_has_no_file());
+
+    let via = |written: &str, database| schema.lookup_via(&fold_atom(written), database);
+    assert_eq!(via("ledger", DatabaseId::FIRST), None);
+    assert_eq!(via("dictdb", DatabaseId::FIRST), Some(LookupVia::DictDb));
+    assert_eq!(via("main", DatabaseId::FIRST), Some(LookupVia::Alias));
+    assert_eq!(via("audit", second), None);
+    assert_eq!(via("old", second), Some(LookupVia::Alias));
+}
+
+#[test]
+fn a_schema_with_rows_has_a_revision() {
+    let none = Schema::empty().revision();
+    assert_ne!(two(&["t"], &["u"]).revision(), none);
+    let empty = load(&[("dba", &[]), ("dbb", &[])]);
+    assert_eq!(empty.revision(), none);
+}
+
+/// The tables and sequences that `names` reach, as output writes them, sorted.
+fn objects(schema: &Schema, names: &[&str]) -> Vec<String> {
+    let mut all = Vec::new();
+    for written in names {
+        for &id in schema.tables_named(&fold_atom(written)) {
+            all.push(format!("table {}", schema.qualified_name(id)));
+        }
+        let ids = match schema.lookup_sequence(&fold_atom(written), ANY).lookup {
+            Lookup::One(id) => vec![id],
+            Lookup::Ambiguous { candidates, .. } => candidates.to_vec(),
+            _ => Vec::new(),
+        };
+        for id in ids {
+            all.push(format!("sequence {}", schema.qualified_sequence_name(id)));
+        }
+    }
+    all.sort();
+    all
+}
+
+#[test]
+fn a_schema_with_new_names_adds_only_those_that_no_database_holds() {
+    let text = tables(&["t"]) + &sequences(&["s"]);
+    let schema = load(&[("dba", &[("a.df", text)]), ("dbb", &[])]);
+    let new_tables = [
+        "dba.new",
+        "dba.NEW",
+        "dba.t",
+        "dbb.t",
+        "nowhere.x",
+        "plain",
+        "dba.",
+    ];
+    let new_sequences = ["dba.s", "dbb.s", "dbb.S", "dba.n", "nowhere.s", "dba."];
+    let with = schema.with_names(&new_tables, &new_sequences);
+    assert_eq!(
+        objects(&with, &["t", "new", "s", "n", "x", "plain"]),
+        [
+            "sequence dba.n",
+            "sequence dba.s",
+            "sequence dbb.s",
+            "table dba.new",
+            "table dba.t",
+            "table dbb.t",
+        ]
+    );
+    assert_eq!(with.len(), 3);
+    assert_eq!(with.sequence_count(), 3);
+    assert!(!with.a_database_has_no_file(), "a database gains a file");
+    assert_ne!(with.revision(), schema.revision());
+    assert_eq!(schema.len(), 1, "a copy");
+}
+
+#[test]
+fn a_schema_with_a_table_named_again_or_without_names() {
+    let first = tables(&["t", "u"]) + &sequences(&["s", "r"]);
+    let second = tables(&["t"]) + &sequences(&["s"]);
+    let schema = load(&[("dba", &[("a.df", first)]), ("dbb", &[("b.df", second)])]);
+    let id = schema.tables_named(&fold_atom("t"))[0];
+    let renamed = schema.with_table_names(&[id], "V").unwrap();
+    assert_eq!(renamed.qualified_name(id), "dba.V");
+    assert_eq!(renamed.tables_named(&fold_atom("v")), [id]);
+    assert_eq!(
+        objects(&renamed, &["t", "v"]),
+        ["table dba.V", "table dbb.t"]
+    );
+    assert_ne!(renamed.revision(), schema.revision());
+    assert!(schema.with_table_names(&[id], "u").is_none(), "held");
+
+    let without = schema.without_names(&["DBA.T", "nowhere.u"], &["dbb.s", "dba.r"]);
+    assert_eq!(
+        objects(&without, &["t", "u", "s", "r"]),
+        ["sequence dba.s", "table dba.u", "table dbb.t"]
+    );
+    assert_ne!(without.revision(), schema.revision());
+}
+
+/// With one database a name built at run time takes no qualifier.
+#[test]
+fn a_run_time_name_of_one_database_is_read_whole() {
+    let layout = layout(&[("x", &[("a.df", tables(&["t"]))])]);
+    let paths = [layout.databases[0].files[0].path.clone()];
+    let (schema, _) = SchemaLoader::load_files(&paths, &layout.fs);
+    let answer = schema.lookup_runtime_table("x.t");
+    assert_eq!(answer.lookup, Lookup::None);
+    assert_eq!(answer.key.written, fold_atom("x.t"));
+}
+
+#[test]
+fn a_run_time_name_that_is_not_held_may_be_of_a_database_with_no_file() {
+    let all = two(&["t"], &["u"]);
+    assert!(!all.lookup_runtime_table("zz").no_file);
+    let one = load(&[("dba", &[("a.df", tables(&["t"]))]), ("dbb", &[])]);
+    assert!(one.lookup_runtime_table("zz").no_file);
+    assert!(!one.lookup_runtime_table("_file").no_file);
 }
 
 #[test]
