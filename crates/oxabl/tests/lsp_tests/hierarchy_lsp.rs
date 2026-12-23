@@ -2954,3 +2954,56 @@ fn a_built_in_type_that_the_table_does_not_have_whole_is_a_gap() {
         "{gap}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// An event is a member, as a method is
+// ---------------------------------------------------------------------------
+
+const EVENT_BASE: &str = "CLASS app.EventBase ABSTRACT:\n\
+    \x20   DEFINE PUBLIC ABSTRACT EVENT Changed SIGNATURE VOID (INPUT i AS INTEGER).\n\
+    END CLASS.\n";
+
+const EVENT_IFACE: &str = "INTERFACE app.ISaved:\n\
+    \x20   DEFINE PUBLIC EVENT Saved VOID ().\n\
+    END INTERFACE.\n";
+
+const EVENT_DERIVED: &str = "CLASS app.EventDerived INHERITS app.EventBase IMPLEMENTS app.ISaved:\n\
+    \x20   DEFINE PUBLIC OVERRIDE EVENT Changed VOID (INPUT i AS INTEGER).\n\
+    \x20   DEFINE PUBLIC EVENT Saved VOID ().\n\
+    END CLASS.\n";
+
+#[test]
+fn an_override_event_goes_to_its_super_event_and_back() {
+    let ws = small(&[
+        ("app/EventBase.cls", EVENT_BASE),
+        ("app/ISaved.cls", EVENT_IFACE),
+        ("app/EventDerived.cls", EVENT_DERIVED),
+    ]);
+    let mut session = Session::start(&ws.root);
+    let derived = ws.path("app/EventDerived.cls");
+    session.open(&derived, EVENT_DERIVED);
+    for (name, file, text) in [
+        ("Changed", "app/EventBase.cls", EVENT_BASE),
+        ("Saved", "app/ISaved.cls", EVENT_IFACE),
+    ] {
+        let needle = format!("{name} VOID");
+        let answer = ask(
+            &mut session,
+            "oxabl/superMethod",
+            position(&derived, EVENT_DERIVED, &needle, 0),
+        );
+        let target = ws.path(file);
+        let declared = name_in(&target, text, &format!("EVENT {name}"), name);
+        assert_eq!(
+            answer.result,
+            json!({"locations": [declared], "gaps": []}),
+            "{name}"
+        );
+
+        session.open(&target, text);
+        let (found, warnings) = implementation(&mut session, &target, text, &format!("{name} "), 0);
+        let below = name_in(&derived, EVENT_DERIVED, &format!("{name} VOID"), name);
+        assert_eq!(found, vec![below], "{name}");
+        assert_eq!(warnings, Vec::<String>::new(), "{name}");
+    }
+}

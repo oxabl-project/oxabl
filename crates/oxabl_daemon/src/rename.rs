@@ -264,7 +264,7 @@ pub fn rename_at(
         && answer.member
         && matches!(
             answer.rename_kind,
-            Some(OutlineKind::Method | OutlineKind::Property)
+            Some(OutlineKind::Method | OutlineKind::Property | OutlineKind::Event)
         );
     if member {
         // The member and the members it overrides, implements or is overridden

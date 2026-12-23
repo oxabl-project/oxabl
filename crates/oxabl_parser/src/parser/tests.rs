@@ -11136,6 +11136,7 @@ fn parse_define_event_minimal() {
             access,
             is_static,
             is_abstract,
+            is_override,
             name,
             delegate: _,
             parameters,
@@ -11143,6 +11144,7 @@ fn parse_define_event_minimal() {
             assert_eq!(access, AccessModifier::Public);
             assert!(!is_static);
             assert!(!is_abstract);
+            assert!(!is_override);
             assert_eq!(parser.name(name.name), "MyEvent");
             assert!(parameters.is_empty());
         }

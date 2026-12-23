@@ -896,28 +896,39 @@ impl<'a> Declaring<'a> {
     }
 }
 
-/// The methods of `members` named `name`, in declaration order. These are the
-/// overloads of the name.
+/// The methods of `members` named `name`, in declaration order: the overloads
+/// of the name. An event of the name is among them, as the walks over
+/// supertypes and subtypes treat it as a method.
 pub fn methods_named<'m>(
     members: &'m [MemberDescriptor],
     name: &IndexName,
 ) -> Vec<&'m MemberDescriptor> {
     members
         .iter()
-        .filter(|member| member.kind == SymbolKind::Function && member.name == *name)
+        .filter(|member| is_method_or_event(member.kind) && member.name == *name)
         .collect()
+}
+
+fn is_method_or_event(kind: SymbolKind) -> bool {
+    matches!(kind, SymbolKind::Function | SymbolKind::Event)
 }
 
 /// Whether `a` and `b`, two methods of one name, take the same parameters in
 /// the same modes: what makes one an override or an implementation of the
 /// other. Different lists are overloads. A class-typed parameter means the
-/// class its own declaring file resolves the name to.
+/// class its own declaring file resolves the name to. An event is not
+/// overloaded, so two events of one name match, and an event matches no method.
 pub fn same_signature(
     a: &MemberDescriptor,
     a_in: &Declaring<'_>,
     b: &MemberDescriptor,
     b_in: &Declaring<'_>,
 ) -> SameSignature {
+    match (a.kind == SymbolKind::Event, b.kind == SymbolKind::Event) {
+        (true, true) => return SameSignature::Yes,
+        (false, false) => {}
+        _ => return SameSignature::No,
+    }
     let (Some(a), Some(b)) = (&a.params, &b.params) else {
         return SameSignature::Unknown;
     };
@@ -1057,7 +1068,7 @@ fn same_type(
 /// Whether a subclass or an implementing class can override `member`:
 /// not `PRIVATE`, not `STATIC`.
 pub fn overridable(member: &MemberDescriptor) -> bool {
-    member.kind == SymbolKind::Function
+    is_method_or_event(member.kind)
         && !member.is_static
         && member.access != oxabl_ast::AccessModifier::Private
 }
