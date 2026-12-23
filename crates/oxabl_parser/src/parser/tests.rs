@@ -12999,12 +12999,44 @@ fn skipped_underline_harvests_the_variable_not_the_keyword() {
     assert_eq!(harvest("UNDERLINE v-total."), vec!["v-total"]);
 }
 
-/// `UNIX` consumes its own keyword before skipping, where `UNDERLINE` does not.
-/// Anchoring the range on the statement's first token normalizes both shapes,
-/// so the harvest looks the same from the outside.
+/// `SYSTEM-HELP` consumes its own keyword before skipping, where `UNDERLINE` does
+/// not. Anchoring the range on the statement's first token normalizes both
+/// shapes, so the harvest looks the same from the outside.
 #[test]
-fn skipped_unix_drops_the_field_half_of_a_qualified_name() {
-    assert_eq!(harvest("UNIX supplier.supp-id."), vec!["supplier"]);
+fn skipped_system_help_drops_the_field_half_of_a_qualified_name() {
+    assert_eq!(harvest("SYSTEM-HELP supplier.supp-id."), vec!["supplier"]);
+}
+
+/// The operands of these forms are literal words, so only a `VALUE( ... )` holds
+/// a symbol.
+#[test]
+fn skipped_forms_with_literal_operands_harvest_only_value_operands() {
+    for source in [
+        "CREATE ALIAS dictdb FOR DATABASE sports.",
+        "DELETE ALIAS dictdb.",
+        "UNIX SILENT rm work.tmp.",
+        "DOS SILENT dir.",
+        "VMS SILENT dir.",
+        "CONNECT -db sports -H host NO-ERROR.",
+        "DISCONNECT sports NO-ERROR.",
+        "PROCESS EVENTS.",
+    ] {
+        assert!(
+            harvest(source).is_empty(),
+            "{source}: {:?}",
+            harvest(source)
+        );
+    }
+    for source in [
+        "CREATE ALIAS dictdb FOR DATABASE VALUE(v-name).",
+        "DELETE ALIAS VALUE(v-name).",
+        "UNIX SILENT rm VALUE(v-name).",
+        "VMS SILENT VALUE(v-name).",
+        "CONNECT VALUE(v-name) -1 NO-ERROR.",
+        "DISCONNECT VALUE(v-name).",
+    ] {
+        assert_eq!(harvest(source), vec!["v-name"], "{source}");
+    }
 }
 
 /// The broad `can_be_identifier` classifier admits unreserved option keywords
@@ -13053,11 +13085,9 @@ fn skipped_output_to_path_harvests_nothing() {
 #[test]
 fn skipped_forms_without_identifier_content_harvest_almost_nothing() {
     assert!(harvest("PAGE.").is_empty());
-    // `ERROR` is identifier-capable and survives; `ON`, `UNDO` and `THROW` are
-    // not. The residue is the accepted keyword-collision case from KTD5 in its
-    // most harmless form: it can only exempt a variable literally named
-    // `error`, and only from a rule that would otherwise call it unused.
-    assert_eq!(harvest("BLOCK-LEVEL ON ERROR UNDO, THROW."), vec!["ERROR"]);
+    // A directive has no operand, so `ERROR` is not a candidate either.
+    assert!(harvest("BLOCK-LEVEL ON ERROR UNDO, THROW.").is_empty());
+    assert!(harvest("ROUTINE-LEVEL ON ERROR UNDO, THROW.").is_empty());
 }
 
 /// `skip_to_statement_end_editing_aware` parses the `EDITING:` body and throws

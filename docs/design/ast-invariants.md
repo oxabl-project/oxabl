@@ -303,13 +303,14 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   `APPLY` operands are read without a miss diagnostic, because a bare name there is usually a
   static widget or frame, not a symbol.
 
-- **`COMPILE` still emits `Skipped`, with an empty `names` list.** Its operand is a *file
-  path* and its trailing words are grammar keywords, so no identifier in it is a symbol
-  reference. Harvesting them credited nothing true while actively suppressing real variables
-  whose names collided with a path word or with `SAVE`.
-  **Invariant:** a form whose operands are paths or literals gets its harvest deleted rather
-  than head-parsed. That is the second of the two shapes #136 chooses between: symbol-shaped
-  operands earn a head-parse, path-shaped ones earn an empty name list.
+- **A form whose operands are paths or literal words keeps no harvest.** `COMPILE`, `BELL`,
+  the `OS-*` file statements, `DOS`, `UNIX`, `VMS`, `CONNECT`, `DISCONNECT`, `PROCESS
+  EVENTS`, `CREATE ALIAS`, `DELETE ALIAS`, `BLOCK-LEVEL` and `ROUTINE-LEVEL` still emit
+  `Skipped`. `names` holds only the names inside a `VALUE( ... )` operand. Harvesting the
+  other words credited nothing true and suppressed a real variable with the same name as a
+  path word or an option.
+  **Invariant:** such a form gets its harvest deleted rather than head-parsed.
+  Symbol-shaped operands earn a head-parse.
 
 - **`PUT`, `EXPORT`, `IMPORT`, `PAUSE`, `DOWN`, `UP`, `FORM`, `UPDATE`, `SET`, `ENABLE`,
   `DISABLE`, `HIDE`, `VIEW`, `APPLY`, `WAIT-FOR`, `PROMPT-FOR`, `GET`, `CLOSE`, `REPOSITION`, `CLEAR`, `ACCUMULATE`, `COLOR` and `COPY-LOB` are head-parsed** into their own
