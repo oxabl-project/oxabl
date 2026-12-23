@@ -108,6 +108,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | DB014 | preselect-never-ends | A `REPEAT` over a `PRESELECT` with `FIND NEXT ... NO-ERROR` and no way out | No |
 | DB015 | descending-inherited | A temp-table index component with no direction after a `DESCENDING` one, which is descending too | Yes, `Add DESCENDING` |
 | DB016 | for-without-each | `FOR` with a `WHERE` and no `EACH`, `FIRST` or `LAST` whose condition does not match a unique index in full | No |
+| DB017 | not-on-indexed-logical | `NOT f` or `f <> YES` on a logical field that an index starts with: a negation brackets no index, `f = NO` does | No |
 | DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
 | DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |

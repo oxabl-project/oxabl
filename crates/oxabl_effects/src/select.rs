@@ -657,27 +657,19 @@ fn brackets_any(t: &Tree, table: &TableInfo) -> bool {
 /// The index that an equality match on `field` would bracket with more equality
 /// matches than `best`, the most that any index gets now.
 fn negation_gain(active: &[&Idx], eq: &[&str], field: &str, best: u8) -> Option<NegationGain> {
-    if eq.contains(&field) {
-        return None;
-    }
     let mut found: Option<(&Idx, u8)> = None;
-    for idx in active.iter().filter(|i| !i.word) {
+    for idx in active {
+        // The leading components that `field = c` and the equalities fix. Only
+        // a run that reaches `field` is a gain: one that does not is fixed
+        // already, and `best` counts it.
         let lead = idx
             .components
             .iter()
             .take_while(|c| c.as_str() == field || eq.contains(&c.as_str()))
             .count();
+        let reaches = idx.components.iter().take(lead).any(|c| c == field);
         let lead = u8::try_from(lead).unwrap_or(u8::MAX);
-        let better =
-            found.is_none_or(|(held, n)| lead > n || (lead == n && idx.primary && !held.primary));
-        if idx
-            .components
-            .iter()
-            .take(usize::from(lead))
-            .any(|c| c == field)
-            && lead > best
-            && better
-        {
+        if reaches && lead > best && found.is_none_or(|(_, n)| lead > n) {
             found = Some((idx, lead));
         }
     }

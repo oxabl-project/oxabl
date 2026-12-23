@@ -40,6 +40,7 @@ pub mod metaschema_write;
 pub mod missing_no_undo;
 pub mod missing_return;
 pub mod missing_widget_pool;
+pub mod not_on_indexed_logical;
 pub mod nullable_db_field;
 pub mod output_overwritten;
 pub mod persistent_procedure_leak;
@@ -213,6 +214,8 @@ pub const DB014: &str = "DB014";
 pub const DB015: &str = "DB015";
 /// Diagnostic code for `for-without-each` (DB016).
 pub const DB016: &str = "DB016";
+/// Diagnostic code for `not-on-indexed-logical` (DB017).
+pub const DB017: &str = "DB017";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";
