@@ -530,6 +530,7 @@ Lint rules are in groups. The `LINT` rules are in the `default` group, which is 
 | IG002 | `create-misses-unique-key` | `strict.integrity` | a `CREATE` of a record of a table with an active unique index, when no statement before the record is written assigns a field of the index and every field of the index starts at a value other than `?` (run-time error 132 at the second record) |
 | IG003 | `valexp-bypassed` | `strict.integrity` | an assignment, a `BUFFER-COPY` or an `IMPORT` of a field that has a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
 | PF001 | `assign-when-order` | `strict.pitfalls` | a `WHEN` of an `ASSIGN` that reads a variable, field, array element or member which an earlier pair of the same `ASSIGN` sets: the statement evaluates every `WHEN` before it assigns |
+| PF003 | `empty-then` | `strict.pitfalls` | an `IF` with a `THEN` or `ELSE` that no statement follows before `END`: the compiler takes the `END` as the end of the enclosing block |
 | ST001 | `abbreviated-schema-name` | `style` | a database table or field name written as a proper prefix of its schema name, which a new field or table can make ambiguous (it has a fix that writes the full name) |
 | ABLSEC017 | `triggers-disabled` | `security` | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, outside the paths that `[workspace.lint.security] disable-triggers` allows |
 | ABLSEC018 | `metaschema-write` | `security` | a create, update or delete of a record of `_User` or another metaschema table |

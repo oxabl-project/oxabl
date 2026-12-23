@@ -36,7 +36,7 @@ use crate::rules::{
     unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
     whole_index_scan,
 };
-use crate::rules::{PF001, assign_when_order};
+use crate::rules::{PF001, PF003, assign_when_order, empty_then};
 use crate::shared::RunShared;
 
 /// Names of the built-in rule groups.
@@ -1330,7 +1330,14 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         assign_when_order::DEFAULT_SEVERITY,
         assign_when_order::run,
     ),
-];
+    strict_rule(
+        PF003,
+        empty_then::NAME,
+        empty_then::GROUP,
+        empty_then::DESCRIPTION,
+        empty_then::DEFAULT_SEVERITY,
+        empty_then::run,
+    ),];
 
 /// A syntactic strict rule: context-free, and in preview until its
 /// false-positive rate on a real corpus is measured.

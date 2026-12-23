@@ -155,6 +155,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - valexp-bypassed
 - Statements that do not do what they show (strict.pitfalls, PF)
     - assign-when-order
+    - empty-then
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)

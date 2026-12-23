@@ -121,6 +121,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | CL005 | shared-state | `NEW SHARED` or `SHARED` variables, buffers, frames, streams | No |
 | CL015 | output-overwritten | An OUTPUT argument overwritten on every path before it is read | No |
 | PF001 | assign-when-order | A `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets | No |
+| PF003 | empty-then | A `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.

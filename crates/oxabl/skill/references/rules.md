@@ -108,6 +108,7 @@ Statements that compile and do not do what they show. Each row came from a progr
 | Code | Name | Group | Default | Reports |
 |---|---|---|---|---|
 | PF001 | `assign-when-order` | `strict.pitfalls` | warning | A `WHEN` of an `ASSIGN` that reads a variable, field, array element with a constant subscript or member (`o:Prop`) which an earlier pair of the same `ASSIGN` assigns. The statement evaluates every `WHEN` before it assigns, so the `WHEN` sees the old value. Write the dependent assignment as a separate statement. |
+| PF003 | `empty-then` | `strict.pitfalls` | warning | An `IF` with a `THEN` or `ELSE` that no statement follows before `END`. The `END` closes the enclosing block, and the statements meant for the branch are outside it. An empty statement (`THEN .`) or `DO: END.` is silent. |
 
 ## Security rules (opt-in, preview, default warning)
 

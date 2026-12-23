@@ -21,6 +21,7 @@ pub mod database_ambiguous_table;
 pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod dynamic_invoke;
+pub mod empty_then;
 pub mod extent_out_of_range;
 pub mod field_after_failed_find;
 pub mod find_in_loop;
@@ -242,3 +243,6 @@ pub const ST001: &str = "ST001";
 
 /// Diagnostic code for `assign-when-order` (PF001).
 pub const PF001: &str = "PF001";
+
+/// Diagnostic code for `empty-then` (PF003).
+pub const PF003: &str = "PF003";

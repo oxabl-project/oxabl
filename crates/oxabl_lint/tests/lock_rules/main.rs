@@ -30,6 +30,7 @@ mod lk004_locked_never_true;
 mod nl003_field_after_failed_find;
 mod nl004_nullable_db_field;
 mod pf001_assign_when_order;
+mod pf003_empty_then;
 mod registry_run;
 mod tx001_implicit_transaction;
 mod tx002_procedure_wide_transaction;
