@@ -876,12 +876,16 @@ Install the extension and the `oxabl` binary. Enable debugging for the AVM (`pro
 
 #### Neovim
 
-For Neovim with `nvim-dap`, give the adapter the same `launch` arguments (the command is a list; a client that has no `oxabl.toml` reader writes it by hand):
+For Neovim with [`nvim-dap`](https://github.com/mfussenegger/nvim-dap), install the `oxabl` binary and the plugin, and enable debugging for the AVM (see "Enable debugging"). Put this code in your configuration and change `command` to start your AVM; it must keep `{wrapper}` where the program goes. Neovim has no `oxabl.toml` reader for the adapter, so you write the command as a list.
+
+`nvim-dap` offers the configurations of the filetype of the current buffer. Neovim names ABL `progress`, but reads a `.cls` file as another language, so the first call sets the filetype.
 
 ```lua
+vim.filetype.add({ extension = { p = "progress", w = "progress", i = "progress", cls = "progress" } })
+
 local dap = require("dap")
 dap.adapters.oxabl = { type = "executable", command = "oxabl", args = { "debug-adapter" } }
-dap.configurations.abl = {
+dap.configurations.progress = {
   {
     type = "oxabl",
     request = "launch",
@@ -900,6 +904,8 @@ dap.configurations.abl = {
   },
 }
 ```
+
+To debug, open a program, set a breakpoint with `:DapToggleBreakpoint` on a statement, run `:DapContinue` and choose a configuration. `:DapContinue`, `:DapStepOver`, `:DapStepInto`, `:DapStepOut` and `:DapTerminate` control the run. For `attach`, start the AVM with `-debugReady <port>` first; it must stop when the adapter connects (see `attach` in "Requests").
 
 ### Tests
 

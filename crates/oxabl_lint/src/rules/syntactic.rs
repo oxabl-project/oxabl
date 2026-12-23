@@ -256,6 +256,12 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
             walk_expression(v, p, *target);
             walk_list(v, p, *options);
         }
+        StatementKind::Operands { reads, write, .. } => {
+            walk_list(v, p, *reads);
+            if let Some(target) = write {
+                walk_expression(v, p, *target);
+            }
+        }
         StatementKind::Color { items, .. } => {
             walk_list(v, p, *items);
         }

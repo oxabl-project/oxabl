@@ -413,7 +413,9 @@ fn contains_input(pools: &AstPools, stmts: &[StmtId], src: Src<'_>) -> bool {
     stmts.iter().any(|&id| {
         let s = pools.stmt(id);
         match &s.kind {
-            SK::Skipped { .. } => tokens::skipped_input(src, s.span) == Input::Blocking,
+            SK::Skipped { .. } | SK::Operands { .. } => {
+                tokens::skipped_input(src, s.span) == Input::Blocking
+            }
             SK::Update { .. } | SK::Set { .. } | SK::PromptFor { .. } | SK::WaitFor { .. } => true,
             SK::Message {
                 set_targets,
@@ -1649,6 +1651,13 @@ impl<'a> Builder<'a> {
             | SK::BufferCopy { no_error, .. }
             | SK::BufferCompare { no_error, .. }
             | SK::Subscribe { no_error, .. } => Shape::plain(!no_error),
+            // READKEY waits for a key, which can raise ENDKEY.
+            SK::Operands { .. } => Shape::Plain {
+                raises: !self.no_error_text(s),
+                endkey: tokens::skipped_input(self.src, s.span) != Input::None,
+                waits: false,
+                opaque: None,
+            },
             SK::Skipped { .. } => match tokens::read_control(self.src, s.span) {
                 Control::Directive(_) => Shape::plain(false),
                 _ => Shape::Plain {

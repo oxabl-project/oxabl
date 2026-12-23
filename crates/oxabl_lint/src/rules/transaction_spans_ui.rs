@@ -160,6 +160,7 @@ fn candidates(program: StmtList, pools: &AstPools) -> Vec<(Span, Candidate)> {
                 | StatementKind::Set { .. }
                 | StatementKind::PromptFor { .. }
                 | StatementKind::WaitFor { .. }
+                | StatementKind::Operands { .. }
                 | StatementKind::Pause { .. } => Candidate::Skipped,
                 StatementKind::Message {
                     set_targets,

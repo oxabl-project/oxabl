@@ -447,6 +447,18 @@ pub enum StatementKind {
         items: ExprList,
     },
 
+    /// A statement whose only symbols are a stream and values: `GET-KEY-VALUE`,
+    /// `PUT-KEY-VALUE`, `STATUS`, `SEEK`, `PAGE` and `READKEY`. The option words
+    /// are not kept. `IN WINDOW` and `NO-ERROR` stay in
+    /// [`Statement::skipped_tail`].
+    Operands {
+        stream_name: Option<Identifier>,
+        /// The values that the statement reads, in source order.
+        reads: ExprList,
+        /// The `VALUE` target of `GET-KEY-VALUE`.
+        write: Option<ExprId>,
+    },
+
     /// COPY-LOB statement — copies a large object between a file, a variable or
     /// a field.
     ///

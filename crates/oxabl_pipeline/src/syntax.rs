@@ -856,6 +856,10 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             walk_expression(v, p, *expression);
             walk_list(v, p, *breaks);
         }
+        StatementKind::Operands { reads, write, .. } => {
+            walk_list(v, p, *reads);
+            walk_opt(v, p, *write);
+        }
         StatementKind::Color { items, .. } => {
             walk_list(v, p, *items);
         }

@@ -193,6 +193,14 @@ struct PropertySetter {
     span: Option<Span>,
 }
 
+/// The operands of a [`StatementKind::Operands`] statement.
+#[derive(Default)]
+struct OperandsHead {
+    stream_name: Option<Identifier>,
+    reads: SmallVec<[ExprId; 4]>,
+    write: Option<ExprId>,
+}
+
 impl Parser<'_> {
     /// Parse one statement and stamp its full-extent span (`lo..prev_end`,
     /// including the trailing `.`/`:`) onto the returned wrapper.
@@ -539,15 +547,6 @@ impl Parser<'_> {
     /// Dispatch OS, system, embedded-SQL, and unmodelled skipped statements.
     fn dispatch_skipped_statement(&mut self) -> Option<ParseResult<StmtId>> {
         match self.peek().kind {
-            // DOS / UNIX / VMS statements: launch the OS command interpreter.
-            // Use skip_to_statement_end() so that field-access periods inside VALUE(db.field)
-            // are not mistaken for the statement-terminating period.
-            // VMS is not a reserved keyword so it lexes as Kind::Identifier.
-            Kind::Dos | Kind::Unix => {
-                self.advance();
-                let (_, hi) = self.skip_to_statement_end();
-                Some(Ok(self.skipped_stmt(hi)))
-            }
             // COMPILE VALUE(path) [OPTIONS ...] [SAVE] [NO-ERROR]. — compile an ABL program.
             //
             // Skipped with **no** harvested names: the operand is a file path and the
@@ -557,9 +556,8 @@ impl Parser<'_> {
             // segment. The return value is still consumed, so the `#[must_use]`
             // discipline on the skip helpers is intact.
             Kind::Compile => Some(self.parse_compile_statement()),
-            // PROCESS EVENTS. — flush the ABL event queue.
             // SYSTEM-DIALOG PRINTER-SETUP [UPDATE var]. — OS print-setup dialog.
-            Kind::Process | Kind::SystemDialog => {
+            Kind::SystemDialog => {
                 self.advance();
                 let (_, hi) = self.skip_to_period();
                 Some(Ok(self.skipped_stmt(hi)))
@@ -575,8 +573,17 @@ impl Parser<'_> {
             // CLEAR / HIDE — skip to end.
             // Uses skip_to_statement_end() (not skip_to_period()) so that field-access dots
             // like 'order.company' in WHERE clauses are not mistaken for statement terminators.
-            // The OS-* file statements and BELL have path or literal operands, not symbols.
+            // DOS, UNIX, OS-*, CONNECT, DISCONNECT, PROCESS EVENTS, BELL and the
+            // BLOCK-LEVEL / ROUTINE-LEVEL directives have path or literal operands, not
+            // symbols. The skip is aware of the periods in `VALUE(db.field)`.
             Kind::Bell
+            | Kind::Dos
+            | Kind::Unix
+            | Kind::Connect
+            | Kind::Disconnect
+            | Kind::Process
+            | Kind::BlockLevel
+            | Kind::RoutineLevel
             | Kind::OsDelete
             | Kind::OsCreateDir
             | Kind::OsCommand
@@ -610,24 +617,20 @@ impl Parser<'_> {
                 let (_, hi) = self.skip_to_statement_end();
                 Some(Ok(self.skipped_stmt(hi)))
             }
-            // BLOCK-LEVEL / ROUTINE-LEVEL ON ERROR UNDO, THROW. — error propagation directives.
-            Kind::BlockLevel
-            | Kind::RoutineLevel
-            // SEEK INPUT|OUTPUT|stream TO expr|END. — stream positioning, skip to statement end.
-            | Kind::Seek
-            | Kind::Disable
-            | Kind::OsDir
+            Kind::Seek
             | Kind::Page
             | Kind::Status
+            | Kind::Readkey
+            | Kind::GetKeyValue
+            | Kind::PutKeyValue
+                if !self.check_at(1, Kind::Equals) =>
+            {
+                Some(Ok(self.parse_operands_statement()))
+            }
+            Kind::Disable
+            | Kind::OsDir
             // FORMAT/FORM expr. — standalone field display-format spec (e.g. after DEFINE PARAMETER).
             | Kind::Format
-            // CONNECT/DISCONNECT — database connection management statements.
-            | Kind::Connect
-            | Kind::Disconnect
-            // READKEY [PAUSE n]. — reads next keypress from keyboard.
-            | Kind::Readkey
-            // GET-KEY-VALUE section "s" key "k" value var. — Windows registry read.
-            | Kind::GetKeyValue
             // NEXT-PROMPT field [WITH FRAME name]. — legacy UI cursor hint.
             | Kind::NextPrompt
             // Embedded SQL: SELECT ... FROM ... / INSERT INTO ... — embedded SQL in ABL.
@@ -996,7 +999,7 @@ impl Parser<'_> {
         if text.eq_ignore_ascii_case("vms") {
             self.advance();
             let (_, hi) = self.skip_to_statement_end();
-            return Some(Ok(self.skipped_stmt(hi)));
+            return Some(Ok(self.skipped_stmt_value_operands(hi)));
         }
         if text.eq_ignore_ascii_case("load")
             || text.eq_ignore_ascii_case("unload")
@@ -4338,6 +4341,138 @@ impl Parser<'_> {
         }
     }
 
+    /// `GET-KEY-VALUE`, `PUT-KEY-VALUE`, `STATUS`, `SEEK`, `PAGE` or `READKEY`.
+    /// A head that does not parse leaves the statement skipped.
+    fn parse_operands_statement(&mut self) -> StmtId {
+        let resume = (self.current, self.errors.len());
+        let keyword = self.advance().kind;
+        let Some(head) = self.parse_operands_head(keyword) else {
+            self.errors.truncate(resume.1);
+            self.seek(resume.0 + 1);
+            let (_, hi) = self.skip_to_statement_end();
+            return self.skipped_stmt(hi);
+        };
+        let tail = self.skip_tail_to_statement_end();
+        let reads = self.push_expr_list(&head.reads);
+        self.stmt_with_tail(
+            StatementKind::Operands {
+                stream_name: head.stream_name,
+                reads,
+                write: head.write,
+            },
+            tail,
+        )
+    }
+
+    /// The operands after `keyword`, up to the end of the statement, `NO-ERROR`
+    /// or `IN WINDOW`. `None` for a form that is not one of these grammars.
+    fn parse_operands_head(&mut self, keyword: Kind) -> Option<OperandsHead> {
+        let mut head = OperandsHead::default();
+        match keyword {
+            Kind::GetKeyValue => {
+                self.parse_key_value_names(&mut head)?;
+                let target = self.parse_head_item(|_| false)?;
+                if !matches!(
+                    self.exprs.get(target).kind,
+                    ExpressionKind::Identifier(_)
+                        | ExpressionKind::FieldAccess { .. }
+                        | ExpressionKind::ArrayAccess { .. }
+                ) {
+                    return None;
+                }
+                head.write = Some(target);
+            }
+            Kind::PutKeyValue => {
+                if self.check(Kind::Color) || self.check(Kind::Font) {
+                    self.advance();
+                    if self.check(Kind::All) {
+                        self.advance();
+                    } else {
+                        head.reads.push(self.parse_head_item(|_| false)?);
+                    }
+                } else {
+                    self.parse_key_value_names(&mut head)?;
+                    head.reads.push(self.parse_head_item(|_| false)?);
+                }
+            }
+            Kind::Status => {
+                if !matches!(self.peek().kind, Kind::Default | Kind::Input) {
+                    return None;
+                }
+                let input = self.advance().kind == Kind::Input;
+                if input && self.check(Kind::Off) {
+                    self.advance();
+                } else if !self.check(Kind::KwIn) && !self.check(Kind::Period) {
+                    head.reads.push(self.parse_head_item(|_| false)?);
+                }
+            }
+            Kind::Seek => {
+                if matches!(self.peek().kind, Kind::Input | Kind::Output) {
+                    self.advance();
+                } else {
+                    self.parse_operands_stream(&mut head)?;
+                }
+                if !self.check(Kind::To) {
+                    return None;
+                }
+                self.advance();
+                if self.check(Kind::End) {
+                    self.advance();
+                } else {
+                    head.reads.push(self.parse_head_item(|_| false)?);
+                }
+            }
+            Kind::Page | Kind::Readkey => {
+                if matches!(self.peek().kind, Kind::Stream | Kind::StreamHandle) {
+                    self.parse_operands_stream(&mut head)?;
+                }
+                if keyword == Kind::Readkey && self.check(Kind::Pause) {
+                    self.advance();
+                    head.reads.push(self.parse_head_item(|_| false)?);
+                }
+            }
+            _ => return None,
+        }
+        let ends = matches!(self.peek().kind, Kind::Period | Kind::NoError)
+            || self.at_end()
+            || (keyword == Kind::Status && self.check(Kind::KwIn));
+        ends.then_some(head)
+    }
+
+    /// `SECTION name KEY {name | DEFAULT} VALUE`.
+    fn parse_key_value_names(&mut self, head: &mut OperandsHead) -> Option<()> {
+        if !self.peek_text_eq_ignore_ascii_case("section") {
+            return None;
+        }
+        self.advance();
+        head.reads.push(self.parse_head_item(|_| false)?);
+        if !self.peek_text_eq_ignore_ascii_case("key") {
+            return None;
+        }
+        self.advance();
+        if self.check(Kind::Default) {
+            self.advance();
+        } else {
+            head.reads.push(self.parse_head_item(|k| k == Kind::Value)?);
+        }
+        if !self.check(Kind::Value) {
+            return None;
+        }
+        self.advance();
+        Some(())
+    }
+
+    /// `STREAM name` or `STREAM-HANDLE handle`.
+    fn parse_operands_stream(&mut self, head: &mut OperandsHead) -> Option<()> {
+        if self.check(Kind::StreamHandle) {
+            self.advance();
+            head.reads.push(self.parse_head_item(|_| false)?);
+            return Some(());
+        }
+        head.stream_name = self.parse_stream_head().ok()?;
+        head.stream_name.is_some().then_some(())
+    }
+
     /// One expression of a head-parsed item list, unless the cursor is at the
     /// statement end or at a token `stop` accepts. An expression that does not
     /// parse yields `None` with the cursor left before it.
@@ -7439,8 +7574,12 @@ impl Parser<'_> {
         let database_form = self.check(Kind::Database)
             && (Self::can_be_identifier(self.peek_at(1).kind)
                 || matches!(self.peek_at(1).kind, Kind::StringLiteral | Kind::Value));
-        if self.check(Kind::Alias) || database_form {
-            // CREATE ALIAS name FOR DATABASE value(expr). — database alias creation.
+        if self.check(Kind::Alias) {
+            // CREATE ALIAS name FOR DATABASE VALUE(expr). — the names are literal.
+            let (_, hi) = self.skip_to_statement_end_triggers_aware();
+            return Ok(self.skipped_stmt_value_operands(hi));
+        }
+        if database_form {
             // CREATE DATABASE new-name FROM old-name ... — database creation.
             let (_, hi) = self.skip_to_statement_end_triggers_aware();
             return Ok(self.skipped_stmt(hi));
@@ -7745,9 +7884,9 @@ impl Parser<'_> {
             return Ok(self.skipped_table_stmt(hi));
         }
         if self.check(Kind::Alias) {
-            // DELETE ALIAS name. — delete a database alias; skip to period.
+            // DELETE ALIAS name. — delete a database alias; the name is literal.
             let (_, hi) = self.skip_to_statement_end();
-            return Ok(self.skipped_stmt(hi));
+            return Ok(self.skipped_stmt_value_operands(hi));
         }
         if let Some(kind) = self.match_delete_object_kind() {
             self.advance(); // consume the type keyword

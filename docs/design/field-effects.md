@@ -14,7 +14,7 @@ A `FieldUse` is one reference to a field of a table that the file knows: a table
 | `at` | The field name as written: the last `.` segment of the reference, with no subscript. |
 | `statement` | The statement that holds the reference. |
 | `field` | The table's own spelling of the field. |
-| `access` | `Read`, or `Write(kind)` for an assignment target and for `UPDATE`, `SET`, `IMPORT` and `INSERT` of the field. |
+| `access` | `Read`, or `Write(kind)` for an assignment target, for the `VALUE` target of `GET-KEY-VALUE` (`assign`) and for `UPDATE`, `SET`, `IMPORT` and `INSERT` of the field. |
 | `abbreviated` | The written name is a proper prefix of `field`. |
 
 The scope analysis finds the references. The field is the exact name in the table, else the one field the name is a prefix of (`TableInfo::field_at`). The compiler does the same (the OpenEdge results for `customer.CustNa` and for `customer.CustN`, a prefix of two fields, which it refuses). A bare word takes the same rule against the buffers that the file names, with or without a record phrase or block around it (the OpenEdge result for `DISPLAY CustNa.` after `FIND FIRST customer`): the exact name of a field of one of those buffers wins, else the one field that the word abbreviates in one buffer. A name that is no field, or a prefix of two fields, gives no field use. The `LINT0003` rule reports an unknown name.

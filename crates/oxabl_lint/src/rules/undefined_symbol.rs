@@ -338,6 +338,12 @@ impl Visitor<'_> {
                     self.walk_expression(*query);
                 }
             }
+            StatementKind::Operands { reads, write, .. } => {
+                self.walk_exprs(*reads);
+                if let Some(target) = write {
+                    self.walk_expression(*target);
+                }
+            }
             StatementKind::Color { items, .. } => {
                 self.walk_exprs(*items);
             }

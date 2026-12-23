@@ -3,7 +3,7 @@
 
 mod support;
 
-use oxabl_effects::{Detail, EffectUnknown, FileEffects, RecordUseKind};
+use oxabl_effects::{Detail, EffectUnknown, FieldAccess, FileEffects, RecordUseKind};
 use oxabl_scope::Inherited;
 use support::{analyze_inherited, analyze_options, schema_text, with_schema};
 
@@ -100,4 +100,35 @@ fn a_record_use_in_a_class_that_inherits_nothing_is_known() {
     let fe = with_schema(COPY_AND_EXPORT);
     assert!(fe.record_uses().iter().all(|u| !u.unread));
     assert!(!has_unknown(&fe, EffectUnknown::UnplacedTable));
+}
+
+/// The operands of these statements are known, so none makes its unit
+/// incomplete.
+#[test]
+fn a_statement_with_known_operands_leaves_the_unit_known() {
+    for source in [
+        "FIND FIRST customer NO-LOCK.\nPUT-KEY-VALUE SECTION \"s\" KEY \"k\" VALUE customer.CustName.",
+        "FIND FIRST customer NO-LOCK.\nGET-KEY-VALUE SECTION \"s\" KEY \"k\" VALUE customer.CustName.",
+        "DEFINE STREAM s1.\nFIND FIRST customer NO-LOCK.\nSEEK STREAM s1 TO LENGTH(customer.CustName).",
+    ] {
+        let fe = with_schema(source);
+        assert!(
+            !has_unknown(&fe, EffectUnknown::SkippedStatement),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn get_key_value_writes_the_field_that_it_names() {
+    let fe = with_schema(
+        "FIND FIRST customer.\nGET-KEY-VALUE SECTION \"s\" KEY \"k\" VALUE customer.CustName.",
+    );
+    let written: Vec<_> = fe
+        .field_uses()
+        .iter()
+        .filter(|u| matches!(u.access, FieldAccess::Write(_)))
+        .map(|u| u.field.to_ascii_lowercase())
+        .collect();
+    assert_eq!(written, ["custname"]);
 }

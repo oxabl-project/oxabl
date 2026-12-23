@@ -423,6 +423,11 @@ impl<'a> CheckWalker<'a> {
                     self.check_expression(e, scope);
                 }
             }
+            StatementKind::Operands { reads, write, .. } => {
+                for e in self.pools.exprs(*reads).iter().copied().chain(*write) {
+                    self.check_expression(e, scope);
+                }
+            }
             StatementKind::Color { items, .. } => {
                 for &e in self.pools.exprs(*items) {
                     self.check_expression(e, scope);

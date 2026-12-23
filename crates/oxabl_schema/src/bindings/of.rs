@@ -73,7 +73,7 @@ impl StatementForm {
             | K::PreprocIf(_) | K::PreprocDefine { .. } | K::PreprocUndefine { .. }
             | K::PreprocMessage { .. } | K::DefineStream { .. } | K::Subscribe { .. }
             | K::Unsubscribe { .. } | K::DefineEvent { .. } | K::StreamIo { .. } | K::Leave(_)
-            | K::Next(_) | K::Return(_) | K::Empty | K::Annotation(_)
+            | K::Next(_) | K::Return(_) | K::Empty | K::Annotation(_) | K::Operands { .. }
             | K::Label { .. } => Expression,
         }
     }

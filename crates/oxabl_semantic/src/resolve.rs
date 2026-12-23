@@ -5329,6 +5329,27 @@ impl<'a> ResolveWalker<'a> {
                     self.walk_expression(e, scope, AccessMode::Read);
                 }
             }
+            StatementKind::Operands {
+                stream_name,
+                reads,
+                write,
+            } => {
+                if let Some(s) = stream_name {
+                    self.resolve_statement_ident(
+                        s,
+                        scope,
+                        &[NamespaceId::Streams],
+                        AccessMode::Read,
+                    );
+                }
+                for &e in self.ctx.pools.exprs(*reads) {
+                    self.walk_expression(e, scope, AccessMode::Read);
+                }
+                // Only on Linux is a missing key known to replace the old value.
+                if let Some(target) = *write {
+                    self.walk_expression(target, scope, AccessMode::ReadWrite);
+                }
+            }
             StatementKind::Color { stream_name, items } => {
                 if let Some(s) = stream_name {
                     self.resolve_statement_ident(

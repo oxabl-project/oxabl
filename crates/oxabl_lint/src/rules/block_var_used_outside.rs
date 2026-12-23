@@ -591,6 +591,16 @@ mod paths {
                         self.target(*target, id);
                     }
                 }
+                SK::Operands {
+                    reads: items,
+                    write,
+                    ..
+                } => {
+                    reads(self, *items);
+                    if let Some(e) = write {
+                        self.target(*e, id);
+                    }
+                }
                 SK::Color { items, .. } => {
                     reads(self, *items);
                 }

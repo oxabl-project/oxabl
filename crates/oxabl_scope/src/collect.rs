@@ -590,6 +590,7 @@ impl<'a> Collector<'a> {
             | SK::Clear { .. }
             | SK::Accumulate { .. }
             | SK::Color { .. }
+            | SK::Operands { .. }
             | SK::CopyLob { .. }
             | SK::Import { .. }
             | SK::Export { .. }
@@ -1650,13 +1651,41 @@ impl<'a> Collector<'a> {
                 return;
             }
             Kind::Empty | Kind::Close | Kind::Reposition => return,
+            // A head that the parser read has its write in `writes` below.
+            Kind::GetKeyValue if matches!(s.kind, SK::Operands { .. }) => (Form::Known, None),
+            // `skipped_writes` gives the target of a `COPY-LOB`.
+            Kind::CopyLob => (Form::Known, None),
             k if read_only_statement(k) => (Form::Known, None),
             _ => (Form::UnknownSkipped, None),
         };
+        let writes = self.skipped_writes(s, toks);
+        // The names of an `EXCEPT` list are fields the statement leaves out,
+        // so they are no reference, read or write.
+        let except = self.except_names(first, toks);
+        let scan = Scan {
+            unit,
+            block,
+            header_of: None,
+            stmt: s.id,
+            origin: s.span.start,
+            form,
+            write,
+            writes: &writes,
+            consumed: except.as_slice(),
+            targets: &[],
+            context,
+            names_only: false,
+        };
+        self.scan(range, &scan);
+    }
+
+    /// What a statement read from its tokens writes, apart from what its first
+    /// word says.
+    fn skipped_writes(&self, s: &Statement, toks: &[Token]) -> SmallVec<[(Span, UpdateKind); 1]> {
+        let mut writes = SmallVec::new();
         // `COPY-LOB FROM x TO [OBJECT] y`: what follows TO is written, unless
         // it is `FILE name`, which writes a file.
-        let mut writes: SmallVec<[(Span, UpdateKind); 1]> = SmallVec::new();
-        let form = if first == Kind::CopyLob {
+        if toks.first().is_some_and(|t| t.kind == Kind::CopyLob) {
             let to = toks.iter().position(|t| t.kind == Kind::To).map(|i| {
                 if toks.get(i + 1).is_some_and(|t| t.kind == Kind::Object) {
                     i + 1
@@ -1676,28 +1705,16 @@ impl<'a> Collector<'a> {
                     UpdateKind::Assign,
                 ));
             }
-            Form::Known
-        } else {
-            form
-        };
-        // The names of an `EXCEPT` list are fields the statement leaves out,
-        // so they are no reference, read or write.
-        let except = self.except_names(first, toks);
-        let scan = Scan {
-            unit,
-            block,
-            header_of: None,
-            stmt: s.id,
-            origin: s.span.start,
-            form,
-            write,
-            writes: &writes,
-            consumed: except.as_slice(),
-            targets: &[],
-            context,
-            names_only: false,
-        };
-        self.scan(range, &scan);
+        }
+        if let SK::Operands {
+            write: Some(target),
+            ..
+        } = s.kind
+            && let Some(span) = write_span(self.pools, target)
+        {
+            writes.push((span, UpdateKind::Assign));
+        }
+        writes
     }
 
     /// The names that bind with two databases and are no references: those of
@@ -2647,6 +2664,8 @@ fn read_only_statement(kind: Kind) -> bool {
             | Kind::PromptFor
             | Kind::Choose
             | Kind::Readkey
+            | Kind::PutKeyValue
+            | Kind::Seek
             | Kind::Accumulate
             | Kind::View
             | Kind::Hide

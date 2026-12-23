@@ -12999,12 +12999,44 @@ fn skipped_underline_harvests_the_variable_not_the_keyword() {
     assert_eq!(harvest("UNDERLINE v-total."), vec!["v-total"]);
 }
 
-/// `UNIX` consumes its own keyword before skipping, where `UNDERLINE` does not.
-/// Anchoring the range on the statement's first token normalizes both shapes,
-/// so the harvest looks the same from the outside.
+/// `SYSTEM-HELP` consumes its own keyword before skipping, where `UNDERLINE` does
+/// not. Anchoring the range on the statement's first token normalizes both
+/// shapes, so the harvest looks the same from the outside.
 #[test]
-fn skipped_unix_drops_the_field_half_of_a_qualified_name() {
-    assert_eq!(harvest("UNIX supplier.supp-id."), vec!["supplier"]);
+fn skipped_system_help_drops_the_field_half_of_a_qualified_name() {
+    assert_eq!(harvest("SYSTEM-HELP supplier.supp-id."), vec!["supplier"]);
+}
+
+/// The operands of these forms are literal words, so only a `VALUE( ... )` holds
+/// a symbol.
+#[test]
+fn skipped_forms_with_literal_operands_harvest_only_value_operands() {
+    for source in [
+        "CREATE ALIAS dictdb FOR DATABASE sports.",
+        "DELETE ALIAS dictdb.",
+        "UNIX SILENT rm work.tmp.",
+        "DOS SILENT dir.",
+        "VMS SILENT dir.",
+        "CONNECT -db sports -H host NO-ERROR.",
+        "DISCONNECT sports NO-ERROR.",
+        "PROCESS EVENTS.",
+    ] {
+        assert!(
+            harvest(source).is_empty(),
+            "{source}: {:?}",
+            harvest(source)
+        );
+    }
+    for source in [
+        "CREATE ALIAS dictdb FOR DATABASE VALUE(v-name).",
+        "DELETE ALIAS VALUE(v-name).",
+        "UNIX SILENT rm VALUE(v-name).",
+        "VMS SILENT VALUE(v-name).",
+        "CONNECT VALUE(v-name) -1 NO-ERROR.",
+        "DISCONNECT VALUE(v-name).",
+    ] {
+        assert_eq!(harvest(source), vec!["v-name"], "{source}");
+    }
 }
 
 /// The broad `can_be_identifier` classifier admits unreserved option keywords
@@ -13052,12 +13084,9 @@ fn skipped_output_to_path_harvests_nothing() {
 /// rule cannot drift, and the filter yields little or nothing there regardless.
 #[test]
 fn skipped_forms_without_identifier_content_harvest_almost_nothing() {
-    assert!(harvest("PAGE.").is_empty());
-    // `ERROR` is identifier-capable and survives; `ON`, `UNDO` and `THROW` are
-    // not. The residue is the accepted keyword-collision case from KTD5 in its
-    // most harmless form: it can only exempt a variable literally named
-    // `error`, and only from a rule that would otherwise call it unused.
-    assert_eq!(harvest("BLOCK-LEVEL ON ERROR UNDO, THROW."), vec!["ERROR"]);
+    // A directive has no operand, so `ERROR` is not a candidate either.
+    assert!(harvest("BLOCK-LEVEL ON ERROR UNDO, THROW.").is_empty());
+    assert!(harvest("ROUTINE-LEVEL ON ERROR UNDO, THROW.").is_empty());
 }
 
 /// `skip_to_statement_end_editing_aware` parses the `EDITING:` body and throws
@@ -14343,7 +14372,7 @@ fn seek_statement_parses_with_end_operand() {
     assert_eq!(program.statements.len(), 2);
     assert!(matches!(
         stmts_of(&program, program.statements)[0].kind,
-        StatementKind::Skipped { .. }
+        StatementKind::Operands { .. }
     ));
 }
 
@@ -17302,5 +17331,94 @@ fn every_binary_form_goes_on_after_its_first_operand() {
                 "{source:?} from {name} stops before its end"
             );
         }
+    }
+}
+
+#[test]
+fn statements_with_value_operands_name_their_stream_reads_and_target() {
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+    let cases: &[Case] = &[
+        (
+            "GET-KEY-VALUE SECTION s KEY k VALUE v.",
+            None,
+            &["s", "k"],
+            Some("v"),
+        ),
+        (
+            "GET-KEY-VALUE SECTION \"a\" KEY DEFAULT VALUE v.",
+            None,
+            &["\"a\""],
+            Some("v"),
+        ),
+        (
+            "PUT-KEY-VALUE SECTION s KEY k VALUE v NO-ERROR.",
+            None,
+            &["s", "k", "v"],
+            None,
+        ),
+        ("PUT-KEY-VALUE COLOR n.", None, &["n"], None),
+        ("PUT-KEY-VALUE FONT ALL.", None, &[], None),
+        ("STATUS DEFAULT v.", None, &["v"], None),
+        ("STATUS DEFAULT.", None, &[], None),
+        ("STATUS INPUT v IN WINDOW w.", None, &["v"], None),
+        ("STATUS INPUT OFF.", None, &[], None),
+        ("SEEK INPUT TO n.", None, &["n"], None),
+        ("SEEK STREAM rpt TO END.", Some("rpt"), &[], None),
+        ("SEEK STREAM-HANDLE h TO 0.", None, &["h", "0"], None),
+        ("PAGE.", None, &[], None),
+        ("PAGE STREAM rpt.", Some("rpt"), &[], None),
+        ("READKEY.", None, &[], None),
+        ("READKEY STREAM keys PAUSE n.", Some("keys"), &["n"], None),
+    ];
+    for &(source, stream, reads, write) in cases {
+        let stmts = assert_parses_clean(source);
+        let StatementKind::Operands {
+            stream_name,
+            reads: found,
+            write: target,
+        } = &stmts[0].kind
+        else {
+            panic!("{source}: {:?}", stmts[0].kind);
+        };
+        let text = |id: ExprId| {
+            let span = stmts.expr(id).span;
+            &source[span.start as usize..span.end as usize]
+        };
+        let found: Vec<&str> = stmts
+            .0
+            .pools
+            .exprs(*found)
+            .iter()
+            .map(|&e| text(e))
+            .collect();
+        assert_eq!(stream_name.map(|s| stmts.ident(s)), stream, "{source}");
+        assert_eq!(found, reads, "{source}");
+        assert_eq!(target.map(text), write, "{source}");
+    }
+}
+
+/// A head outside these grammars keeps the statement skipped, with its names.
+#[test]
+fn an_unknown_head_of_a_value_operand_statement_stays_skipped() {
+    for source in [
+        "GET-KEY-VALUE SECTION s VALUE v.",
+        "PUT-KEY-VALUE SECTION s KEY k.",
+        "STATUS v.",
+        "SEEK INPUT n.",
+        "PAGE v.",
+        "READKEY v.",
+    ] {
+        let stmts = assert_parses_clean(source);
+        assert_eq!(stmts.len(), 1, "{source}");
+        assert!(
+            matches!(stmts[0].kind, StatementKind::Skipped { .. }),
+            "{source}: {:?}",
+            stmts[0].kind
+        );
     }
 }
