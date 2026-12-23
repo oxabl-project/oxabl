@@ -7656,6 +7656,55 @@ fn interface_header_with_type_arguments_keeps_the_bare_names() {
     assert_eq!(inherited, ["app.J", "app.K"]);
 }
 
+/// A damaged header ends, and says so: no loop of the header reader waits for
+/// a token that does not come.
+#[test]
+fn a_damaged_class_header_ends_with_an_error() {
+    for source in [
+        "CLASS G<T AS .>:\nEND CLASS.",
+        "CLASS G<T AS a.>:\nEND CLASS.",
+        "CLASS G<T AS .a>:\nEND CLASS.",
+        "CLASS G<<<",
+        "CLASS G<<<:\nEND CLASS.",
+        "CLASS G<T AS",
+        "CLASS G<T AS>:\nEND CLASS.",
+        "CLASS G<,,>:\nEND CLASS.",
+        "CLASS G<T AS pkg.Item<:\nEND CLASS.",
+        "CLASS G INHERITS B<:\nEND CLASS.",
+        "CLASS G IMPLEMENTS I<X, :\nEND CLASS.",
+        "INTERFACE I<T AS .>:\nEND INTERFACE.",
+        "INTERFACE I INHERITS J<",
+    ] {
+        let program = Parser::new(&tokenize(source), source).parse_program();
+        assert!(!program.errors.is_empty(), "{source:?}");
+    }
+}
+
+/// The header cut after each of its tokens: every prefix ends, and says that the
+/// text is not a class.
+#[test]
+fn a_class_header_cut_at_any_token_ends_with_an_error() {
+    let class = "CLASS app.G<T AS pkg.Item<U>, V> INHERITS app.B<app.X<Y>> \
+                 IMPLEMENTS app.I<K>, app.J FINAL:\nEND CLASS.";
+    let interface =
+        "INTERFACE app.I<T AS pkg.Item<U>> INHERITS app.J<app.X<Y>>, app.K:\nEND INTERFACE.";
+    for full in [class, interface] {
+        let tokens = tokenize(full);
+        // A header that ends in its colon is whole: the class lacks its end.
+        let colon = tokens
+            .iter()
+            .find(|t| t.kind == oxabl_lexer::Kind::Colon)
+            .map(|t| t.start)
+            .unwrap();
+        for token in tokens.iter().filter(|t| t.end <= colon) {
+            let source = &full[..token.end as usize];
+            let program = Parser::new(&tokenize(source), source).parse_program();
+            assert!(!program.errors.is_empty(), "{source:?}");
+        }
+        parse_clean(full);
+    }
+}
+
 #[test]
 fn an_unclosed_type_argument_list_in_a_class_header_is_an_error() {
     let source = "CLASS G<T:\nEND CLASS.";

@@ -6869,10 +6869,22 @@ impl Parser<'_> {
             let kind = self.peek().kind;
             match kind {
                 Kind::GreaterThan => {
+                    if expect_name {
+                        self.record_error(ParseError {
+                            message: "Expected a type parameter name".to_string(),
+                            span: self.current_span(),
+                        });
+                    }
                     self.advance();
                     break;
                 }
                 Kind::Comma => {
+                    if expect_name {
+                        self.record_error(ParseError {
+                            message: "Expected a type parameter name".to_string(),
+                            span: self.current_span(),
+                        });
+                    }
                     self.advance();
                     expect_name = true;
                 }
@@ -6890,14 +6902,39 @@ impl Parser<'_> {
                     });
                     expect_name = false;
                 }
+                Kind::KwAs if !expect_name => {
+                    self.advance();
+                    let next = self.peek().kind;
+                    if !(self.starts_type_argument(next) || Self::is_data_type_kind(next)) {
+                        self.record_error(ParseError {
+                            message: "Expected a type after AS in type parameters".to_string(),
+                            span: self.current_span(),
+                        });
+                    }
+                }
                 _ if !expect_name && self.starts_type_argument(kind) => {
                     // A class of the constraint: `T AS pkg.Item<Other>`.
-                    if let Ok(name) = self.parse_class_qualified_name() {
-                        let arguments = self.parse_generic_type_args();
-                        if let Some(parameter) = parameters.last_mut() {
-                            parameter.arguments.0.push(TypeArgument { name, arguments });
+                    match self.parse_class_qualified_name() {
+                        Ok(name) => {
+                            let arguments = self.parse_generic_type_args();
+                            if let Some(parameter) = parameters.last_mut() {
+                                parameter.arguments.0.push(TypeArgument { name, arguments });
+                            }
+                        }
+                        // A word-like token always reads as a name; keep the
+                        // loop moving all the same.
+                        Err(_) => {
+                            self.advance();
                         }
                     }
+                }
+                Kind::Period => {
+                    // A period that no name took: `T AS a.>`.
+                    self.record_error(ParseError {
+                        message: "Unexpected '.' in type parameters".to_string(),
+                        span: self.current_span(),
+                    });
+                    self.advance();
                 }
                 _ => {
                     self.advance();
