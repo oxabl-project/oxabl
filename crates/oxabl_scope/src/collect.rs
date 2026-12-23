@@ -1651,6 +1651,8 @@ impl<'a> Collector<'a> {
                 return;
             }
             Kind::Empty | Kind::Close | Kind::Reposition => return,
+            // A head that the parser read has its write in `writes` below.
+            Kind::GetKeyValue if matches!(s.kind, SK::Operands { .. }) => (Form::Known, None),
             k if read_only_statement(k) => (Form::Known, None),
             _ => (Form::UnknownSkipped, None),
         };
@@ -1681,6 +1683,14 @@ impl<'a> Collector<'a> {
         } else {
             form
         };
+        if let SK::Operands {
+            write: Some(target),
+            ..
+        } = s.kind
+            && let Some(span) = write_span(self.pools, target)
+        {
+            writes.push((span, UpdateKind::Assign));
+        }
         // The names of an `EXCEPT` list are fields the statement leaves out,
         // so they are no reference, read or write.
         let except = self.except_names(first, toks);
@@ -2648,6 +2658,8 @@ fn read_only_statement(kind: Kind) -> bool {
             | Kind::PromptFor
             | Kind::Choose
             | Kind::Readkey
+            | Kind::PutKeyValue
+            | Kind::Seek
             | Kind::Accumulate
             | Kind::View
             | Kind::Hide

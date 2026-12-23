@@ -332,7 +332,8 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   **Invariant:** the `VALUE` target of `GET-KEY-VALUE` is credited as a read and a write,
   because no recorded fact says that a missing key replaces its old value. A head outside
   these grammars stays `Skipped`. `READKEY` still waits for input in `oxabl_flow` and
-  `oxabl_lint`. The formatter does not respell the keywords of these statements, as before.
+  `oxabl_lint`. `oxabl_scope` knows what the operands write, so these statements do not
+  make a unit incomplete. The formatter does not respell the keywords of these statements, as before.
 
 - **Frame fields are declarations.** The `name AS type` / `name LIKE field` items of a
   `FORM` and of a `DEFINE FRAME` body are `FrameField`s in the variant's `fields`. The
