@@ -40,7 +40,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 
 `LINT0001` from symbols an include declares usually means the include was not found: look for `PREPROC007` on the same file first.
 
-## Strict rules (opt-in, preview, default warning)
+## Strict rules (opt-in, preview, default warning; a row that starts with `Info:` is default info)
 
 | Code | Name | Group | Reports |
 |---|---|---|---|
@@ -66,7 +66,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | DB012 | `walked-index-changed` | `strict.access` | A FOR EACH that assigns a field of the index it walks: the record moves ahead of the cursor and is read again. |
 | DB013 | `where-fails-early` | `strict.access` | A WHERE term that converts or calls a variable (INTEGER, INT64, DECIMAL, LOGICAL, ENTRY, a subscript, a method of an object) behind a test of that variable that cannot guard it: the term is computed before the search. |
 | DB014 | `preselect-never-ends` | `strict.access` | A REPEAT over a PRESELECT with FIND NEXT NO-ERROR and no way out: the loop never reaches the end of the list. |
-| DB015 | `descending-inherited` | `strict.access` | A temp-table index component with no direction after a DESCENDING one: it is descending too. Info, with a fix. |
+| DB015 | `descending-inherited` | `strict.access` | Info: a temp-table index component with no direction after a DESCENDING one: it is descending too. It has a fix. |
 | DB016 | `for-without-each` | `strict.access` | A FOR with a WHERE and no EACH, FIRST or LAST whose condition does not match a unique index in full: the block runs once, for the first match. |
 | DB017 | `not-on-indexed-logical` | `strict.access` | NOT f or f <> YES on a logical field that an index starts with: a negation brackets no index, f = NO does. |
 | HD001 | `handle-not-deleted` | `strict.handles` | A dynamic object that some path loses without deleting it. |

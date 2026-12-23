@@ -104,11 +104,13 @@ fn problems(markdown: &str) -> Vec<String> {
                     security: Some(cells[3].clone()),
                 }
             } else {
-                // | Code | Name | Group | Reports |, all default to warning
+                // | Code | Name | Group | Reports |, default warning, or info when
+                // Reports starts with `Info:`
+                let info = cells[3].starts_with("Info:");
                 Stated {
                     name,
                     group: cells[2].clone(),
-                    severity: "warning".into(),
+                    severity: if info { "info" } else { "warning" }.into(),
                     security: None,
                 }
             };

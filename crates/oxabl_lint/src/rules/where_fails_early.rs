@@ -60,8 +60,9 @@
 //! | `tt.h:PRIVATE-DATA` for a handle field `tt.h`, guarded by `VALID-HANDLE(tt.h)` | 3135, 3140 |
 //!
 //! The statements `FOR`, `FOR EACH` and `FIND` raised in the same way, and `FIND
-//! ... NO-ERROR` found nothing and set the error status. These did not raise
-//! and are not reported:
+//! ... NO-ERROR` found nothing and set the error status. A database table
+//! raised error 76 for `FOR EACH Rec WHERE c = "abc" OR Rec.a = INTEGER(c)`
+//! too. These did not raise, and are not reported:
 //!
 //! - an unguarded call: `INTEGER(c)` alone in a `WHERE` is a normal program;
 //! - a call that reads a field (`INTEGER(c + STRING(tt.a))`), which is

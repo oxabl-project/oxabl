@@ -55,6 +55,10 @@
 //! | `... FIND NEXT t NO-ERROR. IF NOT AVAILABLE t THEN LEAVE.` | 2 |
 //! | `... FIND NEXT t NO-ERROR. IF ERROR-STATUS:ERROR THEN LEAVE.` | past 50 |
 //!
+//! A database table gave the same: `REPEAT PRESELECT EACH Rec NO-LOCK: FIND NEXT
+//! Rec NO-ERROR.` ran past 50 passes over five records, and without `NO-ERROR`
+//! the loop ran 5.
+//!
 //! The last row shows that a test of `ERROR-STATUS` does not end the loop: the
 //! end of the list is ENDKEY, which `ERROR-STATUS:ERROR` does not report. The
 //! rule stays silent for it all the same, as for any loop that holds a way out
