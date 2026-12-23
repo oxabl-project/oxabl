@@ -5,18 +5,16 @@
 //! See `common/parity.rs` for the fixture and `OXABL_PARITY_BLESS`.
 
 use std::collections::BTreeMap;
-use std::io::BufReader;
 use std::path::Path;
 use std::time::Duration;
 
-use oxabl_daemon_protocol::{Registration, method};
 use serde_json::{Value, json};
 
 use crate::common::parity::{
     Config, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE, TWO_NAMES_TWO_STEMS, stable,
 };
 use crate::common::wait;
-use crate::daemon_cli_smoke::{connect, send_handshake, try_read_frame, write_frame};
+use crate::daemon_cli_smoke::daemon_impacts;
 use crate::session::{Launch, Session, file_uri};
 
 const SCHEMA_FILES: &[&str] = &["schema/base.df", "schema/changes.df"];
@@ -208,33 +206,10 @@ impl Editor {
     /// The answers of the daemon to `oxabl/impact`, which `oxabl lsp` does not
     /// forward.
     pub(crate) fn impacts(&self, root: &Path, subjects: &[Value]) -> String {
-        let bytes = std::fs::read(self.session.registration_path()).expect("a registration");
-        let registration: Registration = serde_json::from_slice(&bytes).expect("a registration");
-        let mut stream = connect(&registration).expect("connect to the daemon");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(60)))
-            .expect("set a bounded read");
-        send_handshake(&mut stream, 0, root);
-        let mut reader = BufReader::new(stream);
-        let answer_to = |reader: &mut BufReader<_>, id: usize| -> Value {
-            loop {
-                let frame = try_read_frame(reader).expect("an answer of the daemon");
-                let message: Value = serde_json::from_str(&frame).expect("JSON");
-                if message["id"] == json!(id) && message.get("method").is_none() {
-                    return message;
-                }
-            }
-        };
-        answer_to(&mut reader, 0);
         let mut transcript = String::new();
-        for (index, subject) in subjects.iter().enumerate() {
-            let request = json!({
-                "jsonrpc": "2.0", "id": index + 1, "method": method::IMPACT,
-                "params": {"subject": subject}
-            });
-            write_frame(reader.get_mut(), &request.to_string());
-            let answer = answer_to(&mut reader, index + 1);
-            entry(&mut transcript, &subject.to_string(), &answer);
+        let answers = daemon_impacts(&self.session, root, subjects);
+        for (subject, answer) in subjects.iter().zip(&answers) {
+            entry(&mut transcript, &subject.to_string(), answer);
         }
         transcript
     }

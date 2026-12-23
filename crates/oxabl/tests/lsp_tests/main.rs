@@ -78,6 +78,7 @@ mod include_parse_error_lsp;
 mod includer_context_lsp;
 mod incremental_pass_lsp;
 mod incremental_pass_script_lsp;
+mod index_store_lsp;
 mod inlay_hints_lsp;
 #[cfg(unix)]
 mod lex_parse_counts_lsp;

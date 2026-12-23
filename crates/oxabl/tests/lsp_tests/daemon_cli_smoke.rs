@@ -1,9 +1,10 @@
 //! End-to-end smoke test for the launchable `oxabl daemon` artifact (U7).
 
 use crate::common::wait;
-use crate::session;
+use crate::session::{self, Session};
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use oxabl_daemon::ipc::{Endpoint, Stream};
 use oxabl_daemon_protocol::{
     CONTRACT_VERSION, ClientKind, HandshakeRequest, HandshakeResponse, Registration, method,
 };
+use serde_json::{Value, json};
 
 const OXABL_BIN: &str = env!("CARGO_BIN_EXE_oxabl");
 
@@ -47,6 +49,38 @@ pub(crate) fn connect(registration: &Registration) -> std::io::Result<Stream> {
     Stream::connect(&Endpoint::from_path(std::path::Path::new(
         &registration.socket_path,
     )))
+}
+
+/// The message that the daemon of `session` answers `oxabl/impact` with, for
+/// each of `subjects`, on a connection of its own.
+pub(crate) fn daemon_impacts(session: &Session, root: &Path, subjects: &[Value]) -> Vec<Value> {
+    let bytes = std::fs::read(session.registration_path()).expect("a registration");
+    let registration: Registration = serde_json::from_slice(&bytes).expect("a registration");
+    let mut stream = connect(&registration).expect("connect to the daemon");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("set a bounded read");
+    send_handshake(&mut stream, 0, root);
+    let mut reader = BufReader::new(stream);
+    let answer_to = |reader: &mut BufReader<_>, id: usize| -> Value {
+        loop {
+            let frame = try_read_frame(reader).expect("an answer of the daemon");
+            let message: Value = serde_json::from_str(&frame).expect("JSON");
+            if message["id"] == json!(id) && message.get("method").is_none() {
+                return message;
+            }
+        }
+    };
+    answer_to(&mut reader, 0);
+    let ask = |(index, subject): (usize, &Value)| {
+        let request = json!({
+            "jsonrpc": "2.0", "id": index + 1, "method": method::IMPACT,
+            "params": {"subject": subject}
+        });
+        write_frame(reader.get_mut(), &request.to_string());
+        answer_to(&mut reader, index + 1)
+    };
+    subjects.iter().enumerate().map(ask).collect()
 }
 
 /// The command that a message names for ending the process `pid`.

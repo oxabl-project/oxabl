@@ -424,7 +424,77 @@ pub struct FilePart {
     outcome: Result<NamedEdges, String>,
 }
 
+/// The analysed part of a file as plain data, for a client that keeps the parts
+/// of a pass on disk. [`FilePart::view`] gives it and [`FilePart::from_data`]
+/// takes it back.
+#[derive(Debug)]
+pub struct FilePartView<'p> {
+    pub file: &'p Path,
+    /// One row for each subject and kind: a subject, the kind and the span.
+    pub rows: &'p [(Arc<Subject>, EdgeKind, Option<Span>)],
+    /// How many edges named a subject, before the rows were merged.
+    pub named: usize,
+    /// The edges whose target cannot be named: kind and target key.
+    pub unnameable: &'p [(EdgeKind, String)],
+    pub unresolved: &'p [UnresolvedReference],
+    /// The reasons the edge set is incomplete; `None` when it is complete.
+    pub degraded: Option<&'p [DegradedReason]>,
+    /// The calls of the file that no static search follows.
+    pub dynamic: &'p DynamicCalls,
+}
+
+/// An owned [`FilePartView`].
+#[derive(Debug)]
+pub struct FilePartData {
+    pub file: PathBuf,
+    pub rows: Vec<(Arc<Subject>, EdgeKind, Option<Span>)>,
+    pub named: usize,
+    pub unnameable: Vec<(EdgeKind, String)>,
+    pub unresolved: Vec<UnresolvedReference>,
+    pub degraded: Option<Vec<DegradedReason>>,
+    pub dynamic: DynamicCalls,
+}
+
 impl FilePart {
+    /// The part as plain data, or `None` for a file whose analysis failed.
+    pub fn view(&self) -> Option<FilePartView<'_>> {
+        let named = self.outcome.as_ref().ok()?;
+        Some(FilePartView {
+            file: &self.file,
+            rows: &named.rows,
+            named: named.named,
+            unnameable: &named.unnameable,
+            unresolved: &named.unresolved,
+            degraded: named.degraded.as_deref(),
+            dynamic: &named.dynamic,
+        })
+    }
+
+    /// The part that `data` holds. The caller gives the data of a view: one row
+    /// for each subject and kind, and a normalised file path.
+    pub fn from_data(data: FilePartData) -> Self {
+        let FilePartData {
+            file,
+            rows,
+            named,
+            unnameable,
+            unresolved,
+            degraded,
+            dynamic,
+        } = data;
+        FilePart {
+            file,
+            outcome: Ok(NamedEdges {
+                rows,
+                named,
+                unnameable,
+                unresolved,
+                degraded,
+                dynamic,
+            }),
+        }
+    }
+
     /// The rows of the part: a subject, the kind and the span.
     fn edge_rows(&self) -> &[EdgeRow] {
         match &self.outcome {

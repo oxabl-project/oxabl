@@ -196,9 +196,9 @@ pub use position::{
     Position, ResolvedSpan, resolve_diagnostic, resolve_file_span, resolve_offset, resolve_offsets,
 };
 pub use reverse::{
-    AnalysedPart, BlockingFile, Degraded, Dependent, Dependents, FileEdge, FilePart, GraphFileId,
-    MAX_SHOWN_BLOCKERS, ReverseGraph, Subject, Unanalysed, UnnameableEdge, UnresolvedRow,
-    dependency_section, format_blocking_files,
+    AnalysedPart, BlockingFile, Degraded, Dependent, Dependents, FileEdge, FilePart, FilePartData,
+    FilePartView, GraphFileId, MAX_SHOWN_BLOCKERS, ReverseGraph, Subject, Unanalysed,
+    UnnameableEdge, UnresolvedRow, dependency_section, format_blocking_files,
 };
 pub use syntax::{DocumentSyntax, Fold, FoldKind, document_syntax, document_syntax_of};
 pub use transactions::{TransactionView, ViewBlock, ViewKind, ViewPlace, ViewUnknownScope};

@@ -32,6 +32,7 @@
 
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -59,6 +60,7 @@ use crate::session::{
     AddedFileWalk, FileStamp, SessionGenerations, SessionHost, SupersededPass, WorkspaceProgress,
     WorkspaceSnapshot,
 };
+use crate::watched::Heard;
 
 /// Register every non-LSP method. No handler checks the client kind: the daemon
 /// exposes the same capability to the editor and desktop clients (KTD5).
@@ -892,6 +894,12 @@ fn ensure_workspace(
                         .is_some_and(|previous| previous.files_epoch == session.files_epoch()),
                 epoch: session.files_epoch(),
             };
+            let heard = session.heard(
+                previous
+                    .as_ref()
+                    .filter(|_| list.keep)
+                    .map(|previous| previous.changed_mark),
+            );
             WorkspacePreparation::Build(
                 session.root().to_path_buf(),
                 session.buffer_overlay(),
@@ -899,6 +907,7 @@ fn ensure_workspace(
                 progress,
                 previous,
                 list,
+                heard,
             )
         });
 
@@ -913,7 +922,15 @@ fn ensure_workspace(
                 parked = true;
                 parks += 1;
             }
-            WorkspacePreparation::Build(root, overlay, generations, progress, previous, list) => {
+            WorkspacePreparation::Build(
+                root,
+                overlay,
+                generations,
+                progress,
+                previous,
+                list,
+                heard,
+            ) => {
                 attempts += 1;
                 let attempt = PassAttempt {
                     number: attempts,
@@ -928,7 +945,9 @@ fn ensure_workspace(
                     attempt,
                     PassStart {
                         previous: previous.as_ref(),
+                        every_file: refresh == Refresh::Full,
                         list,
+                        heard: &heard,
                         overrides: &host.config_overrides(),
                     },
                 )? {
@@ -1068,6 +1087,12 @@ fn run_claimed_pass(
                 {
                     crate::subtypes::after_pass(host, session, &workspace.graph);
                     crate::usage::after_pass(host, session.root(), &workspace);
+                    pass::store::write_behind(
+                        session.root().to_path_buf(),
+                        Arc::clone(&workspace.config),
+                        Arc::clone(&workspace.kept),
+                        workspace.analysed,
+                    );
                 }
                 Ok(Some(workspace))
             })
@@ -1131,7 +1156,7 @@ fn run_claimed_workspace_pass(
     root: &Path,
     progress: WorkspaceProgress,
 ) -> Result<Option<WorkspaceSnapshot>, MethodError> {
-    let (owned_root, overlay, generations, previous, epoch) = host.with(|sessions| {
+    let (owned_root, overlay, generations, previous, epoch, heard) = host.with(|sessions| {
         let session = sessions.for_root(root);
         (
             session.root().to_path_buf(),
@@ -1139,6 +1164,7 @@ fn run_claimed_workspace_pass(
             session.generations(),
             session.workspace(),
             session.files_epoch(),
+            session.heard(None),
         )
     });
     // Never the final attempt. This pass is started by a freshness poll and
@@ -1157,8 +1183,10 @@ fn run_claimed_workspace_pass(
         },
         PassStart {
             previous: previous.as_ref(),
+            every_file: false,
             // A poll found the workspace stale: walk for the files.
             list: FileList::walk(epoch),
+            heard: &heard,
             overrides: &host.config_overrides(),
         },
     )
@@ -1183,6 +1211,7 @@ enum WorkspacePreparation {
         WorkspaceProgress,
         Option<WorkspaceSnapshot>,
         FileList,
+        Heard,
     ),
 }
 
@@ -1190,7 +1219,11 @@ enum WorkspacePreparation {
 /// its list of files from.
 struct PassStart<'p> {
     previous: Option<&'p WorkspaceSnapshot>,
+    /// The pass analyses every file (`oxabl/reindex`), so it takes nothing
+    /// from the store.
+    every_file: bool,
     list: FileList,
+    heard: &'p Heard,
     overrides: &'p ConfigOverrides,
 }
 
@@ -1276,7 +1309,9 @@ fn build_workspace(
         progress,
         PassStart {
             previous: None,
+            every_file: false,
             list: FileList::walk(0),
+            heard: &Heard::default(),
             overrides: &ConfigOverrides::from_environment(),
         },
     )
@@ -1297,9 +1332,36 @@ struct PassFiles<'a> {
     list_kept: bool,
 }
 
+/// What a pass starts from.
+#[derive(Clone, Copy)]
+enum Earlier<'a> {
+    Nothing,
+    /// The pass before it in this session.
+    Session(&'a WorkspaceSnapshot),
+    /// The pass of an earlier process, from the store. It has no graph.
+    Store(&'a pass::KeptPass),
+}
+
+impl<'a> Earlier<'a> {
+    fn of(previous: Option<&'a WorkspaceSnapshot>, stored: Option<&'a pass::KeptPass>) -> Self {
+        match previous {
+            Some(previous) => Earlier::Session(previous),
+            None => stored.map_or(Earlier::Nothing, Earlier::Store),
+        }
+    }
+
+    fn kept(self) -> Option<&'a pass::KeptPass> {
+        match self {
+            Earlier::Nothing => None,
+            Earlier::Session(previous) => Some(&previous.kept),
+            Earlier::Store(kept) => Some(kept),
+        }
+    }
+}
+
 fn run_pass(
     context: &pass::PassContext<'_>,
-    previous: Option<&WorkspaceSnapshot>,
+    earlier: Earlier<'_>,
     pass_files: PassFiles<'_>,
     overlay: &HashMap<PathBuf, Arc<str>>,
     disk: &oxabl_workspace::EncodedFileSystem,
@@ -1309,14 +1371,12 @@ fn run_pass(
         list,
         list_kept,
     } = pass_files;
-    let refreshed = match previous {
-        Some(previous) => {
-            pass::incremental_pass(context, &previous.kept, list.clone(), overlay, disk)
-        }
+    let refreshed = match earlier.kept() {
+        Some(kept) => pass::incremental_pass(context, kept, list.clone(), overlay, disk),
         None => pass::Refreshed::Full,
     };
-    match (refreshed, previous) {
-        (pass::Refreshed::Same(kept), Some(previous)) => Ok((
+    match (refreshed, earlier) {
+        (pass::Refreshed::Same(kept), Earlier::Session(previous)) => Ok((
             Arc::clone(&previous.graph),
             Arc::clone(&previous.symbols),
             kept,
@@ -1337,6 +1397,7 @@ fn run_pass(
                     &context.config.source_excludes,
                 )
                 .map_err(MethodError::internal)?;
+                count_walked(found.files.len());
                 pass::PassList {
                     files: Arc::new(found.files),
                     walk_met_link: found.reached_by_link,
@@ -1346,6 +1407,15 @@ fn run_pass(
             };
             let built = pass::full_pass(context, list);
             Ok((built.graph, built.symbols, built.kept, built.analysed))
+        }
+    }
+}
+
+/// Test builds only: count the files that a walk listed.
+fn count_walked(files: usize) {
+    if oxabl_common::INJECTION_ENABLED {
+        for _ in 0..files {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::PASS_WALKED);
         }
     }
 }
@@ -1437,6 +1507,7 @@ fn resolve_pass_files(
                 &config.source_excludes,
             )
             .map_err(MethodError::internal)?;
+            count_walked(found.files.len());
             Ok(pass::PassList {
                 files: Arc::new(found.files),
                 walk_met_link: found.reached_by_link,
@@ -1479,7 +1550,9 @@ fn build_workspace_from(
 ) -> Result<WorkspaceSnapshot, MethodError> {
     let PassStart {
         previous,
+        every_file,
         list,
+        heard,
         overrides,
     } = start;
     let started = Instant::now();
@@ -1487,32 +1560,34 @@ fn build_workspace_from(
         resolve_pass_config(root, overrides, generations, previous);
     let pass_list = resolve_pass_files(root, &config, start, reused_config)?;
     let disk = config.file_system();
+    let first = previous.is_none() && !every_file;
+    let stored = stored_pass(root, &config, first, generations.usage);
     let fs = pass::pass_file_system(
         overlay.clone(),
         config.file_system(),
-        previous.map(|previous| Arc::clone(&previous.kept)),
+        previous
+            .map(|previous| Arc::clone(&previous.kept))
+            .or_else(|| stored.clone()),
     );
-    let collect = |path: &Path, expansion: &Expansion, result: &LintResult, fs: &dyn FileSystem| {
-        pass::Inspected {
-            symbols: collect_symbols(path, expansion, result, fs),
-            usage: collect_usage(result),
-        }
-    };
-    let context = pass::PassContext {
-        config: &config,
-        fs: &fs,
-        jobs: pass_jobs(),
-        collect: &collect,
-        usage: generations.usage,
-        progress,
-    };
     let previous =
         previous.filter(|previous| keeps_analyses(previous, &config, generations, reused_config));
     let list_kept =
         previous.is_some_and(|previous| Arc::ptr_eq(previous.kept.files(), &pass_list.files));
+    // A pass that walked, or that analyses every file, stamps every file.
+    let quiet = heard.changed.as_deref().filter(|_| list_kept);
+    let context = pass::PassContext {
+        watched_root: heard.watching.then_some(root),
+        quiet,
+        config: &config,
+        fs: &fs,
+        jobs: pass_jobs(),
+        collect: &inspect,
+        usage: generations.usage,
+        progress,
+    };
     let (graph, symbols, kept, analysed) = run_pass(
         &context,
-        previous,
+        Earlier::of(previous, stored.as_deref()),
         PassFiles {
             root,
             list: pass_list,
@@ -1524,17 +1599,18 @@ fn build_workspace_from(
     let discovered_files = kept.files().len();
     report_pass_counts(analysed, discovered_files, &kept, list_kept);
 
-    let tracked_files = graph.tracked_files();
+    let files = snapshot_stamps(&graph, &kept, quiet);
     Ok(WorkspaceSnapshot {
         graph,
         symbols,
-        files: Arc::new(tracked_files.into_iter().map(FileStamp::capture).collect()),
+        files,
         config,
         config_stamps,
         generations,
         pass_millis: started.elapsed().as_millis() as u64,
         root: root.to_path_buf(),
         files_epoch: list.epoch,
+        changed_mark: heard.mark,
         // The count discovery produced, captured before the pipeline widened it with
         // include targets from outside the tree.
         discovered_files,
@@ -1543,9 +1619,52 @@ fn build_workspace_from(
         // whether the session moved while this ran.
         superseded: None,
         kept,
+        analysed,
         overlay: Arc::new(pass::overlay_hashes(&overlay)),
         usage: Arc::new(crate::usage::UsageSlot::new()),
     })
+}
+
+/// The pass of an earlier process, for the first pass of a session. The store
+/// keeps no usage rows, so a session that asks for them reads none.
+fn stored_pass(
+    root: &Path,
+    config: &oxabl_pipeline::PipelineConfig,
+    first: bool,
+    usage: bool,
+) -> Option<Arc<pass::KeptPass>> {
+    (first && !usage)
+        .then(|| pass::store::load(root, config, pass_jobs()))
+        .flatten()
+}
+
+/// What a pass reads from the analysis of one file.
+fn inspect(
+    path: &Path,
+    expansion: &Expansion,
+    result: &LintResult,
+    fs: &dyn FileSystem,
+) -> pass::Inspected {
+    pass::Inspected {
+        symbols: collect_symbols(path, expansion, result, fs),
+        usage: collect_usage(result),
+    }
+}
+
+/// The stamps that the next freshness check compares with. A file the pass did
+/// not look at keeps the stamp taken before its read, so the check still finds a
+/// change that no event named.
+fn snapshot_stamps(
+    graph: &ReverseGraph,
+    kept: &pass::KeptPass,
+    quiet: Option<&[OsString]>,
+) -> Arc<Vec<FileStamp>> {
+    let stamps = graph.tracked_files().into_iter().map(|path| {
+        quiet
+            .and_then(|changed| kept.trusted_stamp(&path, changed))
+            .unwrap_or_else(|| FileStamp::capture(path))
+    });
+    Arc::new(stamps.collect())
 }
 
 /// The usage rows of an analysis, when it made them.
@@ -2438,7 +2557,9 @@ mod tests {
                 &WorkspaceProgress::default(),
                 PassStart {
                     previous,
+                    every_file: false,
                     list,
+                    heard: &Heard::default(),
                     overrides: &ConfigOverrides::from_environment(),
                 },
             )
@@ -2691,7 +2812,9 @@ mod tests {
             &WorkspaceProgress::default(),
             PassStart {
                 previous: None,
+                every_file: false,
                 list: FileList::walk(0),
+                heard: &Heard::default(),
                 overrides: &ConfigOverrides::from_environment(),
             },
         )
@@ -2708,7 +2831,9 @@ mod tests {
             &WorkspaceProgress::default(),
             PassStart {
                 previous: Some(&first),
+                every_file: false,
                 list: FileList::walk(0),
+                heard: &Heard::default(),
                 overrides: &ConfigOverrides::from_environment(),
             },
         )
@@ -2733,7 +2858,9 @@ mod tests {
             &WorkspaceProgress::default(),
             PassStart {
                 previous: Some(&second),
+                every_file: false,
                 list: FileList::walk(0),
+                heard: &Heard::default(),
                 overrides: &ConfigOverrides::from_environment(),
             },
         )

@@ -54,6 +54,7 @@
 //! extraction: two copies of this reasoning would drift, and the failure mode of
 //! drifting is publishing a stale answer.
 
+use crate::watched::{ChangedFiles, Heard};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -160,6 +161,8 @@ pub struct Session {
     /// workspace, so that they tell the daemon about each created or deleted
     /// file ([`watch_files`](Self::watch_files)).
     file_watchers: u32,
+    /// The files that changed, for a pass that stamps only those.
+    changed: ChangedFiles,
     /// How many clients are attached. Two clients on one root share this session
     /// rather than holding an index each, which is the resource sharing the daemon
     /// exists for.
@@ -351,6 +354,9 @@ pub(crate) struct WorkspaceSnapshot {
     /// The [`Session::files_epoch`] that the file list of this pass was taken
     /// at, whether the pass walked for it or kept the list of the pass before.
     pub files_epoch: u64,
+    /// The mark of [`ChangedFiles`] at which this pass was claimed: the next
+    /// pass stamps what changed after it.
+    pub(crate) changed_mark: u64,
     /// How many files discovery found when this pass ran.
     ///
     /// The *discovered* count, deliberately not the tracked one. The tracked set is
@@ -369,6 +375,8 @@ pub(crate) struct WorkspaceSnapshot {
     pub added_files: Arc<Mutex<AddedFileWalk>>,
     /// The parts of the pass, for the next pass to start from.
     pub kept: Arc<crate::pass::KeptPass>,
+    /// How many files the pass analysed.
+    pub analysed: usize,
     /// The content hash of each buffer the pass read through.
     pub overlay: Arc<crate::pass::OverlayHashes>,
     /// The usage index of the pass, built on the first request that needs it.
@@ -561,6 +569,7 @@ impl DiskState {
     /// What `stat` says about `path` now. A file that cannot be read has no
     /// length, no time and no identity.
     pub(crate) fn capture(path: &Path) -> Self {
+        oxabl_common::test_tally::count(oxabl_common::test_tally::PASS_STAMPED);
         let Ok(facts) = oxabl_sys::file_facts_at(path) else {
             return DiskState {
                 len: 0,
@@ -600,6 +609,7 @@ impl DiskState {
     /// graph by design. `oxabl/reindex` rebuilds unconditionally and is the escape
     /// hatch when a report is not believed.
     pub(crate) fn changed(&self, path: &Path) -> bool {
+        oxabl_common::test_tally::count(oxabl_common::test_tally::PASS_STAMPED);
         let Ok(facts) = oxabl_sys::file_facts_at(path) else {
             return true;
         };
@@ -656,6 +666,7 @@ impl Session {
             buffer_paths: HashMap::new(),
             config_generation: 0,
             files_epoch: 0,
+            changed: ChangedFiles::default(),
             file_watchers: 0,
             clients: 0,
             editor_clients: 0,
@@ -710,6 +721,23 @@ impl Session {
     /// pass before.
     pub fn note_files_changed(&mut self) {
         self.files_epoch += 1;
+    }
+
+    /// A client that watches the files says that `path` changed, came or
+    /// went. A pass that follows a move of the buffers stamps the files that
+    /// were named, and trusts the watch for the others.
+    pub fn note_path_changed(&mut self, path: &Path) {
+        self.changed.note(path);
+    }
+
+    /// What the session heard of its files, for a pass claimed now. `previous`
+    /// is the mark of the pass before when this pass can trust the watch.
+    pub(crate) fn heard(&self, previous: Option<u64>) -> Heard {
+        Heard {
+            mark: self.changed.mark(),
+            watching: self.files_watched(),
+            changed: previous.and_then(|mark| self.changed.since(mark)),
+        }
     }
 
     /// The value that [`note_files_changed`](Self::note_files_changed) moves.
@@ -916,6 +944,10 @@ impl Session {
             self.buffer_paths
                 .insert(key.to_string(), canonical_path(path));
         }
+        // The file of a buffer can be saved with no pass in between.
+        if let Some(path) = self.buffer_paths.get(key) {
+            self.changed.note(path);
+        }
         match self.buffers.get(key).copied() {
             Some(buffer) => {
                 if buffer.text(&self.db).as_str() != text {
@@ -950,7 +982,9 @@ impl Session {
     /// the key to reuse, and the results computed for it are freed once newer
     /// buffers need the room (see [`set_buffer_capacity`]).
     pub fn close_buffer(&mut self, key: &str) {
-        self.buffer_paths.remove(key);
+        if let Some(path) = self.buffer_paths.remove(key) {
+            self.changed.note(&path);
+        }
         self.completion.forget(key);
         if let Some(buffer) = self.buffers.remove(key) {
             buffer.set_text(&mut self.db).to(String::new());

@@ -256,7 +256,7 @@ impl<'de, K: serde::de::DeserializeSeed<'de>> serde::de::Visitor<'de> for KeyUnl
 ///
 /// Both default to `true`. An unknown key is a hard error, so a misspelled
 /// switch does not leave a feature on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct FeaturesConfig {
     /// Every diagnostic oxabl reports for a source file (parse, preprocessor,
@@ -603,7 +603,7 @@ impl LintConfig {
 /// Container-level `#[serde(default)]` lets a partial table fall back per key,
 /// and `deny_unknown_fields` makes a misspelled key a hard error rather than a
 /// silently wrong branch.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, Hash)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct PreprocessorConfig {
     /// Value of `{&OPSYS}`: `UNIX` or `WIN32`. Default `UNIX`.
@@ -673,7 +673,7 @@ pub struct PreprocessorConfig {
 /// The keys of [`PreprocessorConfig`] with a default that the configuration
 /// sets. A default describes a common compile, not the one of this project, so
 /// a client that shows a branch as decided asks this first.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct StatedEnvironment {
     pub opsys: bool,
     pub window_system: bool,

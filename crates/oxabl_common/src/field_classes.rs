@@ -37,7 +37,7 @@ impl FieldClass {
 }
 
 /// The classes of one field. A field can have more than one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ClassSet(u8);
 
 impl ClassSet {
@@ -144,7 +144,7 @@ impl FieldPattern {
 
 /// The classified fields of the loaded schema: the patterns, resolved once
 /// against its tables.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FieldClasses {
     /// Table, then field, both in lower case. A table of a schema of two or
     /// more databases is `database.table`.

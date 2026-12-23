@@ -20,7 +20,7 @@ const OPTIONS: MatchOptions = MatchOptions {
 
 /// Compiled exclude globs. A pattern that matches a directory excludes every
 /// file under it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Hash)]
 pub struct Excludes {
     patterns: Vec<Pattern>,
 }
