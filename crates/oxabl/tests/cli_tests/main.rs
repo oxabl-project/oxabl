@@ -95,6 +95,7 @@ mod missing_return_cli;
 mod multi_database_classes_cli;
 mod multi_database_outputs;
 mod no_schema_records_cli;
+mod open_query_cli;
 mod one_database_parity;
 #[cfg(unix)]
 mod organize_usings_cli;
