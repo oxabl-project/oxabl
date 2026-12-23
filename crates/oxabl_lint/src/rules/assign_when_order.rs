@@ -41,7 +41,9 @@
 //!
 //! Not reported: a read of another subscript, of a whole array, of a name that
 //! is the member of something else (`o:i`), of a call (`i(1)`), or of a field
-//! that the `WHEN` writes without its buffer; the `WHEN` of the same pair as
+//! that the `WHEN` writes without its buffer; a name that stands for a record
+//! (`AVAILABLE t`, `ROWID(t)`, `CAN-FIND(FIRST t)`, `t.f`), as a variable can
+//! have the name of a table; the `WHEN` of the same pair as
 //! the assignment, which reads the value from before the statement as the
 //! author means it; a statement that text of the preprocessor may change.
 
@@ -182,10 +184,15 @@ impl Walker<'_> {
             // `i(1)` calls and `i[1]` indexes a different thing than `i`, but
             // `x[1]` is a whole key, whose `[` is already matched.
             let continued = after.is_some_and(|t| {
-                matches!(t.kind, Kind::LeftParen | Kind::LeftBracket)
-                    && t.start == run[wanted.len() - 1].end
+                // `t.f` is a field of the buffer `t`.
+                matches!(
+                    t.kind,
+                    Kind::LeftParen | Kind::LeftBracket | Kind::Period | Kind::DoubleColon
+                ) && t.start == run[wanted.len() - 1].end
             });
-            (same && !joined_to_before && !continued).then(|| Span {
+            let value =
+                same && !joined_to_before && !continued && !names_a_record(&condition[..from]);
+            value.then(|| Span {
                 start: run[0].start,
                 end: run[wanted.len() - 1].end,
             })
@@ -203,6 +210,35 @@ impl Walker<'_> {
         .with_label(file_span(ctx, assigned), "assigned here".to_string())
         .with_help("Write the dependent assignment as a separate statement after this one.".to_string())
     }
+}
+
+/// Whether the name after `before` stands for a record, not for a value:
+/// `AVAILABLE t`, `ROWID(t)`, `CAN-FIND(FIRST t)`, `BUFFER t`. `FIRST-OF(t.f)`
+/// asks for the break of a group.
+fn names_a_record(before: &[&Token]) -> bool {
+    let word = match before {
+        [.., word, paren] if paren.kind == Kind::LeftParen => word,
+        [.., word] => word,
+        [] => return false,
+    };
+    matches!(
+        word.kind,
+        Kind::Available
+            | Kind::Ambiguous
+            | Kind::Locked
+            | Kind::New
+            | Kind::Rowid
+            | Kind::Recid
+            | Kind::Buffer
+            | Kind::TempTable
+            | Kind::CanFind
+            | Kind::First
+            | Kind::Last
+            | Kind::Next
+            | Kind::Prev
+            | Kind::FirstOf
+            | Kind::LastOf
+    )
 }
 
 /// The text of a key: its tokens as written, with no space between them.

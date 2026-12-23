@@ -105,6 +105,42 @@ fn a_read_that_the_when_cannot_see_changed_is_silent() {
     }
 }
 
+/// A variable can have the name of a table. With a record of `tt` in its buffer,
+/// `ASSIGN tt = 1 j = 2 WHEN AVAILABLE tt.` gave `j` 2 on OpenEdge 12.8.9.
+#[test]
+fn a_buffer_with_the_name_of_the_variable_is_silent() {
+    let of = |when: &str| {
+        let source = format!(
+            "DEFINE VARIABLE Customer AS INTEGER NO-UNDO.\nDEFINE VARIABLE j AS INTEGER NO-UNDO.\n\
+             ASSIGN Customer = 1 Customer.CustNum = 3 j = 2 WHEN {when}.\n"
+        );
+        check(run, &source).len()
+    };
+    for when in ["Customer = 1", "(Customer = 1)", "NOT Customer = 1"] {
+        assert_eq!(of(when), 1, "{when}");
+    }
+    for when in [
+        "AVAILABLE Customer",
+        "AVAIL Customer",
+        "AVAILABLE(Customer)",
+        "NOT AVAILABLE Customer",
+        "NEW Customer",
+        "AMBIGUOUS Customer",
+        "LOCKED(Customer)",
+        "ROWID(Customer) = ?",
+        "RECID(Customer) = ?",
+        "CAN-FIND(Customer)",
+        "CAN-FIND(FIRST Customer)",
+        "BUFFER Customer:AVAILABLE",
+        "Customer.Name = \"a\"",
+        // The break of a group, not the value.
+        "FIRST-OF(Customer.CustNum)",
+        "LAST-OF(Customer.CustNum)",
+    ] {
+        assert_eq!(of(when), 0, "{when}");
+    }
+}
+
 #[test]
 fn a_statement_with_text_that_did_not_arrive_is_silent() {
     let source = program("ASSIGN i = 5 j = 7 WHEN i = 5 @.");
