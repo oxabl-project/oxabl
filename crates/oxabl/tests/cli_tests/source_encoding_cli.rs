@@ -653,3 +653,44 @@ fn a_tis_620_file_keeps_its_no_break_space() {
         b"DO:\n    MESSAGE \"\xa1\xa0\xa2\".\nEND.\n"
     );
 }
+
+/// `explain` reads the file and its includes as `check` does. The line of
+/// `FILE:LINE` is a line of the decoded text: the selected procedure follows a
+/// comment whose letters are two bytes each as UTF-8.
+#[test]
+fn explain_reads_a_single_byte_file_and_its_include_when_configured() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("inc.i"),
+        b"DEFINE TEMP-TABLE tt NO-UNDO FIELD a AS INTEGER. /* \xac\xa8\xe0 */\n",
+    )
+    .unwrap();
+    let mut root = b"{inc.i}\n/* ".to_vec();
+    root.extend_from_slice(&[0x8f; 200]);
+    root.extend_from_slice(
+        b" */\nPROCEDURE first:\n  FIND FIRST tt.\nEND PROCEDURE.\n\
+          PROCEDURE second:\n  FIND LAST tt.\nEND PROCEDURE.\n",
+    );
+    fs::write(tmp.path().join("a.p"), root).unwrap();
+    config(tmp.path(), "encoding = \"cp866\"\n");
+
+    let explain = |args: &[&str]| {
+        let out = oxabl()
+            .arg("explain")
+            .args(args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let at_line = explain(&["a.p:7"]);
+    assert!(at_line.contains("unit procedure second"), "{at_line}");
+    assert!(!at_line.contains("unit procedure first"), "{at_line}");
+    let calls = explain(&["a.p", "--calls"]);
+    assert!(calls.contains("temp-table tt"), "{calls}");
+
+    // A fallback reads the same files.
+    config(tmp.path(), "fallback_encoding = \"cp866\"\n");
+    assert_eq!(explain(&["a.p:7"]), at_line);
+}

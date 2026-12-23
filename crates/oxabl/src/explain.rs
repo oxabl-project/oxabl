@@ -27,7 +27,19 @@ pub fn run(
         _ => (file, None),
     };
     let path = Path::new(file);
-    let source = match std::fs::read_to_string(path) {
+    let (config, warnings) = PipelineConfig::resolve(
+        path,
+        &ConfigOverrides {
+            include_paths: include_paths.to_vec(),
+            schema_path: schema.map(Path::to_path_buf),
+            style: None,
+            ..ConfigOverrides::from_environment()
+        },
+    );
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+    let source = match crate::read_source(path, config.decoding) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: cannot read {file}: {e}");
@@ -50,20 +62,8 @@ pub fn run(
     } else {
         None
     };
-    let (config, warnings) = PipelineConfig::resolve(
-        path,
-        &ConfigOverrides {
-            include_paths: include_paths.to_vec(),
-            schema_path: schema.map(Path::to_path_buf),
-            style: None,
-            ..ConfigOverrides::from_environment()
-        },
-    );
-    for warning in warnings {
-        eprintln!("warning: {warning}");
-    }
     let result = oxabl_common::catch_panic(|| {
-        let fs = RealFileSystem;
+        let fs = config.file_system();
         let run = LintPipeline::new(&config, &fs);
         let handle = run.with_file(path);
         let expansion = handle.expand(&source);
