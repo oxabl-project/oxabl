@@ -110,6 +110,42 @@ fn format_with_no_path_checks_the_project_and_writes_nothing() {
     assert_eq!(untouched, UNTIDY);
 }
 
+/// The command in the hint must work as it is printed, so the test runs it.
+#[test]
+fn the_format_hint_of_check_names_a_command_that_formats_the_files() {
+    let tmp = nested_project();
+    let spaced = tmp.path().join("two words");
+    fs::create_dir_all(&spaced).unwrap();
+    fs::write(spaced.join("s.p"), UNTIDY).unwrap();
+
+    for (cwd, args, file) in [
+        (
+            tmp.path().join("plain"),
+            &["check", "--no-lint"][..],
+            "root.p",
+        ),
+        (
+            tmp.path().to_path_buf(),
+            &["check", "--no-lint", "two words"],
+            "two words/s.p",
+        ),
+    ] {
+        let file = tmp.path().join(file);
+        fs::write(&file, UNTIDY).unwrap();
+
+        let (code, out, err) = run(&cwd, args);
+        assert_eq!(code, Some(1), "{err}");
+        let (_, hint) = out.split_once("run `oxabl format ").expect(&out);
+        let (path, _) = hint.split_once('`').expect(&out);
+        assert_eq!(path.contains(' '), path.starts_with('"'), "{out}");
+
+        let (code, _, err) = run(&cwd, &["format", path.trim_matches('"')]);
+        assert_eq!(code, Some(0), "{err}");
+        assert_ne!(fs::read_to_string(&file).unwrap(), UNTIDY);
+        assert_eq!(run(&cwd, args).0, Some(0));
+    }
+}
+
 #[test]
 fn a_command_with_no_path_and_no_oxabl_toml_says_so() {
     let tmp = TempDir::new().unwrap();

@@ -53,3 +53,13 @@ pub(crate) fn path_or_current(
         root
     })
 }
+
+/// `path` as a person types it after a command: quoted when it holds a space.
+pub(crate) fn command_argument(path: &Path) -> String {
+    let path = path.display().to_string();
+    if path.contains(char::is_whitespace) {
+        format!("\"{path}\"")
+    } else {
+        path
+    }
+}
