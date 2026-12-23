@@ -590,6 +590,11 @@ fn the_key_bytes_of_a_layout_hold_all_of_it() {
         "one database"
     );
     let aliases = [alias("a", 0), alias("b", 1)];
+    assert_eq!(
+        key(&base, &aliases).bytes(),
+        key(&base, &[alias("b", 1), alias("a", 0)]).bytes(),
+        "the order in which aliases are declared is no part of a layout"
+    );
     let layouts = [
         key(&base, &[]),
         key(&base, &aliases),
@@ -917,22 +922,25 @@ fn a_catalog_name_and_its_candidates_are_those_of_dictdb() {
 
 #[test]
 fn the_candidates_of_an_undecided_catalog_abbreviation_are_cut() {
-    let many: Vec<String> = (0..CANDIDATES_MAX)
-        .map(|i| format!("_sequence-{i:02}"))
-        .collect();
-    let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    let schema = two(&many, &["u"]);
-    let lookup = schema.lookup_table(&fold_atom("_sequen"), ANY).lookup;
-    let Lookup::NotKnown {
-        candidates,
-        truncated,
-        reason: NotKnownReason::MetaschemaAbbreviation,
-    } = lookup
-    else {
-        panic!("{lookup:?}");
-    };
-    assert_eq!(candidates.len(), CANDIDATES_MAX);
-    assert!(truncated);
+    // The catalog table is one candidate beside the tables of `dba`.
+    for (user_tables, cut) in [(CANDIDATES_MAX - 1, false), (CANDIDATES_MAX, true)] {
+        let many: Vec<String> = (0..user_tables)
+            .map(|i| format!("_sequence-{i:02}"))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let schema = two(&many, &["u"]);
+        let lookup = schema.lookup_table(&fold_atom("_sequen"), ANY).lookup;
+        let Lookup::NotKnown {
+            candidates,
+            truncated,
+            reason: NotKnownReason::MetaschemaAbbreviation,
+        } = lookup
+        else {
+            panic!("{lookup:?}");
+        };
+        assert_eq!(candidates.len(), CANDIDATES_MAX);
+        assert_eq!(truncated, cut, "{user_tables} user tables");
+    }
 }
 
 #[test]
