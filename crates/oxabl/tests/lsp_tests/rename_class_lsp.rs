@@ -319,7 +319,8 @@ fn refused_with(config: &str, files: &[(&str, &str)], reason: &[&str]) {
     let answer = ask(&ws, &mut session, "shop/order/Cart.cls", "Cart", "Trolley");
     let message = answer["error"]["message"]
         .as_str()
-        .unwrap_or_else(|| panic!("not refused: {}", answer["result"]));
+        .unwrap_or_else(|| panic!("not refused: {}", answer["result"]))
+        .replace('\\', "/");
     for part in reason {
         assert!(message.contains(part), "{part}: {message}");
     }

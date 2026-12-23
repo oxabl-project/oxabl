@@ -300,8 +300,10 @@ fn a_listed_directory_with_a_new_entry_analyses_the_files_that_listed_it() {
     assert_eq!(store.run(&ws).first, (0, files));
     change(&mut ws, "fourth.p", "MESSAGE \"fourth\".\n".to_owned());
     let warm = store.run(&ws);
-    // The new file and `main.p`.
-    assert_eq!(warm.first, (2, files + 1));
+    // The new file and `main.p`. A Windows file system finds `Defs.i` itself, so
+    // the lookup lists no directory there.
+    let analysed = if cfg!(windows) { 1 } else { 2 };
+    assert_eq!(warm.first, (analysed, files + 1));
     assert_same(&warm.answers, &fresh_answers_in(&ws, &OPEN), "a new entry");
 }
 

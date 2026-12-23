@@ -195,7 +195,7 @@ fn refusal(config: &str, files: &[(&str, &str)]) -> String {
 
 #[track_caller]
 fn refused_for(config: &str, files: &[(&str, &str)], parts: &[&str]) {
-    let message = refusal(config, files);
+    let message = refusal(config, files).replace('\\', "/");
     for part in parts {
         assert!(message.contains(part), "`{part}` is not in: {message}");
     }
