@@ -116,6 +116,7 @@ Oxabl to the worker:
 | `SCHEMA` | `ldb` `part` `parts` | Image the share `part` (from 0) of `parts` of one database ([Schema image](#schema-image)). |
 | `RAWDIGEST` | `ldb` `part` `parts` `buckets` | Make the share `part` (from 0) of `parts` of the raw digest of one database, in `buckets` pieces ([Raw digest](#raw-digest)). |
 | `FINGERPRINT` | `ldb` | Report the fingerprint of one database. |
+| `STAMPS` | `ldb` | Report the time stamp of each table of one database, for the [sample check](compile-key.md#verification). |
 | `HASH` | `id` `path` | Hash one worker-side file ([Hashing worker-side files](#hashing-worker-side-files)). |
 | `HASHTREE` | `id` `path` `limit` `depth` | List the files below one worker-side directory ([Hashing worker-side files](#hashing-worker-side-files)). |
 | `HASHSET` | `id` `count` | Hash a set of worker-side files and answer with one digest of the list. `count` `PATH` lines follow. |
@@ -145,6 +146,8 @@ The worker to oxabl:
 | `RAW` | `ldb` `piece` `low` `high` `rows` `sha256` | One piece of a raw digest: `head` or its number, the record ids that bound it (`-` for an open end), its row count and the lower-case hex SHA-256 of its records. |
 | `RAW-END` | `ldb` `pieces` `files` `physical` | End of a raw digest share: the number of `RAW` lines, the number of `_File` rows and `PDBNAME` of the database. |
 | `FPRINT` | `ldb` `guid` `stamp` | `_Db._Db-guid` and `_DbStatus._DbStatus-CacheStamp`, each `?` when unavailable. |
+| `STAMP` | `value` | One `_File._Last-change` of an answer to `STAMPS`, a decimal number. A stamp that is equal to the one before it is left out. |
+| `STAMPS-END` | `ldb` `count` | End of an answer to `STAMPS`: the number of `STAMP` lines. |
 | `HASHED` | `id` `kind` `size` `sha256` | `kind` is `file`, `dir`, `none` or `unreadable` (a file that exists and that the worker cannot read); `size` and `sha256` (lower-case hex) are `-` unless `kind` is `file`. |
 | `HASHSET-DONE` | `id` `sha256` | The digest of a `HASHSET` list. |
 | `OK` | `id` | A `PROPATH`, `OPTIONS` or `SCRATCH` is defined. |

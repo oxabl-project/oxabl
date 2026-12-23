@@ -68,6 +68,7 @@ mod build_remote_absent;
 mod build_rename;
 mod build_run_cli;
 mod build_runtime_fake;
+mod build_sample_check;
 mod build_schema_reuse;
 mod build_startup;
 mod build_store;

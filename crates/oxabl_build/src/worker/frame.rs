@@ -93,6 +93,10 @@ pub enum Request<'a> {
     Fingerprint {
         ldb: &'a str,
     },
+    /// The time stamp of each table of one database.
+    Stamps {
+        ldb: &'a str,
+    },
     Hash {
         id: u64,
         path: &'a str,
@@ -292,6 +296,7 @@ impl Request<'_> {
                 ],
             )?]),
             Request::Fingerprint { ldb } => Ok(vec![line("FINGERPRINT", &[text(ldb)?])?]),
+            Request::Stamps { ldb } => Ok(vec![line("STAMPS", &[text(ldb)?])?]),
             Request::Hash { id, path } => Ok(vec![line("HASH", &[number(*id), text(path)?])?]),
             Request::HashSet { id, paths } => hash_set_lines(*id, paths, codec),
             Request::HashTree {
@@ -390,6 +395,14 @@ pub enum Reply {
         name: Vec<u8>,
         records: String,
         sha256: String,
+    },
+    /// One time stamp of an answer to `STAMPS`.
+    Stamp {
+        value: String,
+    },
+    StampsEnd {
+        ldb: Vec<u8>,
+        count: String,
     },
     SchemaEnd {
         ldb: Vec<u8>,
@@ -582,6 +595,19 @@ impl Reply {
                     name: take(&mut fields),
                     records: ascii(&take(&mut fields))?,
                     sha256: ascii(&take(&mut fields))?,
+                })
+            }
+            "STAMP" => {
+                expect(1, &fields)?;
+                Ok(Reply::Stamp {
+                    value: ascii(&take(&mut fields))?,
+                })
+            }
+            "STAMPS-END" => {
+                expect(2, &fields)?;
+                Ok(Reply::StampsEnd {
+                    ldb: take(&mut fields),
+                    count: ascii(&take(&mut fields))?,
                 })
             }
             "SCHEMA-END" => {

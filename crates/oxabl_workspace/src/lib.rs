@@ -18,7 +18,7 @@ mod workspace;
 
 pub use build_config::{
     BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildScratch, BuildVerify, BuildWorkers,
-    ClassKey, RcodePlace, Size, TimeSpan, XrefFormat,
+    ClassKey, RcodePlace, SampleRate, Size, TimeSpan, XrefFormat,
 };
 pub use cached::CachedFileSystem;
 pub use config::{

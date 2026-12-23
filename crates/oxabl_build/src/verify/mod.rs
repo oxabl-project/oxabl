@@ -5,7 +5,9 @@
 //! opened with the closure ([`reads`]). [`policy`] says which checks a build
 //! runs.
 
+pub mod oracle;
 pub mod policy;
 pub mod reads;
 pub mod rehash;
 pub mod release;
+pub mod sample;

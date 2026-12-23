@@ -30,6 +30,8 @@ pub struct Context<'a> {
     /// The stream code page is ISO8859-1: a source reads byte by byte and a
     /// view writes one byte for each character.
     pub latin1: bool,
+    /// Writes binary r-code, with these bytes of the environment in it.
+    pub binary: Option<&'a [u8]>,
 }
 
 /// A class a session has bound: the file, its hash then, and what the
@@ -137,11 +139,7 @@ impl Compiler {
         }
         for path in &found_in_text.reads {
             if let Ok(bytes) = std::fs::read(path) {
-                out.record(Read {
-                    shown: path.clone(),
-                    sha256: sha256_hex(&bytes),
-                    listed: true,
-                });
+                out.bind(path, sha256_hex(&bytes));
             }
         }
         for (include, text) in found_in_text

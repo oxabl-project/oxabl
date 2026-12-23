@@ -173,7 +173,7 @@ pub fn complete(ctx: &Ctx<'_>, state: &mut State<'_>, mut done: UnitDone) {
                 .to_string(),
         );
     }
-    cacheable &= !done.unsettled;
+    cacheable &= !done.unsettled && !state.withheld.contains(&done.unit);
     if verifying
         && !rekeyed
         && key.is_some()

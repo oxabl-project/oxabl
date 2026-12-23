@@ -393,7 +393,10 @@ extension reads that document and starts the command in its own terminal
 [build.verify]
 reads = true
 imaging_budget = 30
+sample = 0.02
 ```
+
+`sample` is the part of the units that a [class signature](compile-key.md#the-class-entry) keeps which a build compiles all the same, to compare the r-code (the [sample check](compile-key.md#verification)): from `0` to `1`, rounded up to whole units. `0` turns the check off. A `ci` build refuses a value below the default with exit code 2.
 
 `reads` turns on the private XREF and the read check ([cache.md](cache.md#verification)).
 With `reads = false`, no cache write happens, in every mode. `imaging_budget` paces the

@@ -76,7 +76,7 @@ oxabl build --view xref --json src/orders/post.p
 
 Plan output (`reason` is the first that applies: `new`, `named`, `source-changed`, `dependency-changed`, `closure-changed`, `failed`, ...):
 
-With `--probe`, a unit can stay unchanged although a class it uses changed. `--all` then shows `same class signature: <class>`. The unit compiles against the declarations of the class, and they did not change.
+With `--probe`, a unit can stay unchanged although a class it uses changed. `--all` then shows `same class signature: <class>`. The unit compiles against the declarations of the class, and they did not change. A build compiles a sample of these units (`[build.verify].sample`, default 0.02; `sample` in the report) and compares their r-code. `error[class-signature-mismatch]` means that one differed: the build compiled them all again, and a `ci` build fails. Report it to the oxabl project and set `[build].class_key = "source"` until it is fixed.
 
 ```text
 rebuild    src/update.p  named: inc/defs.i

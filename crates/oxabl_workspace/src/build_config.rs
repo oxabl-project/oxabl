@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaGenerator;
-use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
+use schemars::schema::{InstanceType, Metadata, NumberValidation, Schema, SchemaObject};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The `[build]` table.
@@ -258,6 +258,12 @@ pub struct BuildVerify {
     /// waits. Default 30.
     pub imaging_budget: u32,
 
+    /// The share of the units that a class signature keeps which the build
+    /// compiles and compares with their r-code, rounded up to whole units.
+    /// `0` turns the check off; a `ci` build may not set less than the
+    /// default. Default 0.02.
+    pub sample: SampleRate,
+
     /// Ignored since `imaging_budget`; kept so that old files still load.
     pub batch_units: Option<u32>,
 
@@ -270,6 +276,7 @@ impl Default for BuildVerify {
         BuildVerify {
             reads: true,
             imaging_budget: 30,
+            sample: SampleRate::DEFAULT,
             batch_units: None,
             batch_interval: None,
         }
@@ -316,6 +323,50 @@ impl Default for BuildCache {
 /// A duration written as an integer and a unit: `"90s"`, `"10m"`, `"1h"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeSpan(pub Duration);
+
+/// A share of a set, a number from 0 to 1, held in millionths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SampleRate(u32);
+
+/// The millionths of a whole.
+const MILLION: u32 = 1_000_000;
+
+impl SampleRate {
+    /// 0.02.
+    pub const DEFAULT: SampleRate = SampleRate(MILLION / 50);
+
+    /// From a number from 0 to 1; a number between two millionths counts as
+    /// the larger one, so that a rate above 0 never becomes 0.
+    pub fn new(rate: f64) -> Result<SampleRate, String> {
+        if !(0.0..=1.0).contains(&rate) {
+            return Err(format!("`{rate}` is not a number from 0 to 1"));
+        }
+        // The smallest count of millionths that is not below the rate, found
+        // by halving: no cast from a float.
+        let wanted = rate * f64::from(MILLION);
+        let (mut low, mut high) = (0, MILLION);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if f64::from(middle) < wanted {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(SampleRate(low))
+    }
+
+    pub fn as_f64(self) -> f64 {
+        f64::from(self.0) / f64::from(MILLION)
+    }
+
+    /// How many of `count` to take, rounded up.
+    pub fn of(self, count: usize) -> usize {
+        let taken = (count as u64 * u64::from(self.0)).div_ceil(u64::from(MILLION));
+        // At most `count`, because the rate is at most 1.
+        usize::try_from(taken).unwrap_or(count)
+    }
+}
 
 /// A size written as an integer and a unit: `"512MiB"`, `"20GiB"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,6 +444,43 @@ impl Serialize for TimeSpan {
     }
 }
 
+impl Serialize for SampleRate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.as_f64())
+    }
+}
+
+impl<'de> Deserialize<'de> for SampleRate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let rate = f64::deserialize(deserializer)?;
+        SampleRate::new(rate).map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for SampleRate {
+    fn schema_name() -> String {
+        "SampleRate".to_string()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        SchemaObject {
+            metadata: Some(Box::new(Metadata {
+                description: Some("A number from 0 to 1.".to_string()),
+                examples: vec![serde_json::json!(0.02)],
+                ..Default::default()
+            })),
+            instance_type: Some(InstanceType::Number.into()),
+            number: Some(Box::new(NumberValidation {
+                minimum: Some(0.0),
+                maximum: Some(1.0),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+        .into()
+    }
+}
+
 impl Serialize for Size {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.to_text())
@@ -446,5 +534,23 @@ impl JsonSchema for Size {
             "An integer and a unit: `KiB`, `MiB`, `GiB` or `TiB`.",
             "20GiB",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_rate_rounds_up_and_refuses_a_number_outside_zero_to_one() {
+        let taken = |count| SampleRate::DEFAULT.of(count);
+        assert_eq!([0, 1, 5, 50, 51].map(taken), [0, 1, 1, 1, 2]);
+        let tiny = SampleRate::new(1e-9).expect("a rate");
+        assert_eq!(tiny.of(10), 1, "a rate above 0 takes a unit");
+        assert_eq!(SampleRate::new(1.0).expect("a rate").of(7), 7);
+        assert_eq!(SampleRate::new(0.0).expect("a rate").of(7), 0);
+        for outside in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
+            assert!(SampleRate::new(outside).is_err(), "{outside}");
+        }
     }
 }

@@ -119,6 +119,7 @@ fn compile(
         save_strays: false,
         request: &[],
         latin1: false,
+        binary: None,
     };
     let out = Compiler::default().compile_found(&context, name, found);
     match out.ok {

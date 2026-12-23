@@ -115,6 +115,79 @@ pub struct CacheReport {
     pub imaging_rounds: usize,
 }
 
+/// What the sample check of class signatures found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SampleReport {
+    /// The units that did not compile although a class changed, because its
+    /// signature did not.
+    pub candidates: usize,
+    /// The ones of them that the check compiled and compared.
+    pub compared: usize,
+    /// The unit whose kept r-code the compiler does not give. It ends the
+    /// check, and the build compiles every candidate.
+    pub different: Option<Difference>,
+    /// The units that could not be compared, each with why: they compiled.
+    pub not_comparable: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    pub path: String,
+    /// The classes of its closure that changed.
+    pub classes: Vec<String>,
+    pub why: String,
+}
+
+impl SampleReport {
+    /// The error of a difference, which `oxabl build` prints.
+    pub fn error(&self) -> Option<String> {
+        let different = self.different.as_ref()?;
+        Some(format!(
+            "error[class-signature-mismatch]: {}: the compiler does not give its r-code, although the signature of {} did not change ({}). The build compiled every unit that it had kept this way ({}). This is a bug in oxabl: please report it, and set [build].class_key = \"source\" until it is fixed",
+            different.path,
+            different.classes.join(", "),
+            different.why,
+            self.candidates
+        ))
+    }
+
+    /// The warnings for the units that could not be compared.
+    pub fn warnings(&self) -> impl Iterator<Item = String> {
+        self.not_comparable.iter().map(|(path, why)| {
+            format!("{path}: the sample check cannot compare its r-code ({why}); it compiled")
+        })
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "sample check: {} of {} kept units compared, {}",
+            self.compared,
+            self.candidates,
+            match self.different {
+                Some(_) => "one differs",
+                None => "none differs",
+            }
+        )
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "candidates": self.candidates,
+            "compared": self.compared,
+            "different": self.different.as_ref().map(|different| json!({
+                "path": different.path,
+                "classes": different.classes,
+                "why": different.why,
+            })),
+            "not_comparable": self
+                .not_comparable
+                .iter()
+                .map(|(path, why)| json!({ "path": path, "why": why }))
+                .collect::<Vec<_>>(),
+        })
+    }
+}
+
 /// How the schema images of a build came about, by logical database name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SchemaImages {
@@ -163,6 +236,8 @@ pub struct BuildReport {
     pub schema_images: SchemaImages,
     /// Every up-to-date unit, sorted by path, for [`Listing::All`].
     pub up_to_date: Vec<String>,
+    /// The sample check, when a class signature kept a unit.
+    pub sample: Option<SampleReport>,
     /// The log file of the build, `<state>/logs/<build id>/build.log`, when
     /// it was written.
     pub log: Option<std::path::PathBuf>,
@@ -328,6 +403,7 @@ impl BuildReport {
                 "imaged": self.schema_images.imaged,
             },
             "notes": self.notes,
+            "sample": self.sample.as_ref().map(SampleReport::to_json),
             "log": self.log.as_ref().map(|log| log.to_string_lossy()),
             "units": units,
         })
@@ -400,6 +476,7 @@ impl BuildReport {
             warnings => out.push_str(&format!(", {warnings} warnings")),
         }
         out.push_str(&format!(" in {:.1}s\n", self.elapsed_ms as f64 / 1000.0));
+        out.extend(self.sample.iter().map(|sample| sample.line() + "\n"));
         if let Some(line) = self.cache.line() {
             out.push_str(&line);
             out.push('\n');

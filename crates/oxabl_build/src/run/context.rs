@@ -115,6 +115,8 @@ pub struct State<'a> {
     pub release: Option<Releaser>,
     pub units: FxHashMap<u32, UnitState>,
     pub failed: FxHashSet<u32>,
+    /// Units whose set no cache gets in this build.
+    pub withheld: FxHashSet<u32>,
     pub notes: Vec<String>,
     /// An error that stops the build: the store could not be written.
     pub fatal: Option<crate::error::BuildError>,

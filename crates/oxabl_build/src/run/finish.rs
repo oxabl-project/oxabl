@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap;
 
 use super::context::UnitState;
 use super::pass::PassEnd;
-use super::report::{BuildReport, Setup, Summary, UnitReport, UnitStatus};
+use super::report::{BuildReport, SampleReport, Setup, Summary, UnitReport, UnitStatus};
 use crate::plan::Plan;
 use crate::store::is_cap_notice;
 use crate::worker::compile::CompilerMessage;
@@ -16,6 +16,11 @@ pub struct Facts {
     pub setup_ms: u64,
     pub setup: Setup,
     pub elapsed_ms: u64,
+    pub sample: Option<SampleReport>,
+    /// The units that the sample check made the build compile, by id.
+    pub again: FxHashMap<u32, String>,
+    /// A difference fails the build.
+    pub strict: bool,
 }
 
 /// The exit code: 130 after a cancel, 3 when no worker was left, 1 when a unit
@@ -65,21 +70,36 @@ pub fn report(
     facts: Facts,
 ) -> BuildReport {
     let mut reports: Vec<UnitReport> = Vec::new();
+    let up_to_date_paths: Vec<String> = plan
+        .unchanged
+        .iter()
+        .filter(|path| !facts.again.contains_key(&id_of[path.as_str()]))
+        .cloned()
+        .collect();
     let mut summary = Summary {
-        up_to_date: plan.unchanged.len(),
+        up_to_date: up_to_date_paths.len(),
         skipped: plan.skipped.len(),
         ..Summary::default()
     };
-    for entry in &plan.rebuild {
-        let reason = entry
-            .reasons
-            .first()
-            .map(|reason| reason.describe())
-            .unwrap_or_default();
-        let state = units.remove(&id_of[entry.path.as_str()]);
+    let mut again: Vec<(&u32, &String)> = facts.again.iter().collect();
+    again.sort_unstable_by_key(|(_, path)| *path);
+    let compiling = plan
+        .rebuild
+        .iter()
+        .map(|entry| {
+            let reason = entry.reasons.first().map(|reason| reason.describe());
+            (&entry.path, reason.unwrap_or_default())
+        })
+        .chain(
+            again
+                .into_iter()
+                .map(|(_, path)| (path, "the sample check".to_string())),
+        );
+    for (path, reason) in compiling {
+        let state = units.remove(&id_of[path.as_str()]);
         let report = match state {
             Some(state) => UnitReport {
-                path: entry.path.clone(),
+                path: path.clone(),
                 status: match (state.ok, state.fetched) {
                     (true, Some(origin)) => UnitStatus::Fetched(origin),
                     (true, None) => UnitStatus::Compiled,
@@ -92,7 +112,7 @@ pub fn report(
                 note: state.note,
             },
             None => UnitReport {
-                path: entry.path.clone(),
+                path: path.clone(),
                 status: UnitStatus::NotRun,
                 reason,
                 duration_ms: 0,
@@ -127,11 +147,23 @@ pub fn report(
             note: None,
         });
     }
-    reports.extend(kept.into_iter().map(up_to_date));
+    reports.extend(
+        kept.into_iter()
+            .filter(|(path, _)| !facts.again.contains_key(&id_of[path.as_str()]))
+            .map(up_to_date),
+    );
     reports.sort_by(|a, b| a.path.cmp(&b.path));
     summary.warnings = warnings(&reports);
+    let different = facts
+        .sample
+        .as_ref()
+        .is_some_and(|sample| sample.different.is_some());
+    let exit = match exit_code(end, summary.failed) {
+        0 if different && facts.strict => 1,
+        exit => exit,
+    };
     BuildReport {
-        exit: exit_code(end, summary.failed),
+        exit,
         build: facts.build,
         generation: plan.generation,
         environment: Some(facts.environment),
@@ -143,7 +175,8 @@ pub fn report(
         setup: facts.setup,
         elapsed_ms: facts.elapsed_ms,
         schema_images: Default::default(),
-        up_to_date: plan.unchanged.clone(),
+        up_to_date: up_to_date_paths,
+        sample: facts.sample,
         log: None,
     }
 }

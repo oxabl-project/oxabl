@@ -135,6 +135,7 @@ impl Compiler {
             save_strays: false,
             request: std::slice::from_ref(&name),
             latin1: self.latin1,
+            binary: None,
         };
         let result = match resolve::find(&propath, &name, dlc) {
             Some(found) => match kind.as_str() {

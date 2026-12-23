@@ -1,0 +1,316 @@
+//! The sample check of class signatures: compiles some of the units that a
+//! signature keeps, each twice in two AVM processes, and compares the kept
+//! r-code with what the compiler gives now. Nothing is installed here.
+
+use std::sync::atomic::Ordering;
+use std::thread;
+
+use super::context::Ctx;
+use super::report::{Difference, SampleReport};
+use crate::verify::oracle::Verdict;
+use crate::verify::sample::{choose, compare};
+use crate::worker::{Definitions, Job, Pool, Restart, Worker, WorkerError};
+
+/// The compiles by new processes that a unit gets before it counts as
+/// different: two do not always show that an address of the compiler varies.
+const CONFIRMATIONS: usize = 8;
+
+/// What one compile of a unit gave.
+#[derive(Debug, Clone)]
+enum Compile {
+    Rcode(Vec<u8>),
+    Fails,
+    /// No answer, and why.
+    Lost(String),
+}
+
+/// How the check ended.
+pub enum End {
+    Cancelled,
+    /// The report, and the units that the build must now compile.
+    Done(SampleReport, Vec<u32>),
+}
+
+/// What the check takes from the build.
+pub struct Sample<'a> {
+    /// The units that a signature kept, each with the classes that changed.
+    pub candidates: &'a [(u32, &'a [String])],
+    /// How many of them to compile.
+    pub count: usize,
+    /// Picks the units.
+    pub salt: &'a str,
+    pub databases: &'a [String],
+}
+
+/// Checks a sample. The build compiles every candidate after a difference,
+/// and after none the units that could not be compared.
+pub fn check(ctx: &Ctx<'_>, pool: &mut Pool, sample: &Sample<'_>) -> End {
+    let restart = pool.restart();
+    let mut workers: Vec<&mut Worker> = pool
+        .workers_mut()
+        .iter_mut()
+        .filter(|worker| !worker.is_dead())
+        .collect();
+    let paths: Vec<(u32, &str)> = sample
+        .candidates
+        .iter()
+        .map(|&(unit, _)| (unit, ctx.infos[&unit].path.as_str()))
+        .collect();
+    let chosen: Vec<u32> = choose(&paths, sample.salt, sample.count)
+        .into_iter()
+        .map(|(unit, _)| unit)
+        .collect();
+    let compiled = compile_twice(ctx, &mut workers, &restart, sample.databases, &chosen);
+    let mut report = SampleReport {
+        candidates: sample.candidates.len(),
+        ..SampleReport::default()
+    };
+    let (stamps, compiles) = match compiled {
+        Ok(compiled) => compiled,
+        Err(Stopped::Cancelled) => return End::Cancelled,
+        Err(Stopped::Failed(why)) => {
+            let none = |unit: &u32| (ctx.infos[unit].path.clone(), why.clone());
+            report.not_comparable = chosen.iter().map(none).collect();
+            return End::Done(report, chosen);
+        }
+    };
+
+    let mut again = Vec::new();
+    for (&unit, compiles) in chosen.iter().zip(&compiles) {
+        let mut verdict = judge(ctx, unit, compiles, &stamps);
+        if matches!(verdict, Verdict::Different(_)) {
+            let Some(confirmed) = confirm(ctx, &mut workers, &restart, unit, &stamps) else {
+                return End::Cancelled;
+            };
+            verdict = confirmed;
+        }
+        let path = ctx.infos[&unit].path.clone();
+        match verdict {
+            Verdict::Equal => report.compared += 1,
+            Verdict::NotComparable(why) => {
+                report.not_comparable.push((path, why));
+                again.push(unit);
+            }
+            Verdict::Different(why) => {
+                report.compared += 1;
+                let classes = sample
+                    .candidates
+                    .iter()
+                    .find(|(candidate, _)| *candidate == unit)
+                    .map(|(_, classes)| classes.to_vec())
+                    .unwrap_or_default();
+                report.different = Some(Difference { path, classes, why });
+                let every = sample.candidates.iter().map(|&(unit, _)| unit).collect();
+                return End::Done(report, every);
+            }
+        }
+    }
+    End::Done(report, again)
+}
+
+/// Why the sample has no two compiles.
+enum Stopped {
+    Cancelled,
+    Failed(String),
+}
+
+/// The time stamps of the tables, and two compiles of each unit of `chosen`
+/// by two processes.
+fn compile_twice(
+    ctx: &Ctx<'_>,
+    workers: &mut [&mut Worker],
+    restart: &Restart,
+    databases: &[String],
+    chosen: &[u32],
+) -> Result<(Vec<i32>, Vec<[Compile; 2]>), Stopped> {
+    let stamps = match workers.first_mut() {
+        Some(worker) => worker.stamps(databases, ctx.limits.unit_timeout),
+        None => Err(WorkerError::Lost("no worker is left".into())),
+    };
+    let stamps = stamps.map_err(|error| match error {
+        WorkerError::Cancelled => Stopped::Cancelled,
+        error => Stopped::Failed(format!(
+            "cannot read the time stamps of the tables: {error}"
+        )),
+    })?;
+    let first = round(ctx, workers, restart, chosen, 0);
+    if ctx.cancel.is_cancelled() {
+        return Err(Stopped::Cancelled);
+    }
+    // With one worker, a new process makes the second compile another one.
+    if let [worker] = workers
+        && let Err(why) = worker.replace(restart)
+    {
+        return Err(match ctx.cancel.is_cancelled() {
+            true => Stopped::Cancelled,
+            false => Stopped::Failed(why),
+        });
+    }
+    let second = round(ctx, workers, restart, chosen, 1);
+    if ctx.cancel.is_cancelled() {
+        return Err(Stopped::Cancelled);
+    }
+    let both = first.into_iter().zip(second);
+    Ok((stamps, both.map(|(a, b)| [a, b]).collect()))
+}
+
+/// Judges `unit` again from compiles by new processes alone, because r-code
+/// can depend on what its process compiled before. Each compile that is added
+/// can show another address slot, so the unit is different only when all of
+/// them leave it so. `None`: the build was cancelled.
+fn confirm(
+    ctx: &Ctx<'_>,
+    workers: &mut [&mut Worker],
+    restart: &Restart,
+    unit: u32,
+    stamps: &[i32],
+) -> Option<Verdict> {
+    let mut compiles = vec![alone(ctx, workers, restart, unit)];
+    loop {
+        compiles.push(alone(ctx, workers, restart, unit));
+        if ctx.cancel.is_cancelled() {
+            return None;
+        }
+        let verdict = judge(ctx, unit, &compiles, stamps);
+        if !matches!(verdict, Verdict::Different(_)) || compiles.len() == CONFIRMATIONS {
+            return Some(verdict);
+        }
+    }
+}
+
+fn judge(ctx: &Ctx<'_>, unit: u32, compiles: &[Compile], stamps: &[i32]) -> Verdict {
+    let kept = ctx.infos[&unit]
+        .expected
+        .iter()
+        .find(|expected| expected.staged.starts_with("r/"))
+        .map(|expected| std::fs::read(ctx.root.join(&expected.dest)));
+    let kept = match kept {
+        Some(Ok(kept)) => kept,
+        Some(Err(error)) => return Verdict::NotComparable(format!("cannot read it: {error}")),
+        None => return Verdict::NotComparable("it has no r-code".to_string()),
+    };
+    let mut rcodes: Vec<&[u8]> = Vec::with_capacity(compiles.len());
+    for compile in compiles {
+        match compile {
+            Compile::Rcode(rcode) => rcodes.push(rcode),
+            Compile::Fails => {}
+            Compile::Lost(why) => return Verdict::NotComparable(why.clone()),
+        }
+    }
+    if rcodes.is_empty() {
+        Verdict::Different("it does not compile now".to_string())
+    } else if rcodes.len() < compiles.len() {
+        Verdict::NotComparable("one of the compiles failed".to_string())
+    } else {
+        compare(&rcodes, &kept, stamps)
+    }
+}
+
+/// Compiles each unit of `units` once, shared over `workers`; `rotate` gives
+/// each unit another worker.
+fn round(
+    ctx: &Ctx<'_>,
+    workers: &mut [&mut Worker],
+    restart: &Restart,
+    units: &[u32],
+    rotate: usize,
+) -> Vec<Compile> {
+    let count = workers.len();
+    let mut compiles = vec![Compile::Lost("no worker is left".to_string()); units.len()];
+    let done: Vec<(usize, Compile)> = thread::scope(|scope| {
+        let threads: Vec<_> = workers
+            .iter_mut()
+            .enumerate()
+            .map(|(number, worker)| {
+                scope.spawn(move || {
+                    units
+                        .iter()
+                        .enumerate()
+                        .filter(|(at, _)| (at + rotate) % count == number)
+                        .map(|(at, &unit)| (at, compile(ctx, worker, restart, unit)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| match thread.join() {
+                Ok(done) => done,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    });
+    for (at, compile) in done {
+        compiles[at] = compile;
+    }
+    compiles
+}
+
+/// Compiles `unit` in a process that compiled nothing before.
+fn alone(ctx: &Ctx<'_>, workers: &mut [&mut Worker], restart: &Restart, unit: u32) -> Compile {
+    let Some(worker) = workers.first_mut() else {
+        return Compile::Lost("no worker is left".to_string());
+    };
+    match worker.replace(restart) {
+        Ok(()) => compile(ctx, worker, restart, unit),
+        Err(why) => Compile::Lost(why),
+    }
+}
+
+/// Compiles `unit` into the stage of `worker` and takes its r-code from
+/// there. A worker that fails is replaced.
+fn compile(ctx: &Ctx<'_>, worker: &mut Worker, restart: &Restart, unit: u32) -> Compile {
+    if ctx.cancel.is_cancelled() || worker.is_dead() {
+        return Compile::Lost("no compile".to_string());
+    }
+    let info = &ctx.infos[&unit];
+    let stage = worker.stage().clone();
+    let names = [info.name.clone()];
+    let mut ok = false;
+    let rebound = worker.rebind(
+        ctx.next_request.fetch_add(1, Ordering::SeqCst),
+        &ctx.options,
+        ctx.xref,
+        ctx.limits,
+    );
+    let result = rebound.and_then(|()| {
+        let request = Job {
+            req: ctx.next_request.fetch_add(1, Ordering::SeqCst),
+            definitions: Definitions {
+                propath: info.propath as u64 + 1,
+                entries: &ctx.propaths[info.propath],
+                options: 1,
+                pairs: &ctx.options,
+            },
+            xref: ctx.xref,
+            debug_list: ctx.debug_list,
+            listing: ctx.listing,
+            units: &names,
+        };
+        worker.run(&request, ctx.limits, &mut |compiled| ok = compiled.ok)
+    });
+    let rcode = info
+        .expected
+        .iter()
+        .find(|expected| expected.staged.starts_with("r/"))
+        .map(|expected| std::fs::read(stage.host().join(&expected.staged)));
+    stage.clear();
+    match result {
+        Ok(()) if !ok => Compile::Fails,
+        Ok(()) => match rcode {
+            Some(Ok(rcode)) => Compile::Rcode(rcode),
+            _ => Compile::Lost("the compile gave no r-code".to_string()),
+        },
+        Err(WorkerError::Cancelled) => {
+            worker.kill();
+            Compile::Lost("cancelled".to_string())
+        }
+        Err(error) => {
+            let why = error.to_string();
+            match worker.replace(restart) {
+                Ok(()) => Compile::Lost(why),
+                Err(replacement) => Compile::Lost(format!("{why}; {replacement}")),
+            }
+        }
+    }
+}

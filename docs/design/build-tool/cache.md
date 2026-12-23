@@ -361,7 +361,7 @@ wrong entry can cost, and the policy follows:
 
 | Mode | Policy |
 | --- | --- |
-| `ci` | Every check, always, at full strength. No setting lowers one: a setting that would, while the build still writes a cache, is refused with exit code 2, in `Policy::resolve` and nowhere else. No such setting exists yet. |
+| `ci` | Every check, always, at full strength. No setting lowers one: a setting that would, while the build still writes a cache, is refused with exit code 2, in `Policy::resolve` and nowhere else. `[build.verify].sample` below its default is such a setting: it sets the [sample check](compile-key.md#verification), and a `ci` build refuses it also with no cache to write. |
 | `developer` | The same checks as `ci` today. A cheaper form of a check (a sample, a reused pass) belongs here only, as a new field of the policy. |
 | `read-only` | Nothing is written, so nothing is verified. |
 

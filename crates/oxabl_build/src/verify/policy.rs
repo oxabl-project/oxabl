@@ -7,6 +7,7 @@
 //! read check off lowers nothing: no set is written then.
 
 use oxabl_workspace::BuildVerify;
+use oxabl_workspace::SampleRate;
 use serde_json::{Value, json};
 
 use crate::cache::Mode;
@@ -20,16 +21,27 @@ pub struct Policy {
     pub reads: bool,
     /// The pace of the schema checks (V2): `[build.verify].imaging_budget`.
     pub imaging_budget: u32,
+    /// The share of the units kept by a class signature that the build
+    /// compiles: `[build.verify].sample`.
+    pub sample: SampleRate,
 }
 
 impl Policy {
     /// The policy of a build in `mode` with the `[build.verify]` settings
     /// `verify`; a usage error when `mode` cannot run with them.
     pub fn resolve(mode: Mode, verify: &BuildVerify) -> Result<Policy, BuildError> {
+        if mode == Mode::Ci && verify.sample < SampleRate::DEFAULT {
+            return Err(BuildError::Usage(format!(
+                "[build.verify].sample = {} is below {}: a ci build may raise it and may not lower it",
+                verify.sample.as_f64(),
+                SampleRate::DEFAULT.as_f64()
+            )));
+        }
         Ok(Policy {
             mode,
             reads: verify.reads,
             imaging_budget: verify.imaging_budget,
+            sample: verify.sample,
         })
     }
 
@@ -56,6 +68,7 @@ impl Policy {
             ("mode", json!(self.mode.name())),
             ("reads", json!(self.reads)),
             ("imaging_budget", json!(self.imaging_budget)),
+            ("sample", json!(self.sample.as_f64())),
         ]
     }
 }

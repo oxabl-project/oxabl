@@ -21,8 +21,14 @@ fn foo(members: &str, body: &str) -> String {
 }
 
 /// A built workspace with a class, a unit that uses it and one that does not.
+/// The sample check is off, which a `ci` build refuses: these tests count the
+/// compiles of the keys alone.
 fn built() -> Built {
-    let workspace = Built::new();
+    let workspace = Built::with(
+        "include_paths = [\"src\"]",
+        "[build.cache]\nenabled = false\n\n[build.verify]\nsample = 0",
+    );
+    workspace.env("OXABL_CACHE_MODE", Some("developer"));
     workspace.write(CLASS, &foo("", "MESSAGE \"one\"."));
     workspace.write(USER, USE);
     workspace.write(UNTOUCHED, "MESSAGE \"other\".\n");

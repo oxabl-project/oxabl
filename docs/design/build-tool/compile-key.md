@@ -1885,7 +1885,24 @@ The worker protocol changes: a schema image reports, for each table, its field n
 
 V1 does not change: it compares the bytes of every closure file, also of a class that the key holds by its signature, with the bytes that the refresh read.
 
-`[build.verify].sample` (proposed, default `0.02`, at least 20 units) checks the new key against the compiler. The candidates are the units that `v2` calls unchanged and that `v1` would compile. A build compiles a sample of them into a scratch directory, each twice in two AVM processes, and compares the kept r-code with the r-code oracle, which moves from the tests to `oxabl_build`. The time stamps of the tables are blanked, as in [the schema campaign](#the-schema-campaign). A unit that differs is compiled once more alone, because r-code can depend on what its process compiled before. A unit that still differs fails the build, names itself and its saved entries, and gets its new r-code. A `ci` build may raise the sample and may not lower it.
+Implemented for the class signature. A unit that stays unchanged although a class of its closure changed, because the signature of the class did not, is a candidate of the sample check (`Plan.kept`, `same_signature` in the plan). `[build.verify].sample` (default `0.02`) is the part of the candidates that a build compiles, rounded up to whole units, so one body edit of a class with 5 users costs one unit. The build id picks the units, so builds over time pick every candidate. `0` turns the check off. A `ci` build may raise the sample and may not lower it (exit code 2).
+
+The check runs after the compiles of the build:
+
+1. A candidate whose closure holds a class that failed is left out: a compile would bind it. A later build checks it.
+2. Each sampled unit is compiled twice, in two AVM processes (with one worker, a new process for the second), into the stage. Nothing is installed.
+3. The two compiles and the installed r-code go to the r-code oracle (`oxabl_build::verify::oracle`, which the tests of the real AVM use too). R-code holds the time stamp of each table it reads, which a schema that was loaded again changes and no key holds. The worker reports the stamps of each database (`STAMPS`), and each place where the first compile holds one is blanked in all three files.
+4. A unit that differs is compiled again, each time in a new process, because r-code can depend on what its process compiled before. These compiles alone are the baseline, from 2 and up to 8 of them: two compiles do not always show that an address of the compiler varies. The unit differs only when 8 leave it different.
+
+The result for each sampled unit is one of three.
+
+- **Equal.** The unit stays as it is.
+- **Different** (a unit that does not compile is different too). The signature missed something, so no candidate can be trusted: the build removes the r-code of every candidate, compiles each, installs the new r-code and prints `error[class-signature-mismatch]` with the unit, the classes and a request to report it. No set of these units reaches a cache, and none is taken from one. A `ci` build then exits 1; another build exits as its compiles say. The check ends at the first difference.
+- **Not comparable** (the two compiles differ outside the parts that always differ, the r-code has another format, a worker was lost). The unit compiles, and the report says so (`warning: <unit>: the sample check cannot compare its r-code`). It is no pass and no failure.
+
+A build that is cancelled, or ends before the check, does not record the candidates as current, so the next build has them as candidates again. The report has one line (`sample check: 1 of 3 kept units compared, none differs`) and `sample` in the JSON (`candidates`, `compared`, `different`, `not_comparable`).
+
+The check does not remove an entry that an earlier build stored in a cache under the key of a unit that differs.
 
 ### Before a key changes
 

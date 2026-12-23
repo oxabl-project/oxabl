@@ -55,7 +55,8 @@
           "batch_interval": null,
           "batch_units": null,
           "imaging_budget": 30,
-          "reads": true
+          "reads": true,
+          "sample": 0.02
         },
         "workers": {
           "cancel_grace": "30s",
@@ -360,7 +361,8 @@
             "batch_interval": null,
             "batch_units": null,
             "imaging_budget": 30,
-            "reads": true
+            "reads": true,
+            "sample": 0.02
           },
           "description": "Verification of what a compile read.",
           "properties": {
@@ -401,6 +403,16 @@
               "default": true,
               "description": "Read the compiler's own list of opened files and check it. Without it no cache write happens.",
               "type": "boolean"
+            },
+            "sample": {
+              "default": 0.02,
+              "description": "The share of the units that a class signature keeps which the build compiles and compares with their r-code, rounded up to whole units. `0` turns the check off; a `ci` build may not set less than the default. Default 0.02.",
+              "examples": [
+                0.02
+              ],
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
             }
           },
           "type": "object"

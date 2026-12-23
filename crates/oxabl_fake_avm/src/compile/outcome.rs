@@ -48,6 +48,8 @@ pub struct Outcome {
     pub source: String,
     /// What the unit and its includes print when it runs (`FAKE-SAY`).
     pub says: Vec<String>,
+    /// The hash of each file of a `FAKE-READ`, which binary r-code holds.
+    pub bound: Vec<String>,
     /// The classes the unit and its includes name, which the runtime loads.
     pub uses: Vec<String>,
     pub slow: bool,
@@ -66,6 +68,7 @@ impl Outcome {
             xref_raw: Vec::new(),
             source: String::new(),
             says: Vec::new(),
+            bound: Vec::new(),
             uses: Vec::new(),
             slow: false,
             no_output: false,
@@ -76,6 +79,16 @@ impl Outcome {
     /// Whether a file of that name was read already.
     pub fn has_read(&self, shown: &str) -> bool {
         self.seen.contains(shown)
+    }
+
+    /// Records the read of a `FAKE-READ` file, which the r-code holds.
+    pub fn bind(&mut self, shown: &str, sha256: String) {
+        self.bound.push(sha256.clone());
+        self.record(Read {
+            shown: shown.to_string(),
+            sha256,
+            listed: true,
+        });
     }
 
     pub fn record(&mut self, read: Read) {

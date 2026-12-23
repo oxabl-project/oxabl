@@ -907,6 +907,43 @@ PROCEDURE schemaImage:
                      + gcTab + intText(giTables)).
 END PROCEDURE.
 
+/* The time stamp of each table of one connected database, each value once:
+   r-code holds the stamp of each table it reads, and a database that was
+   loaded again has other stamps for the same schema. */
+PROCEDURE tableStamps:
+    DEFINE INPUT PARAMETER pcLdb AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE hFile  AS HANDLE    NO-UNDO.
+    DEFINE VARIABLE hQuery AS HANDLE    NO-UNDO.
+    DEFINE VARIABLE cStamp AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cLast  AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE iSent  AS INTEGER   NO-UNDO.
+
+    IF NOT CONNECTED(pcLdb) THEN DO:
+        RUN failWith("database " + pcLdb + " is not connected").
+        RETURN.
+    END.
+    CREATE BUFFER hFile FOR TABLE pcLdb + "._File".
+    CREATE QUERY hQuery.
+    hQuery:SET-BUFFERS(hFile).
+    hQuery:QUERY-PREPARE("FOR EACH " + pcLdb + "._File NO-LOCK BY _File._Last-change").
+    hQuery:QUERY-OPEN().
+    hQuery:GET-FIRST().
+    DO WHILE NOT hQuery:QUERY-OFF-END:
+        cStamp = STRING(hFile:BUFFER-FIELD("_Last-change"):BUFFER-VALUE).
+        IF cStamp <> ? AND cStamp <> cLast THEN DO:
+            RUN sendLine("STAMP" + gcTab + toWire(cStamp)).
+            cLast = cStamp.
+            iSent = iSent + 1.
+        END.
+        hQuery:GET-NEXT().
+    END.
+    hQuery:QUERY-CLOSE().
+    DELETE OBJECT hQuery.
+    DELETE OBJECT hFile.
+    RUN sendLine("STAMPS-END" + gcTab + toWire(pcLdb) + gcTab + intText(iSent)).
+END PROCEDURE.
+
 /* Ends a chunk of the raw digest: the SHA-256 of its used bytes becomes the
    first bytes of the next chunk. */
 PROCEDURE rawFlush:
@@ -1609,6 +1646,7 @@ PROCEDURE dispatch:
                           INTEGER(fromWire(ENTRY(5, pcLine, gcTab))),
                           INTEGER(fromWire(ENTRY(6, pcLine, gcTab)))).
         WHEN "FINGERPRINT" THEN RUN fingerprint(fromWire(ENTRY(3, pcLine, gcTab))).
+        WHEN "STAMPS" THEN RUN tableStamps(fromWire(ENTRY(3, pcLine, gcTab))).
         WHEN "HASH" THEN RUN hashOne(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab))).
         WHEN "HASHSET" THEN RUN hashSet(fromWire(ENTRY(3, pcLine, gcTab)), INTEGER(fromWire(ENTRY(4, pcLine, gcTab)))).
         WHEN "HASHTREE" THEN RUN hashTree(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab)), INT64(fromWire(ENTRY(5, pcLine, gcTab))), INT64(fromWire(ENTRY(6, pcLine, gcTab)))).

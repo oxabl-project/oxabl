@@ -27,6 +27,9 @@ pub struct Database {
     pub guid: Option<String>,
     /// The `_DbStatus-CacheStamp` the fake reports; default `stamp-1`.
     pub stamp: Option<String>,
+    /// The time stamps of the tables, for `STAMPS`.
+    #[serde(default)]
+    pub stamps: Vec<i32>,
     /// The physical name the raw digest reports; default `/db/<ldb>`. A
     /// scratch database (`--db <path>`) has the path of its files here.
     pub physical: Option<String>,
@@ -50,6 +53,12 @@ pub struct Model {
     pub env: BTreeMap<String, serde_json::Value>,
     pub parameters: Vec<Parameter>,
     pub databases: Vec<Database>,
+    /// `"binary"`: r-code with the header that the r-code oracle reads; see
+    /// `compile::output::rcode`.
+    pub rcode: String,
+    /// A text that binary r-code holds and no key does: it stands for whatever
+    /// a key could miss.
+    pub rcode_salt: String,
 }
 
 const DEFAULTS: &[(&str, &str)] = &[

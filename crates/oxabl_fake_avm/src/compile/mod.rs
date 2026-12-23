@@ -33,6 +33,9 @@ pub struct Compiler {
     pub compiled: usize,
     /// Whether `-cpstream` is ISO8859-1 (`env.json`): see `Context::latin1`.
     pub latin1: bool,
+    /// Binary r-code, with these bytes of the environment in it: the salt and
+    /// the table time stamps.
+    pub binary: Option<Vec<u8>>,
     /// The shapes (`<options>-<kind>`) of the views whose viewer program this
     /// session has written below a stage: the real worker writes it once, in
     /// the stage of the first request, and runs that file for every later one.
@@ -93,6 +96,7 @@ impl Compiler {
                 units.push(text(&unit, 1));
             }
         }
+        let binary = self.binary.clone();
         let context = Context {
             propath: &propath,
             stage: &stage,
@@ -104,6 +108,7 @@ impl Compiler {
             save_strays: true,
             request: &units,
             latin1: false,
+            binary: binary.as_deref(),
         };
         for name in units.clone() {
             let started = Instant::now();

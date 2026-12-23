@@ -129,6 +129,8 @@ the protocol says; the fake implements that on its own.
 | `FAKE-FAIL-ONCE` in a source | `MSG` error and `DONE fail` the first time (marker in `FAKE_AVM_STATE`), `DONE ok` after; tests the retry pass. |
 | `FAKE-FAIL-TWICE` in a source | Like `FAKE-FAIL-ONCE`, for the first two compiles; tests a cycle whose last pass is not settled. |
 | `FAKE-FAIL-SILENT` in a source | `DONE fail` with no `MSG` line; tests that a failed unit still carries a reason. |
+| `"rcode": "binary"` in the environment file | R-code with the header that the r-code oracle reads, in place of text: the unit, its text, its `FAKE-SAY` texts, the classes it uses, the hashes of its `FAKE-READ` files, `rcode_salt` and the `stamps` of each database (which `STAMPS` answers). Tests of the sample check use it (`build_sample_check.rs`). `rcode_salt` stands for what no key holds. |
+| `FAKE-RCODE-VARIES` in a source | No two compiles give the same binary r-code, so the unit is not comparable. |
 | `FAKE-NO-OUTPUT` in a source | `DONE ok` but no `.r` in the stage; tests the `no output` failure. |
 | `FAKE-WARN` in a source | `MSG` warning, `DONE ok`. |
 | `FAKE-WARN-NOPOS` in a source | `MSG` warning 214 with an empty file and row and column 0, `DONE ok`; tests a warning that has no position. |
@@ -719,16 +721,7 @@ of two classes, a temp-table, and a procedure that reads a database table.
 
 ### The r-code oracle
 
-r-code is not byte-deterministic, so the suite compares r-code with a **mask**. The varying
-bytes are 6-byte time stamps at 3 to 5 places of a file, whose first byte flips between two
-values and whose last byte changes slowly, so two or three compiles miss some of them
-(measured: three samples left 3 varying bytes outside the mask, in class r-code). The mask
-is built once per run, in a root of its own, from **8 compiles 1.2 s apart**, and covers 2
-bytes on each side of every byte that varied. Two r-code files are **equivalent** when they
-have the same size and differ only at masked offsets. The mask must be under 1 % of the file
-for every unit above 20,000 bytes, and at least one such unit must exist (the fixture's
-`bulk.p`, about 190 KB of r-code, has 0.64 %); small units sit at 0.7 to 1.1 %. A tamper
-control in `portable_rcode` flips one unmasked byte and expects the oracle to refuse it.
+r-code is not byte-deterministic: two AVM processes write another compile time and other memory addresses. `oxabl_build::verify::oracle` compares r-code with baseline compiles of the same source from separate processes and answers equal, different or not comparable ([overview](../../overview.md#testing-against-a-real-avm) has the rule). The [sample check](compile-key.md#verification) of `oxabl build` uses the same oracle. A tamper control in `portable_rcode` flips one byte that does not vary and expects the oracle to report it.
 
 ### The runtime oracle
 

@@ -45,6 +45,48 @@ pub fn rcode(name: &str, out: &Outcome) -> String {
     text
 }
 
+/// The r-code header, then what real r-code would differ by: the unit, its
+/// text, what it says and uses, the files it bound and `environment`. A
+/// class that the unit only names does not change it, as a class signature
+/// promises.
+fn binary_rcode(name: &str, out: &Outcome, environment: &[u8]) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0x09, 0xd3, 0xce, 0x56];
+    let time = nanoseconds();
+    // The low four bytes, as in the compile time of real r-code.
+    bytes.extend_from_slice(&time.to_le_bytes()[..4]);
+    for text in [name, &out.source]
+        .into_iter()
+        .chain(out.says.iter().map(String::as_str))
+        .chain(out.uses.iter().map(String::as_str))
+        .chain(out.bound.iter().map(String::as_str))
+    {
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.push(0);
+    }
+    bytes.extend_from_slice(environment);
+    if out.source.contains("FAKE-RCODE-VARIES") {
+        bytes.extend_from_slice(format!("{time:040}").as_bytes());
+    }
+    if let Some((_, rest)) = out.source.split_once("FAKE-RCODE-ADDRESS ") {
+        let queue = rest.split_whitespace().next().unwrap_or_default();
+        bytes.extend_from_slice(&next_address(Path::new(queue))?.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+/// The memory address that the r-code of the next compile holds: the first
+/// line of `queue`, which is removed while another one follows.
+fn next_address(queue: &Path) -> io::Result<u64> {
+    let text = std::fs::read_to_string(queue)?;
+    let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    if !rest.is_empty() {
+        std::fs::write(queue, rest)?;
+    }
+    first
+        .parse()
+        .map_err(|_| io::Error::other(format!("`{first}` is not an address")))
+}
+
 fn xref_xml(out: &Outcome) -> String {
     let mut text = String::from("<?xml version=\"1.0\"?>\n<Cross-reference>\n");
     for (index, read) in out.reads.iter().filter(|read| read.listed).enumerate() {
@@ -116,7 +158,10 @@ pub(super) fn xref_path(path: PathBuf) -> PathBuf {
 pub fn write(ctx: &Context<'_>, name: &str, out: &Outcome) -> io::Result<()> {
     put(
         &ctx.stage.join("r").join(format!("{}.r", stem(name))),
-        rcode(name, out),
+        match ctx.binary {
+            Some(environment) => binary_rcode(name, out, environment)?,
+            None => rcode(name, out).into_bytes(),
+        },
     )?;
     match ctx.xref {
         "xref-xml" => put(
