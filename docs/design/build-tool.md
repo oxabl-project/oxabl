@@ -59,9 +59,6 @@ service is a separate product (oxabl-cache). This PRD defines the oxabl side of 
   end-to-end suite runs on Linux only.
 - No persistent worker pool between builds in the first release (see
   [Follow-ups](#follow-ups)).
-- No signature-aware keys in the first release. Keys use the full source of every
-  dependency. [compile-key.md](build-tool/compile-key.md#follow-up-signature-aware-keys)
-  describes the refinement and the proof it needs.
 - No deployment, packaging (`.pl` libraries) or runtime PROPATH management.
 - No cache keys for units that reach a class when units have different PROPATHs
   (`root_relative_include_paths`). They compile locally on every build (K9). Real codebases
@@ -744,10 +741,8 @@ These are out of scope. Each needs its own design note before code.
   gives units different PROPATHs. See
   [compile-key.md](build-tool/compile-key.md#follow-up-classes-under-per-unit-propaths) for
   the six things it must prove.
-- **Signature-aware keys.** See
-  [compile-key.md](build-tool/compile-key.md#follow-up-signature-aware-keys).
 - **Per-table schema keys.** Key a unit on the schema image of the tables it reads, not on
-  the whole database. Needs the same oracle proof as signature-aware keys.
+  the whole database. Needs the same oracle proof as [signature-aware keys](build-tool/compile-key.md#signature-aware-keys).
 - **Compiler-observed closure for degraded units.** Use the XREF read set of a successful
   compile as the closure of a degraded unit until its own bytes change. Needs a proof that
   XREF lists every file the compiler read, including absent-path probes.

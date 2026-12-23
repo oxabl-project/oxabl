@@ -305,9 +305,9 @@ fn keys(workspace: &Built) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The keys that oxabl 5.6.0 printed for this project in `directory` mode,
-/// before the r-code could go beside the source: that mode's keys, and so
-/// every cache entry made with them, stay valid.
+/// The keys of this project in `directory` mode under the `v2` contexts. A
+/// change that is meant for r-code beside the source moves none of them, so
+/// the cache entries made with them stay valid.
 #[test]
 fn keys_of_directory_mode_do_not_move() {
     let workspace = Built::new();
@@ -318,19 +318,19 @@ fn keys_of_directory_mode_do_not_move() {
     let released: BTreeMap<String, String> = [
         (
             "src/greet.p",
-            "f4183898842693a8d0a3f7515a412ecc0a448b780b641499f70ff3fd634a573f",
+            "cba0d522640c77082b134452578e3b9e49e665c7f519058b2dd7e6b88812f14c",
         ),
         (
             "src/hello.p",
-            "15163eb3b840babc6134677bf2dcf0edbe5eb4fc2d027d9bc16d226eb66478fd",
+            "ae15845074bd1bb7343b8d3a8f523f2e953e65365be9752f5ef4abdf49c36815",
         ),
         (
             "src/pkg/Greet.cls",
-            "3c01b3f3260acd11359e8ecf23ae977962b887393f67b52d49164487cebf618e",
+            "70a50fecdb7b0eda56fe53b04265b7a058238f9a37a0c73bf40746e8c8a185d0",
         ),
         (
             "src/withinc.p",
-            "f2ecd6d21795f623f8784897d66645fd43bebdb38fa71b4b0cb5f71d3424b285",
+            "686291d031fb3827f3e6f987aafa3a35ed718b0bd5bed4944a4018241155a6ed",
         ),
     ]
     .into_iter()

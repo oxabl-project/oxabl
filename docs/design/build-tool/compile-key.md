@@ -23,8 +23,8 @@ exact values to check against.
    paths on different machines get the same keys.
 3. **Canonical.** Every input has one encoding. Field boundaries are explicit.
 4. **Conservative first.** A dependency counts by its full bytes, and a database counts by
-   its full schema image. [Signature-aware keys](#follow-up-signature-aware-keys) are a
-   follow-up.
+   its full schema image. One exception: a class that a unit only uses counts by its
+   signature, where that is [proven](#the-class-entry).
 
 A key maps to *any valid output* of its inputs. r-code is not byte-deterministic: two
 compiles of one source differ in a header timestamp and other fields. So a cache never
@@ -53,12 +53,13 @@ comes from who wrote it (the oxabl-cache design), not from a comparison.
 
 | Value | Context string |
 | --- | --- |
-| Compile key | `oxabl 2026-11 compile key v1` |
-| Environment identity | `oxabl 2026-11 compile environment v1` |
+| Compile key | `oxabl 2026-12 compile key v2` |
+| Environment identity | `oxabl 2026-12 compile environment v2` |
 | Schema identity | `oxabl 2026-11 schema image v3` |
+| Class signature | `oxabl 2026-12 class signature v1` |
 
-A change to this specification that changes any encoded byte uses new context strings
-(`v2`). Old and new keys can then never be equal.
+A change to this specification that changes any encoded byte uses new context strings.
+Old and new keys can then never be equal.
 
 Rejected: SHA-256 (about 5 times slower than BLAKE3 on one core, and BLAKE3 also runs on
 many cores); a plain hash with a prefix (derive-key mode gives the same separation by
@@ -1496,6 +1497,37 @@ release 5.3.2 put in the keys, so a worker program that moves a key fails them.
 The stored schema images stay bound to the hash of the whole program, because the driver part
 makes them: a new driver images the schema once again, and no unit rebuilds for it.
 
+## The class entry
+
+A closure entry of a class source holds the algorithm `signature` and, as its hash, `derive_key("oxabl 2026-12 class signature v1", signature)` of its [signature](#the-signature-extractor) when all of these hold. Otherwise it holds `blake3` and the bytes, as every other file does.
+
+- `[build].class_key` is `signature`, the default.
+- The environment is [proven](#a-proven-environment).
+- The file is not the unit. A unit is never in its own closure.
+- Each edge of the unit and of its closure that reaches the file is a class edge. A `.cls` that a file includes is text.
+- The class has a signature.
+- The closure comes from the analysis. An [observed closure](#the-observed-closure), a PROPATH tree and declared reads hold the bytes of each file.
+
+Include files hold their bytes, also the include files of a class. The order of the compiles does not change: a user compiles after its classes.
+
+An edit of a method body, of a comment or of the layout of a class then compiles the class and none of its users. An edit of a declaration, also a private one, compiles the users too. `--plan --probe --all` says `same class signature: <class>` for a user that stays unchanged although its class changed (`same_signature` in the JSON).
+
+A body edit can make the class fail to compile. The build fails and the users do not compile again, although a clean build can report errors for them too. The r-code of a user stays the one of each version of the class with that signature, so it holds again when the class compiles.
+
+[Verification V1](#verification-and-the-cache) compares the bytes of the files a worker read, also of a class that the key holds by its signature.
+
+### A proven environment
+
+A key holds a signature only where the [mutation campaign](#the-mutation-campaign) showed that it is enough. Everywhere else it holds the bytes, and `--plan` says so (`class_key_reason` in the JSON). `--print-config` lists the proven environments as `class_key.proven_environments`.
+
+| `PROVERSION` | `OPSYS` | `binary_format` | Proven |
+| --- | --- | --- | --- |
+| 12.8 and 12.8.x | `UNIX` | `elf64-x86-64` | OpenEdge 12.8.9 on Linux x86-64 |
+
+To add a row, run the campaign on that environment with 1,000 edits that keep the signature (`OXABL_SIGNATURE_EDITS=1000`). With no counterexample, add the row here and to `PROVEN` in `crates/oxabl_build/src/key/class_key.rs`.
+
+`[build].class_key = "source"` holds the bytes everywhere.
+
 ## The key
 
 ```text
@@ -1505,6 +1537,8 @@ material =
                              [an entry class compiled from its own directory](#a-class-that-buildentry_classes-lists))
     section("closure")      list(entry, closure sorted by path bytes)
                             entry = str(path) str(algorithm) hash(content(path))
+                            (str("signature") and the digest of the signature for
+                             [a class that the unit only uses](#the-class-entry))
                             (section("observed-closure") for the observed closure,
                              section("propath-tree") and section("declared-reads") for
                              [encrypted source](#encrypted-source-the-propath-tree))
@@ -1515,7 +1549,7 @@ material =
     section("outputs")      list(str, output kinds)
     section("worker")       hash(content(compile part of the worker program))
 
-compile_key = derive_key("oxabl 2026-11 compile key v1", material)
+compile_key = derive_key("oxabl 2026-12 compile key v2", material)
 ```
 
 `unit_path` and each closure path are canonical paths. The unit path is in the key, because
@@ -1663,7 +1697,7 @@ Environment:
 
 ```text
 openedge     "OpenEdge Release 12.8.9", "12.8"
-platform     "UNIX", "TTY", "yes", "64"
+platform     "UNIX", "TTY", "yes", "64", "elf64-x86-64"
 session      "UTF-8", "UTF-8", "ICU-UCA", "BASIC", "mdy", "1950", ".", ","
 parameters   [("-cpinternal","UTF-8"), ("-cpstream","UTF-8"), ("-d","mdy"), ("-inp","32000")]
 databases    [("ledger", "PROGRESS", ["dictdb"], <schema identity>)]
@@ -1687,28 +1721,28 @@ options. Outputs: `rcode`. Worker program bytes: `/* oxabl worker */\n`.
 | Value | Hex |
 | --- | --- |
 | schema identity | `2bfdee56efffdb1bf4d2a592a2e875372e1c2f2373993480cc16030af2c0d05c` |
-| environment identity | `34547a66f9075660bd5e6e6985e9299a0bd03a1902e386fb2d63957cd8bbf6ad` |
+| environment identity | `2cbe941d1d6f3ec05f1d1a4e712d7b3b09af39935df59e08f0827118e7c9b383` |
 | content of the unit | `46fc37de67aabc0750c364e9958c080394046a163ac10ffa9f2f482e811d3b9a` |
 | content of the worker program | `c90f59b20862aa76cdd3a16915d2662583c01e49f381d7db0810e5d9bc397fb8` |
 | key material length | 817 bytes |
-| compile key | `651bcd1456028b791da95fbe6dec163e10126c459bfe6955427eadad24bb7bf2` |
+| compile key | `43a90cd0f3b505cd81cff2d84f849c4e950014a5ece1f343861938706bcbd148` |
 
 Slice 5 adds `crates/oxabl_build/tests/key_vectors.json` with this example and one vector
 per rule of the encoding (an empty closure, two databases, a parameter that appears twice,
-a value with a comma). The test drives `oxabl build --plan --json` with the fake AVM and
+a value with a comma, a class held by its signature). The test drives `oxabl build --plan --json` with the fake AVM and
 compares every key.
 
-## Follow-up: signature-aware keys
+## Signature-aware keys
 
 The downstream tool keys a class's dependents on the class **signature** (its name,
 inheritance, and visible members), so a method body edit rebuilds only that class. Oxabl
-will do the same, as a `v2` key, only with this proof:
+does the same ([The class entry](#the-class-entry)). The key changed only with this proof:
 
 1. **A signature extractor** that keeps everything the compiler reads from a class when it
    compiles a user of it: the header, `USING`, every non-private member and its full
    declaration, temp-table and dataset definitions of any access, members from includes,
    preprocessor text, and any text the parser could not structure. It errs towards keeping
-   text. It exists ([The signature extractor](#the-signature-extractor)); no key reads it.
+   text ([The signature extractor](#the-signature-extractor)).
 2. **An r-code equivalence oracle.** A normaliser that removes the known non-deterministic
    fields from r-code, proven on the corpus: compiling one source twice gives equal
    normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
@@ -1721,11 +1755,9 @@ will do the same, as a `v2` key, only with this proof:
 4. **Order still holds.** Dependents compile against the class's new r-code, so the
    scheduler order does not change.
 
-Until all four exist, the closure counts each class by its full bytes.
-
 ### The signature extractor
 
-`oxabl_build::signature::signature` reads one expanded and parsed class, interface or enum (`oxabl_pipeline::ExpandedUnit`, expanded with `PreprocessMode::TrackBranches`) and gives its signature as text, or the reason it has none. No compile key reads it yet. It is in `oxabl_build` because only the compile key will read it, and `oxabl_index` is below the pipeline and part of the WASM bundle.
+`oxabl_build::signature::signature` reads one expanded and parsed class, interface or enum (`oxabl_pipeline::ExpandedUnit`, expanded with `PreprocessMode::TrackBranches`) and gives its signature as text, or the reason it has none. The refresh stores its digest for each class source, and the compile key holds that digest. It is in `oxabl_build` because only the compile key reads it, and `oxabl_index` is below the pipeline and part of the WASM bundle.
 
 **What the signature holds.** The tokens of the expanded text in order, with one space where the source does not write two tokens together. It leaves out only comments, the amount of white space and the statements of each method, constructor, destructor, `GET` and `SET` body. The header, the `END` and the accessor with its access mode stay.
 
@@ -1759,6 +1791,8 @@ Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
 
 - 1,001 edits keep the signature and compile: no counterexample. 4 units differed from the compile history alone.
 - 257 edits change the signature, and another unit saw 121 of them: a declaration changed (46 of 66), a visible member added (56 of 56), a private method added (9 of 46), a private member removed (4 of 18), a private variable or property added (6 of 28). No unit saw a changed type, a `VAR` statement or a new order of private members (43 edits), which is not a proof that none can.
+
+Seeds 2 and 3, 500 edits that keep the signature each: no counterexample.
 
 The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
 
@@ -1813,23 +1847,9 @@ The corpus is synthetic: 9 tables, one database, 27 units with full and abbrevia
 
 ## Design: the compile key v2
 
-**Proposed. Not implemented: the key is v1.** It has two independent parts, a class entry by signature and a schema section per unit. Each can ship alone. A part that ships later changes the context strings again.
+The `v2` key has two independent parts. [The class entry](#the-class-entry) by signature is implemented. The schema section per unit is **proposed, not implemented**: the environment identity holds the schema identity.
 
-### Contexts and sharing
-
-The key context is `oxabl 2026-12 compile key v2`. The environment identity no longer holds the schema identity, so it gets a `v2` context too. A `v1` key and a `v2` key are never equal, so no cache entry is shared across the change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string.
-
-### The class entry
-
-The closure section keeps its form, `str(path) str(algorithm) hash`. A class source gets the algorithm `signature` and the hash of its [signature](#the-signature-extractor) when all of these hold; otherwise it keeps its bytes:
-
-- The file is not the unit, and every edge of the unit's closure that reaches it is a class edge. A `.cls` that a file includes is text.
-- The class has a signature.
-- The closure of the unit is not observed.
-
-Include files keep their bytes, also those of a class. The order of the compiles does not change.
-
-A signature entry saves the compile of a user after a body, comment or layout edit of a class. It saves nothing after an edit of a declaration, also a private one.
+A `v1` key and a `v2` key are never equal, so no cache entry is shared across the change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string. The schema section takes the schema identity out of the environment identity, so it changes both context strings again.
 
 ### The schema section
 
@@ -1855,9 +1875,8 @@ The worker protocol changes: a schema image reports, for each table, its field n
 
 ### The store
 
-`STORE_FORMAT` goes up by one, so a store of the old format is replaced and the next refresh analyses every file. `analyses` gains:
+`analyses` holds, for a class source, the signature digest or the reason for none, from an expansion that tracks its branches ([store.md](store.md)). The schema section needs another `STORE_FORMAT`, and `analyses` gains:
 
-- for a class source, the signature hash or the reason for none, from an expansion that tracks its branches;
 - for every file, what `schema_use` reads: the words, the runs that touch a preprocessor reference, and whether the file has no readable text or two references that touch. The check that a run is a part of a schema name moves to the plan, which has the names.
 
 `results.components` gains the digest of the schema section.

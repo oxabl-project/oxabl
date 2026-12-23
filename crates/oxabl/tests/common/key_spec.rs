@@ -6,8 +6,8 @@
 
 use serde_json::Value;
 
-const KEY_CONTEXT: &str = "oxabl 2026-11 compile key v1";
-const ENVIRONMENT_CONTEXT: &str = "oxabl 2026-11 compile environment v1";
+const KEY_CONTEXT: &str = "oxabl 2026-12 compile key v2";
+const ENVIRONMENT_CONTEXT: &str = "oxabl 2026-12 compile environment v2";
 
 pub fn u64_le(out: &mut Vec<u8>, value: usize) {
     out.extend_from_slice(&(value as u64).to_le_bytes());

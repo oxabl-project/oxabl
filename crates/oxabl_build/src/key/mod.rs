@@ -1,5 +1,6 @@
 //! The compile environment and the encodings behind its identity.
 
+pub mod class_key;
 pub mod closure;
 pub mod compile_key;
 pub mod compute;

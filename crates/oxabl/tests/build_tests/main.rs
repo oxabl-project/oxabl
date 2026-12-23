@@ -25,6 +25,7 @@ mod build_class_cycles;
 mod build_class_keys;
 mod build_class_rcode;
 mod build_class_resolution;
+mod build_class_signature;
 mod build_compile_basic;
 mod build_compile_cancel;
 mod build_compile_classes;

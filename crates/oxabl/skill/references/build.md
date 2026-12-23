@@ -76,6 +76,8 @@ oxabl build --view xref --json src/orders/post.p
 
 Plan output (`reason` is the first that applies: `new`, `named`, `source-changed`, `dependency-changed`, `closure-changed`, `failed`, ...):
 
+With `--probe`, a unit can stay unchanged although a class it uses changed. `--all` then shows `same class signature: <class>`. The unit compiles against the declarations of the class, and they did not change.
+
 ```text
 rebuild    src/update.p  named: inc/defs.i
 1 to rebuild, 1 unchanged, store generation 1

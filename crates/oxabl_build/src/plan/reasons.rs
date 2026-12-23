@@ -49,7 +49,7 @@ pub enum Reason {
 
 const SHOWN: usize = 5;
 
-fn list(items: &[String]) -> String {
+pub(super) fn list(items: &[String]) -> String {
     let mut out = items
         .iter()
         .take(SHOWN)

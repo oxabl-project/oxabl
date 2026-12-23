@@ -59,6 +59,9 @@ pub struct BuildConfig {
     /// file on the PROPATH.
     pub encrypted_reads: BTreeMap<String, Vec<String>>,
 
+    /// What a compile key holds of a class that a unit only uses.
+    pub class_key: ClassKey,
+
     /// Directories for the optional compiler outputs.
     pub outputs: BuildOutputs,
 
@@ -94,6 +97,7 @@ impl Default for BuildConfig {
                 ("Progress.".to_string(), vec!["$DLC".to_string()]),
             ]),
             encrypted_reads: BTreeMap::new(),
+            class_key: ClassKey::Signature,
             outputs: BuildOutputs::default(),
             compile: BuildCompile::default(),
             workers: BuildWorkers::default(),
@@ -120,6 +124,19 @@ pub enum RcodePlace {
     Directory,
     /// Beside the source of the unit: `a/x.p` gives `a/x.r`.
     BesideSource,
+}
+
+/// What a compile key holds of a class that a unit only uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ClassKey {
+    /// The signature of the class: an edit of a method body, a comment or the
+    /// layout compiles the class and not its users. Only in an environment
+    /// where this is proven; elsewhere the key holds the source.
+    #[default]
+    Signature,
+    /// The bytes of the source.
+    Source,
 }
 
 /// The form of the cross-reference output.

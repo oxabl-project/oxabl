@@ -103,6 +103,9 @@ pub struct ResultBatch {
     pub deletes: Vec<u32>,
     /// Outputs whose stat the planner refreshed after hashing them.
     pub refreshed: Vec<(u32, OutputRow)>,
+    /// Units whose result still holds although a file of their closure
+    /// changed, each with the generation it now holds for.
+    pub kept: Vec<(u32, u64)>,
     /// The observed closure to keep for a unit; `None` forgets it.
     pub observed: Vec<(u32, Option<ObservedClosure>)>,
     pub environment: Option<StoredEnvironment>,
@@ -113,6 +116,7 @@ impl ResultBatch {
         self.upserts.is_empty()
             && self.deletes.is_empty()
             && self.refreshed.is_empty()
+            && self.kept.is_empty()
             && self.observed.is_empty()
             && self.environment.is_none()
     }
@@ -309,6 +313,14 @@ impl Store {
         }
         for (unit, output) in &batch.refreshed {
             put_output(&tx, *unit, output)?;
+        }
+        for (unit, generation) in &batch.kept {
+            let generation = i64::try_from(*generation)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            tx.execute(
+                "UPDATE results SET compiled_gen = ?2 WHERE unit_id = ?1",
+                params![unit, generation],
+            )?;
         }
         if let Some(environment) = &batch.environment {
             tx.execute(

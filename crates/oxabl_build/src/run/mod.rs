@@ -127,6 +127,11 @@ pub fn build(
         .iter()
         .map(|unit| (outcome.name(*unit), *unit))
         .collect();
+    recorder.batch().kept = plan
+        .kept
+        .keys()
+        .map(|path| (id_of[path.as_str()], outcome.generation))
+        .collect();
     let compiling: FxHashSet<u32> = outcome
         .units
         .iter()

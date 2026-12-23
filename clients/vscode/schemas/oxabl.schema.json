@@ -15,6 +15,7 @@
           "local_max_size": "20GiB",
           "remote": null
         },
+        "class_key": "signature",
         "compile": {
           "attr_space": false,
           "generate_md5": false,
@@ -122,6 +123,26 @@
             }
           },
           "type": "object"
+        },
+        "class_key": {
+          "default": "signature",
+          "description": "What a compile key holds of a class that a unit only uses.",
+          "oneOf": [
+            {
+              "description": "The signature of the class: an edit of a method body, a comment or the layout compiles the class and not its users. Only in an environment where this is proven; elsewhere the key holds the source.",
+              "enum": [
+                "signature"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The bytes of the source.",
+              "enum": [
+                "source"
+              ],
+              "type": "string"
+            }
+          ]
         },
         "compile": {
           "additionalProperties": false,
