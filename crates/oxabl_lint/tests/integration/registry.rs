@@ -209,6 +209,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("PF004", "run-surplus-parenthesis", "strict.pitfalls", error),
             ("PF002", "json-write-output", "strict.pitfalls", warning),
             ("PF005", "app-error-without-number", "strict.pitfalls", info),
+            ("PF006", "buffer-compare-mode", "strict.pitfalls", warning),
         ]
     );
     for rule in registry

@@ -9,6 +9,7 @@ pub mod assign_when_order;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
+pub mod buffer_compare_mode;
 pub mod class_buffer_moved;
 pub mod class_buffer_unpositioned;
 pub mod class_contracts;
@@ -258,3 +259,6 @@ pub const PF002: &str = "PF002";
 
 /// Diagnostic code for `app-error-without-number` (PF005).
 pub const PF005: &str = "PF005";
+
+/// Diagnostic code for `buffer-compare-mode` (PF006).
+pub const PF006: &str = "PF006";
