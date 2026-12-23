@@ -66,13 +66,39 @@ pub struct ClassDecl {
     pub methods: Vec<MethodDecl>,
     /// Its properties, in declaration order.
     pub properties: Vec<MethodDecl>,
+    /// Its variables and events, in declaration order.
+    pub data: Vec<MethodDecl>,
+    /// Whether the header says `SERIALIZABLE`, or has text that a preprocessor
+    /// name or an include writes.
+    pub serializable: bool,
 }
 
 /// The class a class file declares, from its text. `None` when the text
 /// declares none, or cannot be outlined.
 pub fn class_decl(text: &str) -> Option<ClassDecl> {
     let symbols = outline(text).ok()?;
-    symbols.iter().find_map(class_of)
+    let mut class = symbols.iter().find_map(class_of)?;
+    class.serializable = header_may_say_serializable(text, class.selection);
+    Some(class)
+}
+
+/// Whether the class header that names the class at `name` can make the class
+/// serializable.
+fn header_may_say_serializable(text: &str, name: Span) -> bool {
+    let rest = text.get(name.end as usize..).unwrap_or_default();
+    let mut end = rest.len().min(HEAD_BYTES);
+    while !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &rest[..end];
+    oxabl_lexer::tokenize(head)
+        .into_iter()
+        .filter(|token| token.kind != oxabl_lexer::Kind::Comment)
+        .take_while(|token| token.slice(head) != ":")
+        .any(|token| {
+            token.kind == oxabl_lexer::Kind::Serializable
+                || token.slice(head).starts_with(['&', '{'])
+        })
 }
 
 /// How much of a file's head `class_name_span` lexes.
@@ -158,6 +184,16 @@ fn class_of(symbol: &OutlineSymbol) -> Option<ClassDecl> {
                 selection: child.selection_span,
             })
             .collect(),
+        data: symbol
+            .children
+            .iter()
+            .filter(|child| child.kind == OutlineKind::Variable)
+            .map(|child| MethodDecl {
+                name: child.name.clone(),
+                selection: child.selection_span,
+            })
+            .collect(),
+        serializable: false,
     })
 }
 
@@ -167,6 +203,13 @@ impl ClassDecl {
         self.properties
             .iter()
             .filter(move |property| property.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The data members of `name`, in declaration order.
+    pub fn data_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a MethodDecl> {
+        self.data
+            .iter()
+            .filter(move |member| member.name.eq_ignore_ascii_case(name))
     }
 
     /// The methods of `name`, in declaration order.

@@ -1723,7 +1723,7 @@ fn lenses_resolved_at_once_have_the_counts_and_lists_of_lenses_resolved_one_at_a
     let (at_once, _) = resolve_at_once(&mut session, &listed);
     let titles: Vec<String> = at_once.iter().map(title).collect();
     let counts: Vec<usize> = titles.iter().map(|title| count_of(title)).collect();
-    assert_eq!(counts, [7, 2, 3, 1, 3, 0], "{titles:#?}");
+    assert_eq!(counts, [7, 2, 4, 1, 3, 0], "{titles:#?}");
     // `c.p` has a parse error and names the class: no count is exact.
     assert!(
         titles
@@ -2508,7 +2508,8 @@ fn renames(session: &mut Session, lib: &Path, name: &str) -> bool {
 
 /// The lens of each routine of `lib.p` says `reason` when the case reaches it,
 /// and has an exact count when it does not. A rename of the routine is refused
-/// in the first case and made in the second: one rule answers both.
+/// in the first case and made in the second, except that a call with a computed
+/// name only warns.
 #[track_caller]
 fn routines_reached(what: &str, caller: &str, reason: &str, reached: &[&str]) {
     let ws = Workspace::new(&[
@@ -2534,9 +2535,10 @@ fn routines_reached(what: &str, caller: &str, reason: &str, reached: &[&str]) {
                 "{what}: nothing reaches `{name}`"
             );
         }
+        let computed = [RUN_VALUE, COMPUTED_EVENT, DYNAMIC_FUNCTION].contains(&reason);
         assert_eq!(
             renames(&mut session, &lib, name),
-            !marked,
+            !marked || computed,
             "{what}: the rename of `{name}` and its lens `{title}` disagree"
         );
     }

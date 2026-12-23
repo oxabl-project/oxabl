@@ -141,6 +141,15 @@ struct DefineModifiers {
     is_new_global_shared: bool,
 }
 
+/// One `name [= value]` of a VAR statement.
+struct VarDeclarator {
+    name: Identifier,
+    initial_value: Option<ExprId>,
+    span: Span,
+    /// The names of an array initializer.
+    tail: Option<Box<SkippedTail>>,
+}
+
 /// What the declarators of one `VAR` statement share.
 #[derive(Clone)]
 struct VarShape {
@@ -1007,7 +1016,7 @@ impl Parser<'_> {
         if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse) {
             self.advance(); // consume IN
             self.advance(); // consume FRAME or BROWSE
-            self.advance(); // consume framename/browsename
+            self.consume_widget_name();
         }
     }
 
@@ -1526,8 +1535,10 @@ impl Parser<'_> {
         }
     }
 
-    /// Consume a bracketed array `INITIAL [...]` clause.
-    fn skip_bracketed_initial(&mut self) {
+    /// Consume a bracketed array `INITIAL [...]` clause. Returns the range of
+    /// its tokens.
+    fn skip_bracketed_initial(&mut self) -> (usize, usize) {
+        let lo = self.current;
         self.advance(); // consume [
         let mut depth = 1usize;
         while depth > 0 && !self.at_end() {
@@ -1543,6 +1554,7 @@ impl Parser<'_> {
         if self.check(Kind::RightBracket) {
             self.advance(); // consume ]
         }
+        (lo, self.current)
     }
 
     /// Parse: VAR type name [= value] [, name [= value]]....
@@ -1589,9 +1601,8 @@ impl Parser<'_> {
         Ok(self.stmt(StatementKind::VariableDeclarationList(declarations)))
     }
 
-    /// Parse one `name [= value]` of a VAR statement. Returns the name, the
-    /// initial value and the declarator's span.
-    fn parse_var_declarator(&mut self) -> ParseResult<(Identifier, Option<ExprId>, Span)> {
+    /// Parse one `name [= value]` of a VAR statement.
+    fn parse_var_declarator(&mut self) -> ParseResult<VarDeclarator> {
         if !Self::can_be_identifier(self.peek().kind) {
             return Err(ParseError {
                 message: "Expected variable name".to_string(),
@@ -1604,11 +1615,14 @@ impl Parser<'_> {
             name: self.names.intern(name_token.slice(self.source)),
         };
 
+        let mut tail = None;
         let initial_value = if self.check(Kind::Equals) {
             self.advance();
-            // `= [1, 2]` for an array, dropped as `INITIAL [..]` is.
+            // `= [a, b]` for an array: the elements are expressions that the
+            // tree does not hold, so their names go to the skipped tail.
             if self.check(Kind::LeftBracket) {
-                self.skip_bracketed_initial();
+                let range = self.skip_bracketed_initial();
+                tail = self.skipped_tail(range);
                 None
             } else {
                 Some(self.parse_expression()?)
@@ -1621,16 +1635,26 @@ impl Parser<'_> {
             start: name_token.start,
             end: self.prev_end(),
         };
-        Ok((name, initial_value, span))
+        Ok(VarDeclarator {
+            name,
+            initial_value,
+            span,
+            tail,
+        })
     }
 
     /// The `VariableDeclaration` of one VAR declarator.
     fn var_declaration(
         &mut self,
-        (name, initial_value, span): (Identifier, Option<ExprId>, Span),
+        VarDeclarator {
+            name,
+            initial_value,
+            span,
+            tail,
+        }: VarDeclarator,
         shape: VarShape,
     ) -> StmtId {
-        let id = self.stmt(StatementKind::VariableDeclaration {
+        let kind = StatementKind::VariableDeclaration {
             name,
             type_source: shape.type_source,
             initial_value,
@@ -1642,7 +1666,8 @@ impl Parser<'_> {
             is_new_shared: false,
             is_shared: false,
             is_new_global_shared: false,
-        });
+        };
+        let id = self.stmt_with_tail(kind, tail);
         self.stmt_mut(id).span = span;
         id
     }
@@ -2755,10 +2780,12 @@ impl Parser<'_> {
         // The WITH clause can contain many frame options; consume everything until the
         // ':' or '.' that opens the block body.
         if self.check(Kind::With) {
+            let lo = self.current;
             self.advance(); // consume WITH
             while !self.at_end() && !self.check(Kind::Colon) && !self.check(Kind::Period) {
                 self.advance();
             }
+            self.note_dropped(lo);
         }
     }
 
@@ -2829,21 +2856,7 @@ impl Parser<'_> {
             if Self::can_be_identifier(self.peek().kind)
                 || matches!(self.peek().kind, Kind::Preprop | Kind::IncludeArgReference)
             {
-                let mut name_end = self.advance().end;
-                // Consume directly-adjacent parts of compound names.
-                loop {
-                    let next = self.token_at(self.current);
-                    if next.start != name_end {
-                        break;
-                    }
-                    if Self::can_be_identifier(next.kind)
-                        || matches!(next.kind, Kind::Preprop | Kind::IncludeArgReference)
-                    {
-                        name_end = self.advance().end;
-                    } else {
-                        break;
-                    }
-                }
+                self.consume_widget_name();
             }
         }
 
@@ -2891,6 +2904,8 @@ impl Parser<'_> {
                     self.advance(); // consume BY
                     self.parse_expression_dropped(); // by value
                 }
+                // The tree holds no counter for REPEAT, so its name is dropped.
+                self.note_dropped(saved_pos);
                 return true;
             }
         }
@@ -4175,12 +4190,7 @@ impl Parser<'_> {
                 mods.in_handle = Some(self.parse_run_in_handle()?);
             } else if self.check(Kind::On) && Self::can_be_identifier(self.peek_at(1).kind) {
                 // ON SERVER name — or ON handle (AppServer targeting)
-                self.advance();
-                let next_is_server = self.check(Kind::Server);
-                self.advance();
-                if next_is_server && Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
+                self.skip_run_on_server();
             } else if self.check(Kind::Persistent) {
                 self.advance();
                 mods.persistent = true;
@@ -4207,10 +4217,7 @@ impl Parser<'_> {
                 }
             } else if self.check(Kind::Set) {
                 // Standalone SET handle (e.g. RUN VALUE(...) SET hHandle ...)
-                self.advance();
-                if Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
+                self.skip_run_set_handle();
             } else {
                 break;
             }
@@ -4218,30 +4225,41 @@ impl Parser<'_> {
         Ok(mods)
     }
 
+    /// Skip `ON [SERVER] handle` of a `RUN`, which the tree does not hold.
+    fn skip_run_on_server(&mut self) {
+        let lo = self.current;
+        self.advance(); // consume ON
+        let next_is_server = self.check(Kind::Server);
+        self.advance();
+        if next_is_server && Self::can_be_identifier(self.peek().kind) {
+            self.advance();
+        }
+        self.note_dropped(lo);
+    }
+
+    /// Skip `SET handle` of a `RUN` where the tree does not hold the handle.
+    fn skip_run_set_handle(&mut self) {
+        let lo = self.current;
+        self.advance(); // consume SET
+        if Self::can_be_identifier(self.peek().kind) {
+            self.advance();
+        }
+        self.note_dropped(lo);
+    }
+
     /// Skip `ON [SERVER]`, `SET`, and `PERSISTENT [SET]` appearing after the `RUN` arg list.
     fn skip_run_trailing_modifiers(&mut self, persistent: &mut bool) {
         // Handle any remaining modifiers after the arg list
         loop {
             if self.check(Kind::On) && Self::can_be_identifier(self.peek_at(1).kind) {
-                self.advance();
-                let next_is_server = self.check(Kind::Server);
-                self.advance();
-                if next_is_server && Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
+                self.skip_run_on_server();
             } else if self.check(Kind::Set) {
-                self.advance();
-                if Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
+                self.skip_run_set_handle();
             } else if self.check(Kind::Persistent) {
                 self.advance();
                 *persistent = true;
                 if self.check(Kind::Set) {
-                    self.advance();
-                    if Self::can_be_identifier(self.peek().kind) {
-                        self.advance();
-                    }
+                    self.skip_run_set_handle();
                 }
             } else {
                 break;
@@ -5972,7 +5990,7 @@ impl Parser<'_> {
             {
                 self.advance(); // consume IN
                 self.advance(); // consume FRAME or BROWSE
-                self.advance(); // consume name
+                self.consume_widget_name();
             }
             // If '=' is missing, the target expression consumed more than just the LHS
             // (e.g. MENU widget-name:HANDLE where MENU is an identifier prefix).
@@ -6010,7 +6028,7 @@ impl Parser<'_> {
             if self.check(Kind::KwIn) && self.peek_at(1).kind == Kind::Frame {
                 self.advance(); // consume IN
                 self.advance(); // consume FRAME
-                self.advance(); // consume framename
+                self.consume_widget_name();
             }
             // Optional WHEN condition: field = expr WHEN condition
             if self.check(Kind::When) {
@@ -7628,7 +7646,11 @@ impl Parser<'_> {
             self.advance(); // consume ON
             let events = self.parse_trigger_event_list()?;
             let action = self.parse_trigger_action()?;
-            triggers.push(WidgetTrigger { events, action });
+            triggers.push(WidgetTrigger {
+                id: self.node_id(),
+                events,
+                action,
+            });
         }
         self.expect_kind(Kind::End, "Expected END TRIGGERS")?;
         self.expect_kind(Kind::Triggers, "Expected TRIGGERS after END")?;
@@ -8024,7 +8046,7 @@ impl Parser<'_> {
                 {
                     self.advance(); // consume IN
                     self.advance(); // consume FRAME or BROWSE
-                    self.advance(); // consume name
+                    self.consume_widget_name();
                 }
                 args.push(RunArgument {
                     direction,
@@ -9045,6 +9067,7 @@ impl Parser<'_> {
                     first
                 }
             };
+            let in_start = self.current;
             let qualifier = if self.check(Kind::KwIn) {
                 self.advance();
                 if self.check(Kind::Frame) {
@@ -9059,6 +9082,10 @@ impl Parser<'_> {
             } else {
                 None
             };
+            // No pass reads the frame or browse of the qualifier.
+            if qualifier.is_some() {
+                self.note_dropped(in_start);
+            }
             refs.push(WidgetRef { name, qualifier });
             if !self.check(Kind::Comma) {
                 break;

@@ -2356,3 +2356,69 @@ fn a_persistent_trigger_that_names_a_program_is_a_reference_and_a_call() {
         "outgoing calls"
     );
 }
+
+/// Two triggers of one statement: each name is its own reference.
+const WIDGET_TRIGGERS: &str = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\n\
+    CREATE BUTTON h TRIGGERS:\n\
+    \x20 ON CHOOSE PERSISTENT RUN prog.p.\n\
+    \x20 ON LEAVE PERSISTENT RUN other.p.\n\
+    END TRIGGERS.\n";
+
+#[test]
+fn a_persistent_trigger_of_a_created_widget_is_a_reference() {
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("prog.p", TRIGGER_PROGRAM),
+        ("other.p", TRIGGER_PROGRAM),
+        ("main.p", WIDGET_TRIGGERS),
+    ]);
+    let main = ws.path("main.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&main, WIDGET_TRIGGERS);
+    for program in ["prog.p", "other.p"] {
+        let (found, _) = references(&mut session, &main, WIDGET_TRIGGERS, program, 0, false);
+        assert_eq!(
+            found,
+            vec![location(&main, WIDGET_TRIGGERS, program, 0)],
+            "{program}"
+        );
+    }
+}
+
+#[test]
+fn an_event_named_with_no_receiver_is_a_reference_of_the_event() {
+    const BASE: &str = "CLASS app.Base:\n\
+        \x20 DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\n\
+        \x20 METHOD PUBLIC VOID Fire():\n    Changed:Publish().\n  END METHOD.\n\
+        END CLASS.\n";
+    const DERIVED: &str = "CLASS app.Derived INHERITS app.Base:\n\
+        \x20 METHOD PUBLIC VOID Hook():\n    Changed:Subscribe(THIS-OBJECT:Hook).\n  END METHOD.\n\
+        \x20 METHOD PUBLIC VOID Shadow(Changed AS Progress.Lang.Object):\n\
+        \x20   Changed:ToString().\n  END METHOD.\n\
+        END CLASS.\n";
+    const USE: &str = "DEFINE VARIABLE o AS app.Derived NO-UNDO.\n\
+        o = NEW app.Derived().\no:Changed:Unsubscribe(o:Hook).\n";
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("app/Base.cls", BASE),
+        ("app/Derived.cls", DERIVED),
+        ("use.p", USE),
+    ]);
+    let (base, derived, user) = (
+        ws.path("app/Base.cls"),
+        ws.path("app/Derived.cls"),
+        ws.path("use.p"),
+    );
+    let mut session = Session::start(&ws.root);
+    session.open(&derived, DERIVED);
+
+    let (found, warnings) = references(&mut session, &derived, DERIVED, "Changed:Sub", 0, true);
+    let expected = vec![
+        location(&base, BASE, "Changed", 0),
+        location(&base, BASE, "Changed", 1),
+        location(&derived, DERIVED, "Changed", 0),
+        location(&user, USE, "Changed", 0),
+    ];
+    assert_eq!(found, sorted(expected));
+    assert_eq!(warnings, Vec::<String>::new());
+}

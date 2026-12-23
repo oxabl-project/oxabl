@@ -30,6 +30,7 @@ use oxabl_semantic::{SequenceResolution, Site, SiteTarget, SymbolFlags, TableRes
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
+use crate::rename::without_comments;
 use crate::schema_document::{SchemaObject, object_sequence, object_table};
 
 mod builtin;
@@ -57,6 +58,10 @@ pub struct Referent {
     /// Set when the referent is a built-in type or member of the catalog. It has no key, no
     /// reach and no declaration: the workspace pass finds the files that use it.
     builtin: Option<BuiltinReferent>,
+    /// Whether each unit that the search analyses judges every word that spells
+    /// the name, as a rename of a class does. A reference that does not resolve
+    /// in one of them is then no gap of the whole search.
+    pub(crate) judged_by_word: bool,
 }
 
 /// Why an answer can miss something.
@@ -73,6 +78,15 @@ pub struct Gap {
     /// Set for a gap that one unit gives, so [`fold_gaps`] can join the gaps
     /// of many units into one.
     fold: Option<Fold>,
+}
+
+impl Gap {
+    /// Whether this says that names spelled like the referent did not resolve.
+    pub(crate) fn is_unresolved_name(&self) -> bool {
+        self.fold
+            .as_ref()
+            .is_some_and(|fold| matches!(fold.kind, FoldKind::Unresolved(_)))
+    }
 }
 
 /// What a unit gap says, and in which file, for [`fold_gaps`].
@@ -383,6 +397,51 @@ fn last_segment(text: &str, name: &str) -> Option<(u32, u32)> {
     names_it.then(|| Some((u32::try_from(at).ok()?, u32::try_from(written.len()).ok()?)))?
 }
 
+/// Where an expression writes `name`. Outside parentheses and brackets a
+/// member access ends in its member, so the last `:name` there is the one
+/// (`o:name:name(o:name)`), else the first `name` there (`NEW name(o:name)`).
+/// A name that stands only inside them is the first after a colon, or the first.
+fn name_in(text: &str, name: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let word = |at: usize| {
+        bytes.get(at).is_some_and(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$' | b'%' | b'&')
+        })
+    };
+    let (mut depth, mut quote) = (0u32, None);
+    let (mut member, mut outer, mut inner_member, mut inner) = (None, None, None, None);
+    for (at, byte) in bytes.iter().enumerate() {
+        match (quote, byte) {
+            (Some(open), _) if *byte == open => quote = None,
+            (None, b'"' | b'\'') => quote = Some(*byte),
+            (None, b'(' | b'[') => depth += 1,
+            (None, b')' | b']') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        let whole = text
+            .get(at..at + name.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(name))
+            && (at == 0 || !word(at - 1))
+            && !word(at + name.len());
+        if !whole {
+            continue;
+        }
+        let after_colon = at > 0 && bytes[at - 1] == b':';
+        if depth > 0 {
+            inner.get_or_insert(at);
+            if after_colon {
+                inner_member.get_or_insert(at);
+            }
+        } else {
+            outer.get_or_insert(at);
+            if after_colon {
+                member = Some(at);
+            }
+        }
+    }
+    member.or(outer).or(inner_member).or(inner)
+}
+
 /// The references one unit holds.
 #[derive(Debug, Clone, Default)]
 pub struct UnitReferences {
@@ -557,6 +616,7 @@ impl Referent {
                     gaps: Vec::new(),
                     whole_name: true,
                     builtin: None,
+                    judged_by_word: false,
                 });
             }
             SchemaObject::Index { .. } => return None,
@@ -580,6 +640,7 @@ impl Referent {
             gaps: Vec::new(),
             whole_name: false,
             builtin: None,
+            judged_by_word: false,
         })
     }
 
@@ -649,6 +710,14 @@ impl Referent {
         })
     }
 
+    /// Whether a class file declares the referent as a direct member, so not
+    /// through an include.
+    pub fn is_class_member(&self) -> bool {
+        self.reach
+            .iter()
+            .any(|reach| matches!(reach, Reach::Member { .. }))
+    }
+
     /// Whether only the analysed unit can name it.
     pub fn is_local(&self) -> bool {
         self.reach.is_empty() && self.builtin.is_none()
@@ -700,7 +769,7 @@ impl Referent {
         // Every unit that the search finds is a file of the graph, so the sets
         // and the final order are by id.
         let mut units: FxHashSet<GraphFileId> = FxHashSet::default();
-        let mut unresolved = 0usize;
+        let mut unresolved: Vec<GraphFileId> = Vec::new();
         let mut add =
             |subject: &Subject, kinds: &[EdgeKind], units: &mut FxHashSet<GraphFileId>| {
                 let mut found = Vec::new();
@@ -709,7 +778,7 @@ impl Referent {
                         found.push(edge.file);
                     }
                 }
-                unresolved += graph.unresolved_naming_count(subject, kinds);
+                unresolved.extend(graph.unresolved_naming_files(subject, kinds));
                 found
             };
         let mut handles = false;
@@ -770,28 +839,18 @@ impl Referent {
                 Reach::Routine { program, procedure } => {
                     handles = true;
                     // Each call that no search follows and that can reach the
-                    // name: the lens shows the short text, and a rename refuses
-                    // with the long one.
-                    let mut reached_by: Vec<(&str, String)> = Vec::new();
-                    let mut by = |short, long: &str| reached_by.push((short, long.to_string()));
-                    if dynamic.run_value {
-                        by(
-                            RUN_VALUE_SHORT,
-                            &format!("{RUN_VALUE_SHORT} (rule `run-value`)"),
-                        );
-                    }
+                    // name: the lens shows the short text. A rename refuses
+                    // with the long one, and only warns of a call with a
+                    // computed name, which has none.
+                    let mut reached_by: Vec<(&str, Option<String>)> = Vec::new();
+                    let mut by = |short, long: &str| {
+                        reached_by.push((short, Some(long.to_string())));
+                    };
                     if runs_rcode(dynamic, &program) {
                         by(
                             RCODE_SHORT,
                             "a RUN of r-code can run the program, and a handle that it sets \
                              can call the routine",
-                        );
-                    }
-                    // It calls functions only.
-                    if !procedure && dynamic.dynamic_function_computed {
-                        by(
-                            DYNAMIC_FUNCTION_SHORT,
-                            "a DYNAMIC-FUNCTION can call it (rule `dynamic-invoke`)",
                         );
                     }
                     if dynamic.unfollowed_names(&self.name) {
@@ -809,13 +868,6 @@ impl Referent {
                              procedure, which can supply the routine (rule `super-procedure`)",
                         );
                     }
-                    if dynamic.event_computed {
-                        by(
-                            EVENT_SHORT,
-                            "a SUBSCRIBE, RUN-PROCEDURE, EVENT-PROCEDURE or callback with a \
-                             computed name can run any routine (rule `computed-event-name`)",
-                        );
-                    }
                     // A string that is the name: a callback, an event statement
                     // (`SUBSCRIBE`, `PUBLISH`, `RUN-PROCEDURE`), a
                     // `DYNAMIC-FUNCTION` or a computed `RUN` reads it as a
@@ -831,9 +883,21 @@ impl Referent {
                             ),
                         );
                     }
+                    if dynamic.run_value {
+                        reached_by.push((RUN_VALUE_SHORT, None));
+                    }
+                    // It calls functions only.
+                    if !procedure && dynamic.dynamic_function_computed {
+                        reached_by.push((DYNAMIC_FUNCTION_SHORT, None));
+                    }
+                    if dynamic.event_computed {
+                        reached_by.push((EVENT_SHORT, None));
+                    }
                     for (short, long) in reached_by {
                         note(short);
-                        hide(&long);
+                        if let Some(long) = long {
+                            hide(&long);
+                        }
                     }
                     if unknown_calls {
                         note(UNKNOWN_FILE_SHORT);
@@ -884,6 +948,22 @@ impl Referent {
                     }
                     if unknown_calls {
                         note(UNKNOWN_FILE_SHORT);
+                    }
+                    // A string that is the name is a spelling that the rename
+                    // does not edit, when a call can read a member by it.
+                    let reads_strings = dynamic.dynamic_invoke
+                        || dynamic.dynamic_property
+                        || dynamic.member_reflection
+                        || dynamic.subscribed_computed;
+                    if dynamic.subscribed.contains(&self.name.to_ascii_lowercase())
+                        || reads_strings && dynamic.string_names(&self.name)
+                    {
+                        hide(&format!(
+                            "a string of the workspace is the name `{}`: a DYNAMIC-INVOKE, a \
+                             DYNAMIC-PROPERTY, a Subscribe or a reflection call can reach the \
+                             member by it",
+                            self.name
+                        ));
                     }
                     // A class that names the class can inherit the member, and
                     // so can a class that names that one.
@@ -975,6 +1055,15 @@ impl Referent {
             .collect();
         // The order of the ids is the order of the paths.
         rest.sort_unstable();
+        if self.judged_by_word {
+            let searched: FxHashSet<GraphFileId> = first
+                .iter()
+                .chain(rest.iter())
+                .copied()
+                .chain(origin_id)
+                .collect();
+            unresolved.retain(|file| !searched.contains(file));
+        }
         let mut gaps = Vec::new();
         let found = ordered.len() + rest.len();
         ordered.truncate(limit);
@@ -996,9 +1085,10 @@ impl Referent {
             && done
                 .iter()
                 .all(|reach| matches!(reach, Reach::Included { .. }));
-        if !include_only && unresolved > 0 {
+        if !include_only && !unresolved.is_empty() {
             gaps.push(Gap::of_referent(format!(
-                "{unresolved} reference(s) in other files that may name `{}` did not resolve",
+                "{} reference(s) in other files that may name `{}` did not resolve",
+                unresolved.len(),
                 self.name
             )));
         }
@@ -1011,13 +1101,9 @@ impl Referent {
         } else {
             (blockers.blocking_files.clone(), blockers.skipped.clone())
         };
-        // What a count notes for a member is what a rename must refuse.
-        if self.is_member() {
-            for short in &counts {
-                if short != UNKNOWN_FILE_SHORT || unsure_calls {
-                    hide(short);
-                }
-            }
+        // A file that oxabl read and could not follow can reach a member.
+        if self.is_member() && unsure_calls && counts.iter().any(|s| s == UNKNOWN_FILE_SHORT) {
+            hide(UNKNOWN_FILE_SHORT);
         }
         Search {
             units: ordered,
@@ -1422,6 +1508,7 @@ impl Navigation<'_, '_> {
             gaps,
             whole_name,
             builtin: None,
+            judged_by_word: false,
         })
     }
 
@@ -2211,6 +2298,8 @@ impl Navigation<'_, '_> {
         if name.is_empty() || !text.contains([':', '(', '.']) {
             return span;
         }
+        // `NEW /* app.Cart */ app.Cart()`: a comment names nothing.
+        let text = &*without_comments(text);
         let part = |at: u32, len: u32| VirtualSpan {
             start: span.start.saturating_add(at),
             end: span.start.saturating_add(at).saturating_add(len),
@@ -2218,32 +2307,7 @@ impl Navigation<'_, '_> {
         if let Some((at, len)) = last_segment(text, name) {
             return part(at, len);
         }
-        let bytes = text.as_bytes();
-        let word = |at: usize| {
-            bytes.get(at).is_some_and(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$' | b'%' | b'&')
-            })
-        };
-        let mut first = None;
-        let mut after_colon = None;
-        let mut at = 0;
-        while at + name.len() <= bytes.len() {
-            let whole = text
-                .get(at..at + name.len())
-                .is_some_and(|found| found.eq_ignore_ascii_case(name))
-                && (at == 0 || !word(at - 1))
-                && !word(at + name.len());
-            if whole {
-                first.get_or_insert(at);
-                if at > 0 && bytes[at - 1] == b':' && after_colon.is_none() {
-                    after_colon = Some(at);
-                }
-            }
-            at += 1;
-        }
-        after_colon
-            .or(first)
-            .map_or(span, |at| part(at as u32, name.len() as u32))
+        name_in(text, name).map_or(span, |at| part(at as u32, name.len() as u32))
     }
 
     /// The calls in this unit of a routine named like `referent` whose target

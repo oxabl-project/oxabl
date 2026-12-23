@@ -1445,6 +1445,8 @@ pub(crate) struct EditSupport {
     pub(crate) document_changes: bool,
     /// Change annotations (`changeAnnotationSupport`).
     pub(crate) change_annotations: bool,
+    /// The `rename` resource operation, which moves a file.
+    pub(crate) rename_files: bool,
 }
 
 /// What the client takes in a workspace edit, from its capabilities.
@@ -1456,6 +1458,9 @@ fn workspace_edit_support(capabilities: &lsp_types::ClientCapabilities) -> EditS
     EditSupport {
         document_changes: edit.and_then(|c| c.document_changes).unwrap_or(false),
         change_annotations: edit.is_some_and(|c| c.change_annotation_support.is_some()),
+        rename_files: edit
+            .and_then(|c| c.resource_operations.as_ref())
+            .is_some_and(|ops| ops.contains(&lsp_types::ResourceOperationKind::Rename)),
     }
 }
 

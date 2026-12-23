@@ -7,6 +7,8 @@
 mod build_support;
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/rename_shapes.rs"]
+mod rename_shapes;
 
 mod build_beside_source;
 mod build_beside_source_cache;
@@ -62,6 +64,7 @@ mod build_queue_api;
 mod build_rcode_oracle;
 #[cfg(not(feature = "remote-cache"))]
 mod build_remote_absent;
+mod build_rename;
 mod build_run_cli;
 mod build_runtime_fake;
 mod build_schema_reuse;

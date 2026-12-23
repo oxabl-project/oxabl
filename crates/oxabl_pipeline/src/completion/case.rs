@@ -105,7 +105,6 @@ fn is_punctuation(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Plus
-            | Kind::Add
             | Kind::Minus
             | Kind::Period
             | Kind::Star

@@ -7,7 +7,8 @@
 //! written only when every one of them still holds the text that was analysed.
 //! Every new file is written next to its old one first. The renames then run
 //! in a tight loop, and a failed one puts the files renamed before it back. A
-//! crash inside that loop can leave part of the files renamed.
+//! crash inside that loop can leave part of the files renamed. The file of a
+//! renamed class moves last, and a failed move puts every text back.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -105,8 +106,14 @@ fn plan(
 /// Write every planned file. All new files are written next to the old ones
 /// first, so a failure there changes no file. The renames then run in a tight
 /// loop; one that fails puts the files renamed before it back. A crash inside
-/// that loop is the one case that can leave part of the files renamed.
-fn write_all(planned: &[Planned]) -> Result<(), String> {
+/// that loop is the one case that can leave part of the files renamed. `moved`
+/// is the file that gets another name after its text is written.
+fn write_all(planned: &[Planned], moved: Option<&(PathBuf, PathBuf)>) -> Result<(), String> {
+    if let Some((_, to)) = moved
+        && to.symlink_metadata().is_ok()
+    {
+        return Err(format!("{} exists: nothing was changed", to.display()));
+    }
     let mut staged = Vec::with_capacity(planned.len());
     for file in planned {
         match stage_atomic(&file.path, &file.renamed) {
@@ -124,21 +131,37 @@ fn write_all(planned: &[Planned]) -> Result<(), String> {
     let mut done = 0;
     while let Some(next) = staged.next() {
         if let Err(error) = next.commit() {
-            let mut failed = format!("cannot write {}: {error}", planned[done].path.display());
-            for written in &planned[..done] {
-                if let Err(undo) = write_atomic(&written.path, &written.original) {
-                    failed.push_str(&format!(
-                        "; and cannot restore {}: {undo}",
-                        written.path.display()
-                    ));
-                }
-            }
+            let failed = format!("cannot write {}: {error}", planned[done].path.display());
             staged.for_each(|rest| rest.discard());
-            return Err(failed);
+            return Err(restore(&planned[..done], failed));
         }
         done += 1;
     }
+    if let Some((from, to)) = moved
+        && let Err(error) = std::fs::rename(from, to)
+    {
+        let failed = format!(
+            "cannot rename {} to {}: {error}",
+            from.display(),
+            to.display()
+        );
+        return Err(restore(planned, failed));
+    }
     Ok(())
+}
+
+/// Put the old text of each of `written` back, and give `failed` with what
+/// could not be restored.
+fn restore(written: &[Planned], mut failed: String) -> String {
+    for file in written {
+        if let Err(undo) = write_atomic(&file.path, &file.original) {
+            failed.push_str(&format!(
+                "; and cannot restore {}: {undo}",
+                file.path.display()
+            ));
+        }
+    }
+    failed
 }
 
 /// Print the reasons of a refusal, and every blocking workspace file when the
@@ -156,6 +179,25 @@ fn print_refusal(new_name: &str, refused: oxabl_daemon::rename::RenameRefusal) {
         for entry in refused.blocking_files {
             eprintln!("  {entry}");
         }
+    }
+}
+
+/// Warn of the calls with a computed name, which the rename did not change.
+fn print_computed(edits: &oxabl_daemon::rename::RenameEdits) {
+    if edits.computed_total == 0 {
+        return;
+    }
+    eprintln!(
+        "warning: {} call(s) with a computed name can reach `{}` at run time and are not \
+         changed:",
+        edits.computed_total, edits.old_name
+    );
+    for place in &edits.computed {
+        let line = place.line.map_or(String::new(), |line| format!(":{line}"));
+        eprintln!("  {}{line}: {}", place.path.display(), place.what);
+    }
+    if edits.computed_total > edits.computed.len() {
+        eprintln!("  and {} more", edits.computed_total - edits.computed.len());
     }
 }
 
@@ -199,6 +241,37 @@ fn print_skipped(skipped: &[String]) {
     }
 }
 
+/// Print the files that change, and on stderr what was renamed and moved.
+fn print_renamed(
+    options: &Options<'_>,
+    edits: &oxabl_daemon::rename::RenameEdits,
+    planned: &[Planned],
+    places: usize,
+) {
+    for file in planned {
+        let new_path = edits
+            .moved
+            .as_ref()
+            .filter(|(from, _)| !options.check && *from == file.path);
+        println!("{}", new_path.map_or(&file.path, |(_, to)| to).display());
+    }
+    let verb = if options.check {
+        "would rename"
+    } else {
+        "renamed"
+    };
+    eprintln!(
+        "{verb} `{}` to `{}`: {places} place(s) in {} file(s)",
+        edits.old_name,
+        options.new_name,
+        planned.len()
+    );
+    if let Some((from, to)) = &edits.moved {
+        let verb = if options.check { "would move" } else { "moved" };
+        eprintln!("{verb} {} to {}", from.display(), to.display());
+    }
+}
+
 /// Exit codes: 0 renamed (or, with `--check`, renamable), 1 refused, 2 usage
 /// or an I/O or analysis failure.
 pub(crate) fn run(options: &Options<'_>) -> ExitCode {
@@ -217,6 +290,13 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The session would run on the defaults and index nothing of this workspace.
+    let (config, warnings) =
+        PipelineConfig::resolve_style_only(&root, &ConfigOverrides::from_environment());
+    if let Some(message) = crate::config_error(&warnings) {
+        eprintln!("error: {message}");
+        return ExitCode::from(2);
+    }
     let host = oxabl_daemon::SessionHost::new();
     let place = (file_path.to_string_lossy().into_owned(), line, column);
     let outcome = oxabl_daemon::tools::rename_place(
@@ -236,10 +316,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
         }
         Ok(Ok(edits)) => edits,
     };
-    let decoding = PipelineConfig::resolve_style_only(&root, &ConfigOverrides::from_environment())
-        .0
-        .decoding;
-    let planned = match plan(&edits, options.new_name, decoding) {
+    let planned = match plan(&edits, options.new_name, config.decoding) {
         Ok(planned) => planned,
         Err(message) => {
             eprintln!("error: {message}");
@@ -248,25 +325,13 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
     };
     let places: usize = edits.changes(options.new_name).values().map(Vec::len).sum();
     if !options.check
-        && let Err(message) = write_all(&planned)
+        && let Err(message) = write_all(&planned, edits.moved.as_ref())
     {
         eprintln!("error: {message}");
         return ExitCode::from(2);
     }
-    for file in &planned {
-        println!("{}", file.path.display());
-    }
-    let verb = if options.check {
-        "would rename"
-    } else {
-        "renamed"
-    };
-    eprintln!(
-        "{verb} `{}` to `{}`: {places} place(s) in {} file(s)",
-        edits.old_name,
-        options.new_name,
-        planned.len()
-    );
+    print_renamed(options, &edits, &planned, places);
+    print_computed(&edits);
     print_schema(&edits);
     print_skipped(&edits.skipped);
     ExitCode::SUCCESS

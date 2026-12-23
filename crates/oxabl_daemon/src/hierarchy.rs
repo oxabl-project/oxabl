@@ -43,6 +43,7 @@ pub use crate::subtypes::{
 };
 
 mod family;
+pub(crate) use family::class_facts;
 pub use family::{Member, MemberFamily, member_family};
 
 /// The most class files the reverse index reads. A workspace with more is

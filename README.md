@@ -146,7 +146,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - signature-mismatch
     - unresolved-call
     - run-value and dynamic-invoke
-    - computed-event-name, unfollowed-handle-call and super-procedure (calls that block a rename)
+    - computed-event-name, unfollowed-handle-call and super-procedure (calls that a rename cannot follow)
     - shared-state
     - member-call-mismatch (built-in classes) and unknown-member (built-in and workspace classes)
 - Integrity (strict.integrity, IG)
@@ -202,7 +202,7 @@ LSP features:
 - Workspace symbols
 - Go to definition
 - Find references and call hierarchy
-- Rename symbol, which refuses when the list of uses can be short
+- Rename symbol, also classes, class members and programs with their files, which refuses when the list of uses can be short and warns of calls with a computed name
 - Go to implementation, go to super method and type hierarchy (classes and interfaces, across files that are not open; an answer that can be short says so)
 - Signature help and parameter-name inlay hints
 - Clickable links on {includes}, RUN targets, and USING

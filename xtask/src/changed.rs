@@ -1149,13 +1149,15 @@ mod tests {
     fn a_daemon_change_selects_the_daemon_its_dependents_and_the_lsp_tests() {
         let (_, tests) = setup();
         let selection = select_paths(&["crates/oxabl_daemon/src/lib.rs"]);
-        // The daemon has code of its own for Windows, so the Windows jobs run too.
+        // The daemon has code of its own for Windows, so the Windows jobs run too. A fuzz
+        // target reads its index store.
         assert_eq!(
             selected(&selection),
             sorted(&[
                 "check",
                 "clippy",
                 "fmt",
+                "fuzz-targets",
                 "test",
                 "windows-binary",
                 "windows-lsp"

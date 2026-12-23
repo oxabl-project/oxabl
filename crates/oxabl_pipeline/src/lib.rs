@@ -181,7 +181,10 @@ pub use references::{
     OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, SearchMemo,
     UNKNOWN_FILE_SHORT, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps, includers_of,
 };
-pub use rename::{RenameSubject, check_new_name};
+pub use rename::{
+    ClassNames, ClassSubject, ClassText, ProgramText, RenameSubject, check_new_name, class_text,
+    holds_word, in_name,
+};
 pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,
     SchemaTable, SchemaTrigger, SchemaView, TextPosition, TextRange, schema_database, schema_table,

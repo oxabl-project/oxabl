@@ -1,6 +1,6 @@
-//! The groups `strict.calls` and `rename` report each call that makes a routine rename refuse: with
-//! the call there is a finding and `oxabl rename` refuses, and without it there
-//! is neither.
+//! The groups `strict.calls` and `rename` report each call that a routine rename
+//! cannot follow: with the call there is a finding, and `oxabl rename` refuses
+//! or, for a computed name, renames and warns. Without it there is neither.
 
 use std::fs;
 use std::path::Path;
@@ -15,7 +15,7 @@ const PRELUDE: &str = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
     DEFINE VARIABLE h AS HANDLE NO-UNDO.\n\
     DEFINE INPUT PARAMETER hGiven AS HANDLE NO-UNDO.\n\
     DEFINE BUTTON b.\n";
-/// The rules that report a call which blocks a rename.
+/// The rules that report a call which a rename cannot follow.
 const RULES: [&str; 5] = ["CL001", "CL002", "CL012", "CL013", "CL014"];
 
 fn project(files: &[(&str, &str)]) -> TempDir {
@@ -97,16 +97,17 @@ const fn case(with: &'static str, code: &'static str, line: usize, rule: &'stati
 const RUN_VALUE: &str = "run-value";
 const EVENT: &str = "computed-event-name";
 const HANDLE: &str = "unfollowed-handle-call";
+const SUPER: &str = "super-procedure";
 
 #[test]
-fn each_call_that_blocks_a_rename_has_a_finding() {
+fn each_call_that_a_rename_cannot_follow_has_a_finding() {
     let super_procedure = Case {
         without: "RUN total.",
         ..case(
             "SESSION:ADD-SUPER-PROCEDURE(h).\nRUN total.",
             "CL014",
             1,
-            "super-procedure",
+            SUPER,
         )
     };
     let cases = [
@@ -183,32 +184,49 @@ fn each_call_that_blocks_a_rename_has_a_finding() {
         let (found, was_refused, message) = outcome(case.with);
         let expected = format!("{} main.p:{}", case.code, first + case.line);
         assert!(found.contains(&expected), "{}: {found:?}", case.with);
-        assert!(was_refused, "{}: {message}", case.with);
-        let named = format!("(rule `{}`)", case.rule);
-        assert!(message.contains(&named), "{}: {message}", case.with);
+        if case.rule == HANDLE || case.rule == SUPER {
+            assert!(was_refused, "{}: {message}", case.with);
+            let named = format!("(rule `{}`)", case.rule);
+            assert!(message.contains(&named), "{}: {message}", case.with);
+        } else {
+            assert!(!was_refused, "{}: {message}", case.with);
+            // A `RUN VALUE` of one string has no computed name.
+            let computed = !case.with.contains("VALUE(\"");
+            assert_eq!(
+                message.contains("with a computed name"),
+                computed,
+                "{}: {message}",
+                case.with
+            );
+        }
 
         let (found, was_refused, message) = outcome(case.without);
         assert!(found.is_empty(), "without {}: {found:?}", case.with);
         assert!(!was_refused, "without {}: {message}", case.with);
+        assert!(!message.contains("computed name"), "{message}");
     }
 }
 
-/// `DYNAMIC-FUNCTION` calls functions only, so a procedure is renamed past it.
+/// `DYNAMIC-FUNCTION` calls functions only, so only a function rename warns of it.
 #[test]
-fn a_computed_dynamic_function_blocks_the_rename_of_a_function_only() {
+fn a_computed_dynamic_function_warns_the_rename_of_a_function_only() {
     let main = format!("{PRELUDE}c = DYNAMIC-FUNCTION(c).\n");
     let finding = format!("CL002 main.p:{}", PRELUDE.lines().count() + 1);
     let function = "FUNCTION total RETURNS INTEGER ():\nRETURN 1.\nEND FUNCTION.\n";
     let dir = project(&[("lib.p", function), ("main.p", &main)]);
     let out = oxabl(dir.path(), &["rename", "--check", "lib.p:1:10", "sum2"]);
     let message = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{message}");
-    assert!(message.contains("(rule `dynamic-invoke`)"), "{message}");
+    assert_eq!(out.status.code(), Some(0), "{message}");
+    assert!(
+        message.contains("main.p:5: DYNAMIC-FUNCTION with a computed name"),
+        "{message}"
+    );
     assert_eq!(findings(dir.path()), [finding.as_str()]);
 
     let dir = project(&[("lib.p", LIB), ("main.p", &main)]);
     let (refused, message) = refused(dir.path());
     assert!(!refused, "{message}");
+    assert!(!message.contains("computed name"), "{message}");
     assert_eq!(findings(dir.path()), [finding.as_str()]);
 }
 

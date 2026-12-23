@@ -99,13 +99,13 @@ Both `Statement` and `Expression` carry a stable `NodeId` as of Phase 1
   Statement` and `PartialEq<ExpressionKind> for Expression` (and their symmetric partners) let
   tests assert against a bare `...Kind` value. No compare-ignoring helper is required at call
   sites.
-- **Two non-wrapper nodes also carry a NodeId: `StatementKind::Using` and `RunTarget::Literal`.**
-  Both name a cross-file target (`Using` as a `String`, `RunTarget::Literal` as an interned
+- **Three non-wrapper nodes also carry a NodeId: `StatementKind::Using`, `RunTarget::Literal`
+  and `WidgetTrigger`.** The first two name a cross-file target (`Using` as a `String`, `RunTarget::Literal` as an interned
   `NameId`), and workspace resolution records such a target as an entry in the `NodeId`-keyed
   `references` side table — so the target needs its own identity, distinct from the enclosing
   statement's. Ids come from the same parser allocator
   (`Parser::node_id()`), so the id space stays one dense range. `RunTarget::Dynamic` gets no id:
-  it names nothing at parse time. **`Identifier` is deliberately id-free** — giving every
+  it names nothing at parse time. A `WidgetTrigger` has an id for the name of its `PERSISTENT RUN`: one `CREATE` statement can hold several triggers. **`Identifier` is deliberately id-free** — giving every
   identifier a NodeId would inflate the id space and the per-keystroke `NodeIndexVec`
   allocations to buy a uniformity no consumer needs.
 - **A property's accessor spans are inline fields.** The `PropertyDef` of `StatementKind::Property`

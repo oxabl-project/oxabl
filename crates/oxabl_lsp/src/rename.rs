@@ -17,10 +17,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use lsp_server::{Message, Notification, Request};
 use lsp_types::notification::Notification as _;
 use lsp_types::{
-    AnnotatedTextEdit, ChangeAnnotation, DocumentChanges, MessageType, OneOf,
-    OptionalVersionedTextDocumentIdentifier, PositionEncodingKind, PrepareRenameResponse,
-    RenameOptions, RenameParams, TextDocumentEdit, TextDocumentPositionParams, TextEdit, Uri,
-    WorkspaceEdit,
+    AnnotatedTextEdit, ChangeAnnotation, DocumentChangeOperation, DocumentChanges, MessageType,
+    OneOf, OptionalVersionedTextDocumentIdentifier, PositionEncodingKind, PrepareRenameResponse,
+    RenameFile, RenameOptions, RenameParams, ResourceOp, TextDocumentEdit,
+    TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::references::ReferenceError;
@@ -57,6 +57,11 @@ fn refusal(old: &str, reasons: &[String]) -> ReferenceError {
     ReferenceError::Refused(format!("cannot rename {old}: {}", reasons.join("; ")))
 }
 
+/// Why a client that cannot move a file gets no rename of a class.
+const NO_FILE_RENAME: &str = "the client cannot rename a file: the rename of a class or an \
+    interface moves its `.cls` file, which needs `documentChanges` with the `rename` resource \
+    operation";
+
 /// The id of the change annotation that a rename of a database table or field
 /// puts on the edit of the `.df`.
 const ANNOTATION: &str = "oxabl.schema-rename";
@@ -66,6 +71,8 @@ const ANNOTATION: &str = "oxabl.schema-rename";
 struct Planned {
     files: Vec<PlannedFile>,
     includes: Vec<String>,
+    /// The file that the rename moves: its URI before and after.
+    moved: Option<(Uri, Uri)>,
 }
 
 struct PlannedFile {
@@ -76,22 +83,71 @@ struct PlannedFile {
     schema: bool,
 }
 
+/// The documents the client has open of each file, by canonical path: the URI it
+/// opened each with, and its version. A link gives one file two URIs.
+type OpenDocuments = HashMap<PathBuf, Vec<(Uri, i32)>>;
+
+/// The URI and the version under which the client has the file open.
+fn open_document<'a>(
+    open: &'a OpenDocuments,
+    canonical: &Path,
+) -> Result<Option<&'a (Uri, i32)>, String> {
+    match open.get(canonical).map(Vec::as_slice) {
+        None => Ok(None),
+        Some([document]) => Ok(Some(document)),
+        Some(_) => Err(format!(
+            "{} is open under two paths: close one of them",
+            canonical.display()
+        )),
+    }
+}
+
 fn plan(
     edits: &RenameEdits,
     new_name: &str,
-    versions: &HashMap<PathBuf, i32>,
+    open: &OpenDocuments,
     (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
 ) -> Result<Planned, String> {
     let mut ropes = Ropes::new(&edits.texts);
     let mut planned = Planned {
         files: Vec::new(),
         includes: Vec::new(),
+        moved: None,
     };
+    if let Some((from, to)) = &edits.moved {
+        let uri = |path: &Path| {
+            uris.uri_for_path(path)
+                .ok_or_else(|| format!("{} has no URI", path.display()))
+        };
+        // The new file is not there yet, so it takes the folder of the old one.
+        let from = canonical_path(from);
+        let name = to.file_name().unwrap_or_default();
+        planned.moved = Some(match open_document(open, &from)? {
+            // The move follows the edit of the open document, so it names the
+            // same URI.
+            Some((opened, _)) => {
+                let path = uri_to_path(opened)
+                    .filter(|path| !path.is_symlink())
+                    .ok_or_else(|| {
+                        format!(
+                            "{} is open through a link: open it by its own path",
+                            from.display()
+                        )
+                    })?;
+                (opened.clone(), uri(&path.with_file_name(name))?)
+            }
+            None => (uri(&from)?, uri(&from.with_file_name(name))?),
+        });
+    }
     for (path, changes) in edits.changes(new_name) {
         let canonical = canonical_path(&path);
-        let uri = uris
-            .uri_for_path(&canonical)
-            .ok_or_else(|| format!("{} has no URI", path.display()))?;
+        let opened = open_document(open, &canonical)?;
+        let uri = match opened {
+            Some((opened, _)) => opened.clone(),
+            None => uris
+                .uri_for_path(&canonical)
+                .ok_or_else(|| format!("{} has no URI", path.display()))?,
+        };
         let mut text_edits = Vec::with_capacity(changes.len());
         for (span, new_text) in changes {
             let range = ropes
@@ -111,7 +167,7 @@ fn plan(
             .is_some_and(|change| change.df.contains_key(&path));
         planned.files.push(PlannedFile {
             uri,
-            version: versions.get(&canonical).copied(),
+            version: opened.map(|&(_, version)| version),
             edits: text_edits,
             schema,
         });
@@ -147,9 +203,11 @@ fn annotation_of(edits: &RenameEdits) -> Option<ChangeAnnotation> {
 }
 
 /// The edit as the client takes it: `documentChanges` with versions, or `changes`.
-/// The edit of a `.df` carries `annotation` when the client takes one.
+/// The edit of a `.df` carries `annotation` when the client takes one. A file
+/// moves after its text edits, and only a versioned edit can say so.
 fn workspace_edit(
     files: Vec<PlannedFile>,
+    moved: Option<(Uri, Uri)>,
     versioned: bool,
     annotation: Option<ChangeAnnotation>,
 ) -> WorkspaceEdit {
@@ -177,9 +235,23 @@ fn workspace_edit(
                     })
                     .collect(),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let changes = match moved {
+            None => DocumentChanges::Edits(edits),
+            Some((old_uri, new_uri)) => {
+                let rename = ResourceOp::Rename(RenameFile {
+                    old_uri,
+                    new_uri,
+                    options: None,
+                    annotation_id: None,
+                });
+                let edits = edits.into_iter().map(DocumentChangeOperation::Edit);
+                let rename = DocumentChangeOperation::Op(rename);
+                DocumentChanges::Operations(edits.chain([rename]).collect())
+            }
+        };
         WorkspaceEdit {
-            document_changes: Some(DocumentChanges::Edits(edits)),
+            document_changes: Some(changes),
             change_annotations: annotation
                 .map(|annotation| HashMap::from([(ANNOTATION.to_string(), annotation)])),
             ..WorkspaceEdit::default()
@@ -232,7 +304,7 @@ fn prepared(
 /// What the response of a rename needs besides its edits.
 struct Render {
     new_name: String,
-    versions: HashMap<PathBuf, i32>,
+    open: OpenDocuments,
     versioned: bool,
     annotated: bool,
     sender: crossbeam_channel::Sender<Message>,
@@ -247,7 +319,7 @@ impl Render {
         encoding: &PositionEncodingKind,
         uris: &ClientUriMap,
     ) -> Rendered {
-        let planned = plan(edits, &self.new_name, &self.versions, (encoding, uris))
+        let planned = plan(edits, &self.new_name, &self.open, (encoding, uris))
             .map_err(serde::ser::Error::custom)?;
         if !planned.includes.is_empty() {
             notify_includes(&self.sender, &planned.includes);
@@ -255,12 +327,21 @@ impl Render {
         if !edits.skipped.is_empty() {
             notify_skipped(&self.sender, &edits.skipped, self.skips_shown.first());
         }
+        if let Some(summary) = edits.computed_summary() {
+            drop(self.sender.send(Message::Notification(Notification {
+                method: lsp_types::notification::ShowMessage::METHOD.to_string(),
+                params: serde_json::json!({
+                    "type": MessageType::WARNING,
+                    "message": format!("oxabl: {summary}"),
+                }),
+            })));
+        }
         let annotate = self.annotated && self.versioned;
         if edits.schema.is_some() {
             notify_schema(&self.sender, edits, annotate);
         }
         let annotation = if annotate { annotation_of(edits) } else { None };
-        let edit = workspace_edit(planned.files, self.versioned, annotation);
+        let edit = workspace_edit(planned.files, planned.moved, self.versioned, annotation);
         Ok((serde_json::to_value(edit)?, 0))
     }
 }
@@ -316,6 +397,7 @@ impl Server<'_> {
         let render = self.render_of(&new_name);
         let log_sender = self.connection.sender.clone();
         let documents = self.open_df_documents();
+        let moves_files = self.edit_support.document_changes && self.edit_support.rename_files;
         self.spawn_answer(
             req.id,
             root,
@@ -330,6 +412,10 @@ impl Server<'_> {
                         documents: &texts_of(&documents),
                     };
                     match rename_at(host, session_root, root, &ask, cancel)? {
+                        Ok(edits) if edits.moved.is_some() && !moves_files => Err(refusal(
+                            &format!("to `{new_name}`"),
+                            &[NO_FILE_RENAME.to_string()],
+                        )),
                         Ok(edits) => Ok(edits),
                         Err(refused) => {
                             log_blocking_files(&log_sender, &refused.blocking_files);
@@ -456,7 +542,7 @@ impl Server<'_> {
     fn render_of(&self, new_name: &str) -> Render {
         Render {
             new_name: new_name.to_string(),
-            versions: self.open_versions(),
+            open: self.open_by_path(),
             versioned: self.edit_support.document_changes,
             annotated: self.edit_support.change_annotations,
             sender: self.connection.sender.clone(),
@@ -464,18 +550,28 @@ impl Server<'_> {
         }
     }
 
-    /// The version of each open document, by canonical path: the ABL documents
-    /// and the `.df` documents.
-    fn open_versions(&self) -> HashMap<PathBuf, i32> {
-        let abl = self.documents.uris().filter_map(|uri| {
-            let path = canonical_path(&uri_to_path(uri)?);
-            Some((path, self.documents.get(uri)?.version))
-        });
-        let df = self.df.open_uris().into_iter().filter_map(|uri| {
-            let path = canonical_path(&uri_to_path(&uri)?);
-            Some((path, self.df.document(&uri)?.version))
-        });
-        abl.chain(df).collect()
+    /// The open ABL and `.df` documents, by canonical path.
+    fn open_by_path(&self) -> OpenDocuments {
+        let abl = self
+            .documents
+            .uris()
+            .filter_map(|uri| Some((uri.clone(), self.documents.get(uri)?.version)));
+        let df = self
+            .df
+            .open_uris()
+            .into_iter()
+            .filter_map(|uri| Some((uri.clone(), self.df.document(&uri)?.version)));
+        let mut open = OpenDocuments::new();
+        for (uri, version) in abl.chain(df) {
+            let Some(path) = uri_to_path(&uri) else {
+                continue;
+            };
+            let documents = open.entry(canonical_path(&path)).or_default();
+            if !documents.iter().any(|(held, _)| *held == uri) {
+                documents.push((uri, version));
+            }
+        }
+        open
     }
 
     /// The path and the rope of each open `.df` document. A rope is cloned for

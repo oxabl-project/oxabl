@@ -1461,10 +1461,20 @@ impl ReverseGraph {
     /// How many unresolved references that [`dependents`](Self::dependents)
     /// lists for `subject` have a kind in `kinds`.
     pub fn unresolved_naming_count(&self, subject: &Subject, kinds: &[EdgeKind]) -> usize {
+        self.unresolved_naming_files(subject, kinds).count()
+    }
+
+    /// The file of each reference that [`unresolved_naming_count`](Self::unresolved_naming_count)
+    /// counts.
+    pub(crate) fn unresolved_naming_files<'s>(
+        &'s self,
+        subject: &Subject,
+        kinds: &'s [EdgeKind],
+    ) -> impl Iterator<Item = GraphFileId> + 's {
         self.unresolved_naming(subject)
-            .iter()
+            .into_iter()
             .filter(|row| kinds.contains(&row.reference.kind))
-            .count()
+            .map(|row| row.file)
     }
 
     /// The unresolved references that named this subject.
@@ -1616,6 +1626,11 @@ impl ReverseGraph {
 
     /// The calls that no static search follows, of every file the pass
     /// analysed.
+    /// The include directories of the run, normalised.
+    pub fn include_roots(&self) -> &[PathBuf] {
+        &self.include_roots
+    }
+
     pub fn dynamic_calls(&self) -> &DynamicCalls {
         &self.dynamic
     }
@@ -1876,6 +1891,14 @@ impl ReverseGraph {
         files.sort_unstable_by(|a, b| cmp_paths(a, b));
         files.dedup();
         files
+    }
+
+    /// Each file that another file depends on, under the name it is reached by.
+    pub fn depended_files(&self) -> impl Iterator<Item = &Path> {
+        self.dependents.keys().filter_map(|subject| match subject {
+            Subject::File(path) => Some(path.as_path()),
+            Subject::Table(_) | Subject::Sequence(_) | Subject::Lookup(_) => None,
+        })
     }
 
     /// Resolved edges across the whole workspace.

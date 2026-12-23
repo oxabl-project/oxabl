@@ -6,8 +6,8 @@
 //! `SET-CALLBACK-PROCEDURE`, `SET-READ-RESPONSE-PROCEDURE` and
 //! `SET-CONNECT-PROCEDURE` whose name argument is not one string.
 //!
-//! The name can then be that of any procedure, so a rename of a procedure or a
-//! function refuses. `PUBLISH` and `UNSUBSCRIBE` run nothing by their own
+//! The name can then be that of any procedure or method, and a rename of one
+//! cannot edit it. `PUBLISH` and `UNSUBSCRIBE` run nothing by their own
 //! name, so they are not reported.
 //!
 //! The places come from [`FileCalls::blockers`](oxabl_index::calls::FileCalls),
@@ -51,8 +51,8 @@ pub fn check(
             );
             Some(
                 Diagnostic::warning(CL012, message, file_span(ctx, blocker.at)).with_help(
-                    "Write the name as a string literal. While this is here, a rename of a \
-                     procedure or a function refuses."
+                    "Write the name as a string literal. A rename cannot change what this \
+                     expression gives."
                         .to_string(),
                 ),
             )

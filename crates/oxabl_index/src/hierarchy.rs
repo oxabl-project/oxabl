@@ -168,6 +168,19 @@ pub struct BuiltinMatch {
     pub certain: bool,
 }
 
+/// Whether the catalog holds every member of the built-in type `type_name`, and
+/// of the types above it, and none of them is named `name`.
+pub fn builtin_lacks(type_name: &str, name: &IndexName) -> bool {
+    let catalog = Catalog::shipped();
+    let Some(id) = catalog.type_named("", type_name) else {
+        return false;
+    };
+    catalog.ty(id).is_complete()
+        && catalog
+            .member_name(name.as_str())
+            .is_none_or(|name| catalog.members_named(id, name).into_iter().next().is_none())
+}
+
 /// What a built-in type declares that `wanted` can mean.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltinDeclared {

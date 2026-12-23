@@ -581,7 +581,10 @@ enum Cli {
     /// is encrypted or that no include path holds) is skipped and named on
     /// stderr. When a use may hide in a file that oxabl reads, the new name is
     /// not a name or is a keyword, or it clashes with a declared name, nothing is
-    /// written and each reason is printed. The command writes every
+    /// written and each reason is printed. A call with a computed name (`RUN
+    /// VALUE`, `DYNAMIC-INVOKE`, `DYNAMIC-NEW` and the like) does not stop the
+    /// rename: the command prints on stderr how many calls can reach the name
+    /// and the first of their places. The command writes every
     /// new file next to its old one first and then renames them one after
     /// another. A write that fails puts the files already renamed back. A crash
     /// during the renames can leave some files renamed, and a crash before them

@@ -3546,7 +3546,7 @@ impl<'a> ResolveWalker<'a> {
             self.record_unresolved_declared_type(raw, site, search);
         }
         let navigation = if self.ctx.record_sites {
-            self.type_name_after(raw, site)
+            self.declared_type_name(raw, site, search)
         } else {
             None
         };
@@ -3664,30 +3664,35 @@ impl<'a> ResolveWalker<'a> {
         quoted
     }
 
-    /// Where the declared type `raw` is written after the declared name at
-    /// `name`, for navigation: the declared type carries no span of its own.
+    /// Where the declared type `raw` is written, for navigation: the declared
+    /// type carries no span of its own. `search` knows the side of `site` it is
+    /// on: a `VAR` and a method write the type before the name, and a type
+    /// argument is its own site.
+    fn declared_type_name(
+        &self,
+        raw: &str,
+        site: VirtualSpan,
+        search: TypeSearch,
+    ) -> Option<VirtualSpan> {
+        match search {
+            TypeSearch::Range(from, to) => self
+                .find_type_span(raw, from, to)
+                .map(|span| VirtualSpan::new(span.start, span.end)),
+            TypeSearch::Exact => Some(site),
+            TypeSearch::Silent => self.type_name_after(raw, site),
+        }
+    }
+
+    /// Where the type `raw` is first written after `name`, comments skipped.
     fn type_name_after(&self, raw: &str, name: VirtualSpan) -> Option<VirtualSpan> {
         const WINDOW: usize = 4096;
         let text = self.ctx.source;
-        let from = name.end as usize;
-        let window = text.get(from..text.len().min(from + WINDOW))?;
-        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
-        let lower = window.to_ascii_lowercase();
-        let wanted = raw.to_ascii_lowercase();
-        let mut start = 0;
-        while let Some(found) = lower[start..].find(&wanted) {
-            let at = start + found;
-            let end = at + wanted.len();
-            let before = at.checked_sub(1).map(|i| window.as_bytes()[i]);
-            let after = window.as_bytes().get(end).copied();
-            let bounded = !before.is_some_and(is_word)
-                && !after.is_some_and(|byte| is_word(byte) && byte != b'.');
-            if bounded {
-                return Some(VirtualSpan::new((from + at) as u32, (from + end) as u32));
-            }
-            start = at + 1;
+        let mut to = text.len().min(name.end as usize + WINDOW);
+        while !text.is_char_boundary(to) {
+            to -= 1;
         }
-        None
+        let span = self.find_type_span(raw, name.end, u32::try_from(to).ok()?)?;
+        Some(VirtualSpan::new(span.start, span.end))
     }
 
     /// [`Self::note_class_name`] for every class a declared type names — both
@@ -4675,6 +4680,7 @@ impl<'a> ResolveWalker<'a> {
                 self.scope_header_records(*records, bs);
                 self.note_block_records(stmt.span, bs);
                 self.bind_header_records(stmt, *records, bs);
+                self.read_strong_buffers(*records, bs);
                 if let Some(counter) = loop_var {
                     // The loop assigns the counter its initial value and
                     // reads/compares it each iteration — resolve it as a use
@@ -4721,6 +4727,7 @@ impl<'a> ResolveWalker<'a> {
                 self.scope_header_records(*records, bs);
                 self.note_block_records(stmt.span, bs);
                 self.bind_header_records(stmt, *records, bs);
+                self.read_strong_buffers(*records, bs);
                 if let Some(e) = *while_condition {
                     self.walk_expression(e, bs, AccessMode::Read);
                 }
@@ -5498,6 +5505,15 @@ impl<'a> ResolveWalker<'a> {
                                     in_handle,
                                     arguments,
                                 } => {
+                                    if let PersistentRunTarget::Name(target) = procedure {
+                                        self.resolve_run_target(
+                                            trigger.id,
+                                            self.ctx.pools.name(target.name),
+                                            target.span,
+                                            scope,
+                                            in_handle.is_some(),
+                                        );
+                                    }
                                     for arg in procedure
                                         .expression()
                                         .into_iter()
@@ -5794,6 +5810,7 @@ impl<'a> ResolveWalker<'a> {
                         .lookup_statement_ident(stream, scope, &[NamespaceId::Streams])
                         .is_some()
                     {
+                        self.note_site(stream.span, SiteTarget::Reference(arg.id));
                         self.resolve_expr_ident(
                             stream,
                             arg.id,
@@ -5905,7 +5922,11 @@ impl<'a> ResolveWalker<'a> {
                 // (`AppState:CurrentUser`). Unresolved receivers are
                 // softened to External so LINT0001 does not fire on type
                 // references the single-file model cannot see (#58 D/C).
-                self.walk_receiver(*object, scope);
+                if is_event_method(self.ctx.pools.ident(*method)) {
+                    self.walk_event_receiver(*object, scope);
+                } else {
+                    self.walk_receiver(*object, scope);
+                }
                 self.note_site(method.span, SiteTarget::Reference(expr.id));
                 // A method is a cross-class member: with no index it stays
                 // unrecorded, as it always has been; with one, it resolves
@@ -7989,6 +8010,50 @@ impl<'a> ResolveWalker<'a> {
             FieldHit::Declared(sym) => sym,
             FieldHit::Schema(tid, ty) => self.synth_field_symbol(tid, atom, ty, id),
         }
+    }
+
+    /// The receiver of `Publish`, `Subscribe` or `Unsubscribe`. ABL names an
+    /// event only there, so only there can a name or a member be an event.
+    fn walk_event_receiver(&mut self, expr_id: ExprId, scope: ScopeId) {
+        const NAMES: [NamespaceId; 3] = [
+            NamespaceId::Values,
+            NamespaceId::Buffers,
+            NamespaceId::Events,
+        ];
+        let expr = self.ctx.pools.expr(expr_id);
+        match &expr.kind {
+            ExpressionKind::Identifier(id) if self.names_event(id, scope) => {
+                self.note_site_as(expr.span, SiteTarget::Reference(expr.id), AccessMode::Read);
+                self.resolve_expr_ident(id, expr.id, scope, &NAMES, AccessMode::Read);
+            }
+            ExpressionKind::MemberAccess { object, member } => {
+                self.walk_receiver(*object, scope);
+                self.note_site_as(
+                    member.span,
+                    SiteTarget::Reference(expr.id),
+                    AccessMode::Read,
+                );
+                self.resolve_member_reference(
+                    *object,
+                    member,
+                    expr.id,
+                    &[NamespaceId::Values, NamespaceId::Events],
+                    AccessMode::Read,
+                );
+            }
+            _ => self.walk_receiver(expr_id, scope),
+        }
+    }
+
+    /// Whether the class body declares or inherits an event of the name `id`.
+    fn names_event(&mut self, id: &Identifier, scope: ScopeId) -> bool {
+        self.fid(id).is_some_and(|folded| {
+            self.tree
+                .resolve(scope, NamespaceId::Events, folded)
+                .is_some()
+        }) || self
+            .lookup_inherited_ident(id, &[NamespaceId::Events])
+            .is_some()
     }
 
     /// Walk an expression used as a method/member *receiver*. Unresolved
@@ -10301,6 +10366,25 @@ impl<'a> ResolveWalker<'a> {
         self.in_record_routine(walk);
         if let Some(driver) = self.driver() {
             driver.leave_unit(span.end);
+        }
+    }
+
+    /// The buffers and temp-tables of the file that `FOR` of a `DO` or
+    /// `REPEAT` header names. A table of the schema is read apart.
+    fn read_strong_buffers(&mut self, records: HeaderRecordList, block: ScopeId) {
+        let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
+        for record in self.ctx.pools.stmts.header_records(records) {
+            let text = self.ctx.pools.ident(record.name);
+            if record.strength == HeaderStrength::Strong
+                && let Some(sym) = self.lookup_name(text, block, &namespaces)
+                && !self
+                    .symbols
+                    .get(sym)
+                    .flags
+                    .contains(SymbolFlags::DEFAULT_RECORD)
+            {
+                self.resolve_statement_ident(&record.name, block, &namespaces, AccessMode::Read);
+            }
         }
     }
 
@@ -12950,6 +13034,13 @@ fn member_reachable(member: &MemberDescriptor, role: MemberRole) -> bool {
             | AccessModifier::PackageProtected => false,
         },
     }
+}
+
+/// Whether `method` is one of the methods of a class event.
+fn is_event_method(method: &str) -> bool {
+    ["Publish", "Subscribe", "Unsubscribe"]
+        .iter()
+        .any(|name| method.eq_ignore_ascii_case(name))
 }
 
 /// Whether a lookup in `namespaces` can reach a member row of the built-in catalog: a method,

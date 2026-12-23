@@ -400,7 +400,7 @@ eight internal procedures):
 A real program is larger than these, so a search over 2,000 real files takes
 longer. The limit bounds the work of one request.
 
-Rename uses this search and refuses on any of its gaps (`docs/design/rename.md`).
+Rename uses this search and refuses on any of its gaps (`docs/design/rename.md`). A call with a computed name is no gap for a rename: it only warns of it.
 
 ## Reference-count lenses
 

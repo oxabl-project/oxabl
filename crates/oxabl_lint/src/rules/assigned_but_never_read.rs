@@ -858,6 +858,7 @@ mod tests {
                     class: None,
                     assignments: Vec::new(),
                     triggers: vec![WidgetTrigger {
+                        id: NodeId::DUMMY,
                         events: Vec::new(),
                         action: OnAction::Block(test_ast::stmt(assign("x", 60))),
                     }],

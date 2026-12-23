@@ -728,6 +728,21 @@ impl ImportContext {
         ClassResolution::NotFound
     }
 
+    /// Whether the simple name `raw` can stand, under these imports, for a
+    /// type other than the workspace class `own`: another class of the
+    /// workspace, a built-in type or a type of an assembly, at any place of
+    /// the search order.
+    pub fn reaches_other_type(&self, raw: &str, own: &str, index: &dyn WorkspaceIndex) -> bool {
+        self.candidates(raw).any(|candidate| match candidate {
+            ImportCandidate::Assembly(_) => true,
+            ImportCandidate::Name(name) => {
+                !name.as_written().eq_ignore_ascii_case(own)
+                    && (builtin_type_named(name.as_written()).is_some()
+                        || !matches!(index.class(&name), IndexAnswer::NotFound))
+            }
+        })
+    }
+
     /// The documented built-in type that the type name `raw` stands for, in
     /// the search order of the resolve pass (the implicit `Progress.Lang`
     /// import last). `None` when no candidate is a built-in type.

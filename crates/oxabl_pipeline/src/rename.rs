@@ -12,11 +12,18 @@ use oxabl_lexer::Kind;
 use oxabl_schema::fold_atom;
 use oxabl_semantic::NamespaceId;
 use oxabl_semantic::{IndexAnswer, IndexName};
+use std::path::PathBuf;
 
+mod class;
 mod include;
 mod label;
 mod scan;
 mod schema;
+mod text;
+
+pub use class::ClassSubject;
+pub(crate) use text::without_comments;
+pub use text::{ClassNames, ClassText, ProgramText, class_text};
 
 use crate::navigate::Key;
 use crate::references::{file_name as file_name_of, find_selected};
@@ -35,6 +42,11 @@ pub struct RenameSubject {
     /// The table or field of the schema, for a rename that changes the `.df`
     /// too (`docs/design/rename.md`, "Database tables and fields").
     pub schema: Option<SchemaObject>,
+    /// The class or interface, for a rename that moves its file too. The name
+    /// of the referent is then the last part of its name.
+    pub class: Option<ClassSubject>,
+    /// The file of a program, when the rename is of one.
+    pub program: Option<PathBuf>,
 }
 
 /// Why `name` cannot be a new name, or `Ok` when it can.
@@ -78,28 +90,40 @@ fn refused_reach(reach: &Reach, name: &str) -> Option<String> {
         Reach::Sequence(_) => Some(format!(
             "`{name}` is a database sequence: renaming it is not supported"
         )),
-        Reach::Program(_) => Some(format!(
-            "`{name}` is a program: renaming it means renaming its file, which a rename does not do"
-        )),
-        Reach::Class(_) | Reach::Routine { .. } | Reach::Member { .. } | Reach::Included { .. } => {
-            None
-        }
+        Reach::Program(_)
+        | Reach::Class(_)
+        | Reach::Routine { .. }
+        | Reach::Member { .. }
+        | Reach::Included { .. } => None,
     }
+}
+
+/// The programs that `referent` is. Empty when it is something else too.
+fn programs_of(referent: &Referent) -> Vec<&std::path::Path> {
+    let programs = referent.reach.iter().map(|reach| match reach {
+        Reach::Program(file) => Some(file.as_path()),
+        _ => None,
+    });
+    let programs: Option<Vec<_>> = programs.collect();
+    programs.unwrap_or_default()
+}
+
+/// Whether `byte` can be in an ABL name.
+pub fn in_name(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'#' | b'$' | b'%' | b'&' | b'-' | b'_')
 }
 
 /// Whether `text` holds `name` as a whole word, ignoring ASCII case. A word
 /// ends at a character that cannot be in a name.
-fn holds_word(text: &str, name: &str) -> bool {
-    let word =
-        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'#' | b'$' | b'%' | b'&' | b'-' | b'_');
+pub fn holds_word(text: &str, name: &str) -> bool {
     let (haystack, needle) = (text.as_bytes(), name.as_bytes());
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
     (0..=haystack.len() - needle.len()).any(|at| {
         haystack[at..at + needle.len()].eq_ignore_ascii_case(needle)
-            && (at == 0 || !word(haystack[at - 1]))
-            && haystack.get(at + needle.len()).is_none_or(|b| !word(*b))
+            && (at == 0 || !in_name(haystack[at - 1]))
+            && haystack.get(at + needle.len()).is_none_or(|b| !in_name(*b))
     })
 }
 
@@ -111,13 +135,15 @@ impl Navigation<'_, '_> {
         file: &std::path::Path,
         offset: u32,
     ) -> Result<RenameSubject, String> {
-        let referent = self.referent_at(file, offset).or_else(|| {
+        let referent = self.constructed_class(file, offset);
+        let referent = referent.or_else(|| self.referent_at(file, offset));
+        let referent = referent.or_else(|| {
             // A function prototype is not a declaration of the model: its
             // name stands for the function that the file defines.
             let (path, at) = self.definition_of_prototype(file, offset)?;
             self.referent_at(&path, at)
         });
-        let Some(referent) = referent else {
+        let Some(mut referent) = referent else {
             return Err(
                 "oxabl finds no declaration of the name at the cursor: only a name that \
                         a file of the workspace declares can be renamed"
@@ -133,13 +159,42 @@ impl Navigation<'_, '_> {
                 referent,
                 kind,
                 schema: Some(object),
+                class: None,
+                program: None,
             });
         }
         let kind = self.rename_kind(&referent)?;
+        let class = self.class_subject(&mut referent, kind);
+        let program = programs_of(&referent)
+            .first()
+            .map(|file| file.to_path_buf());
+        // The daemon reads each place that can mean a program.
+        referent.judged_by_word |= program.is_some();
         Ok(RenameSubject {
             referent,
             kind,
             schema: None,
+            class,
+            program,
+        })
+    }
+
+    /// The class of `referent`, whose name is cut to the part that a rename
+    /// changes.
+    fn class_subject(&self, referent: &mut Referent, kind: OutlineKind) -> Option<ClassSubject> {
+        if !matches!(kind, OutlineKind::Class | OutlineKind::Interface) {
+            return None;
+        }
+        let file = referent.declarations().into_iter().next()?.path;
+        let qualified = referent.name.clone();
+        referent.judged_by_word = true;
+        if let Some((_, name)) = qualified.rsplit_once('.') {
+            referent.name = name.to_string();
+        }
+        Some(ClassSubject {
+            qualified,
+            file,
+            kind,
         })
     }
 
@@ -149,6 +204,18 @@ impl Navigation<'_, '_> {
         for reach in &referent.reach {
             if let Some(reason) = refused_reach(reach, name) {
                 return Err(reason);
+            }
+        }
+        match programs_of(referent).as_slice() {
+            [] => {}
+            // The outline has no kind for a file.
+            [_] => return Ok(OutlineKind::Procedure),
+            [first, second, ..] => {
+                return Err(format!(
+                    "`{name}` can be {} or {}: a rename needs one program",
+                    first.display(),
+                    second.display()
+                ));
             }
         }
         let mut kind = None;
@@ -171,11 +238,10 @@ impl Navigation<'_, '_> {
             | OutlineKind::Function
             | OutlineKind::Method
             | OutlineKind::Property
-            | OutlineKind::Event => Ok(kind),
-            OutlineKind::Class | OutlineKind::Interface | OutlineKind::Enum => Err(format!(
-                "`{name}` is a class: renaming it means renaming its file and each USING and \
-                 qualified name, which a rename does not do"
-            )),
+            | OutlineKind::Event
+            | OutlineKind::Class
+            | OutlineKind::Interface => Ok(kind),
+            OutlineKind::Enum => Err(format!("`{name}` is an enum: renaming it is not supported")),
             other => Err(format!(
                 "`{name}` is a {other:?}: a rename of that kind is not supported"
             )),
@@ -226,13 +292,26 @@ impl Navigation<'_, '_> {
     ) -> UnitReferences {
         memo.track_elsewhere = true;
         let mut found = self.references_counting(&subject.referent, memo, true);
+        if subject.program.is_some() {
+            // The names of a program are paths: no rule about a declared name
+            // applies, and `oxabl_daemon::rename::program` reads each file.
+            found.gaps.retain(|gap| !gap.is_unresolved_name());
+            return found;
+        }
+        let mut reasons = Vec::new();
+        if let Some(class) = &subject.class {
+            // The words are read one by one, which says where each one is.
+            found.gaps.retain(|gap| !gap.is_unresolved_name());
+            reasons.extend(self.class_places(class, &subject.referent.name, &mut found));
+        }
         if subject.kind == OutlineKind::Function {
             self.add_function_prototypes(&subject.referent.name, &mut found);
         }
         let root = self.root_path().unwrap_or_default();
-        let mut reasons = Vec::new();
         if !new_name.eq_ignore_ascii_case(&subject.referent.name) {
             reasons.extend(self.new_name_reasons(subject, new_name, &found));
+            let class = subject.class.as_ref();
+            reasons.extend(class.and_then(|class| self.another_type(class, new_name, &found)));
         }
         reasons.extend(self.old_name_reasons(subject));
         if let Some((include, times)) = self.repeated_include(&found) {
@@ -294,7 +373,8 @@ impl Navigation<'_, '_> {
     fn old_name_reasons(&self, subject: &RenameSubject) -> Vec<String> {
         let old = &subject.referent.name;
         let mut reasons = Vec::new();
-        if self.string_holds(old) {
+        // The strings of a class are judged by their own rules, in every file.
+        if subject.class.is_none() && self.string_holds(old) {
             reasons.push(format!(
                 "a string holds `{old}`: the compiler can read a string as a name at run \
                  time (`BUFFER-FIELD(\"...\")`, `RUN VALUE(\"...\")`, a query string)"

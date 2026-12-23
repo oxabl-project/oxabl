@@ -32,12 +32,12 @@
 //!
 //! # What is and is not reported
 //!
-//! One diagnostic per place that the rename of a routine counts as a computed
-//! program, anchored on the expression: `RUN VALUE`, a trigger's `PERSISTENT
+//! One diagnostic per place that the rename of a routine counts as a `RUN` of
+//! a computed program, anchored on the expression: `RUN VALUE`, a trigger's `PERSISTENT
 //! RUN VALUE`, also in the `TRIGGERS:` of a widget `CREATE` and in an
 //! `EDITING:` block, and `CREATE CALL`, which `dynamic-invoke` (CL002) reports
-//! too. `RUN VALUE("prog.p")` names its callee, but the rename of a routine
-//! refuses on it all the same, so it is reported with a message of its own. A
+//! too. `RUN VALUE("prog.p")` names its callee, but a rename does not edit the
+//! string, so it is reported with a message of its own. A
 //! static `RUN` is never reported, even when the handle is dynamic: the
 //! *procedure* is still named. Dispatch through `DYNAMIC-FUNCTION` and the
 //! other dynamic calls belongs to `dynamic-invoke` (CL002).
@@ -86,8 +86,8 @@ pub fn check(
                      with a `CASE`, so analysis can follow the call.",
                 ),
                 Cause::RunValue { literal: true } => (
-                    "`RUN VALUE` with a literal name blocks the rename of every routine",
-                    "Write the name in a static `RUN`.",
+                    "`RUN VALUE` with a literal name is a static call written as a computed one",
+                    "Write the name in a static `RUN`: a rename does not edit the string.",
                 ),
                 Cause::CreateCall => (
                     "`CREATE CALL` runs a procedure chosen at run time",
