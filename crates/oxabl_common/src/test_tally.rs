@@ -71,6 +71,10 @@ pub const PASS_CHECKED: &str = "pass.checked";
 /// link of an XML XREF.
 pub const XREF_LINK_BYTE: &str = "build.xref_link_byte";
 
+/// The event of one analysis of the effects of a file in the summary pass of
+/// `oxabl_pipeline`.
+pub const SUMMARY_EFFECTS: &str = "effects.summary_analysis";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;
