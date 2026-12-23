@@ -16713,6 +16713,22 @@ fn a_copy_lob_without_to_stays_skipped() {
     assert!(matches!(stmts[0].kind, StatementKind::Skipped { .. }));
 }
 
+/// The `open_query` bench fixture times the modelled statement; a head that fell
+/// back to `Skipped` would time the wrong path.
+#[test]
+fn the_open_query_bench_fixture_is_modelled() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../resources/bench_parser_open_query.abl");
+    let source = std::fs::read_to_string(path).unwrap();
+    let program = Parser::new(&tokenize(&source), &source).parse_program();
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let opens = stmts_of(&program, program.statements)
+        .iter()
+        .filter(|s| matches!(s.kind, StatementKind::OpenQuery { .. }))
+        .count();
+    assert_eq!(opens, source.matches("open query q-").count());
+}
+
 /// The `query_lob_forms` bench fixture exists to time the head parse of these
 /// forms; a statement that fell back to `Skipped` would time the wrong path.
 #[test]
@@ -16726,8 +16742,8 @@ fn the_query_lob_bench_fixture_holds_no_skipped_statement() {
         .iter()
         .filter(|s| matches!(s.kind, StatementKind::Skipped { .. }))
         .map(|s| &source[s.span.start as usize..s.span.end as usize])
-        // The query set-up (`DEFINE QUERY`, `OPEN QUERY`) is not under test.
-        .filter(|text| !text.starts_with("define query") && !text.starts_with("open query"))
+        // `DEFINE QUERY` is not under test and is not modelled.
+        .filter(|text| !text.starts_with("define query"))
         .collect();
     assert!(skipped.is_empty(), "{skipped:#?}");
 }

@@ -1,0 +1,243 @@
+/* Benchmark fixture: OPEN QUERY with its record phrases and options. Synthetic
+   ABL: no other bench_parser_* fixture is made of this statement. */
+
+define variable lv-name as character no-undo.
+define variable lv-num as integer no-undo.
+define variable lv-rows as integer no-undo.
+
+define temp-table tt-item no-undo
+    field id as integer
+    field name as character
+    field price as decimal.
+define temp-table tt-line no-undo
+    field id as integer
+    field item-id as integer
+    field qty as integer.
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
+
+open query q-item for each tt-item no-lock.
+
+open query q-item for each tt-item
+    where tt-item.name begins lv-name and tt-item.id > lv-num no-lock
+    by tt-item.name descending
+    by tt-item.id
+    indexed-reposition
+    max-rows lv-rows.
+
+open query q-line preselect each tt-line where tt-line.qty > 0 no-lock,
+    first tt-item where tt-item.id = tt-line.item-id outer-join no-lock,
+    last tt-item of tt-line left outer-join no-lock
+    break by tt-line.id.
+
+open query q-item for each tt-item fields (id name) use-index name-idx
+    where tt-item.price > lv-num * 2 share-lock
+    query-tuning (separate-connection)
+    by collate(tt-item.name, "basic") descending by length(tt-item.name).
