@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::built::Built;
+use common::built::{Built, of_kind};
 use serde_json::{Value, json};
 
 const CLASS: &str = "src/pkg/Foo.cls";
@@ -348,6 +348,98 @@ fn a_kept_unit_that_reads_a_failed_class_is_checked_by_a_later_build() {
 
     assert_eq!(code, 0, "{report}{stderr}");
     assert_eq!(report["sample"]["compared"], 1, "{report}{stderr}");
+}
+
+/// The class compiles in the next build with the same text, so nothing but the
+/// missing check of its user asks for one.
+#[test]
+fn a_kept_unit_that_no_check_reached_is_not_recorded_as_checked() {
+    let workspace = built("", &["src/a.p"], "");
+    // The build tries a failed unit two times.
+    workspace.write(CLASS, &foo("MESSAGE \"two\". /* FAKE-FAIL-TWICE */"));
+    let (code, report, stderr) = build(&workspace);
+    assert_eq!(code, 1, "{report}{stderr}");
+    assert_eq!(report["sample"], Value::Null, "{report}");
+
+    let (code, report, stderr) = build(&workspace);
+
+    assert_eq!(code, 0, "{report}{stderr}");
+    assert_eq!(report["sample"]["compared"], 1, "{report}{stderr}");
+}
+
+/// The error names the class of the unit that differs, not each class that
+/// kept a unit.
+#[test]
+fn a_difference_names_the_classes_of_its_own_unit() {
+    const OTHER: &str = "src/pkg/Bar.cls";
+    let bar = |body: &str| foo(body).replace("pkg.Foo", "pkg.Bar");
+    let salted = |salt: &str| json!({ "rcode": "binary", "rcode_salt": salt });
+    let workspace = built("", &["src/a.p"], "");
+    workspace.write(OTHER, &bar("MESSAGE \"one\"."));
+    workspace.write("src/b.p", &user("").replace("pkg.Foo", "pkg.Bar"));
+    workspace.set_environment(&salted("first salt"));
+    workspace.build().succeeded();
+
+    workspace.set_environment(&salted("second salt"));
+    workspace.write(CLASS, &foo("MESSAGE \"two\"."));
+    workspace.write(OTHER, &bar("MESSAGE \"two\"."));
+    let (_, report, stderr) = build(&workspace);
+
+    let sample = &report["sample"];
+    assert_eq!(sample["candidates"], 2, "{report}{stderr}");
+    let class = match sample["different"]["path"].as_str() {
+        Some("src/a.p") => CLASS,
+        Some("src/b.p") => OTHER,
+        path => panic!("{path:?}: {report}{stderr}"),
+    };
+    assert_eq!(sample["different"]["classes"], json!([class]), "{report}");
+}
+
+/// A unit that the check compiles again is not up to date, and the build knows
+/// which one that is only after the check.
+#[test]
+fn an_event_says_up_to_date_only_for_a_unit_that_stays() {
+    const WARNS: &str = "/* FAKE-WARN-NOPOS */\n";
+    for (rate, order) in [
+        ("1.0", vec!["src/w.p", CLASS, "src/a.p"]),
+        ("0", vec!["src/a.p", "src/b.p", "src/w.p", CLASS]),
+    ] {
+        let cache = tempfile::TempDir::new().unwrap();
+        let workspace = Built::with(
+            "include_paths = [\"src\"]",
+            &format!("[build.verify]\nsample = {rate}"),
+        );
+        workspace.cache_in(cache.path());
+        workspace.set_environment(&json!({ "rcode": "binary" }));
+        workspace.write(CLASS, &foo("MESSAGE \"one\"."));
+        workspace.write("src/a.p", &user(WARNS));
+        workspace.write(
+            "src/b.p",
+            &user(&format!("{WARNS}/* FAKE-RCODE-VARIES */\n")),
+        );
+        workspace.write("src/w.p", WARNS);
+        workspace.build().succeeded();
+        workspace.write(CLASS, &foo("MESSAGE \"two\"."));
+
+        let run = workspace.build_with(&["--events"]);
+
+        run.succeeded();
+        let events = run.events();
+        let seen: Vec<&str> = events
+            .iter()
+            .filter(|event| {
+                event["event"] == "unit-up-to-date"
+                    || (event["event"] == "unit-finished" && event["path"] == CLASS)
+            })
+            .map(|event| event["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(seen, order, "{rate}: {events:?}");
+        let again = of_kind(&events, "unit-finished")
+            .iter()
+            .filter(|event| event["path"] == "src/b.p")
+            .count();
+        assert_eq!(again, usize::from(rate == "1.0"), "{rate}: {events:?}");
+    }
 }
 
 #[test]
