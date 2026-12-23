@@ -110,6 +110,7 @@ Statements that compile and do not do what they show. Each row came from a progr
 | PF001 | `assign-when-order` | `strict.pitfalls` | warning | A `WHEN` of an `ASSIGN` that reads a variable, field, array element with a constant subscript or member (`o:Prop`) which an earlier pair of the same `ASSIGN` assigns. The statement evaluates every `WHEN` before it assigns, so the `WHEN` sees the old value. Write the dependent assignment as a separate statement. |
 | PF003 | `empty-then` | `strict.pitfalls` | warning | An `IF` with a `THEN` or `ELSE` that no statement follows before `END`. The `END` closes the enclosing block, and the statements meant for the branch are outside it. An empty statement (`THEN .`) or `DO: END.` is silent. |
 | PF004 | `run-surplus-parenthesis` | `strict.pitfalls` | error | A `RUN` whose argument list is followed by text that starts with `)`. The compiler reads it as a compile-time argument: an internal procedure then stops with error 5534 and nothing after the `RUN` runs; an external program runs. Real compile-time arguments (`RUN x.p ("a") arg1`) are silent. |
+| PF002 | `json-write-output` | `strict.pitfalls` | warning | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct` (static type) with a `LONGCHAR`. For a document of about 100,000 characters it fails with error 9324 and leaves the `LONGCHAR` empty. `Write(lc)` and `Write(INPUT-OUTPUT lc)` write all of it. `WriteFile` and `WriteStream` are silent. |
 
 ## Security rules (opt-in, preview, default warning)
 

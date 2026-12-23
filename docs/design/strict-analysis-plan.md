@@ -123,6 +123,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | PF001 | assign-when-order | A `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets | No |
 | PF003 | empty-then | A `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block | No |
 | PF004 | run-surplus-parenthesis | A `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument | No |
+| PF002 | json-write-output | `Write(OUTPUT lc)` of a JSON object, array or construct, which fails for a long document | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.

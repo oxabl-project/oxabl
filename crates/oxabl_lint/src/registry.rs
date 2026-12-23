@@ -36,7 +36,10 @@ use crate::rules::{
     unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
     whole_index_scan,
 };
-use crate::rules::{PF001, PF003, PF004, assign_when_order, empty_then, run_surplus_parenthesis};
+use crate::rules::{
+    PF001, PF002, PF003, PF004, assign_when_order, empty_then, json_write_output,
+    run_surplus_parenthesis,
+};
 use crate::shared::RunShared;
 
 /// Names of the built-in rule groups.
@@ -1344,6 +1347,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         run_surplus_parenthesis::DESCRIPTION,
         run_surplus_parenthesis::DEFAULT_SEVERITY,
         run_surplus_parenthesis::run,
+    ),    strict_rule(
+        PF002,
+        json_write_output::NAME,
+        json_write_output::GROUP,
+        json_write_output::DESCRIPTION,
+        json_write_output::DEFAULT_SEVERITY,
+        json_write_output::run,
     ),];
 
 /// A syntactic strict rule: context-free, and in preview until its

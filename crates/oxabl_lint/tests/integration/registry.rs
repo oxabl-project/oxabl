@@ -206,6 +206,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("PF001", "assign-when-order", "strict.pitfalls", warning),
             ("PF003", "empty-then", "strict.pitfalls", warning),
             ("PF004", "run-surplus-parenthesis", "strict.pitfalls", error),
+            ("PF002", "json-write-output", "strict.pitfalls", warning),
         ]
     );
     for rule in registry

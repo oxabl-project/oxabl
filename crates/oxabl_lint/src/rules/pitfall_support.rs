@@ -5,7 +5,7 @@
 
 use oxabl_ast::Span;
 use oxabl_lexer::{Token, tokenize};
-use oxabl_semantic::AnalysisContext;
+use oxabl_semantic::{AnalysisContext, ResolvedType, Semantic, builtin::Catalog};
 
 use super::syntactic::source_of;
 
@@ -38,4 +38,15 @@ pub(super) fn may_differ(ctx: &AnalysisContext, span: Span) -> bool {
         let at = offsets.partition_point(|&o| o < span.start);
         offsets.get(at).is_some_and(|&o| o <= span.end)
     })
+}
+
+/// The name in the catalog of the built-in class that `expr` is a value of, for
+/// sure: its static type. A class of the workspace that inherits a built-in
+/// class is not one.
+pub(super) fn builtin_class_of(sem: &Semantic, expr: oxabl_ast::NodeId) -> Option<&'static str> {
+    let Some(ResolvedType::Class(class)) = sem.types.get(expr) else {
+        return None;
+    };
+    let ty = sem.symbols.builtin_class(*class)?;
+    Some(Catalog::shipped().ty(ty).name())
 }

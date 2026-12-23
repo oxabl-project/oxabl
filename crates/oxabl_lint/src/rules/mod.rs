@@ -28,6 +28,7 @@ pub mod find_in_loop;
 pub mod find_not_unique;
 pub mod handle_not_deleted;
 pub mod implicit_transaction;
+pub mod json_write_output;
 pub mod lob_field_misuse;
 pub mod lock_outlives_transaction;
 pub mod lock_upgrade_in_loop;
@@ -250,3 +251,6 @@ pub const PF003: &str = "PF003";
 
 /// Diagnostic code for `run-surplus-parenthesis` (PF004).
 pub const PF004: &str = "PF004";
+
+/// Diagnostic code for `json-write-output` (PF002).
+pub const PF002: &str = "PF002";

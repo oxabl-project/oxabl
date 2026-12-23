@@ -157,6 +157,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - assign-when-order
     - empty-then
     - run-surplus-parenthesis
+    - json-write-output
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)
