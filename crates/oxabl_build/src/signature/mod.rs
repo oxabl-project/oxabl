@@ -7,18 +7,23 @@
 //! stays, also a private one: a dependent compiles to other r-code when a
 //! private member comes or goes.
 //!
-//! No compile key reads it yet. It errs towards keeping text: where the
-//! extractor cannot be sure of the text, there is no signature, and the user of
-//! the class is keyed by the full bytes.
+//! The compile key of a user of the class holds it in place of the bytes of the
+//! class. It errs towards keeping text: where the extractor cannot be sure of
+//! the text, there is no signature, and the user of the class is keyed by the
+//! full bytes.
 
 use std::ops::Range;
 
 use oxabl_lexer::{Kind, Token};
 use oxabl_pipeline::ExpandedUnit;
+use oxabl_pipeline::tokens::is_not_text;
 
 mod members;
 #[cfg(test)]
 mod tests;
+
+/// The context of the digest of a signature.
+const CONTEXT: &str = "oxabl 2026-12 class signature v1";
 
 /// The signature of one class, interface or enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +37,16 @@ impl Signature {
     pub fn text(&self) -> &str {
         &self.text
     }
+
+    /// The hash that a compile key holds for the class.
+    pub fn digest(&self) -> [u8; 32] {
+        blake3::derive_key(CONTEXT, self.text.as_bytes())
+    }
 }
+
+/// What the store holds of a class source: the digest of its signature, or why
+/// it has none.
+pub type ClassSignature = Result<[u8; 32], NoSignature>;
 
 /// Why a class has no signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +68,29 @@ pub enum NoSignature {
     NotAClass,
     /// A body holds a word that declares a member, so its end is in doubt.
     Body,
+}
+
+impl NoSignature {
+    const ALL: [NoSignature; 7] = [
+        NoSignature::LostText,
+        NoSignature::Conditional,
+        NoSignature::Substitution,
+        NoSignature::NotText,
+        NoSignature::Unparsed,
+        NoSignature::NotAClass,
+        NoSignature::Body,
+    ];
+
+    /// The code that the store holds; 0 stands for a signature.
+    pub fn code(self) -> u8 {
+        self as u8 + 1
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        NoSignature::ALL
+            .get(usize::from(code.checked_sub(1)?))
+            .copied()
+    }
 }
 
 /// The signature of the class that `unit` holds. The expansion of `unit` must
@@ -84,11 +121,7 @@ fn check_text(unit: &ExpandedUnit) -> Result<(), NoSignature> {
     if expanded.may_have_conditionals() {
         return Err(NoSignature::Conditional);
     }
-    let not_text = |byte: char| {
-        byte == char::REPLACEMENT_CHARACTER
-            || (byte.is_ascii_control() && !matches!(byte, '\t' | '\n' | '\r' | '\x0c'))
-    };
-    if expanded.text.contains(not_text) {
+    if expanded.text.contains(is_not_text) {
         return Err(NoSignature::NotText);
     }
     let program = unit.program();

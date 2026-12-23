@@ -61,8 +61,11 @@ serial number. A file id that differs in either half is another file. Format 7 a
 that a build shows the warnings of an up-to-date unit. A store of format 6 is replaced, and
 its units compile again or come from a cache, which keeps the messages with the outputs
 ([cache.md](cache.md#messages)). Format 8 adds `tokens` to `files`: the
-[token hash](#token-hashes) of the text of the file. A store of format 7 is replaced. (The
-tree hash cache has its own version, `OXTREE02`.)
+[token hash](#token-hashes) of the text of the file. A store of format 7 is replaced. Format 9
+adds `signature` to `analyses`: of a class source, the digest of its
+[class signature](compile-key.md#the-signature-extractor) or the code of why it has none, and
+NULL for every other file. A store of format 8 is replaced. (The tree hash cache has its own
+version, `OXTREE02`.)
 
 oxabl 10.0.0 added `ino_high` and kept format 5. It read a store of oxabl 9.0.0 as its own
 and stopped with `no such column: ino_high`. Format 6 makes such a store a store of
@@ -427,7 +430,10 @@ The hash covers:
   of an include keeps the hash;
 - every byte of a directive line (from an `&` word to the first line end that no `~`
   continues, or to the end of a define), because the preprocessor keeps the white space and
-  the comments of a define value as text.
+  the comments of a define value as text;
+- whether the text holds a byte that did not decode or a `DEL`, also in a comment: a
+  [class signature](compile-key.md#the-signature-extractor) refuses such a text, so an edit
+  that adds or removes the first one analyses the class again.
 
 A comment is left out only when no reader of the text sees it: a `/*` or `//` comment with
 no `&` and no `{`, outside a directive line, and a `//` comment with no `/*` or `*/` in it.

@@ -1,6 +1,7 @@
 //! The rows of the store, as the refresh and the planner see them.
 
 use crate::kinds::{EdgeKind, ObservationKind};
+use crate::signature::ClassSignature;
 
 /// One edge of an analysed node. `name` is the class name that reached the
 /// target, for class edges, and the include name as written, for include
@@ -156,6 +157,8 @@ pub struct Analysis {
     pub edges: Vec<Edge>,
     pub unresolved: Vec<Unresolved>,
     pub observations: Vec<Observation>,
+    /// Of a class source that preprocessed; `None` for every other file.
+    pub signature: Option<ClassSignature>,
 }
 
 /// An analysis as stored: the blobs, not yet decoded.
@@ -168,4 +171,5 @@ pub struct StoredAnalysis {
     pub edges: Vec<u8>,
     pub unresolved: Vec<u8>,
     pub observations: Vec<u8>,
+    pub signature: Option<Vec<u8>>,
 }

@@ -7,6 +7,7 @@
 //! row of `STORE_FORMAT` must be the fingerprint of the current code.
 
 use oxabl_build::kinds::{EdgeKind, ObservationKind, degraded_reason, unresolved_reason};
+use oxabl_build::signature::NoSignature;
 use oxabl_build::store::{
     self, Analysis, BinaryRow, Edge, Observation, ObservedClosure, STORE_FORMAT, Store,
     UnmodelledPlace, Unresolved,
@@ -46,6 +47,11 @@ const FORMATS: &[Format] = &[
         format: 8,
         tables: "4aebabe5eb7610b7418abc99715aa2c1cb72fc6f7fa8b8e2e2c7bc392141e5b5",
         encodings: "70b6388cc929a4bbf3946864edd6d34517390a7727932d9ddb5ef805c6819bec",
+    },
+    Format {
+        format: 9,
+        tables: "d9e6612ff0f0c06813240a0b0bb34a1cb249359297c41ab1029d88653d64c1e2",
+        encodings: "2a0da20c3eb06aa11fb32795ac9c08db6ea930012242d28c94c43665bc3a557d",
     },
 ];
 
@@ -144,8 +150,19 @@ fn current_encodings() -> String {
         })
         .collect(),
         observations,
-    }
-    .encode();
+        signature: Some(Ok([9; 32])),
+    };
+    let refused: Vec<u8> = (0..=u8::MAX)
+        .filter_map(NoSignature::from_code)
+        .flat_map(|why| {
+            let without = Analysis {
+                signature: Some(Err(why)),
+                ..analysis.clone()
+            };
+            without.encode().signature.unwrap()
+        })
+        .collect();
+    let analysis = analysis.encode();
     let closure = store::encode_observed(&ObservedClosure {
         files: vec!["src/a.p".to_string()],
         absent: vec!["inc/b.i".to_string()],
@@ -185,6 +202,8 @@ fn current_encodings() -> String {
         &analysis.edges,
         &analysis.unresolved,
         &analysis.observations,
+        analysis.signature.as_deref().unwrap(),
+        &refused,
         &closure,
         &binary,
         &messages,

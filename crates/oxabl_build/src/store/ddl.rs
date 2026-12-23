@@ -2,7 +2,7 @@
 /// the meaning of a column increments it; a store of another format is
 /// replaced, never migrated. `tests/store_format.rs` fails when the tables or an
 /// encoding change and this number does not.
-pub const STORE_FORMAT: i32 = 8;
+pub const STORE_FORMAT: i32 = 9;
 
 /// `OXBL`: marks a file as an oxabl store.
 pub const APPLICATION_ID: i32 = 0x4F58_424C;
@@ -53,7 +53,8 @@ CREATE TABLE analyses (
     unmodelled   BLOB NOT NULL,
     edges        BLOB NOT NULL,
     unresolved   BLOB NOT NULL,
-    observations BLOB NOT NULL
+    observations BLOB NOT NULL,
+    signature    BLOB
 );
 
 CREATE TABLE results (

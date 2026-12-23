@@ -59,6 +59,7 @@ impl Converter<'_> {
             edges: Vec::new(),
             unresolved: Vec::new(),
             observations,
+            signature: None,
         };
         match edges {
             Err(_) => analysis.completeness.push(degraded_reason::ANALYSIS_FAILED),
