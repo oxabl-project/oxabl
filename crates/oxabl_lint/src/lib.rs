@@ -73,6 +73,7 @@
 //! | HD003 | [`persistent_procedure_leak`] | `strict.handles`    | `RUN ... PERSISTENT SET h` that nothing deletes           |
 //! | HD004 | [`memptr_not_freed`]        | `strict.handles`      | `SET-SIZE(m) = n` with no `SET-SIZE(m) = 0`               |
 //! | HD005 | [`missing_widget_pool`]     | `strict.handles`      | dynamic objects with no widget pool scoped to the procedure |
+//! | HD006 | [`memptr_not_resized`]      | `strict.handles`      | `SET-SIZE(m) = n` on a MEMPTR that every path reaches already sized, which does nothing |
 //! | LK001 | [`default_lock`]            | `strict.locks`        | a database read with no lock phrase (`SHARE-LOCK`)        |
 //! | LK002 | [`lock_outlives_transaction`] | `strict.locks`      | a record still locked after its transaction, because the buffer scope is wider |
 //! | LK003 | [`lock_upgrade_in_loop`]    | `strict.locks`        | a `NO-LOCK` read upgraded to `EXCLUSIVE-LOCK` on every iteration |
@@ -181,10 +182,10 @@ pub use rules::{
     whole_index_scan,
 };
 pub use rules::{
-    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010, app_error_without_number,
-    assign_when_order, buffer_compare_mode, empty_then, find_next_not_caught,
-    import_dynamic_extent, json_write_output, run_surplus_parenthesis, set_parameter_output,
-    time_format_decimal,
+    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
+    run_surplus_parenthesis, set_parameter_output, time_format_decimal,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

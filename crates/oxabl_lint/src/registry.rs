@@ -37,10 +37,10 @@ use crate::rules::{
     whole_index_scan,
 };
 use crate::rules::{
-    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010, app_error_without_number,
-    assign_when_order, buffer_compare_mode, empty_then, find_next_not_caught,
-    import_dynamic_extent, json_write_output, run_surplus_parenthesis, set_parameter_output,
-    time_format_decimal,
+    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
+    run_surplus_parenthesis, set_parameter_output, time_format_decimal,
 };
 use crate::shared::RunShared;
 
@@ -1398,7 +1398,20 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         time_format_decimal::DESCRIPTION,
         time_format_decimal::DEFAULT_SEVERITY,
         time_format_decimal::run,
-    ),];
+    ),    FnRule {
+        meta: RuleMeta::new(
+            HD006,
+            memptr_not_resized::NAME,
+            memptr_not_resized::GROUP,
+            memptr_not_resized::DESCRIPTION,
+        )
+        .with_default_severity(memptr_not_resized::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(memptr_not_resized::check_shared),
+    },
+];
 
 /// A syntactic strict rule: context-free, and in preview until its
 /// false-positive rate on a real corpus is measured.

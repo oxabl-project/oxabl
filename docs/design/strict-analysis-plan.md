@@ -109,6 +109,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | HD003 | persistent-procedure-leak | `RUN PERSISTENT` without a matching `DELETE PROCEDURE` or owner | No |
 | HD004 | memptr-not-freed | `SET-SIZE` greater than zero without `SET-SIZE` 0 | No |
 | HD005 | missing-widget-pool | Dynamic objects created with no widget pool scoped to the procedure | Yes |
+| HD006 | memptr-not-resized | `SET-SIZE(m) = n` on a local MEMPTR that every path reaches already sized and not set to 0 | No |
 | NL001 | unknown-in-comparison | Possibly-unknown value in a comparison or `IF` condition | No |
 | NL002 | unknown-propagation | Possibly-unknown value in arithmetic or string concatenation | No |
 | NL003 | field-after-failed-find | Buffer field used after `FIND NO-ERROR` without an `AVAILABLE` check | No |

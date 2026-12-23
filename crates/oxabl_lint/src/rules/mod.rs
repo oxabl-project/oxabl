@@ -39,6 +39,7 @@ pub mod lock_upgrade_in_loop;
 pub mod locked_never_true;
 pub mod member_call_mismatch;
 pub mod memptr_not_freed;
+pub mod memptr_not_resized;
 pub mod metaschema_write;
 pub mod missing_no_undo;
 pub mod missing_return;
@@ -278,3 +279,6 @@ pub const PF009: &str = "PF009";
 
 /// Diagnostic code for `time-format-decimal` (PF010).
 pub const PF010: &str = "PF010";
+
+/// Diagnostic code for `memptr-not-resized` (HD006).
+pub const HD006: &str = "HD006";

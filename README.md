@@ -136,6 +136,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - persistent-procedure-leak
     - memptr-not-freed
     - missing-widget-pool
+    - memptr-not-resized
 - Unknown values (strict.nulls, NL)
     - field-after-failed-find
     - unknown-in-comparison

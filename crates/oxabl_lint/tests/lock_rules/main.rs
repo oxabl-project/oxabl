@@ -22,6 +22,7 @@ mod db009_class_buffer_unpositioned;
 mod db010_condition_always_false;
 mod doc_examples;
 mod gate;
+mod hd006_memptr_not_resized;
 mod lk001_default_lock;
 mod lk002_class_buffer;
 mod lk002_lock_outlives_transaction;

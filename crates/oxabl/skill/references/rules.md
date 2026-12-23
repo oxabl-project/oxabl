@@ -67,6 +67,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes, or that a public method runs into the same private field again on every call. |
 | HD004 | `memptr-not-freed` | `strict.handles` | A MEMPTR given a size and never set back to 0. |
 | HD005 | `missing-widget-pool` | `strict.handles` | Dynamic objects created with no widget pool scoped to the procedure. |
+| HD006 | `memptr-not-resized` | `strict.handles` | `SET-SIZE(m) = n` on a local MEMPTR that every path reaches already sized and not set to 0, which does nothing (OpenEdge keeps the old size). Silent when both sizes are the same constant, or when a call, `COPY-LOB`, an assignment or an `OUTPUT` argument touches the variable between. |
 | NL001 | `unknown-in-comparison` | `strict.nulls` | A possibly unknown variable in an ordering comparison or condition. |
 | NL002 | `unknown-propagation` | `strict.nulls` | A possibly unknown variable in arithmetic that is stored or displayed. |
 | NL003 | `field-after-failed-find` | `strict.nulls` | A buffer field used after a FIND ... NO-ERROR that may have failed, with no AVAILABLE test. |
