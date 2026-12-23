@@ -52,6 +52,8 @@
 //! | Statement in `FOR EACH tt USE-INDEX ib` | Passes |
 //! | --- | --- |
 //! | `tt.b = tt.b + 10` (also with `ASSIGN`, `+=`, `10 + tt.b`) | endless |
+//! | `tt.b -= 10` | 3 |
+//! | `tt.b *= 2` | endless |
 //! | `tt.b = 100` | 6 |
 //! | `tt.b = 2` | 4 |
 //! | `tt.b = tt.b - 10` | 3 |
@@ -61,17 +63,40 @@
 //! | `BY tt.c BY tt.a` (a sort) with `tt.c = tt.c + 10` | 3 |
 //!
 //! An assignment to a field that the walked index holds is reported when it
-//! sets a constant, or adds a positive number to the field (a record moves
-//! ahead, or is read again at its new key).
+//! adds a positive number to the field (a record moves ahead), or sets a
+//! constant and the body does something else (a record is read again at its new
+//! key, and a second pass over it repeats the other statements). On a table of
+//! three records, `FOR EACH tt USE-INDEX ixn: tt.n = 100.` read each record
+//! twice (6 passes with a counter) and left the same table as `REPEAT
+//! PRESELECT`, and so did `IF tt.n <> 100 THEN tt.n = 100.`; with `tt.m = tt.m
+//! + 1` in the body every `m` was 2.
+//!
+//! In a `FOR EACH tt WHERE tt.g = "4" USE-INDEX ixn` the body `ASSIGN tt.g =
+//! "5" tt.n = tt.n + 10` ran 3 passes, also as two statements in either order,
+//! and with the walk of an index on `g`: the record no longer matches. Without
+//! the change of `g` the loop ran past 50. A change of `g` under an `IF` that
+//! never holds ran past 50 too.
 //!
 //! Not reported:
 //!
 //! - a field that the `WHERE` fixes by equality (`WHERE tt.b = 2` with
-//!   `tt.b = 5` ran 1 pass, for the one record: it leaves the range), and a constant
-//!   that the other terms of the `WHERE` put out of range (`WHERE tt.b < 50`
-//!   with `tt.b = 100`: 3 passes);
+//!   `tt.b = 5` ran 1 pass, for the one record: it leaves the range), and a
+//!   constant that the other terms of the `WHERE` put out of range (`WHERE
+//!   tt.b < 50` with `tt.b = 100`: 3 passes);
+//! - a loop that assigns a field the `WHERE` fixes by equality (or the field
+//!   of an `OF` join) on every path from the reported assignment to the next
+//!   pass: the record leaves the range. When only some paths assign it, the
+//!   rule reports, as the loop can go round;
+//! - a constant, when the body holds only `IF`, `CASE`, `DO` and assignments
+//!   of constants to the walked buffer: the second pass writes the same
+//!   values (a test that reads the assigned field can choose another branch the
+//!   second time; the rule does not follow that);
+//! - the empty string for a character field: it sorts before every other text,
+//!   so the record moves behind the cursor (`tt.s = ""` over an index on
+//!   `(g, s)` read each of four records once, one of them unknown; `tt.s = ?`
+//!   read three of them twice);
 //! - a value that the rule cannot tell moves ahead: another expression, a
-//!   subtraction, an unknown value;
+//!   subtraction (`-=` too), a product, an unknown value;
 //! - a loop that leaves on every path after the assignment, a `LEAVE` or a
 //!   `RETURN` after it;
 //! - an assignment of a field the walked index does not hold (`tt.a` while the
@@ -156,18 +181,31 @@ pub fn check_shared(
         let Some(&(_, body, where_clause)) = loops.found.iter().find(|f| f.0 == stmt) else {
             continue;
         };
-        let walk = Walk {
+        let mut walk = Walk {
             ctx,
             scopes,
             read,
             buffer,
             conditions: where_clause.map(|w| conditions(ctx.pools, w)),
+            assigned: Vec::new(),
+            acts: false,
         };
         let mut assigns = Assigns {
             pools: ctx.pools,
             found: Vec::new(),
         };
         walk_block(&mut assigns, ctx.pools, body);
+        walk.assigned = assigns
+            .found
+            .iter()
+            .filter_map(|a| Some((a.stmt, walk.assigned_field(ctx.pools.expr(a.target))?)))
+            .collect();
+        let mut acts = Acts {
+            walk: &walk,
+            acts: false,
+        };
+        walk_block(&mut acts, ctx.pools, body);
+        walk.acts = acts.acts;
         for assign in assigns.found {
             out.extend(walk.finding(&assign, flow.unit(read.effect.unit), stmt));
         }
@@ -377,6 +415,9 @@ fn value_of(pools: &AstPools, value: ExprId, field: &str) -> Option<Value> {
     let named = |id: ExprId| field_name(pools, id).is_some_and(|n| n == field);
     match pools.expr(value).kind {
         ExpressionKind::Literal(Literal::Boolean(_)) => None,
+        // The empty string sorts before every other text: the record moves
+        // behind the cursor, or stays.
+        ExpressionKind::Literal(Literal::String(s)) if pools.names.get(s.value).is_empty() => None,
         ExpressionKind::Literal(_) => Some(Value::Constant(integer(pools, value))),
         ExpressionKind::Negate(inner) if integer(pools, inner).is_some() => {
             Some(Value::Constant(integer(pools, value)))
@@ -401,6 +442,85 @@ struct Walk<'a> {
     read: &'a ForRead<'a>,
     buffer: BufferId,
     conditions: Option<Conditions>,
+    /// The folded fields of the walked buffer that the body assigns anywhere,
+    /// with the statement of each assignment.
+    assigned: Vec<(NodeId, String)>,
+    /// The body does more than assign constants to the walked buffer under
+    /// `IF` and `DO`: a second pass over a record can do something else.
+    acts: bool,
+}
+
+/// Whether a body has a statement that a second pass over one record does not
+/// repeat to no effect.
+struct Acts<'a> {
+    walk: &'a Walk<'a>,
+    acts: bool,
+}
+
+impl Visitor for Acts<'_> {
+    fn statement(&mut self, stmt: &Statement) -> bool {
+        let pools = self.walk.ctx.pools;
+        let constant_to_buffer = |target: ExprId, value: ExprId| {
+            is_constant(pools, value) && self.walk.assigned_field(pools.expr(target)).is_some()
+        };
+        let quiet = match &stmt.kind {
+            StatementKind::If { .. }
+            | StatementKind::Case { .. }
+            | StatementKind::Do { .. }
+            | StatementKind::Block(_) => true,
+            StatementKind::Assignment { target, value } => {
+                let assign = Assignment {
+                    stmt: stmt.id,
+                    target: *target,
+                    value: *value,
+                };
+                compound_of(self.walk.ctx, &assign) == Compound::Plain
+                    && constant_to_buffer(*target, *value)
+            }
+            StatementKind::Assign { assignments } => pools
+                .assigns(*assignments)
+                .iter()
+                .all(|pair| constant_to_buffer(pair.target, pair.value)),
+            _ => false,
+        };
+        self.acts |= !quiet;
+        true
+    }
+}
+
+/// The operator of an assignment: the parser stores `f += n`, `f -= n` and the
+/// others as `f = n`, so the text between the target and the value says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Compound {
+    Plain,
+    Add,
+    Other,
+}
+
+fn compound_of(ctx: &AnalysisContext, assign: &Assignment) -> Compound {
+    let (target, value) = (ctx.pools.expr(assign.target), ctx.pools.expr(assign.value));
+    let between = ctx
+        .source
+        .get(target.span.end as usize..value.span.start as usize)
+        .unwrap_or("");
+    let operator: String = between
+        .chars()
+        .filter(|c| matches!(c, '+' | '-' | '*' | '/' | '='))
+        .collect();
+    match operator.as_str() {
+        "=" => Compound::Plain,
+        "+=" => Compound::Add,
+        _ => Compound::Other,
+    }
+}
+
+/// A literal, or a minus sign in front of one.
+fn is_constant(pools: &AstPools, id: ExprId) -> bool {
+    match pools.expr(id).kind {
+        ExpressionKind::Literal(_) => true,
+        ExpressionKind::Negate(inner) => is_constant(pools, inner),
+        _ => false,
+    }
 }
 
 impl Walk<'_> {
@@ -414,7 +534,18 @@ impl Walk<'_> {
         if !choice.parts.iter().any(|p| p.field == field) || choice.fixed.contains(&field) {
             return None;
         }
-        let value = value_of(pools, assign.value, &field)?;
+        let value = match compound_of(self.ctx, assign) {
+            Compound::Plain => value_of(pools, assign.value, &field)?,
+            // The parser keeps the operand of `+=` and drops the sign: `f += n`
+            // is `f` plus a positive `n`.
+            Compound::Add if positive(pools, assign.value) => Value::Ahead,
+            Compound::Add | Compound::Other => return None,
+        };
+        // A constant gives the same value on the second pass: it matters only
+        // when something else in the body acts again.
+        if matches!(value, Value::Constant(_)) && !self.acts {
+            return None;
+        }
         if let Some(conditions) = &self.conditions {
             if conditions.opaque.contains(&field) {
                 return None;
@@ -426,7 +557,17 @@ impl Walk<'_> {
                 }
             }
         }
-        if !loops_again(cfg, assign.stmt, for_stmt) {
+        // An assignment of a field that the `WHERE` fixes by equality takes
+        // the record out of the range: it is not read again. A pass that
+        // reaches the reported assignment and the next pass without one is
+        // needed.
+        let leaving: Vec<NodeIx> = self
+            .assigned
+            .iter()
+            .filter(|(_, f)| *f != field && choice.fixed.contains(f))
+            .flat_map(|(stmt, _)| cfg.nodes_of(*stmt).iter().copied())
+            .collect();
+        if !loops_again(cfg, assign.stmt, for_stmt, &|n| leaving.contains(&n)) {
             return None;
         }
         let written = super::handle_support::quote(self.ctx.source, target.span);
@@ -465,20 +606,12 @@ impl Walk<'_> {
     }
 }
 
-/// Whether the loop can run its next pass after the statement `stmt`: its head
-/// is reachable by the normal flow of control. An error that the block undoes
-/// and retries reads the same record again, so it is not a pass.
-fn loops_again(cfg: &Cfg, stmt: NodeId, for_stmt: NodeId) -> bool {
-    let Some(head) = cfg
-        .nodes_of(for_stmt)
-        .iter()
-        .copied()
-        .find(|&n| cfg.node(n).kind == NodeKind::Head)
-    else {
-        return false;
-    };
+/// The nodes that normal control flow reaches from `starts` without entering an
+/// `avoid` node. An error that the block undoes and retries reads the same
+/// record again, so the edges of a condition and a retry do not count.
+fn flow_from(cfg: &Cfg, starts: &[NodeIx], avoid: &dyn Fn(NodeIx) -> bool) -> Vec<bool> {
     let mut seen = vec![false; cfg.node_count()];
-    let mut stack: Vec<NodeIx> = cfg.nodes_of(stmt).to_vec();
+    let mut stack: Vec<NodeIx> = starts.to_vec();
     for n in &stack {
         seen[n.index()] = true;
     }
@@ -488,10 +621,32 @@ fn loops_again(cfg: &Cfg, stmt: NodeId, for_stmt: NodeId) -> bool {
                 edge.kind,
                 EdgeKind::Raise(_) | EdgeKind::Catch | EdgeKind::Throw | EdgeKind::Retry
             );
-            if flows && !std::mem::replace(&mut seen[edge.to.index()], true) {
+            if flows && !avoid(edge.to) && !std::mem::replace(&mut seen[edge.to.index()], true) {
                 stack.push(edge.to);
             }
         }
     }
-    seen[head.index()]
+    seen
+}
+
+/// Whether the loop can run its next pass after the statement `stmt` having
+/// run in this one, on a path that enters no `avoid` node: the head reaches
+/// the statement, and the statement reaches the head.
+fn loops_again(cfg: &Cfg, stmt: NodeId, for_stmt: NodeId, avoid: &dyn Fn(NodeIx) -> bool) -> bool {
+    let Some(head) = cfg
+        .nodes_of(for_stmt)
+        .iter()
+        .copied()
+        .find(|&n| cfg.node(n).kind == NodeKind::Head)
+    else {
+        return false;
+    };
+    let nodes = cfg.nodes_of(stmt);
+    let from_head = flow_from(cfg, &[head], avoid);
+    let entered: Vec<NodeIx> = nodes
+        .iter()
+        .copied()
+        .filter(|n| from_head[n.index()] && !avoid(*n))
+        .collect();
+    !entered.is_empty() && flow_from(cfg, &entered, avoid)[head.index()]
 }

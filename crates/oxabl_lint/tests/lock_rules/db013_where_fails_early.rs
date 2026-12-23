@@ -14,6 +14,8 @@ DEFINE TEMP-TABLE tt NO-UNDO FIELD a AS INTEGER FIELD s AS CHARACTER FIELD d AS 
 DEFINE TEMP-TABLE uu NO-UNDO FIELD a AS INTEGER.
 DEFINE VARIABLE c AS CHARACTER NO-UNDO.
 DEFINE VARIABLE n AS INTEGER NO-UNDO.
+DEFINE VARIABLE i AS INTEGER NO-UNDO.
+DEFINE VARIABLE d AS CHARACTER NO-UNDO.
 DEFINE VARIABLE ex AS INTEGER EXTENT 3 NO-UNDO.
 DEFINE VARIABLE hv AS HANDLE NO-UNDO.
 DEFINE VARIABLE o AS Progress.Json.ObjectModel.JsonObject NO-UNDO.
@@ -62,7 +64,7 @@ fn the_message_names_the_call_the_test_and_the_error() {
     );
     assert_eq!(
         labels(&src, &diags[0]),
-        [(9, "`c` is tested here".to_string())]
+        [(11, "`c` is tested here".to_string())]
     );
     let at = diags[0].span.span;
     assert_eq!(&src[at.start as usize..at.end as usize], "INTEGER(c)");
@@ -288,4 +290,71 @@ fn nothing_is_reported_after_a_recovered_parse_or_a_lost_include() {
     assert!(check_with_recovered(run, super::ACCESS_SCHEMA, &broken).is_empty());
     let lost = format!("@\n{HEAD}{body}");
     assert!(check_lost_include(run, super::ACCESS_SCHEMA, &lost).is_empty());
+}
+
+#[test]
+fn a_position_is_guarded_by_a_test_that_names_it_or_the_list_blank() {
+    // OpenEdge 12.8.9: `i > 2 OR ... ENTRY(i, list)` raised 560 for `i` = 3 and
+    // the list `a,b`; `c = "" OR ... ENTRY(2, c)` raised 560 too (blank list).
+    for left in [
+        "i > 2",
+        "i = 0",
+        "c = \"\"",
+        "c <> \"\"",
+        "c = ?",
+        "NUM-ENTRIES(c) = 0",
+        "NUM-ENTRIES(c) < i",
+    ] {
+        let body = format!("FOR EACH tt WHERE {left} OR tt.s = ENTRY(i, c):\nEND.");
+        assert_eq!(lines_of(&body), [1], "{left}");
+    }
+}
+
+#[test]
+fn a_test_of_the_list_for_anything_else_does_not_guard_a_position() {
+    // `DO i = 1 TO NUM-ENTRIES(c): FOR EACH tt WHERE c = "*" OR ... ENTRY(i, c)`
+    // raised nothing: the position is in the list, and `c = "*"` says nothing
+    // about it.
+    for left in ["c = \"*\"", "c BEGINS \"a\"", "d = \"x\"", "n = 1"] {
+        let body = format!("FOR EACH tt WHERE {left} OR tt.s = ENTRY(i, c):\nEND.");
+        assert!(lines_of(&body).is_empty(), "{left}");
+    }
+}
+
+#[test]
+fn a_counter_that_ends_at_num_entries_of_the_list_is_silent() {
+    // The same loop with the position named in the test: nothing raised for a
+    // list of one entry or of two.
+    let inside = |header: &str| {
+        format!("{header}\n  FOR EACH tt WHERE i > 1 OR tt.s = ENTRY(i, c):\n  END.\nEND.")
+    };
+    assert!(lines_of(&inside("DO i = 1 TO NUM-ENTRIES(c):")).is_empty());
+    assert!(lines_of(&inside("DO i = 2 TO NUM-ENTRIES(c):")).is_empty());
+    // The controls: another end, another list, a start below 1, a step, a
+    // block that is not around the statement.
+    for header in [
+        "DO i = 1 TO 5:",
+        "DO i = 1 TO NUM-ENTRIES(d):",
+        "DO i = 0 TO NUM-ENTRIES(c):",
+        "DO i = 1 TO NUM-ENTRIES(c) BY 2:",
+        "DO i = n TO NUM-ENTRIES(c):",
+    ] {
+        assert_eq!(lines_of(&inside(header)), [2], "{header}");
+    }
+    let after = "DO i = 1 TO NUM-ENTRIES(c):\n  n = n + 1.\nEND.\n\
+                 FOR EACH tt WHERE i > 1 OR tt.s = ENTRY(i, c):\nEND.";
+    assert_eq!(lines_of(after), [4]);
+    // A `FIND` inside the block is silent too, and a nested block is around.
+    assert!(lines_of("DO i = 1 TO NUM-ENTRIES(c):\n  DO n = 1 TO 2:\n    FIND FIRST tt WHERE i > 1 OR tt.s = ENTRY(i, c) NO-ERROR.\n  END.\nEND.").is_empty());
+}
+
+#[test]
+fn a_subscript_needs_a_test_that_names_it() {
+    // `n = 0 OR ... ex[n]` raised 26; a test of anything else did not guard.
+    assert_eq!(
+        lines_of("FOR EACH tt WHERE n = 0 OR tt.a = ex[n]:\nEND."),
+        [1]
+    );
+    assert!(lines_of("FOR EACH tt WHERE c = \"x\" OR tt.a = ex[n]:\nEND.").is_empty());
+    assert!(lines_of("FOR EACH tt WHERE i = 1 OR tt.a = ex[n]:\nEND.").is_empty());
 }

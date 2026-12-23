@@ -216,8 +216,7 @@ fn db011_with_an_unread_base_class() {
     silent_with_an_unread_base_class(oxabl_lint::first_with_by::run, DB011);
 }
 
-const DB012: &str =
-    "FOR EACH Customer USE-INDEX Region EXCLUSIVE-LOCK:\n    Customer.Region = \"x\".\nEND.\n";
+const DB012: &str = "FOR EACH Customer USE-INDEX Region EXCLUSIVE-LOCK:\n    Customer.Region = Customer.Region + \"x\".\nEND.\n";
 
 #[test]
 fn db012_after_a_lost_include() {

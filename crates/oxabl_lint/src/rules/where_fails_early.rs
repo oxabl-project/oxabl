@@ -71,6 +71,15 @@
 //!   value (`c = ""`) before `INTEGER(c)` or `DECIMAL(c)`: the call raises for
 //!   no value that the test keeps out;
 //! - division by zero (`n = 0 OR 10 / n`);
+//! - `ENTRY(i, list)` behind a test that does not bear on the position. The
+//!   test must name the position (`i > 2`), or test the list for a blank value
+//!   or for `NUM-ENTRIES(list)`. `DO i = 1 TO NUM-ENTRIES(c): FOR EACH tt WHERE
+//!   c = "*" OR tt.s = ENTRY(i, c)` ran with a list of one entry and with a
+//!   list of two and raised nothing, and so is silent, whatever the test names,
+//!   when `i` is the counter of an enclosing `DO` that runs from 1 or more to
+//!   `NUM-ENTRIES` of the same list with no step. `ENTRY(i, c)` with `i` = 3
+//!   and the list `a,b` raised 560 behind `i > 2`;
+//! - an array subscript behind a test that does not name the subscript;
 //! - a handle variable (`NOT VALID-HANDLE(hv) OR hv:PRIVATE-DATA = "x"` with an
 //!   unknown handle), and a method of an object that the program never tested;
 //! - a `CAN-FIND` (`CAN-FIND(FIRST tt WHERE c = "abc" OR tt.a = INTEGER(c))`
@@ -112,6 +121,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
     }
     let mut statements = Statements {
         model: Model { sem, ctx },
+        counted: Vec::new(),
         out: Vec::new(),
     };
     walk_block(&mut statements, ctx.pools, program);
@@ -122,19 +132,52 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
 /// The `WHERE` of each `FOR` and `FIND`.
 struct Statements<'a> {
     model: Model<'a>,
+    /// The counted `DO` blocks met so far.
+    counted: Vec<Counted>,
     out: Vec<Diagnostic>,
+}
+
+/// A block `DO v = 1 TO NUM-ENTRIES(list)`: inside it `ENTRY(v, list)` is
+/// always a position of the list.
+struct Counted {
+    span: Span,
+    /// The counter and the list, folded.
+    var: String,
+    list: String,
 }
 
 impl Visitor for Statements<'_> {
     fn statement(&mut self, stmt: &Statement) -> bool {
+        if let StatementKind::Do {
+            loop_var: Some(var),
+            from: Some(from),
+            to: Some(to),
+            by,
+            ..
+        } = &stmt.kind
+            && let Some(list) = self.counted_list(*from, *to, *by)
+        {
+            self.counted.push(Counted {
+                span: stmt.span,
+                var: self.model.pools().ident(*var).to_ascii_lowercase(),
+                list,
+            });
+        }
         let where_clause = match &stmt.kind {
             StatementKind::ForEach { where_clause, .. }
             | StatementKind::Find { where_clause, .. } => *where_clause,
             _ => None,
         };
         if let Some(where_clause) = where_clause {
+            let counted: Vec<(&str, &str)> = self
+                .counted
+                .iter()
+                .filter(|c| c.span.start <= stmt.span.start && stmt.span.end <= c.span.end)
+                .map(|c| (c.var.as_str(), c.list.as_str()))
+                .collect();
             let mut pairs = Pairs {
                 model: self.model,
+                counted: &counted,
                 reported: Vec::new(),
                 can_finds: Vec::new(),
                 out: &mut self.out,
@@ -142,6 +185,29 @@ impl Visitor for Statements<'_> {
             walk_expression(&mut pairs, self.model.ctx.pools, where_clause);
         }
         true
+    }
+}
+
+impl Statements<'_> {
+    /// The list, folded, of a counter that runs from a literal of 1 or more to
+    /// `NUM-ENTRIES(list)` with no step.
+    fn counted_list(&self, from: ExprId, to: ExprId, by: Option<ExprId>) -> Option<String> {
+        let pools = self.model.pools();
+        let one_or_more = matches!(
+            pools.expr(from).kind,
+            ExpressionKind::Literal(Literal::Integer(n)) if n.value >= 1
+        );
+        let ExpressionKind::FunctionCall { name, arguments } = pools.expr(to).kind else {
+            return None;
+        };
+        let [list] = pools.exprs(arguments) else {
+            return None;
+        };
+        let ExpressionKind::Identifier(list) = pools.expr(*list).kind else {
+            return None;
+        };
+        (one_or_more && by.is_none() && pools.ident(name).eq_ignore_ascii_case("num-entries"))
+            .then(|| pools.ident(list).to_ascii_lowercase())
     }
 }
 
@@ -301,6 +367,8 @@ fn function_raises(name: &str) -> Option<Raises> {
 /// The `OR` and `AND` of a `WHERE`.
 struct Pairs<'a> {
     model: Model<'a>,
+    /// The counters and lists of the `DO` blocks around the statement.
+    counted: &'a [(&'a str, &'a str)],
     /// The calls that a finding was made for.
     reported: Vec<Span>,
     /// The `CAN-FIND`s met so far: its `WHERE` raised nothing.
@@ -340,6 +408,7 @@ impl Pairs<'_> {
         let mut calls = Calls {
             model,
             left,
+            counted: self.counted,
             tests: variables,
             valid: &valid,
             found: Vec::new(),
@@ -428,6 +497,7 @@ fn folded(source: &str, span: Span) -> String {
 struct Calls<'a> {
     model: Model<'a>,
     left: ExprId,
+    counted: &'a [(&'a str, &'a str)],
     /// The variables that the left names.
     tests: &'a [Mention],
     /// The handle fields that `VALID-HANDLE` tests on the left.
@@ -447,7 +517,16 @@ impl Visitor for Calls<'_> {
                     return;
                 };
                 let args = pools.exprs(arguments).to_vec();
-                (raises, args.clone(), args)
+                // The position of `ENTRY` is its subject; the list is judged
+                // apart (see `list_guard`).
+                let subjects = match raises {
+                    Raises::Entry => args.iter().take(1).copied().collect(),
+                    _ => args.clone(),
+                };
+                if raises == Raises::Entry && self.walks_the_list(&args) {
+                    return;
+                }
+                (raises, args, subjects)
             }
             ExpressionKind::ArrayAccess { array, index } => {
                 (Raises::Subscript, vec![array, index], vec![index])
@@ -471,7 +550,13 @@ impl Visitor for Calls<'_> {
             return;
         }
         let subjects = model.read(&subjects).mentions;
-        let Some((named, test)) = self.guard_of(&subjects, raises) else {
+        let guard = self.guard_of(&subjects, raises).or_else(|| {
+            let ExpressionKind::FunctionCall { arguments, .. } = expr.kind else {
+                return None;
+            };
+            self.list_guard(pools.exprs(arguments))
+        });
+        let Some((named, test)) = guard else {
             return;
         };
         self.found.push(Found {
@@ -484,6 +569,90 @@ impl Visitor for Calls<'_> {
 }
 
 impl Calls<'_> {
+    /// Whether the position of `ENTRY(position, list)` is the counter of a
+    /// `DO` block around the statement that counts to `NUM-ENTRIES(list)`.
+    fn walks_the_list(&self, args: &[ExprId]) -> bool {
+        let pools = self.model.pools();
+        let [position, list] = args else {
+            return false;
+        };
+        let (ExpressionKind::Identifier(position), ExpressionKind::Identifier(list)) =
+            (pools.expr(*position).kind, pools.expr(*list).kind)
+        else {
+            return false;
+        };
+        let (position, list) = (
+            pools.ident(position).to_ascii_lowercase(),
+            pools.ident(list).to_ascii_lowercase(),
+        );
+        self.counted
+            .iter()
+            .any(|&(v, l)| v == position && l == list)
+    }
+
+    /// A test of the left that bears on the list of `ENTRY(position, list)`:
+    /// the list compared with a blank value, or `NUM-ENTRIES(list)`. The name
+    /// of the list in the call, and where the test names it.
+    fn list_guard(&self, args: &[ExprId]) -> Option<(Span, Span)> {
+        if self.tests.is_empty() {
+            return None;
+        }
+        let pools = self.model.pools();
+        let list = pools.expr(*args.get(1)?);
+        let (symbol, kind) = self.model.symbol(list)?;
+        if !is_variable(kind) {
+            return None;
+        }
+        struct Bears<'a> {
+            model: Model<'a>,
+            symbol: SymbolId,
+            at: Option<Span>,
+        }
+        impl Bears<'_> {
+            fn names(&self, id: ExprId) -> Option<Span> {
+                let expr = self.model.pools().expr(id);
+                matches!(self.model.symbol(expr), Some((s, _)) if s == self.symbol)
+                    .then_some(expr.span)
+            }
+
+            fn blank(&self, id: ExprId) -> bool {
+                let pools = self.model.pools();
+                match pools.expr(id).kind {
+                    ExpressionKind::Literal(Literal::Unknown(_)) => true,
+                    ExpressionKind::Literal(Literal::String(s)) => {
+                        pools.names.get(s.value).is_empty()
+                    }
+                    _ => false,
+                }
+            }
+        }
+        impl Visitor for Bears<'_> {
+            fn expression(&mut self, expr: &Expression) {
+                let pools = self.model.pools();
+                let found = match expr.kind {
+                    ExpressionKind::Equal(a, b) | ExpressionKind::NotEqual(a, b) => self
+                        .names(a)
+                        .filter(|_| self.blank(b))
+                        .or_else(|| self.names(b).filter(|_| self.blank(a))),
+                    ExpressionKind::FunctionCall { name, arguments }
+                        if pools.ident(name).eq_ignore_ascii_case("num-entries") =>
+                    {
+                        pools.exprs(arguments).first().and_then(|a| self.names(*a))
+                    }
+                    _ => None,
+                };
+                self.at = self.at.or(found);
+            }
+        }
+        let mut bears = Bears {
+            model: self.model,
+            symbol,
+            at: None,
+        };
+        walk_expression(&mut bears, pools, self.left);
+        bears.at.map(|test| (list.span, test))
+    }
+
     /// The mention of a subject that a test of the left names too, with where
     /// the test names it.
     fn guard_of(&self, subjects: &[Mention], raises: Raises) -> Option<(Span, Span)> {
