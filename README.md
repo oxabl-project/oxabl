@@ -162,6 +162,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - buffer-compare-mode
     - set-parameter-output
     - find-next-not-caught
+    - import-dynamic-extent
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)

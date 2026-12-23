@@ -31,6 +31,7 @@ pub mod find_next_not_caught;
 pub mod find_not_unique;
 pub mod handle_not_deleted;
 pub mod implicit_transaction;
+pub mod import_dynamic_extent;
 pub mod json_write_output;
 pub mod lob_field_misuse;
 pub mod lock_outlives_transaction;
@@ -270,3 +271,6 @@ pub const PF007: &str = "PF007";
 
 /// Diagnostic code for `find-next-not-caught` (PF008).
 pub const PF008: &str = "PF008";
+
+/// Diagnostic code for `import-dynamic-extent` (PF009).
+pub const PF009: &str = "PF009";

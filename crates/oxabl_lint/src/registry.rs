@@ -37,9 +37,9 @@ use crate::rules::{
     whole_index_scan,
 };
 use crate::rules::{
-    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, app_error_without_number,
-    assign_when_order, buffer_compare_mode, empty_then, find_next_not_caught, json_write_output,
-    run_surplus_parenthesis, set_parameter_output,
+    PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, app_error_without_number,
+    assign_when_order, buffer_compare_mode, empty_then, find_next_not_caught,
+    import_dynamic_extent, json_write_output, run_surplus_parenthesis, set_parameter_output,
 };
 use crate::shared::RunShared;
 
@@ -1383,6 +1383,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         find_next_not_caught::DESCRIPTION,
         find_next_not_caught::DEFAULT_SEVERITY,
         find_next_not_caught::run,
+    ),    strict_rule(
+        PF009,
+        import_dynamic_extent::NAME,
+        import_dynamic_extent::GROUP,
+        import_dynamic_extent::DESCRIPTION,
+        import_dynamic_extent::DEFAULT_SEVERITY,
+        import_dynamic_extent::run,
     ),];
 
 /// A syntactic strict rule: context-free, and in preview until its
