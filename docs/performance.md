@@ -466,8 +466,9 @@ perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/er
 
 ## The lexer
 
-The lexer reads each word once with a byte loop and asks the keyword matcher
-(`crates/oxabl_lexer/src/keywords.rs`) for its kind. On the `medium`
+The lexer finds the end of each word (`crates/oxabl_lexer/src/scan.rs`) and
+asks the keyword matcher (`crates/oxabl_lexer/src/keywords.rs`) for its kind.
+On the `medium`
 workspace, 8.6 M of the 18.2 M tokens of the expanded text are words, so the
 matcher runs for about half of the tokens.
 
@@ -493,6 +494,41 @@ folded words) cost as much as the `memcmp`, because the fold of each byte and
 the masks cost as much as the calls; and `#[inline(always)]` on the whole of
 `read_next_token` with `read_next_kind` inlined in it, which added 5% to the
 instructions of `tokenize`.
+
+### The end of a word
+
+ABL words and lines are short. In a 50 MiB expanded `erp` text of 8.9 M tokens,
+words are 49% of the bytes with a mean length of 5.9 (80% are 8 bytes or less),
+89% of the runs of white space are one byte, and block comments (mean 37 bytes)
+are 20% of the bytes.
+
+`scan::plain_word_end` classifies 16 bytes at once where the target has vector
+compares in its baseline (x86_64, aarch64). It is plain Rust on a `[u8; 16]`
+with no branch or table, which the compiler turns into vector compares, so it
+needs no intrinsic, run-time detection or `unsafe`. The intrinsics of
+`std::arch` are not an option: a call of one is `unsafe` outside a function with
+`#[target_feature]`, also when the build target has the feature. Other targets,
+wasm32 among them, keep the byte loop, which is also the oracle of the block
+form. With the two changes below, the lex of the text above costs 16% fewer
+instructions (callgrind) and 8% less time:
+
+- a token offset is a truncation, not a `u32::try_from`: each constructor of
+  `Lexer` asserts that the source length fits;
+- the rule that a text which ends in a `&DEFINE` value gives `PreprocEnd` before
+  `Eof` is tested where the end is read, not after each token.
+
+A crate with `unsafe` intrinsics was not made. The one waste left in the block
+scan is that the compiler reads the vector back through the stack instead of one
+`pmovmskb`, at most about 2% of the lex, and an AVX2 block of 32 bytes has
+nothing to skip in words of 6 bytes.
+
+Tries that did not pay, in instructions of that lex (1.38 G after the changes
+above): a fast path for no white space or one space before a token (+30 M); one
+dispatch for white space and the first byte of a token (+29 M, same time); a
+push loop bounded by the capacity of the vector (+36 M); `read_next_kind`
+inline (-16 M, 1%, and it is then copied into the iterator); one branch for the
+compares of the keyword probe (+2 M); a 16-byte head before the `memchr3` of a
+string (-3 M); a 64-byte head before the `memchr2` of a comment (+5 M).
 
 ## The parser's expressions
 
