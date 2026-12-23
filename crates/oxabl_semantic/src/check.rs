@@ -231,6 +231,21 @@ impl<'a> CheckWalker<'a> {
                 }
                 self.walk_block(*body, bs);
             }
+            StatementKind::OpenQuery {
+                records,
+                by,
+                max_rows,
+                ..
+            } => {
+                for record in self.pools.stmts.query_records(*records) {
+                    if let Some(w) = record.where_clause {
+                        self.check_expression(w, scope);
+                    }
+                }
+                for &e in self.pools.exprs(*by).iter().chain(max_rows.iter()) {
+                    self.check_expression(e, scope);
+                }
+            }
             StatementKind::Find {
                 key_value,
                 where_clause,

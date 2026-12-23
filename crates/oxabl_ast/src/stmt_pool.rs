@@ -17,7 +17,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
 
-use crate::{AssignPair, HeaderRecord, JoinRecord, RunArgument, Statement};
+use crate::{AssignPair, HeaderRecord, JoinRecord, QueryRecord, RunArgument, Statement};
 
 /// Compact 4-byte handle into a [`StmtPool`].
 ///
@@ -137,6 +137,11 @@ range_handle!(
     JoinRecordList,
     "joined records"
 );
+range_handle!(
+    /// Contiguous slice of [`QueryRecord`]s stored inside a [`StmtPool`].
+    QueryRecordList,
+    "query records"
+);
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StmtId>() == 4);
@@ -154,6 +159,9 @@ const _: () = assert!(std::mem::size_of::<HeaderRecordList>() == 8);
 const _: () = assert!(std::mem::size_of::<JoinRecordList>() == 8);
 const _: () = assert!(std::mem::size_of::<HeaderRecord>() <= 24);
 const _: () = assert!(std::mem::size_of::<JoinRecord>() <= 20);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<QueryRecordList>() == 8);
+const _: () = assert!(std::mem::size_of::<QueryRecord>() <= 40);
 
 /// Borrow `len` items from `start` of `items`, or panic with a message that
 /// names the handle and the pool it was given. A handle that is out of range
@@ -200,6 +208,7 @@ pub struct StmtPool {
     run_args: Vec<RunArgument>,
     header_records: Vec<HeaderRecord>,
     join_records: Vec<JoinRecord>,
+    query_records: Vec<QueryRecord>,
 }
 
 impl StmtPool {
@@ -212,6 +221,7 @@ impl StmtPool {
             run_args: Vec::new(),
             header_records: Vec::new(),
             join_records: Vec::new(),
+            query_records: Vec::new(),
         }
     }
 
@@ -225,6 +235,7 @@ impl StmtPool {
             run_args: Vec::new(),
             header_records: Vec::new(),
             join_records: Vec::new(),
+            query_records: Vec::new(),
         }
     }
 
@@ -288,6 +299,17 @@ impl StmtPool {
         }
         let (start, len) = append(&mut self.join_records, items, "JoinRecordList");
         JoinRecordList { start, len }
+    }
+
+    /// Store a slice of [`QueryRecord`]s contiguously and return its
+    /// [`QueryRecordList`].
+    #[inline]
+    pub fn push_query_records(&mut self, items: &[QueryRecord]) -> QueryRecordList {
+        if items.is_empty() {
+            return QueryRecordList::EMPTY;
+        }
+        let (start, len) = append(&mut self.query_records, items, "QueryRecordList");
+        QueryRecordList { start, len }
     }
 
     /// Look up `id`, returning `None` if out of bounds or [`StmtId::DUMMY`].
@@ -362,6 +384,14 @@ impl StmtPool {
     #[inline]
     pub fn join_records(&self, list: JoinRecordList) -> &[JoinRecord] {
         range(&self.join_records, list.start, list.len, "JoinRecordList")
+    }
+
+    /// Borrow the [`QueryRecord`]s represented by `list`.
+    ///
+    /// Panics if `list` does not belong to this pool.
+    #[inline]
+    pub fn query_records(&self, list: QueryRecordList) -> &[QueryRecord] {
+        range(&self.query_records, list.start, list.len, "QueryRecordList")
     }
 
     /// The statements of `list`, in order.

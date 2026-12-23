@@ -505,6 +505,21 @@ mod paths {
                         self.walk(*o);
                     }
                 }
+                SK::OpenQuery {
+                    records,
+                    by,
+                    max_rows,
+                    ..
+                } => {
+                    let records = self.pools.stmts.query_records(*records);
+                    for e in records.iter().filter_map(|record| record.where_clause) {
+                        read(self, e);
+                    }
+                    reads(self, *by);
+                    if let Some(e) = max_rows {
+                        read(self, *e);
+                    }
+                }
                 SK::Find {
                     key_value,
                     where_clause,

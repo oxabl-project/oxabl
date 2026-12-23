@@ -365,6 +365,21 @@ pub(crate) fn effects<'a>(s: &'a Statement, pools: &'a AstPools, src: &str) -> E
                 });
             }
         }
+        SK::OpenQuery {
+            records,
+            by,
+            max_rows,
+            ..
+        } => {
+            let records = pools.stmts.query_records(*records);
+            let wheres = records.iter().filter_map(|record| record.where_clause);
+            for e in wheres.chain(pools.exprs(*by).iter().copied()) {
+                scan(e, pools, src, &mut out);
+            }
+            if let Some(e) = max_rows {
+                scan(*e, pools, src, &mut out);
+            }
+        }
         SK::Skipped { names, .. } if !names.is_empty() => out.push(Effect::Skipped(names)),
         SK::CopyLob {
             target,

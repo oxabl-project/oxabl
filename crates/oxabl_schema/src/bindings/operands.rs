@@ -58,7 +58,8 @@ pub fn statement_operands<'s>(
     let mut regions: SmallVec<[Span; 4]> = SmallVec::from_slice(ranges);
     let mut places = Places::Uniform(Operand::Tail);
     match &stmt.kind {
-        StatementKind::Skipped { .. } => {
+        // The text of an `OPEN QUERY` says where each name stands, modelled or not.
+        StatementKind::Skipped { .. } | StatementKind::OpenQuery { .. } => {
             regions.push(stmt.span);
             places = Places::of(form);
         }

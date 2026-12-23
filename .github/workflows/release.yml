@@ -47,7 +47,7 @@ jobs:
           token: ${{ secrets.RELEASE_TOKEN }}
 
   build:
-    name: Build & Verify
+    name: Build
     needs: release-please
     if: ${{ needs.release-please.outputs.releases_created == 'true' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
@@ -57,8 +57,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
+      # No tests: the merge queue ran the full suite on this code.
       - run: cargo build --workspace --release
-      - run: cargo test --workspace --release
 
   publish:
     name: Publish to crates.io
