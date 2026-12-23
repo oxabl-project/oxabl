@@ -452,6 +452,16 @@ impl DynamicCalls {
         self.name_strings.contains(&name.to_ascii_lowercase())
     }
 
+    /// Whether a member `name` can be reached by a string that is its name: by
+    /// a `Subscribe` of it, or by a call that reads a member name from a value.
+    pub fn member_read_by_string(&self, name: &str) -> bool {
+        let reads = self.dynamic_invoke
+            || self.dynamic_property
+            || self.member_reflection
+            || self.subscribed_computed;
+        self.subscribed.contains(&name.to_ascii_lowercase()) || reads && self.string_names(name)
+    }
+
     /// Whether a `RUN` of the workspace names r-code of the program whose file
     /// has the stem `stem`.
     pub fn runs_rcode_of(&self, stem: &str) -> bool {
@@ -1222,6 +1232,31 @@ fn receiver(source: &str, toks: &[&Token], colon: usize, decls: &Decls) -> Recei
 /// block header before a statement that starts with the same word.
 fn after_attribute_colon(tokens: &[Token], at: usize) -> bool {
     at > 0 && tokens[at - 1].kind == Kind::Colon && tokens[at - 1].end == tokens[at].start
+}
+
+/// Whether `content`, of a string, is `name` or a list of names that holds it.
+pub fn is_named_by(content: &str, name: &str) -> bool {
+    is_name_list(content)
+        && content
+            .split(',')
+            .any(|part| part.eq_ignore_ascii_case(name))
+}
+
+/// The string literals of `source` that are `name`, or a list that holds it.
+pub fn name_strings(source: &str, name: &str) -> Vec<Span> {
+    oxabl_lexer::tokenize(source)
+        .iter()
+        .filter(|token| token.kind == Kind::StringLiteral)
+        .filter(|token| {
+            token
+                .text(source)
+                .is_some_and(|content| is_named_by(content, name))
+        })
+        .map(|token| Span {
+            start: token.start,
+            end: token.end,
+        })
+        .collect()
 }
 
 /// Whether `content` is a name, or a list of names with commas and no space.

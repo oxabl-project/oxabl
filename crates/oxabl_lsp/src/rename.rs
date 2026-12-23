@@ -327,12 +327,12 @@ impl Render {
         if !edits.skipped.is_empty() {
             notify_skipped(&self.sender, &edits.skipped, self.skips_shown.first());
         }
-        if let Some(summary) = edits.computed_summary() {
+        if let Some(warning) = edits.run_time_warning() {
             drop(self.sender.send(Message::Notification(Notification {
                 method: lsp_types::notification::ShowMessage::METHOD.to_string(),
                 params: serde_json::json!({
                     "type": MessageType::WARNING,
-                    "message": format!("oxabl: {summary}"),
+                    "message": format!("oxabl: {warning}"),
                 }),
             })));
         }

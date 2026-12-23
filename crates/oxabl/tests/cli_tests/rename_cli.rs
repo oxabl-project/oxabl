@@ -195,6 +195,38 @@ fn a_computed_call_is_warned_of_on_stderr_with_its_first_places_and_the_whole_co
 }
 
 #[test]
+fn strings_and_computed_calls_are_one_warning_with_one_limit_and_the_whole_counts() {
+    let dynamic = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nRUN VALUE(c).\n".to_string()
+        + &"MESSAGE \"doWork\".\n".repeat(11);
+    let (_dir, root) = project(&[
+        ("lib.p", LIB.as_bytes()),
+        ("main.p", MAIN.as_bytes()),
+        ("dyn.p", dynamic.as_bytes()),
+    ]);
+    let out = rename(&root, "main.p:3:5", "doTask", &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(
+        fs::read_to_string(root.join("dyn.p")).unwrap(),
+        dynamic,
+        "{err}"
+    );
+    assert_eq!(err.matches("warning:").count(), 1, "{err}");
+    assert!(
+        err.contains("1 call(s) with a computed name and 11 string(s) can reach `doWork`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("dyn.p:2: RUN VALUE with a computed name"),
+        "{err}"
+    );
+    assert!(err.contains("dyn.p:3: a string holds `doWork`"), "{err}");
+    let listed = err.lines().filter(|line| line.contains("dyn.p:")).count();
+    assert_eq!(listed, 10, "{err}");
+    assert!(err.contains("and 2 more"), "{err}");
+}
+
+#[test]
 fn a_bad_place_is_a_usage_error() {
     let (_dir, root) = project(&[("main.p", MAIN.as_bytes())]);
     assert_eq!(rename(&root, "main.p", "x", &[]).status.code(), Some(2));

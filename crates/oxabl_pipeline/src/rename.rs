@@ -22,14 +22,18 @@ mod schema;
 mod text;
 
 pub use class::ClassSubject;
+pub use scan::in_definition;
 pub(crate) use text::without_comments;
 pub use text::{ClassNames, ClassText, ProgramText, class_text};
+
+use oxabl_index::calls::is_named_by;
 
 use crate::navigate::Key;
 use crate::references::{file_name as file_name_of, find_selected};
 use crate::schema_document::SchemaObject;
 use crate::{
-    Gap, Navigation, Occurrence, OutlineKind, Reach, ReferenceMemo, Referent, UnitReferences,
+    DynamicUse, Gap, Navigation, Occurrence, OutlineKind, Reach, ReferenceMemo, Referent,
+    UnitReferences,
 };
 
 /// What a rename is about: the referent, and the kind of its declaration.
@@ -314,6 +318,7 @@ impl Navigation<'_, '_> {
             reasons.extend(class.and_then(|class| self.another_type(class, new_name, &found)));
         }
         reasons.extend(self.old_name_reasons(subject));
+        found.dynamic.extend(self.run_time_strings(subject));
         if let Some((include, times)) = self.repeated_include(&found) {
             reasons.push(format!(
                 "the include {include} is expanded {times} times and has a place of the name: \
@@ -373,13 +378,6 @@ impl Navigation<'_, '_> {
     fn old_name_reasons(&self, subject: &RenameSubject) -> Vec<String> {
         let old = &subject.referent.name;
         let mut reasons = Vec::new();
-        // The strings of a class are judged by their own rules, in every file.
-        if subject.class.is_none() && self.string_holds(old) {
-            reasons.push(format!(
-                "a string holds `{old}`: the compiler can read a string as a name at run \
-                 time (`BUFFER-FIELD(\"...\")`, `RUN VALUE(\"...\")`, a query string)"
-            ));
-        }
         if let Some(file) = self.inactive_holding(old) {
             reasons.push(format!(
                 "`{old}` is written in a branch of {file} that the preprocessor does not \
@@ -490,18 +488,29 @@ impl Navigation<'_, '_> {
             .then(|| format!("`{new_name}` is the name of a field of a database table"))
     }
 
-    /// Whether a string literal of the expanded text holds `name` as a word.
-    fn string_holds(&self, name: &str) -> bool {
-        let text = &self.expanded.text;
-        self.parsed()
-            .tokens
-            .iter()
-            .filter(|token| token.kind == Kind::StringLiteral)
-            .any(|token| {
-                token
-                    .text(text)
-                    .is_some_and(|content| holds_word(content, name))
-            })
+    /// The strings of the unit that can name `subject` at run time, which a
+    /// rename warns of. A query string, `BUFFER-FIELD` or `CREATE BUFFER` reads
+    /// the name of data or of a function as a word of a longer text. A
+    /// procedure or a member is read by a string that is its name. Nothing
+    /// reads the name of another kind. A class has its own rules, in every
+    /// file (`docs/design/rename.md`, "Strings").
+    fn run_time_strings(&self, subject: &RenameSubject) -> Vec<DynamicUse> {
+        if subject.class.is_some() {
+            return Vec::new();
+        }
+        let name = &subject.referent.name;
+        match subject.kind {
+            OutlineKind::TempTable
+            | OutlineKind::Field
+            | OutlineKind::Buffer
+            | OutlineKind::Function => self.string_places(name, holds_word),
+            OutlineKind::Procedure
+            | OutlineKind::Method
+            | OutlineKind::Property
+            | OutlineKind::Event => self.string_places(name, is_named_by),
+            _ if subject.referent.is_class_member() => self.string_places(name, is_named_by),
+            _ => Vec::new(),
+        }
     }
 }
 

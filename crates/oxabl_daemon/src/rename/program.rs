@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxabl_common::canonical_path;
-use oxabl_pipeline::{ProgramText, Span, Target, in_name};
+use oxabl_pipeline::{DynamicUse, ProgramText, Span, Target, in_definition, in_name};
 use oxabl_workspace::FileSystem;
 
 use super::Move;
@@ -230,6 +230,38 @@ fn lower_part(part: &std::ffi::OsStr) -> String {
     part.to_string_lossy().to_ascii_lowercase()
 }
 
+/// Whether the path `place` in `file` is in a string that only the runtime
+/// reads, which the rename warns of. A `.df` file names a trigger procedure,
+/// a `RUN "x.p"` is a plain statement and a preprocessor definition is code.
+fn read_at_run_time(
+    file: &Path,
+    read: &ProgramText<'_>,
+    place: &Written<'_>,
+    context: Context<'_>,
+) -> bool {
+    let schema = file
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("df"));
+    matches!(context, Context::String(_))
+        && !schema
+        && !read.runs(place.start, place.stem.start)
+        && !in_definition(read.code(), place.stem.start)
+}
+
+fn warn(answer: &mut ReferenceAnswer, file: &Path, text: &Arc<str>, at: Span, what: String) {
+    answer
+        .texts
+        .entry(file.to_path_buf())
+        .or_insert_with(|| Arc::clone(text));
+    answer.dynamic.push(DynamicUse {
+        place: Target {
+            path: file.to_path_buf(),
+            span: Some(at),
+        },
+        what,
+    });
+}
+
 /// Cut each place to the stem of the path it writes.
 fn trim_locations(answer: &mut ReferenceAnswer, stem: &str) {
     for target in &mut answer.locations {
@@ -342,13 +374,25 @@ impl Check {
             && own.any(|relative| relative.eq_ignore_ascii_case(&path))
     }
 
+    /// Whether `place` is in the string of a `RUN VALUE` that writes the path
+    /// of the program below an include directory, and nothing else.
+    fn runs_value(&self, text: &ProgramText<'_>, place: &Written<'_>) -> bool {
+        let Some(content) = text.string_at(place.stem.start) else {
+            return false;
+        };
+        let content = content.replace('\\', "/");
+        let mut own = self.program.relative().into_iter();
+        text.runs_value(place.stem.start)
+            && own.any(|relative| relative.eq_ignore_ascii_case(&content))
+    }
+
     /// The places of one source or `.df` file: gives the places to edit that the
     /// search does not list.
-    fn source(&mut self, answer: &ReferenceAnswer, file: &Path, text: &str) -> Vec<Span> {
+    fn source(&mut self, answer: &mut ReferenceAnswer, file: &Path, text: &Arc<str>) -> Vec<Span> {
         let read = ProgramText::new(text);
         let code = read.code();
         let at = |offset: u32| format!("{}:{}", file.display(), line_of(text, offset));
-        let listed = |span: Span| {
+        let listed = |answer: &ReferenceAnswer, span: Span| {
             answer.locations.iter().any(|place| {
                 place.path == file
                     && place
@@ -360,7 +404,7 @@ impl Check {
         for place in written(code, &self.program.stem) {
             let context = context_of(&read, place.stem.start);
             let bare = place.directories.is_empty() && place.extension.is_none();
-            if listed(place.stem) {
+            if listed(answer, place.stem) {
                 self.bare |= bare;
                 continue;
             }
@@ -377,8 +421,16 @@ impl Check {
                 && place.extension.is_some_and(|extension| {
                     extension.eq_ignore_ascii_case(&self.program.extension)
                 });
-            if include || (file == self.program.file && self.runs_itself(&read, &place)) {
+            let runs_itself = file == self.program.file && self.runs_itself(&read, &place);
+            if include || runs_itself || self.runs_value(&read, &place) {
                 edits.push(place.stem);
+            } else if read_at_run_time(file, &read, &place, context) {
+                let what = format!(
+                    "a string holds `{}`, which can mean `{}`",
+                    place.text,
+                    self.name()
+                );
+                warn(answer, file, text, place.stem, what);
             } else {
                 self.reasons.push(format!(
                     "{} writes `{}`, which can mean `{}`, in a place that a rename does not \
@@ -389,12 +441,18 @@ impl Check {
                 ));
             }
         }
-        self.taken(file, text, &read);
+        self.taken(answer, file, text, &read);
         edits
     }
 
     /// The places of one file that write the new name already.
-    fn taken(&mut self, file: &Path, text: &str, read: &ProgramText<'_>) {
+    fn taken(
+        &mut self,
+        answer: &mut ReferenceAnswer,
+        file: &Path,
+        text: &Arc<str>,
+        read: &ProgramText<'_>,
+    ) {
         let Some(new) = self.new.clone() else { return };
         if new.eq_ignore_ascii_case(&self.program.stem) {
             return;
@@ -405,7 +463,16 @@ impl Check {
         let code = read.code();
         for place in written(code, &new) {
             let context = context_of(read, place.stem.start);
-            if self.program.meant_by(code, &place, &new, context) {
+            if !self.program.meant_by(code, &place, &new, context) {
+                continue;
+            }
+            if read_at_run_time(file, read, &place, context) {
+                let what = format!(
+                    "a string holds `{}`, which would run the renamed program",
+                    place.text
+                );
+                warn(answer, file, text, place.stem, what);
+            } else {
                 self.reasons.push(format!(
                     "{}:{} writes `{}`, which would run the renamed program",
                     file.display(),

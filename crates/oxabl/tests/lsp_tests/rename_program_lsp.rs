@@ -2,8 +2,11 @@
 //! (`docs/design/rename.md`, "Programs"): every place that runs or names it, the
 //! file, and each reason that refuses.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use crate::rename_class_lsp::{Workspace, apply, ask, byte_at, position};
-use crate::rename_lsp::{computed_warning, rename_with_messages};
+use crate::rename_lsp::{rename_with_messages, run_time_warning};
 use crate::session;
 
 use serde_json::json;
@@ -198,8 +201,25 @@ fn refused_for(config: &str, files: &[(&str, &str)], parts: &[&str]) {
     }
 }
 
+/// The warning and the new texts of the rename of `lib/worker.p` to `helper` in
+/// a workspace of `files`, beside the worker and one `RUN` of it.
+#[track_caller]
+fn warned(files: &[(&str, &str)]) -> (String, BTreeMap<PathBuf, String>) {
+    let user = "RUN lib/worker.p (1).\n";
+    let mut all = vec![("lib/worker.p", WORKER), ("u.p", user)];
+    all.extend_from_slice(files);
+    let ws = Workspace::new(CONFIG, &all);
+    let mut session = ws.session();
+    let file = ws.path("u.p");
+    session.open(&file, user);
+    let (answer, _, shown) = rename_with_messages(&mut session, &file, user, "worker", 0, "helper");
+    let applied = apply(&answer);
+    let warning = run_time_warning(&shown).unwrap_or_else(|| panic!("no warning: {shown:?}"));
+    (warning.clone(), applied.texts)
+}
+
 #[test]
-fn a_string_that_can_mean_the_program_is_refused() {
+fn a_string_that_can_mean_the_program_is_warned_of() {
     for text in [
         "MESSAGE \"lib/worker.p\".\n",
         "MESSAGE \"see worker.p now\".\n",
@@ -210,12 +230,50 @@ fn a_string_that_can_mean_the_program_is_refused() {
         "IF PROGRAM-NAME(1) MATCHES \"*worker*\" THEN MESSAGE 1.\n",
         "MESSAGE \"/worker\".\n",
     ] {
-        refused_for(
-            CONFIG,
-            &[("x.p", text)],
-            &["x.p:", "which can mean `lib/worker.p`"],
+        let (warning, texts) = warned(&[("x.p", text)]);
+        let place = format!("x.p:{}: a string holds `", text.lines().count());
+        assert!(warning.contains(&place), "{text}: {warning}");
+        assert!(
+            warning.contains("which can mean `lib/worker.p`"),
+            "{text}: {warning}"
         );
+        assert_eq!(texts.len(), 1, "only the RUN of u.p: {texts:?}");
     }
+}
+
+#[test]
+fn a_string_that_would_run_the_renamed_program_is_warned_of() {
+    let (warning, _) = warned(&[("x.p", "MESSAGE \"lib/helper.p\".\n")]);
+    assert!(
+        warning.contains("x.p:1: a string holds `lib/helper.p`, which would run"),
+        "{warning}"
+    );
+}
+
+#[test]
+fn a_run_value_of_the_exact_path_is_edited_and_one_in_a_handle_is_warned_of() {
+    let x = "RUN VALUE(\"lib/worker.p\") (1).\n\
+        RUN VALUE(\"lib\\worker.p\") (1).\n\
+        RUN VALUE(\"lib/worker.p\") IN THIS-PROCEDURE.\n";
+    let (warning, texts) = warned(&[("x.p", x)]);
+    let edited = "RUN VALUE(\"lib/helper.p\") (1).\n\
+        RUN VALUE(\"lib\\helper.p\") (1).\n\
+        RUN VALUE(\"lib/worker.p\") IN THIS-PROCEDURE.\n";
+    let found = texts.iter().find(|(path, _)| path.ends_with("x.p"));
+    assert_eq!(found.map(|(_, text)| text.as_str()), Some(edited));
+    assert!(
+        warning.contains("1 string(s)") && warning.contains("x.p:3"),
+        "{warning}"
+    );
+}
+
+#[test]
+fn a_string_in_a_preprocessor_definition_still_refuses_the_rename() {
+    refused_for(
+        CONFIG,
+        &[("x.p", "&SCOPED-DEFINE prog \"worker\"\nMESSAGE {&prog}.\n")],
+        &["x.p:1", "which can mean `lib/worker.p`"],
+    );
 }
 
 #[test]
@@ -235,7 +293,7 @@ fn a_computed_run_value_is_warned_of_at_its_place() {
         applied.moves,
         vec![(ws.path("lib/worker.p"), ws.path("lib/helper.p"))]
     );
-    let warning = computed_warning(&shown).expect("a warning");
+    let warning = run_time_warning(&shown).expect("a warning");
     assert!(
         warning.contains("1 call(s)") && warning.contains("x.p:2"),
         "{warning}"

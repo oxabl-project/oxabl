@@ -74,7 +74,7 @@ impl Navigation<'_, '_> {
                 .into_iter()
                 .map(|reason| Gap::in_unit(reason, root.clone())),
         );
-        found.dynamic = self.string_places(old);
+        found.dynamic = self.string_places(old, holds_word);
         found
     }
 
@@ -200,21 +200,20 @@ impl Navigation<'_, '_> {
         None
     }
 
-    /// The places of the string literals of the expanded text that hold `name`
-    /// as a whole word, each with the reason it is listed: the compiler can read
-    /// a string as a table or field name at run time (`BUFFER-FIELD("name")`,
-    /// a query string).
-    fn string_places(&self, name: &str) -> Vec<DynamicUse> {
+    /// The places of the string literals of the expanded text whose content
+    /// `names` says to hold `name`: the runtime can read such a string as the
+    /// name (`BUFFER-FIELD("name")`, a query string, `RUN VALUE`).
+    pub(super) fn string_places(
+        &self,
+        name: &str,
+        names: fn(&str, &str) -> bool,
+    ) -> Vec<DynamicUse> {
         let text = &self.expanded.text;
         self.parsed()
             .tokens
             .iter()
             .filter(|token| token.kind == Kind::StringLiteral)
-            .filter(|token| {
-                token
-                    .text(text)
-                    .is_some_and(|content| holds_word(content, name))
-            })
+            .filter(|token| token.text(text).is_some_and(|content| names(content, name)))
             .filter_map(|token| {
                 let span = VirtualSpan {
                     start: token.start,

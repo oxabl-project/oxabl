@@ -155,8 +155,9 @@ pub struct ReferenceAnswer {
     /// is. The rename of it is made by [`crate::rename::rename_schema_object`];
     /// the answer holds nothing else.
     pub schema: Option<SchemaObject>,
-    /// For the rename of a database table or field: the places that can name it
-    /// at run time, which the rename does not change.
+    /// For a rename: the places of the units that can name its subject at run
+    /// time, which the rename does not change. A class or program rename and
+    /// the strings of the whole workspace add theirs.
     pub dynamic: Vec<oxabl_pipeline::DynamicUse>,
 }
 
@@ -226,27 +227,6 @@ enum Local {
 struct Rename {
     subject: RenameSubject,
     new_name: String,
-}
-
-impl Rename {
-    /// Why the new name is unsafe for the workspace as a whole: a routine that
-    /// takes the name of a string that a callback, an event or a computed
-    /// `RUN` can read as a routine name.
-    fn workspace_reasons(&self, dynamic: &oxabl_index::calls::DynamicCalls) -> Vec<String> {
-        let routine = matches!(
-            self.subject.kind,
-            oxabl_pipeline::OutlineKind::Procedure | oxabl_pipeline::OutlineKind::Function
-        );
-        let new = &self.new_name;
-        let same = new.eq_ignore_ascii_case(&self.subject.referent.name);
-        if routine && !same && dynamic.string_names(new) {
-            return vec![format!(
-                "a string of the workspace is the name `{new}`: a callback, an event or a \
-                 `RUN VALUE` that names it would run the renamed routine"
-            )];
-        }
-        Vec::new()
-    }
 }
 
 /// Answer `query` for the unit `root` of the workspace at `session_root`.
@@ -449,11 +429,6 @@ pub fn answer_batch(
                     search.hidden = found.hidden;
                     search.blocking_files = found.blocking_files;
                     search.skipped_files = found.skipped;
-                    if let Some(rename) = &search.rename {
-                        search
-                            .hidden
-                            .extend(rename.workspace_reasons(graph.graph.dynamic_calls()));
-                    }
                     search.units = found.units;
                 }
                 Ok(Err(reason)) => {

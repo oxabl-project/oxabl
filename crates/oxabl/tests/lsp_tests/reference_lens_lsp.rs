@@ -2509,7 +2509,7 @@ fn renames(session: &mut Session, lib: &Path, name: &str) -> bool {
 /// The lens of each routine of `lib.p` says `reason` when the case reaches it,
 /// and has an exact count when it does not. A rename of the routine is refused
 /// in the first case and made in the second, except that a call with a computed
-/// name only warns.
+/// name and a string only warn.
 #[track_caller]
 fn routines_reached(what: &str, caller: &str, reason: &str, reached: &[&str]) {
     let ws = Workspace::new(&[
@@ -2535,10 +2535,10 @@ fn routines_reached(what: &str, caller: &str, reason: &str, reached: &[&str]) {
                 "{what}: nothing reaches `{name}`"
             );
         }
-        let computed = [RUN_VALUE, COMPUTED_EVENT, DYNAMIC_FUNCTION].contains(&reason);
+        let warned = [RUN_VALUE, COMPUTED_EVENT, DYNAMIC_FUNCTION, BY_STRING].contains(&reason);
         assert_eq!(
             renames(&mut session, &lib, name),
-            !marked || computed,
+            !marked || warned,
             "{what}: the rename of `{name}` and its lens `{title}` disagree"
         );
     }

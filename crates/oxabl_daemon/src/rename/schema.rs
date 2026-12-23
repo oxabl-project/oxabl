@@ -273,8 +273,9 @@ fn assemble(
         skipped: code.skipped,
         schema: Some(change),
         moved: None,
-        computed: Vec::new(),
-        computed_total: 0,
+        run_time: Vec::new(),
+        run_time_calls: 0,
+        run_time_strings: 0,
     }
 }
 

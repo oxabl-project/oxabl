@@ -2,7 +2,7 @@
 //! (`docs/design/rename.md`, "Classes and interfaces"): every use, the file, and
 //! each reason that refuses.
 
-use crate::rename_lsp::{computed_warning, rename_with_messages};
+use crate::rename_lsp::{rename_with_messages, run_time_warning};
 use crate::session;
 
 use std::collections::BTreeMap;
@@ -357,7 +357,7 @@ fn renamed_beside(name: &str, text: &str) {
 }
 
 #[test]
-fn a_string_that_is_the_name_in_another_place_is_refused() {
+fn a_string_that_is_the_name_in_another_place_is_warned_of() {
     for text in [
         "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nc = \"shop.order.Cart\".\n",
         "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nc = 'cart'.\n",
@@ -369,8 +369,20 @@ fn a_string_that_is_the_name_in_another_place_is_refused() {
         "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n\
          o = DYNAMIC-INVOKE(\"shop.order.Cart\", \"Add\").\n",
     ] {
-        refused_by("other.p", text, &["a string", "other.p"]);
+        let warning = warning_beside(PLAIN, "other.p", text);
+        let warning = warning.unwrap_or_else(|| panic!("no warning: {text}"));
+        let place = format!(
+            "other.p:{}: a string can mean `shop.order.Cart`",
+            text.lines().count()
+        );
+        assert!(warning.contains("1 string(s)"), "{text}: {warning}");
+        assert!(warning.contains(&place), "{text}: {warning}");
     }
+    refused_by(
+        "other.p",
+        "&SCOPED-DEFINE made \"Cart\"\nMESSAGE {&made}.\n",
+        &["other.p:1", "preprocessor definition"],
+    );
     renamed_beside(
         "other.p",
         "MESSAGE \"Cart is empty\" \"shop.order.Carts\".\n",
@@ -378,7 +390,7 @@ fn a_string_that_is_the_name_in_another_place_is_refused() {
 }
 
 /// The rename of `Cart` to `Trolley` in `class` and one more file goes through.
-/// The warning of the calls with a computed name, if it shows one.
+/// The warning of what can name the class at run time, if it shows one.
 #[track_caller]
 fn warning_beside(class: &str, name: &str, text: &str) -> Option<String> {
     let ws = Workspace::new(CONFIG, &[("shop/order/Cart.cls", class), (name, text)]);
@@ -389,7 +401,7 @@ fn warning_beside(class: &str, name: &str, text: &str) -> Option<String> {
         rename_with_messages(&mut session, &file, class, "Cart:", 0, "Trolley");
     let applied = apply(&answer);
     assert_eq!(applied.moves.len(), 1, "{applied:?}");
-    computed_warning(&shown).cloned()
+    run_time_warning(&shown).cloned()
 }
 
 #[test]

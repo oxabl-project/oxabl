@@ -445,7 +445,7 @@ fn a_dynamic_call_that_can_reach_the_name_warns_the_rename() {
     let (answer, _, shown) =
         rename_with_messages(&mut session, &path, &f, "fnTwice(3)", 0, "fnDouble");
     apply(&answer, &mut BTreeMap::new());
-    assert_eq!(computed_warning(&shown), None);
+    assert_eq!(run_time_warning(&shown), None);
 }
 
 #[test]
@@ -488,7 +488,7 @@ fn a_computed_call_anywhere_in_the_workspace_warns_the_rename_of_a_routine() {
         edited[&main].contains("RUN doWork IN hLibrary."),
         "{edited:?}"
     );
-    assert_eq!(computed_warning(&shown), None);
+    assert_eq!(run_time_warning(&shown), None);
 }
 
 #[test]
@@ -523,7 +523,7 @@ fn a_program_that_hands_out_its_handle_or_is_a_super_procedure_warns_the_rename(
     let mut files = BTreeMap::new();
     apply(&answer, &mut files);
     assert!(files[&path].contains("PROCEDURE doTask:"), "{files:?}");
-    assert_eq!(computed_warning(&shown), None);
+    assert_eq!(run_time_warning(&shown), None);
 }
 
 #[test]
@@ -565,23 +565,98 @@ fn a_run_of_r_code_that_sets_a_handle_makes_the_rename_of_its_routines_refuse() 
     assert!(files[&other].contains("PROCEDURE doThat:"), "{files:?}");
 }
 
-const STRINGS: &str = "DEFINE TEMP-TABLE ttEmp NO-UNDO\n\
-    \x20   FIELD empName AS CHARACTER.\n\
-    DEFINE VARIABLE hBuf AS HANDLE NO-UNDO.\n\
-    hBuf = BUFFER ttEmp:HANDLE.\n\
-    MESSAGE hBuf:BUFFER-FIELD(\"empName\"):BUFFER-VALUE.\n";
+#[test]
+fn a_string_that_holds_the_name_of_data_or_of_a_function_warns_the_rename() {
+    let table = "DEFINE TEMP-TABLE ttEmp NO-UNDO\n\
+        \x20   FIELD empName AS CHARACTER.\n\
+        DEFINE BUFFER bEmp FOR ttEmp.\n\
+        MESSAGE \"FOR EACH bEmp BY ttEmp.empName\".\n";
+    let function = "FUNCTION isOpen RETURNS LOGICAL ():\n    RETURN TRUE.\n\
+        END FUNCTION.\nMESSAGE \"WHERE isOpen() = TRUE\".\n";
+    for (file, text, needle, new_name, place) in [
+        (
+            "t.p",
+            table,
+            "ttEmp NO",
+            "ttStaff",
+            "t.p:4: a string holds `ttEmp`",
+        ),
+        (
+            "t.p",
+            table,
+            "empName AS",
+            "fullName",
+            "t.p:4: a string holds `empName`",
+        ),
+        (
+            "t.p",
+            table,
+            "bEmp FOR",
+            "bStaff",
+            "t.p:4: a string holds `bEmp`",
+        ),
+        (
+            "f.p",
+            function,
+            "isOpen",
+            "isShut",
+            "f.p:4: a string holds `isOpen`",
+        ),
+    ] {
+        let edited = warned_in(&[(file, text)], file, (needle, 0), new_name, &[place]);
+        let edited = edited.values().next().expect("an edited file");
+        // The declaration changes and the string keeps the old name.
+        assert!(edited.contains(new_name), "{edited}");
+        assert!(edited.contains(text.lines().last().unwrap()), "{edited}");
+    }
+}
 
 #[test]
-fn a_name_in_a_string_makes_the_rename_refuse() {
-    let ws = Workspace::new(&[("s.p", STRINGS)]);
-    let file = ws.path("s.p");
+fn a_string_that_is_the_name_of_a_local_procedure_warns_its_rename() {
+    let text = "PROCEDURE doWork:\nEND PROCEDURE.\n\
+        RUN VALUE(\"doWork\").\nMESSAGE \"doWork is done\".\n";
+    let ws = Workspace::new(&[("a.p", text)]);
+    let file = ws.path("a.p");
     let mut session = Session::start(&ws.root);
-    session.open(&file, STRINGS);
-    let message = refused(&mut session, &file, STRINGS, "empName AS", 0, "fullName");
-    assert!(message.contains("string"), "{message}");
-    // The variable is not named in any string.
-    let files = renamed(&mut session, &file, STRINGS, "hBuf AS", 0, "hBuffer");
-    assert!(files[&file].contains("hBuffer = BUFFER"));
+    session.open(&file, text);
+    let (answer, _, shown) =
+        rename_with_messages(&mut session, &file, text, "doWork:", 0, "doTask");
+    apply(&answer, &mut BTreeMap::new());
+    let warning = run_time_warning(&shown).expect("a warning");
+    assert!(
+        warning.contains("1 string(s) can reach `doWork`"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("a.p:3: a string holds `doWork`"),
+        "{warning}"
+    );
+}
+
+/// Nothing reads the name of a variable, a parameter, a stream or a frame from
+/// a string.
+#[test]
+fn a_string_that_holds_the_name_of_a_variable_or_a_frame_gives_no_warning() {
+    let text = "DEFINE INPUT PARAMETER cMode AS CHARACTER NO-UNDO.\n\
+        DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n\
+        DEFINE STREAM sOut.\n\
+        DEFINE FRAME fMain cName.\n\
+        cName = cMode.\n\
+        MESSAGE \"cName is empty\" \"cName\" \"cMode\" \"sOut\" \"fMain\".\n";
+    let ws = Workspace::new(&[("v.p", text)]);
+    let file = ws.path("v.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    for (needle, new_name) in [
+        ("cMode AS", "cKind"),
+        ("sOut.", "sLog"),
+        ("fMain cName", "fTop"),
+    ] {
+        let (answer, _, shown) =
+            rename_with_messages(&mut session, &file, text, needle, 0, new_name);
+        apply(&answer, &mut BTreeMap::new());
+        assert_eq!(run_time_warning(&shown), None, "{needle}");
+    }
 }
 
 const PREPROCESSED: &str = "&SCOPED-DEFINE sfx Name\n\
@@ -1015,7 +1090,7 @@ fn a_computed_call_that_can_reach_a_member_warns_its_rename() {
     // gives a class, not a member.
     let (answer, shown, _ws) = member_rename_beside("oDot:Unsubscribe(cName, cName, cName).");
     apply(&answer, &mut BTreeMap::new());
-    assert_eq!(computed_warning(&shown), None);
+    assert_eq!(run_time_warning(&shown), None);
     // The same call with two arguments can be a class event's, a reflection
     // call reaches a member by a name, and so does `DYNAMIC-INVOKE`.
     for call in [
@@ -1025,15 +1100,20 @@ fn a_computed_call_that_can_reach_a_member_warns_its_rename() {
     ] {
         let (answer, shown, _ws) = member_rename_beside(call);
         apply(&answer, &mut BTreeMap::new());
-        let warning = computed_warning(&shown).unwrap_or_else(|| panic!("{call}: {shown:?}"));
+        let warning = run_time_warning(&shown).unwrap_or_else(|| panic!("{call}: {shown:?}"));
         assert!(
             warning.contains("1 call(s)") && warning.contains("dyn.p:5"),
             "{call}: {warning}"
         );
     }
     // A string that is the name is a spelling that the rename does not edit.
-    let message = refusal(&member_rename_beside("DYNAMIC-INVOKE(oDot, \"Run\").").0);
-    assert!(message.contains("is the name `Run`"), "{message}");
+    let (answer, shown, _ws) = member_rename_beside("DYNAMIC-INVOKE(oDot, \"Run\").");
+    apply(&answer, &mut BTreeMap::new());
+    let warning = run_time_warning(&shown).unwrap_or_else(|| panic!("{shown:?}"));
+    assert!(
+        warning.contains("1 string(s)") && warning.contains("dyn.p:5: a string holds `Run`"),
+        "{warning}"
+    );
 }
 
 #[test]
@@ -1668,7 +1748,7 @@ fn a_super_procedure_in_the_workspace_makes_the_rename_of_a_routine_refuse() {
 }
 
 #[test]
-fn an_event_name_in_another_file_makes_the_rename_of_a_routine_refuse() {
+fn an_event_name_in_another_file_warns_the_rename_of_a_routine() {
     let a = "PROCEDURE onSaved:\n    MESSAGE \"saved\".\nEND PROCEDURE.\n";
     let subscribe = "SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\n";
     let head = "DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\n";
@@ -1691,16 +1771,16 @@ fn an_event_name_in_another_file_makes_the_rename_of_a_routine_refuse() {
         ),
     ] {
         let b = format!("{head}{body}");
-        refused_for(
-            what,
+        let edited = warned_in(
             &[("a.p", a), ("b.p", &b)],
             "a.p",
             ("onSaved:", 0),
             "onStored",
-            "a string of the workspace is the name `onSaved`",
+            &["b.p:", "a string holds `onSaved`"],
         );
+        assert_eq!(edited.len(), 1, "{what}: {edited:?}");
     }
-    // Another event name does not stop the rename.
+    // Another event name gives no warning.
     let b = "PUBLISH \"somethingElse\".\n";
     let ws = Workspace::new(&[("a.p", a), ("b.p", b)]);
     let path = ws.path("a.p");
@@ -1765,7 +1845,7 @@ fn an_event_statement_with_a_computed_name_warns_the_rename_of_a_routine() {
 }
 
 #[test]
-fn a_string_that_names_the_routine_in_another_file_makes_the_rename_refuse() {
+fn a_string_that_names_the_routine_in_another_file_warns_its_rename() {
     let a = "PROCEDURE onEnd:\n    MESSAGE \"end\".\nEND PROCEDURE.\n";
     for (what, b) in [
         (
@@ -1797,32 +1877,31 @@ fn a_string_that_names_the_routine_in_another_file_makes_the_rename_refuse() {
             "DEFINE INPUT PARAMETER hA AS HANDLE NO-UNDO.\n\
              DEFINE VARIABLE hQ AS HANDLE NO-UNDO.\nDEFINE VARIABLE hS AS HANDLE NO-UNDO.\n{b}"
         );
-        refused_for(
-            what,
+        let edited = warned_in(
             &[("a.p", a), ("b.p", &b)],
             "a.p",
             ("onEnd:", 0),
             "onStop",
-            "a string of the workspace is the name `onEnd`",
+            &["b.p:4: a string holds `onEnd`"],
         );
+        assert_eq!(edited.len(), 1, "{what}: {edited:?}");
     }
 }
 
 #[test]
-fn a_new_routine_name_that_a_string_of_the_workspace_has_is_refused() {
+fn a_new_routine_name_that_a_string_of_the_workspace_has_is_warned_of() {
     // A later `PUBLISH "helper"` would run the renamed routine.
     let a = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN doWork.\n";
     for b in [
         "SUBSCRIBE TO \"helper\" ANYWHERE.\n",
         "hQ:SET-CALLBACK(\"OFF-END\", \"helper\", hA).\n",
     ] {
-        refused_for(
-            b,
+        warned_in(
             &[("a.p", a), ("b.p", b)],
             "a.p",
             ("doWork:", 0),
             "helper",
-            "a string of the workspace is the name `helper`",
+            &["b.p:1: a string holds the new name `helper`"],
         );
     }
 }
@@ -2560,18 +2639,20 @@ fn rename_with_logs(
     }
 }
 
-/// The one warning of the calls with a computed name among the messages that a
-/// rename showed, if there is one.
+/// The one warning, among the messages that a rename showed, of what can name
+/// the renamed thing at run time and is not changed, if there is one.
 #[track_caller]
-pub(crate) fn computed_warning(shown: &[String]) -> Option<&String> {
-    let mut warnings = shown.iter().filter(|text| text.contains("computed name"));
+pub(crate) fn run_time_warning(shown: &[String]) -> Option<&String> {
+    let mut warnings = shown
+        .iter()
+        .filter(|text| text.contains("at run time and are not changed:"));
     let first = warnings.next();
     assert!(warnings.next().is_none(), "two warnings: {shown:?}");
     first
 }
 
-/// The rename of `needle` of `main` goes through, and its warning of the calls
-/// with a computed name holds each of `places`. The new texts.
+/// The rename of `needle` of `main` goes through, and its warning of what can
+/// name it at run time holds each of `places`. The new texts.
 #[track_caller]
 fn warned_in(
     files: &[(&str, &str)],
@@ -2589,7 +2670,7 @@ fn warned_in(
         rename_with_messages(&mut session, &file, text, needle, occurrence, new_name);
     let mut edited = BTreeMap::new();
     apply(&answer, &mut edited);
-    let warning = computed_warning(&shown).unwrap_or_else(|| panic!("no warning: {shown:?}"));
+    let warning = run_time_warning(&shown).unwrap_or_else(|| panic!("no warning: {shown:?}"));
     for place in places {
         assert!(warning.contains(place), "`{place}` is not in: {warning}");
     }
@@ -3161,17 +3242,16 @@ fn a_variable_that_has_the_name_of_an_event_is_not_renamed_with_it() {
 }
 
 #[test]
-fn an_event_that_reflection_can_name_is_refused() {
+fn an_event_that_reflection_can_name_is_warned_of() {
     let user = "DEFINE VARIABLE p AS CLASS Pub NO-UNDO.\np = NEW Pub().\n\
         MESSAGE p:GetClass():GetEvent(\"Changed\").\n";
-    let message = refused_in(
+    warned_in(
         &[("Pub.cls", PUBLISHER), ("use.p", user)],
         "Pub.cls",
-        "Changed SIGNATURE",
-        0,
+        ("Changed SIGNATURE", 0),
         "Moved",
+        &["use.p:3: a string holds `Changed`"],
     );
-    assert!(message.contains("reflection call"), "{message}");
 }
 
 const EVENT_BASE: &str = "CLASS app.EventBase ABSTRACT:\n\

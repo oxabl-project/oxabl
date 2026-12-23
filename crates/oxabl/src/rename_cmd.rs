@@ -182,22 +182,10 @@ fn print_refusal(new_name: &str, refused: oxabl_daemon::rename::RenameRefusal) {
     }
 }
 
-/// Warn of the calls with a computed name, which the rename did not change.
-fn print_computed(edits: &oxabl_daemon::rename::RenameEdits) {
-    if edits.computed_total == 0 {
-        return;
-    }
-    eprintln!(
-        "warning: {} call(s) with a computed name can reach `{}` at run time and are not \
-         changed:",
-        edits.computed_total, edits.old_name
-    );
-    for place in &edits.computed {
-        let line = place.line.map_or(String::new(), |line| format!(":{line}"));
-        eprintln!("  {}{line}: {}", place.path.display(), place.what);
-    }
-    if edits.computed_total > edits.computed.len() {
-        eprintln!("  and {} more", edits.computed_total - edits.computed.len());
+/// Warn of what can name the renamed thing at run time and was not changed.
+fn print_run_time(edits: &oxabl_daemon::rename::RenameEdits) {
+    if let Some(warning) = edits.run_time_warning() {
+        eprintln!("warning: {warning}");
     }
 }
 
@@ -331,7 +319,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
         return ExitCode::from(2);
     }
     print_renamed(options, &edits, &planned, places);
-    print_computed(&edits);
+    print_run_time(&edits);
     print_schema(&edits);
     print_skipped(&edits.skipped);
     ExitCode::SUCCESS

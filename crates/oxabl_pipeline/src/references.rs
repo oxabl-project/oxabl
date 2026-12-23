@@ -840,8 +840,8 @@ impl Referent {
                     handles = true;
                     // Each call that no search follows and that can reach the
                     // name: the lens shows the short text. A rename refuses
-                    // with the long one, and only warns of a call with a
-                    // computed name, which has none.
+                    // with the long one. A call with a computed name and a
+                    // string have none: a rename only warns of them.
                     let mut reached_by: Vec<(&str, Option<String>)> = Vec::new();
                     let mut by = |short, long: &str| {
                         reached_by.push((short, Some(long.to_string())));
@@ -873,15 +873,7 @@ impl Referent {
                     // `DYNAMIC-FUNCTION` or a computed `RUN` reads it as a
                     // routine name.
                     if dynamic.string_names(&self.name) || dynamic.names_event_string(&self.name) {
-                        by(
-                            STRING_SHORT,
-                            &format!(
-                                "a string of the workspace is the name `{}`: a callback, an \
-                                 event, a DYNAMIC-FUNCTION or a `RUN VALUE` can run the routine \
-                                 by it",
-                                self.name
-                            ),
-                        );
+                        reached_by.push((STRING_SHORT, None));
                     }
                     if dynamic.run_value {
                         reached_by.push((RUN_VALUE_SHORT, None));
@@ -948,22 +940,6 @@ impl Referent {
                     }
                     if unknown_calls {
                         note(UNKNOWN_FILE_SHORT);
-                    }
-                    // A string that is the name is a spelling that the rename
-                    // does not edit, when a call can read a member by it.
-                    let reads_strings = dynamic.dynamic_invoke
-                        || dynamic.dynamic_property
-                        || dynamic.member_reflection
-                        || dynamic.subscribed_computed;
-                    if dynamic.subscribed.contains(&self.name.to_ascii_lowercase())
-                        || reads_strings && dynamic.string_names(&self.name)
-                    {
-                        hide(&format!(
-                            "a string of the workspace is the name `{}`: a DYNAMIC-INVOKE, a \
-                             DYNAMIC-PROPERTY, a Subscribe or a reflection call can reach the \
-                             member by it",
-                            self.name
-                        ));
                     }
                     // A class that names the class can inherit the member, and
                     // so can a class that names that one.

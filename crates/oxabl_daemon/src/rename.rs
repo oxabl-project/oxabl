@@ -18,9 +18,9 @@ use std::sync::atomic::AtomicBool;
 use oxabl_pipeline::{HANDLE_GAP, OutlineKind, Span, check_new_name};
 
 mod class;
-mod computed;
 mod files;
 mod program;
+mod run_time;
 mod schema;
 
 pub use schema::rename_schema_object;
@@ -52,34 +52,40 @@ pub struct RenameEdits {
     /// For a class or an interface: its file, and the name the file gets once
     /// the texts are changed.
     pub moved: Option<(PathBuf, PathBuf)>,
-    /// The first calls with a computed name that can reach the renamed thing
-    /// at run time, which the rename does not change, and how many there are.
-    pub computed: Vec<DynamicUse>,
-    pub computed_total: usize,
+    /// The first places that can name the renamed thing at run time and that
+    /// the rename does not change: a call with a computed name, or a string.
+    pub run_time: Vec<DynamicUse>,
+    pub run_time_calls: usize,
+    pub run_time_strings: usize,
 }
 
 impl RenameEdits {
-    /// The warning of the calls with a computed name, with the first three.
-    pub fn computed_summary(&self) -> Option<String> {
-        if self.computed_total == 0 {
-            return None;
+    /// The warning of the places of `run_time`: how many there are, and each
+    /// of the first of them on a line of its own.
+    pub fn run_time_warning(&self) -> Option<String> {
+        let calls = format!("{} call(s) with a computed name", self.run_time_calls);
+        let strings = format!("{} string(s)", self.run_time_strings);
+        let what = match (self.run_time_calls, self.run_time_strings) {
+            (0, 0) => return None,
+            (0, _) => strings,
+            (_, 0) => calls,
+            _ => format!("{calls} and {strings}"),
+        };
+        let mut warning = format!(
+            "{what} can reach `{}` at run time and are not changed:",
+            self.old_name
+        );
+        for place in &self.run_time {
+            let line = place.line.map_or(String::new(), |line| format!(":{line}"));
+            let path = place.path.display();
+            warning.push_str(&format!("\n  {path}{line}: {}", place.what));
         }
-        let first: Vec<String> = self
-            .computed
-            .iter()
-            .take(3)
-            .map(|place| match place.line {
-                Some(line) => format!("{}:{line}", place.path.display()),
-                None => place.path.display().to_string(),
-            })
-            .collect();
-        Some(format!(
-            "{} call(s) with a computed name can reach `{}` at run time and are not changed, \
-             such as {}",
-            self.computed_total,
-            self.old_name,
-            first.join(", ")
-        ))
+        let total = self.run_time_calls + self.run_time_strings;
+        if total > self.run_time.len() {
+            let more = total - self.run_time.len();
+            warning.push_str(&format!("\n  and {more} more"));
+        }
+        Some(warning)
     }
 
     /// Every edit of the rename, by file: the places of `files` take `new_name`
@@ -322,30 +328,31 @@ pub fn rename_at(
     let held = (host, session_root);
     let resolved = answer.refusal.is_none();
     let (moved, renamed) = check_subject(held, &mut answer, (member, new_name), cancel)?;
-    let (computed, computed_total) = match renamed.filter(|_| new_name.is_some()) {
-        Some(renamed) => computed::places(held, &mut answer, renamed, cancel)?,
-        None => (Vec::new(), 0),
+    let run_time = match new_name {
+        Some(new_name) => run_time::places(held, &mut answer, renamed, new_name, cancel)?,
+        None => run_time::Places::default(),
     };
     if resolved && new_name.is_some() {
         check_places(held, &mut answer, moved.as_ref());
     }
     Ok(judge(&answer).map(|edits| RenameEdits {
         moved,
-        computed,
-        computed_total,
+        run_time: run_time.first,
+        run_time_calls: run_time.calls,
+        run_time_strings: run_time.strings,
         ..edits
     }))
 }
 
 /// The reasons that the kind of the renamed thing adds, the file that the
-/// rename moves, and what the computed calls can reach.
+/// rename moves, and what a computed call can reach.
 fn check_subject(
     held: Held<'_>,
     answer: &mut ReferenceAnswer,
     (member, new_name): (bool, Option<&str>),
     cancel: &AtomicBool,
-) -> Result<(Option<Move>, Option<computed::Renamed>), ReferenceError> {
-    use computed::Renamed;
+) -> Result<(Option<Move>, Option<run_time::Renamed>), ReferenceError> {
+    use run_time::Renamed;
     let resolved = answer.refusal.is_none();
     if let Some(class) = answer.class.clone().filter(|_| resolved) {
         let (moved, statics) = class::check(held, answer, &class, new_name, cancel)?;
@@ -517,6 +524,7 @@ fn absorb(into: &mut ReferenceAnswer, other: ReferenceAnswer) {
     into.bound_here.extend(other.bound_here);
     into.blocking_files.extend(other.blocking_files);
     into.skipped_files.extend(other.skipped_files);
+    into.dynamic.extend(other.dynamic);
     for (path, text) in other.texts {
         into.texts.entry(path).or_insert(text);
     }
@@ -592,8 +600,9 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         skipped: unique(&answer.skipped_files),
         schema: None,
         moved: None,
-        computed: Vec::new(),
-        computed_total: 0,
+        run_time: Vec::new(),
+        run_time_calls: 0,
+        run_time_strings: 0,
     })
 }
 
@@ -665,8 +674,9 @@ fn judge_schema(answer: &ReferenceAnswer) -> Outcome {
         skipped: unique(&answer.skipped_files),
         schema: None,
         moved: None,
-        computed: Vec::new(),
-        computed_total: 0,
+        run_time: Vec::new(),
+        run_time_calls: 0,
+        run_time_strings: 0,
     })
 }
 

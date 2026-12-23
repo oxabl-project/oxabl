@@ -183,7 +183,7 @@ pub use references::{
 };
 pub use rename::{
     ClassNames, ClassSubject, ClassText, ProgramText, RenameSubject, check_new_name, class_text,
-    holds_word, in_name,
+    holds_word, in_definition, in_name,
 };
 pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,

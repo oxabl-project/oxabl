@@ -50,8 +50,8 @@ pub struct ClassText {
     /// The strings that are the class name where a rename changes them: the
     /// last part of each.
     pub edits: Vec<Span>,
-    /// The first place of each other string that can mean the class.
-    pub string: Option<u32>,
+    /// Each other string that can mean the class.
+    pub strings: Vec<Span>,
     /// The places that write the full name in code, and whether a `USING`
     /// statement writes each.
     pub written: Vec<(Span, bool)>,
@@ -113,7 +113,10 @@ pub fn class_text(text: &str, names: &ClassNames<'_>) -> ClassText {
                     end: start + length,
                 });
             } else if names.meant_by(content) {
-                found.string.get_or_insert(token.start);
+                found.strings.push(Span {
+                    start: token.start,
+                    end: token.end,
+                });
             }
         }
     }
@@ -234,6 +237,25 @@ impl<'a> ProgramText<'a> {
         let written = self.code.get(..end).unwrap_or_default().trim_end();
         let word = written.rsplit(char::is_whitespace).next();
         word.is_some_and(|word| word.eq_ignore_ascii_case("RUN"))
+    }
+
+    /// Whether the string that holds `offset` is the whole name that a `RUN
+    /// VALUE` of a program reads. With `IN` it names an internal procedure.
+    pub fn runs_value(&self, offset: u32) -> bool {
+        let at = self.tokens.partition_point(|token| token.end <= offset);
+        let word = |at: usize, word: &str| {
+            self.tokens
+                .get(at)
+                .is_some_and(|token| self.is(token, word))
+        };
+        let Some(start) = at.checked_sub(3) else {
+            return false;
+        };
+        word(start, "RUN")
+            && word(start + 1, "VALUE")
+            && word(start + 2, "(")
+            && word(at + 1, ")")
+            && !word(at + 2, "IN")
     }
 
     /// Whether the file declares a procedure or a function `name`.

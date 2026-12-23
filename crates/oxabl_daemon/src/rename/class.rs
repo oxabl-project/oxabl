@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxabl_common::canonical_path;
-use oxabl_pipeline::{ClassNames, ClassSubject, ClassText, Span, Target, class_text, holds_word};
+use oxabl_pipeline::{
+    ClassNames, ClassSubject, ClassText, DynamicUse, Span, Target, class_text, holds_word,
+    in_definition,
+};
 use oxabl_workspace::FileSystem;
 
 use super::Move;
@@ -165,7 +168,7 @@ impl Check<'_> {
                 continue;
             };
             let found = class_text(&text, &self.names);
-            self.string_reasons((file, &text), &found);
+            self.strings(answer, (file, &text), &found.strings);
             let unread = !answer.searched.contains(file);
             let new = self.other_edits(answer, (file, &text), found, unread);
             if !new.is_empty() {
@@ -182,16 +185,36 @@ impl Check<'_> {
         Ok(())
     }
 
-    /// The reasons of the strings of one file.
-    fn string_reasons(&mut self, (file, text): (&Path, &str), found: &ClassText) {
+    /// The strings of one file that can mean the class and do not change: the
+    /// rename warns of them. One that a preprocessor definition holds stops it.
+    fn strings(
+        &mut self,
+        answer: &mut ReferenceAnswer,
+        (file, text): (&Path, &Arc<str>),
+        strings: &[Span],
+    ) {
         let name = &self.class.qualified;
-        let at = |offset: u32| format!("{}:{}", file.display(), line_of(text, offset));
-        if let Some(offset) = found.string {
-            self.reasons.push(format!(
-                "{} holds a string that can mean `{name}`: a rename changes a string only when \
-                 it is the full name that `GetClass` or `DYNAMIC-NEW` reads",
-                at(offset)
-            ));
+        for span in strings {
+            if in_definition(text, span.start) {
+                self.reasons.push(format!(
+                    "{}:{} holds `{name}` in a string of a preprocessor definition: a \
+                     `{{&...}}` that expands it writes the name where a rename cannot change it",
+                    file.display(),
+                    line_of(text, span.start)
+                ));
+                continue;
+            }
+            answer
+                .texts
+                .entry(file.to_path_buf())
+                .or_insert_with(|| Arc::clone(text));
+            answer.dynamic.push(DynamicUse {
+                place: Target {
+                    path: file.to_path_buf(),
+                    span: Some(*span),
+                },
+                what: format!("a string can mean `{name}`"),
+            });
         }
     }
 
