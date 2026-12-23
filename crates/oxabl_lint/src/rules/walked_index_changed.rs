@@ -67,7 +67,7 @@
 //! Not reported:
 //!
 //! - a field that the `WHERE` fixes by equality (`WHERE tt.b = 2` with
-//!   `tt.b = 5` ran 3 passes: the record leaves the range), and a constant
+//!   `tt.b = 5` ran 1 pass, for the one record: it leaves the range), and a constant
 //!   that the other terms of the `WHERE` put out of range (`WHERE tt.b < 50`
 //!   with `tt.b = 100`: 3 passes);
 //! - a value that the rule cannot tell moves ahead: another expression, a

@@ -127,8 +127,8 @@ fn a_value_that_does_not_move_ahead_is_silent() {
 
 #[test]
 fn a_field_that_the_where_fixes_is_silent() {
-    // `WHERE tt.b = 2` with `tt.b = 5` ran 3 passes: the record leaves the
-    // range. A constant that another term puts out of range did the same
+    // `WHERE tt.b = 2` with `tt.b = 5` ran 1 pass, for the one record: it
+    // leaves the range. A constant that another term puts out of range did the same
     // (`WHERE tt.b < 50` with `tt.b = 100`: 3 passes), and one that stays in
     // range ran 6 (`tt.b = 20`) as did `tt.b + 10` (15).
     assert!(found("FOR EACH tt WHERE tt.b = 2:\n  tt.b = 5.\nEND.").is_empty());
