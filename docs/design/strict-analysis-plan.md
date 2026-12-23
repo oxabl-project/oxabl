@@ -106,6 +106,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | DB012 | walked-index-changed | A `FOR EACH` that assigns a field of the index it walks, so a record can be read again | No |
 | DB013 | where-fails-early | A `WHERE` call that can raise, behind a test of its variable that cannot guard it: the term is computed before the search | No |
 | DB014 | preselect-never-ends | A `REPEAT` over a `PRESELECT` with `FIND NEXT ... NO-ERROR` and no way out | No |
+| DB015 | descending-inherited | A temp-table index component with no direction after a `DESCENDING` one, which is descending too | Yes, `Add DESCENDING` |
 | DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
 | DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |

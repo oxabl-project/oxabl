@@ -19,6 +19,7 @@ pub mod credential_stored_plain;
 pub mod database_ambiguous_table;
 pub mod default_lock;
 pub mod delete_not_in_finally;
+pub mod descending_inherited;
 pub mod dynamic_invoke;
 pub mod extent_out_of_range;
 pub mod field_after_failed_find;
@@ -207,6 +208,8 @@ pub const DB012: &str = "DB012";
 pub const DB013: &str = "DB013";
 /// Diagnostic code for `preselect-never-ends` (DB014).
 pub const DB014: &str = "DB014";
+/// Diagnostic code for `descending-inherited` (DB015).
+pub const DB015: &str = "DB015";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

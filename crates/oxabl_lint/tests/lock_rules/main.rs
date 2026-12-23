@@ -24,6 +24,7 @@ mod db011_first_with_by;
 mod db012_walked_index_changed;
 mod db013_where_fails_early;
 mod db014_preselect_never_ends;
+mod db015_descending_inherited;
 mod doc_examples;
 mod gate;
 mod lk001_default_lock;
