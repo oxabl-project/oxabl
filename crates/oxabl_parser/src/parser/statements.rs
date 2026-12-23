@@ -6858,82 +6858,42 @@ impl Parser<'_> {
         self.advance(); // consume `<`
         let mut parameters: Vec<TypeArgument> = Vec::new();
         let mut expect_name = true;
+        // Each pass moves at least one token or ends the loop.
         loop {
             if self.at_end() || self.at_generic_stop() {
-                self.record_error(ParseError {
-                    message: "Unclosed '<' in type parameters".to_string(),
-                    span: self.current_span(),
-                });
+                self.type_parameter_error("Unclosed '<' in type parameters");
                 break;
             }
             let kind = self.peek().kind;
             match kind {
-                Kind::GreaterThan => {
+                Kind::GreaterThan | Kind::Comma => {
                     if expect_name {
-                        self.record_error(ParseError {
-                            message: "Expected a type parameter name".to_string(),
-                            span: self.current_span(),
-                        });
-                    }
-                    self.advance();
-                    break;
-                }
-                Kind::Comma => {
-                    if expect_name {
-                        self.record_error(ParseError {
-                            message: "Expected a type parameter name".to_string(),
-                            span: self.current_span(),
-                        });
+                        self.type_parameter_error("Expected a type parameter name");
                     }
                     self.advance();
                     expect_name = true;
+                    if kind == Kind::GreaterThan {
+                        break;
+                    }
                 }
                 _ if expect_name && Self::is_word_kind(kind) => {
-                    let token = self.advance();
-                    parameters.push(TypeArgument {
-                        name: Identifier {
-                            span: Span {
-                                start: token.start,
-                                end: token.end,
-                            },
-                            name: self.intern_ident(token.start, token.end),
-                        },
-                        arguments: TypeArguments::default(),
-                    });
+                    parameters.push(self.type_parameter());
                     expect_name = false;
                 }
                 Kind::KwAs if !expect_name => {
                     self.advance();
                     let next = self.peek().kind;
                     if !(self.starts_type_argument(next) || Self::is_data_type_kind(next)) {
-                        self.record_error(ParseError {
-                            message: "Expected a type after AS in type parameters".to_string(),
-                            span: self.current_span(),
-                        });
+                        self.type_parameter_error("Expected a type after AS in type parameters");
                     }
                 }
                 _ if !expect_name && self.starts_type_argument(kind) => {
                     // A class of the constraint: `T AS pkg.Item<Other>`.
-                    match self.parse_class_qualified_name() {
-                        Ok(name) => {
-                            let arguments = self.parse_generic_type_args();
-                            if let Some(parameter) = parameters.last_mut() {
-                                parameter.arguments.0.push(TypeArgument { name, arguments });
-                            }
-                        }
-                        // A word-like token always reads as a name; keep the
-                        // loop moving all the same.
-                        Err(_) => {
-                            self.advance();
-                        }
-                    }
+                    self.constraint_class(&mut parameters);
                 }
                 Kind::Period => {
                     // A period that no name took: `T AS a.>`.
-                    self.record_error(ParseError {
-                        message: "Unexpected '.' in type parameters".to_string(),
-                        span: self.current_span(),
-                    });
+                    self.type_parameter_error("Unexpected '.' in type parameters");
                     self.advance();
                 }
                 _ => {
@@ -6942,6 +6902,45 @@ impl Parser<'_> {
             }
         }
         self.store_header_arguments(parameters)
+    }
+
+    /// Record an error at the current token of a type parameter list.
+    fn type_parameter_error(&mut self, message: &str) {
+        self.record_error(ParseError {
+            message: message.to_string(),
+            span: self.current_span(),
+        });
+    }
+
+    /// The type parameter that the current word declares, with its token read.
+    fn type_parameter(&mut self) -> TypeArgument {
+        let token = self.advance();
+        TypeArgument {
+            name: Identifier {
+                span: Span {
+                    start: token.start,
+                    end: token.end,
+                },
+                name: self.intern_ident(token.start, token.end),
+            },
+            arguments: TypeArguments::default(),
+        }
+    }
+
+    /// Read the class of a constraint into the last of `parameters`. A word-like
+    /// token always reads as a name; the loop moves on all the same.
+    fn constraint_class(&mut self, parameters: &mut [TypeArgument]) {
+        match self.parse_class_qualified_name() {
+            Ok(name) => {
+                let arguments = self.parse_generic_type_args();
+                if let Some(parameter) = parameters.last_mut() {
+                    parameter.arguments.0.push(TypeArgument { name, arguments });
+                }
+            }
+            Err(_) => {
+                self.advance();
+            }
+        }
     }
 
     fn parse_class(&mut self) -> ParseResult<StmtId> {
