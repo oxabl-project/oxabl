@@ -767,10 +767,14 @@ impl<'a> Resolver<'a> {
     /// The default buffer of `name`, which no buffer or temp-table has, in a
     /// schema of two or more databases.
     fn multi_default(&mut self, schema: &Schema, name: &str, create: bool) -> Option<BufferId> {
-        if let Some(&id) = self.by_written.get(&fold(last_segment(name))) {
+        let written = last_segment(name);
+        // A record position (`create`) takes no reserved word at all.
+        if !create && bind::reserved_abbreviation(schema, written) {
+            return None;
+        }
+        if let Some(&id) = self.by_written.get(&fold(written)) {
             return Some(id);
         }
-        let written = last_segment(name);
         let table = bind::schema_answer(schema, name)
             .or_else(|| create.then(|| Table::Unknown(written.to_string())))?;
         Some(self.table_default(written, table))
