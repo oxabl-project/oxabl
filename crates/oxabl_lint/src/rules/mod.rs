@@ -275,14 +275,14 @@ pub const ST001: &str = "ST001";
 /// Diagnostic code for `assign-when-order` (PF001).
 pub const PF001: &str = "PF001";
 
+/// Diagnostic code for `json-write-output` (PF002).
+pub const PF002: &str = "PF002";
+
 /// Diagnostic code for `empty-then` (PF003).
 pub const PF003: &str = "PF003";
 
 /// Diagnostic code for `run-surplus-parenthesis` (PF004).
 pub const PF004: &str = "PF004";
-
-/// Diagnostic code for `json-write-output` (PF002).
-pub const PF002: &str = "PF002";
 
 /// Diagnostic code for `app-error-without-number` (PF005).
 pub const PF005: &str = "PF005";

@@ -1431,69 +1431,78 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         assign_when_order::run,
     ),
     strict_rule(
-        PF003,
-        empty_then::NAME,
-        empty_then::GROUP,
-        empty_then::DESCRIPTION,
-        empty_then::DEFAULT_SEVERITY,
-        empty_then::run,
-    ),    strict_rule(
-        PF004,
-        run_surplus_parenthesis::NAME,
-        run_surplus_parenthesis::GROUP,
-        run_surplus_parenthesis::DESCRIPTION,
-        run_surplus_parenthesis::DEFAULT_SEVERITY,
-        run_surplus_parenthesis::run,
-    ),    strict_rule(
         PF002,
         json_write_output::NAME,
         json_write_output::GROUP,
         json_write_output::DESCRIPTION,
         json_write_output::DEFAULT_SEVERITY,
         json_write_output::run,
-    ),    strict_rule(
+    ),
+    strict_rule(
+        PF003,
+        empty_then::NAME,
+        empty_then::GROUP,
+        empty_then::DESCRIPTION,
+        empty_then::DEFAULT_SEVERITY,
+        empty_then::run,
+    ),
+    strict_rule(
+        PF004,
+        run_surplus_parenthesis::NAME,
+        run_surplus_parenthesis::GROUP,
+        run_surplus_parenthesis::DESCRIPTION,
+        run_surplus_parenthesis::DEFAULT_SEVERITY,
+        run_surplus_parenthesis::run,
+    ),
+    strict_rule(
         PF005,
         app_error_without_number::NAME,
         app_error_without_number::GROUP,
         app_error_without_number::DESCRIPTION,
         app_error_without_number::DEFAULT_SEVERITY,
         app_error_without_number::run,
-    ),    strict_rule(
+    ),
+    strict_rule(
         PF006,
         buffer_compare_mode::NAME,
         buffer_compare_mode::GROUP,
         buffer_compare_mode::DESCRIPTION,
         buffer_compare_mode::DEFAULT_SEVERITY,
         buffer_compare_mode::run,
-    ),    strict_rule(
+    ),
+    strict_rule(
         PF007,
         set_parameter_output::NAME,
         set_parameter_output::GROUP,
         set_parameter_output::DESCRIPTION,
         set_parameter_output::DEFAULT_SEVERITY,
         set_parameter_output::run,
-    ),    strict_rule(
+    ),
+    strict_rule(
         PF008,
         find_next_not_caught::NAME,
         find_next_not_caught::GROUP,
         find_next_not_caught::DESCRIPTION,
         find_next_not_caught::DEFAULT_SEVERITY,
         find_next_not_caught::run,
-    ),    strict_rule(
+    ),
+    strict_rule(
         PF009,
         import_dynamic_extent::NAME,
         import_dynamic_extent::GROUP,
         import_dynamic_extent::DESCRIPTION,
         import_dynamic_extent::DEFAULT_SEVERITY,
         import_dynamic_extent::run,
-    ),    strict_rule(
+    ),
+    strict_rule(
         PF010,
         time_format_decimal::NAME,
         time_format_decimal::GROUP,
         time_format_decimal::DESCRIPTION,
         time_format_decimal::DEFAULT_SEVERITY,
         time_format_decimal::run,
-    ),    FnRule {
+    ),
+    FnRule {
         meta: RuleMeta::new(
             HD006,
             memptr_not_resized::NAME,

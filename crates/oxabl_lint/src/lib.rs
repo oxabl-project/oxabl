@@ -107,9 +107,9 @@
 //! | IG002 | [`create_misses_unique_key`] | `strict.integrity`   | a `CREATE` that leaves every field of a unique index at its initial value (error 132 at the second record) |
 //! | IG003 | [`valexp_bypassed`]         | `strict.integrity`    | an assignment, `BUFFER-COPY` or `IMPORT` of a field with a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
 //! | PF001 | [`assign_when_order`]       | `strict.pitfalls`     | a `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets |
+//! | PF002 | [`json_write_output`] | `strict.pitfalls` | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct`, which fails for a long document |
 //! | PF003 | [`empty_then`] | `strict.pitfalls` | a `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block |
 //! | PF004 | [`run_surplus_parenthesis`] | `strict.pitfalls` | a `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument |
-//! | PF002 | [`json_write_output`] | `strict.pitfalls` | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct`, which fails for a long document |
 //! | PF005 | [`app_error_without_number`] | `strict.pitfalls` | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message |
 //! | PF006 | [`buffer_compare_mode`] | `strict.pitfalls` | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out |
 //! | PF007 | [`set_parameter_output`] | `strict.pitfalls` | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable |
