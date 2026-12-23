@@ -603,10 +603,6 @@ impl ProcessContext<'_> {
         // directive changes it.
         let mut emitting = true;
 
-        // End of the last skipped include reference, so one nested in its
-        // arguments is not listed.
-        let mut skipped_until: usize = 0;
-
         // Start of the current stretch of text in a branch that is not taken.
         let mut skipped_from: usize = 0;
 
@@ -989,14 +985,13 @@ impl ProcessContext<'_> {
                     i += 1;
                 }
                 b'{' if !emitting => {
-                    if i >= skipped_until
-                        && let Some(close) =
-                            self.note_skipped_include(file, source, i, &if_stack, &mut braces)
-                    {
-                        // A reference inside this one's arguments is not an include.
-                        skipped_until = close;
-                    }
-                    i += 1;
+                    // As in a taken branch, the reference is read to its `}`: a
+                    // quote or a comment opener in it hides nothing after it.
+                    i = match self.note_skipped_include(file, source, i, &if_stack, &mut braces) {
+                        // The scan never stops at the `}`.
+                        Some(close) => close,
+                        None => i + 1,
+                    };
                 }
                 b'{' if emitting => {
                     // Possible include reference or preprocessor variable ref
@@ -8337,8 +8332,9 @@ DEFINE VARIABLE ghProp AS HANDLE NO-UNDO.
 
     #[test]
     fn a_reference_in_the_arguments_of_a_skipped_include_is_not_listed() {
+        // The files exist, so an include of a string would be listed.
         let got = skipped(
-            &[],
+            &[("/inc/b.i", ""), ("/inc/c.i", "")],
             "&IF FALSE &THEN\n{a.i &X={b.i} &Y=\"{c.i}\"}\n&ENDIF\n",
         );
         let names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();

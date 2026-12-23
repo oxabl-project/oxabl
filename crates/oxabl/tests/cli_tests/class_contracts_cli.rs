@@ -176,6 +176,26 @@ const ABSTRACT_MEMBERS: &[Case] = &[
             "class `@.C` does not implement abstract method `Draw` of class `@.B`",
         )],
     },
+    // `OVERRIDE` is a modifier of an event: the one that has it is implemented.
+    Case {
+        name: "override_event",
+        files: &[
+            (
+                "B",
+                "CLASS @.B ABSTRACT:\n    DEFINE PUBLIC ABSTRACT EVENT Changed SIGNATURE VOID ().\n    \
+                 DEFINE PUBLIC ABSTRACT EVENT Moved VOID ().\nEND CLASS.\n",
+            ),
+            (
+                "C",
+                "CLASS @.C INHERITS @.B:\n    DEFINE PUBLIC OVERRIDE EVENT Changed VOID ().\n\
+                 END CLASS.\n",
+            ),
+        ],
+        findings: &[(
+            "CL009",
+            "class `@.C` does not implement abstract event `Moved` of class `@.B`",
+        )],
+    },
     Case {
         name: "property_and_event",
         files: &[

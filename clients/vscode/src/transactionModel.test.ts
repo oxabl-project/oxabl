@@ -224,11 +224,11 @@ describe("treeOf", () => {
 describe("the manifest", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
 
-  it("has the setting of the marks, `all` by default", () => {
+  it("has the setting of the marks, `off` by default", () => {
     expect(manifest.contributes.configuration.properties["oxabl.transactionView.marks"]).toMatchObject({
       type: "string",
       enum: ["all", "transactions", "off"],
-      default: "all",
+      default: "off",
     });
   });
 

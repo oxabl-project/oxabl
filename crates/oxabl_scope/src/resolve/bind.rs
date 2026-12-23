@@ -445,6 +445,9 @@ impl<'a> Walk<'_, 'a> {
 
     /// One word where a field may stand: a record only if a table answers it.
     fn word<'n>(&self, name: &'n str) -> Option<Meant<'n>> {
+        if reserved_abbreviation(self.schema, name) {
+            return None;
+        }
         let atom = oxabl_schema::fold_atom(name);
         let bound = self.bindings.lookup(name, self.schema).binding != Binding::None;
         let answer = self.schema.lookup_table(&atom, DatabaseScope::Any);
@@ -1015,6 +1018,20 @@ fn one<'n>(schema: &Schema, buffer: Buffer<'n>, key: LookupKey, no_file: bool) -
         table,
         effect: Effect::Opens(buffer),
     }
+}
+
+/// Whether `word` is a reserved word of ABL that no table has for its whole
+/// name. It abbreviates none: the `LEAVE` of `UNDO, LEAVE` is an action, also
+/// beside a table `leave-rate`.
+pub(super) fn reserved_abbreviation(schema: &Schema, word: &str) -> bool {
+    if !oxabl_lexer::is_reserved_keyword(word) {
+        return false;
+    }
+    let (candidates, _) = schema.table_candidates(&oxabl_schema::fold_atom(word));
+    candidates
+        .iter()
+        .filter_map(|&id| schema.get_by_id(id))
+        .all(|table| !table.display_name.eq_ignore_ascii_case(word))
 }
 
 /// The compiler refuses the statement, so it binds nothing.

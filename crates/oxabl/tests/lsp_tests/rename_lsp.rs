@@ -2842,3 +2842,45 @@ fn a_workspace_method_named_like_a_built_in_member_is_renamed_and_the_built_in_c
     assert!(files[&file].contains("oOther:Explain(1)"), "{files:?}");
     assert!(files[&file].contains("oErr:GetMessage(1)"), "{files:?}");
 }
+
+const EVENT_BASE: &str = "CLASS app.EventBase ABSTRACT:\n\
+    \x20   DEFINE PUBLIC ABSTRACT EVENT Changed SIGNATURE VOID (INPUT i AS INTEGER).\n\
+    END CLASS.\n";
+
+const EVENT_OVERRIDE: &str = "CLASS app.EventDerived INHERITS app.EventBase:\n\
+    \x20   DEFINE PUBLIC OVERRIDE EVENT Changed VOID (INPUT i AS INTEGER).\n\
+    END CLASS.\n";
+
+const EVENT_IFACE: &str = "INTERFACE app.ISaved:\n\
+    \x20   DEFINE PUBLIC EVENT Saved VOID ().\n\
+    END INTERFACE.\n";
+
+const EVENT_IMPL: &str = "CLASS app.Saver IMPLEMENTS app.ISaved:\n\
+    \x20   DEFINE PUBLIC EVENT Saved VOID ().\n\
+    END CLASS.\n";
+
+#[test]
+fn an_event_is_renamed_with_the_event_that_overrides_or_implements_it() {
+    let ws = Workspace::new(&[
+        ("app/EventBase.cls", EVENT_BASE),
+        ("app/EventDerived.cls", EVENT_OVERRIDE),
+        ("app/ISaved.cls", EVENT_IFACE),
+        ("app/Saver.cls", EVENT_IMPL),
+    ]);
+    let mut session = Session::start(&ws.root);
+    for (file, text, name) in [
+        ("app/EventBase.cls", EVENT_BASE, "Changed"),
+        ("app/EventDerived.cls", EVENT_OVERRIDE, "Changed"),
+        ("app/ISaved.cls", EVENT_IFACE, "Saved"),
+        ("app/Saver.cls", EVENT_IMPL, "Saved"),
+    ] {
+        let path = ws.path(file);
+        session.open(&path, text);
+        let needle = format!("{name} ");
+        let files = renamed(&mut session, &path, text, &needle, 0, "Renamed");
+        assert_eq!(files.len(), 2, "{file}: {files:?}");
+        for new_text in files.values() {
+            assert!(new_text.contains("EVENT Renamed "), "{file}: {new_text}");
+        }
+    }
+}

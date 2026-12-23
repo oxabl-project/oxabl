@@ -3,7 +3,8 @@
 //!
 //! As in the compiler (`COMPILE ... PREPROCESS`, OpenEdge 12.8.9), the first
 //! `}` ends the reference, also inside quotes, so the text after it is code.
-//! `~}` does not end it. A `~` in an argument is removed and does not escape
+//! `~}` does not end it, and a branch that is not taken reads a reference to
+//! the same `}`. A `~` in an argument is removed and does not escape
 //! the quote after it. A `~{` in an argument opens a nested reference; one that
 //! is never closed raises `PREPROC012`.
 
@@ -89,6 +90,24 @@ fn a_quoted_brace_ends_the_reference_and_the_rest_is_code() {
     let v = analyze("{r.i one.p '}' */\nRUN two.p. /* } */\n");
     assert_eq!(programs(&v), ["one.p", "two.p"], "{v:#}");
     assert_eq!(preprocess_and_parse_codes(&v), Vec::<String>::new());
+}
+
+#[test]
+fn a_quote_in_a_skipped_reference_does_not_hide_the_endif() {
+    for quote in ['"', '\''] {
+        let source = format!("&IF FALSE &THEN\n{{r.i {quote}}}\n&ENDIF\nRUN one.p.\n");
+        let v = analyze(&source);
+        assert_eq!(programs(&v), ["one.p"], "{v:#}");
+        assert_eq!(preprocess_and_parse_codes(&v), Vec::<String>::new());
+        let shown = format!("&IF FALSE &THEN\n    {{r.i {quote}}}\n&ENDIF\nMESSAGE \"a\".\n");
+        assert_eq!(check_preproc_codes(&shown), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_quote_with_no_end_outside_a_reference_hides_the_endif() {
+    let source = "&IF FALSE &THEN\nMESSAGE \"skipped.\n&ENDIF\nMESSAGE \"a\".\n";
+    assert_eq!(check_preproc_codes(source), ["PREPROC002"]);
 }
 
 #[test]

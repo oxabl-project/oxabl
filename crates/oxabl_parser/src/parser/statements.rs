@@ -135,6 +135,7 @@ struct DefineModifiers {
     access: Option<AccessModifier>,
     is_static: bool,
     is_abstract: bool,
+    is_override: bool,
     is_new_shared: bool,
     is_shared: bool,
     is_new_global_shared: bool,
@@ -1195,8 +1196,7 @@ impl Parser<'_> {
         }
         // DEFINE EVENT
         if self.check(Kind::Event) {
-            let access = modifiers.access.unwrap_or(AccessModifier::Public);
-            return self.parse_define_event(access, modifiers.is_static, modifiers.is_abstract);
+            return self.parse_define_event(modifiers);
         }
 
         // Parse SERIALIZABLE / NON-SERIALIZABLE (dataset-specific, before DATASET keyword)
@@ -1276,22 +1276,25 @@ impl Parser<'_> {
         }))
     }
 
-    /// Skip `OVERRIDE` when it precedes a property modifier or `PROPERTY`.
-    fn skip_define_override(&mut self) {
-        if self.check(Kind::Override)
+    /// Consume `OVERRIDE` when it precedes a member modifier, `PROPERTY` or `EVENT`,
+    /// and say whether it did.
+    fn parse_define_override(&mut self) -> bool {
+        let found = self.check(Kind::Override)
             && matches!(
                 self.peek_at(1).kind,
                 Kind::Property
+                    | Kind::Event
                     | Kind::Public
                     | Kind::Private
                     | Kind::Protected
                     | Kind::PackagePrivate
                     | Kind::PackageProtected
                     | Kind::Abstract
-            )
-        {
+            );
+        if found {
             self.advance();
         }
+        found
     }
 
     /// Parse optional `[NEW [GLOBAL]] SHARED`, access, `STATIC`, `ABSTRACT`, and `OVERRIDE`.
@@ -1321,13 +1324,13 @@ impl Parser<'_> {
             false
         };
 
-        // OVERRIDE restates an inherited property and may sit on either side of
-        // the access modifier or of ABSTRACT; it is not recorded.
-        self.skip_define_override();
+        // OVERRIDE restates an inherited property or event and may sit on either
+        // side of the access modifier or of ABSTRACT; only an event records it.
+        let mut is_override = self.parse_define_override();
         // OO-ABL: DEFINE [access] [STATIC] PROPERTY/DATASET/DATA-SOURCE ...
         // Check for access modifier before PROPERTY/VARIABLE/TEMP-TABLE
         let access = self.parse_access_modifier();
-        self.skip_define_override();
+        is_override |= self.parse_define_override();
 
         // Check for STATIC after access modifier (or before it — both orders valid)
         let is_static = if self.check(Kind::KwStatic) {
@@ -1349,7 +1352,7 @@ impl Parser<'_> {
         } else {
             false
         };
-        self.skip_define_override();
+        is_override |= self.parse_define_override();
 
         // Skip preprocessor/include-arg references that expand to modifiers at
         // compile time (e.g. `DEF SHARED {2} {3} TEMP-TABLE`).  The first skip
@@ -1363,6 +1366,7 @@ impl Parser<'_> {
             access,
             is_static,
             is_abstract,
+            is_override,
             is_new_shared,
             is_shared,
             is_new_global_shared,
@@ -8165,14 +8169,9 @@ impl Parser<'_> {
         }))
     }
 
-    /// `DEFINE [access] [STATIC] [ABSTRACT] EVENT event-name SIGNATURE VOID (params...).`
-    /// or `DEFINE ... EVENT event-name DELEGATE [CLASS] type-name.`
-    fn parse_define_event(
-        &mut self,
-        access: AccessModifier,
-        is_static: bool,
-        is_abstract: bool,
-    ) -> ParseResult<StmtId> {
+    /// `DEFINE [access] [STATIC] [ABSTRACT] [OVERRIDE] EVENT event-name [SIGNATURE] VOID
+    /// (params...).` or `DEFINE ... EVENT event-name DELEGATE [CLASS] type-name.`
+    fn parse_define_event(&mut self, modifiers: DefineModifiers) -> ParseResult<StmtId> {
         self.advance(); // consume EVENT
 
         let name = self.parse_identifier()?;
@@ -8191,17 +8190,20 @@ impl Parser<'_> {
         let parameters = if delegate.is_some() {
             StmtList::EMPTY
         } else {
-            self.expect_kind(Kind::Signature, "Expected SIGNATURE after event name")?;
-            self.expect_kind(Kind::Void, "Expected VOID after SIGNATURE")?;
+            if self.check(Kind::Signature) {
+                self.advance();
+            }
+            self.expect_kind(Kind::Void, "Expected VOID before the event parameters")?;
             self.parse_parenthesized_params()?
         };
 
         self.expect_period("Expected '.' after DEFINE EVENT statement")?;
 
         Ok(self.stmt(StatementKind::DefineEvent {
-            access,
-            is_static,
-            is_abstract,
+            access: modifiers.access.unwrap_or(AccessModifier::Public),
+            is_static: modifiers.is_static,
+            is_abstract: modifiers.is_abstract,
+            is_override: modifiers.is_override,
             name,
             delegate,
             parameters,

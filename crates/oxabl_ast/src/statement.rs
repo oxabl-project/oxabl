@@ -902,8 +902,8 @@ pub enum StatementKind {
         in_handle: Option<ExprId>,
     },
 
-    /// `DEFINE [access] [STATIC] [ABSTRACT] EVENT event-name SIGNATURE VOID (params...).`
-    /// or `... EVENT event-name DELEGATE [CLASS] type-name.`
+    /// `DEFINE [access] [STATIC] [ABSTRACT] [OVERRIDE] EVENT event-name [SIGNATURE] VOID
+    /// (params...).` or `... EVENT event-name DELEGATE [CLASS] type-name.`
     DefineEvent {
         /// Access modifier (defaults to PUBLIC).
         access: AccessModifier,
@@ -911,6 +911,8 @@ pub enum StatementKind {
         is_static: bool,
         /// Whether ABSTRACT was specified.
         is_abstract: bool,
+        /// Whether OVERRIDE was specified.
+        is_override: bool,
         /// Event name.
         name: Identifier,
         /// The type of a `DELEGATE` event, which has no parameters.

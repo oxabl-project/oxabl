@@ -78,8 +78,8 @@ pub fn is_skipped(sid: SymbolId, sym: &Symbol, tree: &ScopeTree, symbols: &Symbo
     if sym.flags.contains(SymbolFlags::CATCH_VARIABLE) {
         return true;
     }
-    // Parameters of an INTERFACE method or an ABSTRACT method never
-    // execute a body; their read-count is meaningless.
+    // A method with no body, and the signature of an event, can use no
+    // parameter.
     if sym.kind == SymbolKind::Parameter && in_skipped_method(sym.declared_in, tree, symbols) {
         return true;
     }
@@ -106,8 +106,8 @@ pub fn is_table_like_param(sym: &Symbol) -> bool {
 }
 
 /// Whether the `Parameter` declared in `scope` lives inside a method scope
-/// whose declaring method is ABSTRACT, inside an INTERFACE body, or inside an
-/// `EXTERNAL` / `IN` procedure prototype.
+/// whose declaring method is ABSTRACT, inside an INTERFACE body, inside the
+/// signature of an event, or inside an `EXTERNAL` / `IN` procedure prototype.
 fn in_skipped_method(scope: ScopeId, tree: &ScopeTree, symbols: &SymbolTable) -> bool {
     let mut cur = Some(scope);
     while let Some(id) = cur {
@@ -118,12 +118,14 @@ fn in_skipped_method(scope: ScopeId, tree: &ScopeTree, symbols: &SymbolTable) ->
             return true;
         }
         if s.kind() == ScopeKind::Method {
-            // Look up the Method symbol whose declaration NodeId matches
-            // this scope's owner, and check its ABSTRACT flag.
-            if let Some((_, msym)) = symbols.iter().find(|(_, sym)| {
-                sym.kind == SymbolKind::Function && sym.declaration == s.owner_node()
-            }) && msym.flags.contains(SymbolFlags::ABSTRACT)
-            {
+            // The method or event that owns the scope; an event signature
+            // opens a method scope too.
+            if symbols.iter().any(|(_, sym)| {
+                sym.declaration == s.owner_node()
+                    && (sym.kind == SymbolKind::Event
+                        || sym.kind == SymbolKind::Function
+                            && sym.flags.contains(SymbolFlags::ABSTRACT))
+            }) {
                 return true;
             }
         }

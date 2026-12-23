@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   selections: [] as ((event: unknown) => void)[],
   edits: [] as ((event: unknown) => void)[],
   saves: [] as ((event: unknown) => void)[],
+  // The marks are off until a person turns them on.
+  settings: { marks: "all" } as Record<string, unknown>,
 }));
 
 vi.mock("vscode", () => {
@@ -90,7 +92,7 @@ vi.mock("vscode", () => {
       get textDocuments() {
         return state.documents;
       },
-      getConfiguration: () => ({ get: (_: string, fallback: unknown) => fallback }),
+      getConfiguration: () => ({ get: (key: string, fallback: unknown) => state.settings[key] ?? fallback }),
       onDidChangeConfiguration: ignored,
       onDidChangeTextDocument: heard(state.edits),
       onWillSaveTextDocument: heard(state.saves),
@@ -231,6 +233,35 @@ describe("TransactionView", () => {
     }
     expect(marked()).toBe(false);
     expect(state.status).toBe(false);
+  });
+
+  it("draws no mark and keeps the status when no setting turns the marks on", async () => {
+    state.settings = {};
+    try {
+      const document = { languageId: "abl", uri: { scheme: "file", toString: () => "file:///a.p" } };
+      const drawn: unknown[][] = [];
+      state.editors = [
+        {
+          document,
+          selection: { active: at(1, 0) },
+          setDecorations: (_: unknown, ranges: unknown[]) => drawn.push(ranges),
+        },
+      ];
+      state.status = false;
+      const view = new TransactionView(() => client as never, { debug() {} } as never);
+      view.serverStarted();
+      await vi.waitFor(() => expect(state.status).toBe(true));
+      expect(drawn.flat()).toEqual([]);
+      view.dispose();
+
+      const t = harness();
+      await t.analysed();
+      await t.begin();
+      expect(t.marked()).toEqual([]);
+      t.view.dispose();
+    } finally {
+      state.settings = { marks: "all" };
+    }
   });
 
   it("opens the include of the cause, and says why when there is no place", async () => {

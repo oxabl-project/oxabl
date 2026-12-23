@@ -31,16 +31,20 @@ pub struct Member<'a> {
 
 #[derive(Debug, Clone, Default)]
 pub struct MemberFamily {
-    /// Each declaration of the name, a method or a property, at the name.
+    /// Each declaration of the name, a method, a property or an event, at the name.
     pub declarations: Vec<Target>,
     pub texts: HashMap<PathBuf, Arc<str>>,
     /// Why the family can be short or wrong. A rename refuses on any.
     pub reasons: Vec<String>,
 }
 
-/// Whether `member` is a method or a property named `name`.
+/// Whether `member` is a method, a property or an event named `name`.
 fn named_member(member: &MemberDescriptor, name: &IndexName) -> bool {
-    member.name == *name && matches!(member.kind, SymbolKind::Function | SymbolKind::Property)
+    member.name == *name
+        && matches!(
+            member.kind,
+            SymbolKind::Function | SymbolKind::Property | SymbolKind::Event
+        )
 }
 
 /// The classes of the family, found by walking up and down the hierarchy.
@@ -172,7 +176,7 @@ impl<'i> Walk<'i> {
 /// The class files whose members named `member.name` form one family with the
 /// one in `member.class_path`, and each declaration of the name in them.
 ///
-/// A class joins the family when it declares a method or a property of the
+/// A class joins the family when it declares a method, a property or an event of the
 /// name and is a supertype or a subtype of a class in the family. A supertype
 /// that does not declare it is passed through. Overloads are not told apart:
 /// every declaration of the name in a class of the family is in it. A built-in

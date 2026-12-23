@@ -214,3 +214,40 @@ fn a_field_fix_that_would_name_a_table_is_not_given() {
     );
     assert_eq!(project.read("main.p"), PROGRAM);
 }
+
+/// `UNDO, LEAVE` names no table, also where `leave-rate` is the only table that
+/// starts with the word (ST001) and where each database has one (LINT0011).
+#[test]
+fn the_action_of_an_undo_is_no_table_name() {
+    let project = Project::new();
+    let table =
+        |name: &str| format!("ADD TABLE \"{name}\"\nADD FIELD \"k\" OF \"{name}\" AS integer\n");
+    let both = |a: &str, b: &str| {
+        std::fs::write(project.root().join("schema/dba.df"), table(a)).expect("a file");
+        std::fs::write(project.root().join("schema/dbb.df"), table(b)).expect("a file");
+    };
+    let action = "DO ON ERROR UNDO, LEAVE:\n    MESSAGE \"a\".\nEND.\n";
+    std::fs::write(
+        project.root().join("main.p"),
+        format!("{action}FIND FIRST leav NO-LOCK.\n"),
+    )
+    .expect("a file");
+    std::fs::write(project.root().join("other.p"), "").expect("a file");
+    let find = action.len() as u64 + "FIND FIRST ".len() as u64;
+    let starts = |code: &str| -> Vec<u64> {
+        project.json(&["check", "--json", "--no-format", "main.p"])["diagnostics"]
+            .as_array()
+            .expect("the diagnostics")
+            .iter()
+            .filter(|row| row["code"] == code)
+            .map(|row| {
+                let start = row["start"].as_u64().or(row["span"]["start"].as_u64());
+                start.expect("an offset")
+            })
+            .collect()
+    };
+    both("leave-rate", "other");
+    assert_eq!(starts("ST001"), [find], "only the FIND names the table");
+    both("leave-rate", "leave-type");
+    assert_eq!(starts("LINT0011"), [find], "only the FIND names the tables");
+}

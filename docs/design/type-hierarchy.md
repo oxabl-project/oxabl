@@ -28,6 +28,12 @@ features never disagree with it about what a name means
 | A method of a built-in class, or a name that does not resolve | `implementation` gives no locations and a gap. Type hierarchy gives the class that holds the cursor | `notAMethod`: the cursor is on no method that oxabl reads |
 | Any other name, or no name | The class that holds the cursor (type hierarchy only) | `notAMethod` |
 
+An event is a member as a method is, at the name in its declaration: go to super
+method and go to implementation read it, and the text below that says "method"
+holds for it too. A class has one event of a name, so two events of one name
+match without a look at their parameters, and an event matches no method. A use
+of an event does not resolve yet, so only the declaration answers.
+
 A call of an overloaded method means each overload, as go to definition lists
 them. A method that an `{include}` of its class declares is not read: the answer
 is empty and says so.
@@ -582,7 +588,8 @@ parameters, a class with a parent and two interfaces, a supertype that no file
 declares, a built-in supertype, an unresolved supertype spelled like the
 asked interface, a class file that does not parse, a workspace with no
 include path, an open buffer over the file on disk, a class file that
-changes or appears on disk, and a super method in an unread class. Later
+changes or appears on disk, a super method in an unread class, and an
+event that overrides an abstract event or implements an interface event. Later
 cases: an interface method that a class implements through the method it
 inherits; a method that overrides a class method and implements an interface
 method; a class-typed parameter that two files read as two classes; the open

@@ -24,6 +24,11 @@ const SECRET_FRAGMENTS: [&str; 8] = [
     "credential",
 ];
 
+/// The `[workspace]` tables whose keys are names of the project: a class of
+/// fields such as `credential`, a rule, a table such as `user_password`. Their
+/// values are patterns, files and severities, so no key there holds a secret.
+const NAME_TABLES: [&str; 2] = ["lint", "schema"];
+
 fn usage(message: String) -> BuildError {
     BuildError::Usage(message)
 }
@@ -78,7 +83,8 @@ pub fn check_trust_keys(document: &Table, file: &str) -> Result<(), BuildError> 
     Ok(())
 }
 
-/// Refuse a key whose name says it holds a secret, at any depth.
+/// Refuse a key whose name says it holds a secret, at any depth, except in the
+/// [`NAME_TABLES`].
 pub fn check_secret_keys(document: &Table, file: &str) -> Result<(), BuildError> {
     fn walk(table: &Table, path: &mut Vec<String>, file: &str) -> Result<(), BuildError> {
         for (key, value) in table {
@@ -94,7 +100,11 @@ pub fn check_secret_keys(document: &Table, file: &str) -> Result<(), BuildError>
                     path.join(".")
                 )));
             }
-            if let Value::Table(inner) = value {
+            let names = matches!(&path[..], [root, table]
+                if root == "workspace" && NAME_TABLES.contains(&table.as_str()));
+            if let Value::Table(inner) = value
+                && !names
+            {
                 walk(inner, path, file)?;
             }
             path.pop();

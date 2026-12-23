@@ -610,6 +610,7 @@ impl<'a> Walker<'a> {
                 access,
                 is_static,
                 is_abstract,
+                is_override,
                 name,
                 delegate,
                 parameters,
@@ -619,8 +620,9 @@ impl<'a> Walker<'a> {
                 }
                 let flags = access_flag(*access)
                     | flag_if(*is_static, SymbolFlags::STATIC)
-                    | flag_if(*is_abstract, SymbolFlags::ABSTRACT);
-                let sym = self.declare(
+                    | flag_if(*is_abstract, SymbolFlags::ABSTRACT)
+                    | flag_if(*is_override, SymbolFlags::OVERRIDE);
+                self.declare(
                     stmt,
                     scope,
                     name,
@@ -633,7 +635,6 @@ impl<'a> Walker<'a> {
                 let event_scope =
                     self.tree
                         .push(ScopeKind::Method, scope, stmt.id, self.scope_span(stmt));
-                let _ = sym;
                 self.walk_block(*parameters, event_scope);
             }
 
@@ -14029,6 +14030,7 @@ mod tests {
             access: AccessModifier::Public,
             is_static: false,
             is_abstract: false,
+            is_override: false,
             name: id("myEvent"),
             delegate: None,
             parameters: list(vec![]),

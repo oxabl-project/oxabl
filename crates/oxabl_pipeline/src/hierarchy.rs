@@ -126,6 +126,11 @@ pub fn class_name_span(text: &str, name: &str) -> Option<Span> {
     })
 }
 
+/// An event overrides and implements as a method does.
+fn is_method_or_event(kind: OutlineKind) -> bool {
+    matches!(kind, OutlineKind::Method | OutlineKind::Event)
+}
+
 fn class_of(symbol: &OutlineSymbol) -> Option<ClassDecl> {
     matches!(
         symbol.kind,
@@ -138,7 +143,7 @@ fn class_of(symbol: &OutlineSymbol) -> Option<ClassDecl> {
         methods: symbol
             .children
             .iter()
-            .filter(|child| child.kind == OutlineKind::Method)
+            .filter(|child| is_method_or_event(child.kind))
             .map(|child| MethodDecl {
                 name: child.name.clone(),
                 selection: child.selection_span,
@@ -236,7 +241,7 @@ impl Navigation<'_, '_> {
             let Some((symbol, parent)) = find_selected(&symbols, span) else {
                 return MethodsAt::None;
             };
-            if symbol.kind != OutlineKind::Method
+            if !is_method_or_event(symbol.kind)
                 || !matches!(parent, Some(OutlineKind::Class | OutlineKind::Interface))
             {
                 return MethodsAt::None;

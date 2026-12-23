@@ -407,6 +407,23 @@ fn a_key_that_looks_like_a_secret_in_oxabl_toml_is_exit_code_2() {
     assert!(!run.stderr.contains("hunter2-value"), "{}", run.stderr);
 }
 
+/// The keys of `[workspace.schema]` and `[workspace.lint]` name classes of
+/// fields, rules and tables of the project. None of them holds a value to hide.
+#[test]
+fn a_class_a_rule_or_a_table_named_as_a_secret_does_not_stop_a_build() {
+    let workspace = sources();
+    let config = workspace.read("oxabl.toml");
+    let names = "\n[workspace.schema.classes]\nsecret = [\"Account.Pin\"]\n\
+        credential = [\"Login.Password\"]\n\n\
+        [workspace.lint]\ncredential-stored-plain = \"error\"\n\n\
+        [workspace.lint.security.writers]\nuser_password = [\"login.p\"]\n";
+    workspace.write("oxabl.toml", &format!("{config}{names}"));
+
+    let run = workspace.build_with(&["--print-config"]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+}
+
 #[test]
 fn a_trust_key_of_the_remote_cache_in_an_overlay_is_exit_code_2() {
     for key in ["tenant", "cache", "owner_keys", "min_roster_version"] {

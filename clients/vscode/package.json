@@ -438,7 +438,7 @@
         "oxabl.inlayHints.transactions": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Show where a transaction starts and ends when a block becomes a transaction only because it updates the database (`implicit-transaction`, TX001, and `procedure-wide-transaction`, TX002). Shown where `oxabl.toml` turns on the rule that reports the block. Off by default: these hints push code to the right, and the transaction view (`oxabl.transactionView.marks`) shows the blocks without them."
+          "markdownDescription": "Show where a transaction starts and ends when a block becomes a transaction only because it updates the database (`implicit-transaction`, TX001, and `procedure-wide-transaction`, TX002). Shown where `oxabl.toml` turns on the rule that reports the block. Off by default: these hints push code to the right. `#oxabl.transactionView.marks#` marks the same blocks without that."
         },
         "oxabl.inlayHints.parameters": {
           "type": "boolean",
@@ -457,13 +457,13 @@
             "Mark the lines of transaction blocks only.",
             "No marks and no hover."
           ],
-          "default": "all",
-          "markdownDescription": "Which blocks get a bar in the gutter and a hover that says why: the transaction blocks and buffer scopes of the file, none of which moves code. The status bar and the ABL Transactions view stay."
+          "default": "off",
+          "markdownDescription": "Which blocks get a bar in the gutter and a hover that says why: the transaction blocks and buffer scopes of the file. No mark moves code. Off by default. The status bar and the ABL Transactions view show the transactions with every value."
         },
         "oxabl.transactionView.markNewTransactions": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Mark the header of a block, and the statement that made it a transaction, when an edit begins a transaction there. No text is added and no line moves. The mark goes away when the cursor leaves the block or when you save. `#oxabl.transactionView.marks#` `off` turns this mark off too."
+          "markdownDescription": "Mark the header of a block, and the statement that made it a transaction, when an edit begins a transaction there. No text is added and no line moves. The mark goes away when the cursor leaves the block or when you save. Shown only when `#oxabl.transactionView.marks#` is not `off`."
         },
         "oxabl.inactiveRegions.enable": {
           "type": "boolean",
@@ -552,7 +552,8 @@
       "[abl]": {
         "editor.formatOnSave": true,
         "editor.defaultFormatter": "oxabl-project.oxabl",
-        "editor.suggest.selectionMode": "whenQuickSuggestion"
+        "editor.suggest.selectionMode": "whenQuickSuggestion",
+        "editor.stickyScroll.defaultModel": "foldingProviderModel"
       }
     },
     "tomlValidation": [

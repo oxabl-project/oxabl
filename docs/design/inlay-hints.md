@@ -34,8 +34,8 @@ says that a transaction starts at the block only when none is active yet: a
 block that runs inside the caller's transaction is a subtransaction.
 
 The VS Code extension turns the `transactions` hints off by default: each pushes
-code to the right, and its transaction view marks the same blocks without that
-(`docs/design/transaction-view.md`).
+code to the right. Its transaction view can mark the same blocks without that
+(`oxabl.transactionView.marks`, also off by default; `docs/design/transaction-view.md`).
 
 When two block pairs start and end at the same place (a raised scope and a
 procedure-wide transaction both cover the main block), the end hints come in

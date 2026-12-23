@@ -680,6 +680,25 @@ fn a_bare_name_of_two_tables_is_the_field_of_a_record_in_scope() {
 /// The listing names each buffer of a database table with its database, so the
 /// two default buffers of one table name stay apart. The listing is the
 /// compiler's on 12.8.9.
+/// A reserved word names no table (OpenEdge refuses such a name), so the action
+/// of an `UNDO` is no abbreviation of `leave-rate`.
+#[test]
+fn a_reserved_word_abbreviates_no_table() {
+    let dba = df(&[("leave-rate", &["x"]), ("nextday", &["x"])]);
+    let dbb = df(&[("returned", &["y"]), ("nexts", &["y"])]);
+    let schema = loaded(dba, dbb, &[]);
+    for action in ["LEAVE", "NEXT", "RETURN", "RETRY"] {
+        let scopes = scopes_in(&schema, &format!("DO ON ERROR UNDO, {action}: END."));
+        assert_eq!(
+            scopes.buffers().len(),
+            0,
+            "{action}: {:?}",
+            scopes.buffers()
+        );
+        assert_eq!(scopes.references().len(), 0, "{action}");
+    }
+}
+
 #[test]
 fn the_listing_oracle_tells_the_databases_apart() {
     let source = "DEFINE BUFFER b FOR dbb.acct.\nFOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK:\n  FIND FIRST b NO-ERROR.\n  DISPLAY dba.acct.k dbb.acct.k b.k.\nEND.\n";

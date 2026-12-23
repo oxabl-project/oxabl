@@ -490,6 +490,7 @@ A rule reports only what it can read in full:
 
 ### Limits
 
+- An event with `OVERRIDE` implements an abstract or an interface event for CL008 and CL009, as one without it does.
 - CL010 and CL011 judge methods. A property or an event with a missing or wrong `OVERRIDE` gives no finding.
 - The other refusals of the compiler about members give no finding of these rules: a narrower access or another return type, a static method for an instance one, a missing `SET` accessor, and an event with another signature.
 - A row that only the documentation lists is not judged.
