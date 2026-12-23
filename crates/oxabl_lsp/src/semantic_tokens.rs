@@ -563,8 +563,9 @@ fn tokens_of(shared: &Shared, job: &Job, marked: &str) -> Computed {
         oxabl_daemon::stderr::log(&format!("OXABL-TEST-HOLD started: {site}"));
     });
     let dependencies = buffer.and_then(|buffer| buffer_dependencies(&snapshot, buffer));
+    let disk = &*snapshot.config().fs;
     let cached = match buffer {
-        Some(buffer) if !unsaved_among(dependencies.clone(), &job.root, &overlay) => {
+        Some(buffer) if !unsaved_among(disk, dependencies.clone(), &job.root, &overlay) => {
             Some((buffer, dependencies))
         }
         _ => None,
