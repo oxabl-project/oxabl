@@ -16,10 +16,10 @@ use crate::df::DfInput;
 use crate::rules::{
     ABLSEC017, ABLSEC018, ABLSEC019, ABLSEC020, ABLSEC021, ABLSEC022, CL001, CL002, CL003, CL004,
     CL005, CL006, CL007, CL008, CL009, CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002,
-    DB005, DB006, DB007, DB008, DB009, DB010, DB011, DB012, HD001, HD002, HD003, HD004, HD005,
-    IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007,
-    LINT0008, LINT0009, LINT0010, LINT0011, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004,
-    NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
+    DB005, DB006, DB007, DB008, DB009, DB010, DB011, DB012, DB013, HD001, HD002, HD003, HD004,
+    HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006,
+    LINT0007, LINT0008, LINT0009, LINT0010, LINT0011, LK001, LK002, LK003, LK004, NL001, NL002,
+    NL003, NL004, NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
     assigned_but_never_read, block_var_used_outside, break_group_skipped, class_buffer_moved,
     class_buffer_unpositioned, class_contracts, class_name, computed_event_name, condition_false,
     create_misses_mandatory, create_misses_unique_key, credential_stored_plain,
@@ -34,7 +34,7 @@ use crate::rules::{
     transaction_spans_ui, triggers_disabled, type_mismatch_assignment, undefined_symbol,
     unfollowed_handle_call, unknown_in_comparison, unknown_member, unknown_propagation,
     unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
-    walked_index_changed, whole_index_scan,
+    walked_index_changed, where_fails_early, whole_index_scan,
 };
 use crate::shared::RunShared;
 
@@ -1145,6 +1145,19 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .context_free()
         .reported_at_use_site(),
         body: Body::Shared(walked_index_changed::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            DB013,
+            where_fails_early::NAME,
+            where_fails_early::GROUP,
+            where_fails_early::DESCRIPTION,
+        )
+        .with_default_severity(where_fails_early::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Calls(|program, sem, ctx, _| where_fails_early::run(program, sem, ctx)),
     },
     FnRule::over_null_values(
         RuleMeta::new(

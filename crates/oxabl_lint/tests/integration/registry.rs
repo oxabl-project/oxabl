@@ -175,6 +175,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("DB010", "condition-always-false", "strict.access", warning),
             ("DB011", "first-with-by", "strict.access", warning),
             ("DB012", "walked-index-changed", "strict.access", warning),
+            ("DB013", "where-fails-early", "strict.access", warning),
             ("NL001", "unknown-in-comparison", "strict.nulls", warning),
             ("NL002", "unknown-propagation", "strict.nulls", warning),
             ("NL003", "field-after-failed-find", "strict.nulls", warning),

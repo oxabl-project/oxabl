@@ -1,0 +1,291 @@
+//! `where-fails-early` (DB013).
+//!
+//! Each reported row ran on OpenEdge 12.8.9 (see the module docs of the rule):
+//! the statement raised the error that the finding names, with `c` = "abc",
+//! `n` = 0, an unknown object `o` and one record in `tt` (and with none).
+
+use oxabl_lint::where_fails_early::run;
+
+use super::{check, check_lost_include, check_with_recovered, help, labels, lines};
+
+const HEAD: &str = "\
+DEFINE TEMP-TABLE tt NO-UNDO FIELD a AS INTEGER FIELD s AS CHARACTER FIELD d AS DATE
+    FIELD lg AS LOGICAL FIELD h AS HANDLE FIELD h2 AS HANDLE.
+DEFINE TEMP-TABLE uu NO-UNDO FIELD a AS INTEGER.
+DEFINE VARIABLE c AS CHARACTER NO-UNDO.
+DEFINE VARIABLE n AS INTEGER NO-UNDO.
+DEFINE VARIABLE ex AS INTEGER EXTENT 3 NO-UNDO.
+DEFINE VARIABLE hv AS HANDLE NO-UNDO.
+DEFINE VARIABLE o AS Progress.Json.ObjectModel.JsonObject NO-UNDO.
+";
+
+/// The findings of `body` after the declarations, as (line, message).
+fn found(body: &str) -> Vec<(usize, String)> {
+    let src = format!("{HEAD}{body}\n");
+    let skip = HEAD.lines().count();
+    let diags = check(run, &src);
+    lines(&src, &diags)
+        .into_iter()
+        .zip(diags)
+        .map(|(line, d)| (line - skip, d.message))
+        .collect()
+}
+
+fn lines_of(body: &str) -> Vec<usize> {
+    found(body).into_iter().map(|f| f.0).collect()
+}
+
+#[test]
+fn a_conversion_behind_a_test_of_the_same_variable_is_reported() {
+    // Error 76 with `c` = "abc", with one row and with none.
+    for call in ["INTEGER(c)", "INT(c)", "INT64(c)", "DECIMAL(c)", "DEC(c)"] {
+        for op in ["OR", "AND"] {
+            let body = format!("FOR EACH tt WHERE c = \"abc\" {op} tt.a = {call}:\nEND.");
+            assert_eq!(lines_of(&body), [1], "{body}");
+        }
+    }
+}
+
+#[test]
+fn the_message_names_the_call_the_test_and_the_error() {
+    let src = format!("{HEAD}FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(c):\nEND.\n");
+    let diags = check(run, &src);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(
+        diags[0].message,
+        "`INTEGER(c)` is computed once, before the search, whatever the test of `c` before it \
+         says: it raises error 76 when the text is not a number"
+    );
+    assert_eq!(
+        help(&diags[0]),
+        "Compute the value before the query, or test `c` in the block with `IF`."
+    );
+    assert_eq!(
+        labels(&src, &diags[0]),
+        [(9, "`c` is tested here".to_string())]
+    );
+    let at = diags[0].span.span;
+    assert_eq!(&src[at.start as usize..at.end as usize], "INTEGER(c)");
+}
+
+#[test]
+fn the_other_raising_calls_are_reported() {
+    for (body, what) in [
+        (
+            "FOR EACH tt WHERE c = \"abc\" OR tt.lg = LOGICAL(c):\nEND.",
+            "87",
+        ),
+        (
+            "FOR EACH tt WHERE c = \"\" OR tt.lg = LOGICAL(c):\nEND.",
+            "87",
+        ),
+        (
+            "FOR EACH tt WHERE n > 3 OR STRING(tt.a) = ENTRY(n, \"a,b\"):\nEND.",
+            "560",
+        ),
+        (
+            "FOR EACH tt WHERE c = \"\" OR STRING(tt.a) = ENTRY(2, c):\nEND.",
+            "560",
+        ),
+        ("FOR EACH tt WHERE n = 0 OR tt.a = ex[n]:\nEND.", "26"),
+        (
+            "FOR EACH tt WHERE NOT VALID-OBJECT(o) OR tt.a = o:GetInteger(\"x\"):\nEND.",
+            "3135",
+        ),
+        (
+            "FOR EACH tt WHERE VALID-OBJECT(o) AND tt.a = o:GetInteger(\"x\"):\nEND.",
+            "3135",
+        ),
+        (
+            "FOR EACH tt WHERE VALID-HANDLE(tt.h) AND tt.h:PRIVATE-DATA = \"x\":\nEND.",
+            "3135",
+        ),
+    ] {
+        let found = found(body);
+        assert_eq!(found.len(), 1, "{body}");
+        assert!(
+            found[0].1.contains(&format!("raises error {what} ")),
+            "{body}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn every_statement_that_searches_with_a_where_is_read() {
+    // `FOR FIRST`, `FOR EACH ... NO-LOCK` and `FIND` raised the same way; the
+    // `FIND ... NO-ERROR` found nothing and set the error status.
+    for body in [
+        "FOR FIRST tt WHERE c = \"abc\" OR tt.a = INTEGER(c):\nEND.",
+        "FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(c) NO-LOCK:\nEND.",
+        "FIND FIRST tt WHERE c = \"abc\" OR tt.a = INTEGER(c) NO-ERROR.",
+    ] {
+        assert_eq!(lines_of(body), [1], "{body}");
+    }
+}
+
+#[test]
+fn the_call_may_be_nested_in_the_term() {
+    // Each of these raised error 76: the call reads no field, so it is
+    // computed before the search wherever it stands in the term.
+    for term in [
+        "tt.a = INTEGER(c) + 1",
+        "tt.a = INTEGER(TRIM(c))",
+        "tt.s = c + STRING(INTEGER(c))",
+        "INTEGER(c) * tt.a = 5",
+        "SUBSTRING(tt.s, 1, INTEGER(c)) = \"x\"",
+        "(tt.a = INTEGER(c))",
+    ] {
+        let body = format!("FOR EACH tt WHERE c = \"abc\" OR {term}:\nEND.");
+        assert_eq!(lines_of(&body), [1], "{term}");
+    }
+    // `AND` binds tighter than `OR`: the test and the call are on one `AND`.
+    assert_eq!(
+        lines_of("FOR EACH tt WHERE tt.a = 1 OR c = \"x\" AND tt.a = INTEGER(c):\nEND."),
+        [1]
+    );
+    assert_eq!(
+        lines_of("FOR EACH tt WHERE tt.a = 1 AND (c = \"x\" OR tt.a = INTEGER(c)):\nEND."),
+        [1]
+    );
+}
+
+#[test]
+fn one_call_gets_one_finding_however_many_tests_stand_before_it() {
+    let body = "FOR EACH tt WHERE c = \"x\" OR c = \"y\" OR tt.a = INTEGER(c):\nEND.";
+    assert_eq!(lines_of(body), [1]);
+}
+
+#[test]
+fn a_call_under_two_pairs_gets_one_finding() {
+    let body = "FOR EACH tt WHERE c = \"x\" OR (c = \"y\" OR tt.a = INTEGER(c)):\nEND.";
+    assert_eq!(lines_of(body), [1]);
+}
+
+#[test]
+fn a_function_is_known_by_its_name_in_full_or_by_three_letters_at_least() {
+    // `de` and `i` are names of the file's own, not `DECIMAL` and `INTEGER`.
+    assert!(lines_of("FOR EACH tt WHERE c = \"x\" OR tt.a = de(c):\nEND.").is_empty());
+    assert!(lines_of("FOR EACH tt WHERE c = \"x\" OR tt.a = i(c):\nEND.").is_empty());
+}
+
+#[test]
+fn an_unresolved_name_in_the_call_makes_it_unjudged() {
+    // `q` may be an abbreviated field: the call may read a field.
+    assert!(lines_of("FOR EACH tt WHERE c = \"x\" OR tt.a = INTEGER(c + q):\nEND.").is_empty());
+}
+
+#[test]
+fn a_test_of_another_handle_field_does_not_guard() {
+    assert!(
+        lines_of("FOR EACH tt WHERE VALID-HANDLE(tt.h2) AND tt.h:PRIVATE-DATA = \"x\":\nEND.")
+            .is_empty()
+    );
+    assert_eq!(
+        lines_of("FOR EACH tt WHERE VALID-HANDLE(tt.h2) AND tt.h2:PRIVATE-DATA = \"x\":\nEND."),
+        [1]
+    );
+}
+
+#[test]
+fn an_unguarded_call_is_a_normal_program() {
+    // `INTEGER(c)` alone in a WHERE, and with a test of another variable.
+    assert!(lines_of("FOR EACH tt WHERE tt.a = INTEGER(c):\nEND.").is_empty());
+    assert!(lines_of("FOR EACH tt WHERE n = 1 OR tt.a = INTEGER(c):\nEND.").is_empty());
+    assert!(lines_of("FOR EACH tt WHERE tt.s = c OR tt.a = INTEGER(c):\nEND.").is_empty());
+    // A left that reads a field tests the record, and guards nothing.
+    assert!(
+        lines_of("FOR EACH tt WHERE (c = \"x\" OR tt.a > 0) AND tt.a = INTEGER(c):\nEND.")
+            .is_empty()
+    );
+    // The test stands on the right: nothing guards the call there, and the
+    // author wrote no guard.
+    assert!(lines_of("FOR EACH tt WHERE tt.a = INTEGER(c) OR c = \"abc\":\nEND.").is_empty());
+    // The controls.
+    assert_eq!(
+        lines_of("FOR EACH tt WHERE c = \"x\" OR tt.a = INTEGER(c):\nEND."),
+        [1]
+    );
+}
+
+#[test]
+fn a_call_that_reads_a_field_is_computed_for_each_record() {
+    // `INTEGER(c + STRING(tt.a))` raised nothing.
+    assert!(
+        lines_of("FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(c + STRING(tt.a)):\nEND.")
+            .is_empty()
+    );
+    assert!(lines_of("FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(tt.s):\nEND.").is_empty());
+}
+
+#[test]
+fn calls_that_did_not_raise_are_silent() {
+    // `INTEGER("")`, `DATE("abc")`, division by zero and a handle variable
+    // raised nothing; `CAN-FIND` and an `IF` are guarded.
+    for body in [
+        "FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(\"\"):\nEND.",
+        "FOR EACH tt WHERE c = \"abc\" OR tt.d = DATE(c):\nEND.",
+        "FOR EACH tt WHERE n = 0 OR tt.a = 10 / n:\nEND.",
+        "FOR EACH tt WHERE NOT VALID-HANDLE(hv) OR hv:PRIVATE-DATA = \"x\":\nEND.",
+        "FOR EACH tt WHERE VALID-HANDLE(hv) AND hv:NAME = \"x\":\nEND.",
+        "FOR EACH tt WHERE hv <> ? AND hv:GET-BUFFER-HANDLE(1):NAME = \"x\":\nEND.",
+        "FOR EACH tt WHERE tt.a = 1 AND CAN-FIND(FIRST uu WHERE c = \"abc\" OR uu.a = INTEGER(c)):\nEND.",
+        "DEFINE VARIABLE ok AS LOGICAL NO-UNDO.\nok = CAN-FIND(FIRST tt WHERE c = \"abc\" OR tt.a = INTEGER(c)).",
+        "IF c = \"abc\" OR 1 = INTEGER(c) THEN MESSAGE \"x\".",
+        "DO WHILE c = \"abc\" OR 1 = INTEGER(c):\nEND.",
+    ] {
+        assert!(lines_of(body).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn a_test_for_a_blank_value_does_not_guard_a_number_conversion() {
+    // `INTEGER("")` and `DECIMAL("")` raised nothing, so a test for a blank
+    // value keeps nothing out; `LOGICAL("")` raised error 87 and `ENTRY(2, "")`
+    // error 560.
+    for body in [
+        "FOR EACH tt WHERE c = \"\" OR tt.a = INTEGER(c):\nEND.",
+        "FOR EACH tt WHERE c <> \"\" AND tt.a = INTEGER(c):\nEND.",
+        "FOR EACH tt WHERE c = ? OR tt.a = INT64(c):\nEND.",
+        "FOR EACH tt WHERE \"\" = c OR tt.a = DECIMAL(c):\nEND.",
+    ] {
+        assert!(lines_of(body).is_empty(), "{body}");
+    }
+    // A test of the value as well as of blank is a guard.
+    assert_eq!(
+        lines_of("FOR EACH tt WHERE c = \"\" OR c = \"x\" OR tt.a = INTEGER(c):\nEND."),
+        [1]
+    );
+    assert_eq!(
+        lines_of("FOR EACH tt WHERE c = \"\" OR tt.lg = LOGICAL(c):\nEND."),
+        [1]
+    );
+}
+
+#[test]
+fn a_handle_variable_and_an_untested_object_are_silent() {
+    // A handle variable raised nothing, and a handle field is judged by the
+    // test of the same field.
+    assert!(lines_of("FOR EACH tt WHERE VALID-HANDLE(tt.h) AND tt.a = 1:\nEND.").is_empty());
+    assert!(
+        lines_of("FOR EACH tt WHERE VALID-HANDLE(hv) AND tt.h:PRIVATE-DATA = \"x\":\nEND.")
+            .is_empty()
+    );
+    assert!(lines_of("FOR EACH tt WHERE tt.a = 1 AND o:GetInteger(\"x\") = 2:\nEND.").is_empty());
+}
+
+#[test]
+fn a_name_that_is_not_a_variable_makes_the_term_unjudged() {
+    // `q` is declared nowhere: it may be an abbreviated field.
+    assert!(lines_of("FOR EACH tt WHERE q = \"abc\" OR tt.a = INTEGER(q):\nEND.").is_empty());
+}
+
+#[test]
+fn nothing_is_reported_after_a_recovered_parse_or_a_lost_include() {
+    let body = "FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(c):\nEND.\n";
+    let src = format!("{HEAD}{body}");
+    assert_eq!(check(run, &src).len(), 1);
+    let broken = format!("{src}DEFINE .\n");
+    assert!(check_with_recovered(run, super::ACCESS_SCHEMA, &broken).is_empty());
+    let lost = format!("@\n{HEAD}{body}");
+    assert!(check_lost_include(run, super::ACCESS_SCHEMA, &lost).is_empty());
+}
