@@ -90,6 +90,7 @@ mod navigation_sweep_lsp;
 #[cfg(unix)]
 mod one_database_parity_lsp;
 mod open_burst_lsp;
+mod open_query_lsp;
 mod outline_includes_lsp;
 mod outline_lsp;
 mod quick_fix_lsp;

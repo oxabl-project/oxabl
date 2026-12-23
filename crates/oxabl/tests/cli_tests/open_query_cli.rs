@@ -84,13 +84,21 @@ fn a_wrong_name_in_a_query_is_reported_where_it_is_written() {
         ("FOR EACH tt WHERE nope = 1.", "LINT0001", "nope"),
         ("FOR EACH tt WHERE tt.nm = nope.", "LINT0001", "nope"),
         ("FOR EACH tt BY nope.", "LINT0001", "nope"),
-        ("FOR EACH tt, EACH btt OF tt MAX-ROWS nope.", "LINT0001", "nope"),
+        (
+            "FOR EACH tt, EACH btt OF tt MAX-ROWS nope.",
+            "LINT0001",
+            "nope",
+        ),
         (
             "PRESELECT EACH tt, FIRST btt WHERE btt.numb = nope OUTER-JOIN.",
             "LINT0001",
             "nope",
         ),
-        ("FOR EACH Customer WHERE CustNumx = 1.", "LINT0001", "CustNumx"),
+        (
+            "FOR EACH Customer WHERE CustNumx = 1.",
+            "LINT0001",
+            "CustNumx",
+        ),
         (
             "FOR EACH Customer WHERE Customer.CustNumx = 1.",
             "LINT0003",
