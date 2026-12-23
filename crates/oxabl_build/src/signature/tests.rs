@@ -6,7 +6,7 @@ use oxabl_common::FileId;
 use oxabl_pipeline::ExpandedUnit;
 use oxabl_workspace::{InMemoryFileSystem, PreprocessorConfig};
 
-use super::{NoSignature, signature};
+use super::{NoSignature, check_bodies, signature};
 
 fn expand(source: &str, includes: &[(&str, &str)], mode: PreprocessMode) -> ExpandedUnit {
     let mut fs = InMemoryFileSystem::new();
@@ -243,6 +243,67 @@ fn a_class_in_doubt_has_no_signature() {
         of("DEFINE VARIABLE a AS INTEGER."),
         Err(NoSignature::NotAClass)
     );
+}
+
+/// The verdict on a tree whose one body runs from the start of `source` to
+/// `end`.
+fn body_up_to(source: &str, end: &str) -> Result<(), NoSignature> {
+    let unit = expand(source, &[], PreprocessMode::TrackBranches);
+    let body = 0..u32::try_from(source.find(end).unwrap()).unwrap();
+    check_bodies(unit.tokens(), std::slice::from_ref(&body))
+}
+
+#[test]
+fn a_body_that_no_end_closes_is_in_doubt() {
+    let source = "MESSAGE 1.\nMESSAGE 2.\nEND METHOD.";
+    assert_eq!(body_up_to(source, "END"), Ok(()));
+    assert_eq!(body_up_to(source, "MESSAGE 2"), Err(NoSignature::Body));
+    for closes in [
+        "END.",
+        "END GET.",
+        "END SET.",
+        "END CONSTRUCTOR.",
+        "END DESTRUCTOR.",
+    ] {
+        let source = format!("MESSAGE 1.\n{closes}");
+        assert_eq!(body_up_to(&source, "END"), Ok(()), "{closes}");
+    }
+    for does_not in ["END CLASS.", "END PROCEDURE.", "END", "MESSAGE 2."] {
+        let source = format!("MESSAGE 1.\n{does_not}");
+        let end = does_not.split(' ').next().unwrap();
+        let end = if end == "MESSAGE" { "MESSAGE 2" } else { end };
+        assert_eq!(
+            body_up_to(&source, end),
+            Err(NoSignature::Body),
+            "{does_not}"
+        );
+    }
+}
+
+#[test]
+fn a_body_that_declares_a_member_is_in_doubt() {
+    for member in [
+        "DEFINE PRIVATE VARIABLE a AS INTEGER NO-UNDO.",
+        "DEFINE STATIC VARIABLE a AS INTEGER NO-UNDO.",
+        "DEFINE ABSTRACT PROPERTY a AS INTEGER GET.",
+        "DEFINE OVERRIDE PROPERTY a AS INTEGER GET.",
+        "DEFINE PROPERTY a AS INTEGER NO-UNDO GET. SET.",
+        "DEF SERIALIZABLE PROPERTY a AS INTEGER NO-UNDO GET. SET.",
+        "DEFINE EVENT Changed SIGNATURE VOID ().",
+    ] {
+        let source = format!("{member}\nEND METHOD.");
+        assert_eq!(
+            body_up_to(&source, "END METHOD"),
+            Err(NoSignature::Body),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn names_that_are_also_member_words_and_a_catch_leave_the_signature() {
+    let source = "CLASS pkg.Thing:\n  METHOD PUBLIC VOID Run():\n    ttLog.event = ttLog.property.\n    CATCH e AS Progress.Lang.Error:\n      MESSAGE 1.\n    END CATCH.\n  END METHOD.\nEND CLASS.";
+    assert!(of(source).is_ok(), "{:?}", of(source));
 }
 
 #[test]

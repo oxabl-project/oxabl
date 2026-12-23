@@ -98,8 +98,9 @@ fn check_text(unit: &ExpandedUnit) -> Result<(), NoSignature> {
     Ok(())
 }
 
-/// A body ends where the parser found its `END`. A word that starts a member
-/// inside it means that the parser may have read past that `END`.
+/// A body ends where the parser found its `END`. The parser may have read past
+/// that `END` when the body holds a word that declares a member, or when the
+/// tokens after it do not close a member.
 fn check_bodies(tokens: &[Token], bodies: &[Range<u32>]) -> Result<(), NoSignature> {
     let declares = |kind: Kind| {
         matches!(
@@ -108,16 +109,43 @@ fn check_bodies(tokens: &[Token], bodies: &[Range<u32>]) -> Result<(), NoSignatu
                 | Kind::Constructor
                 | Kind::Destructor
                 | Kind::Public
+                | Kind::Private
                 | Kind::Protected
                 | Kind::PackagePrivate
                 | Kind::PackageProtected
+                | Kind::KwStatic
+                | Kind::Abstract
+                | Kind::Override
         )
     };
-    if tokens
-        .iter()
-        .any(|token| declares(token.kind) && covers(bodies, token))
-    {
-        return Err(NoSignature::Body);
+    let mut previous = None;
+    for token in tokens {
+        // `property` and `event` are also names of fields and variables, so a
+        // body can hold them outside a definition.
+        let defines = matches!(token.kind, Kind::Property | Kind::Event)
+            && matches!(previous, Some(Kind::Define | Kind::Serializable));
+        if (declares(token.kind) || defines) && covers(bodies, token) {
+            return Err(NoSignature::Body);
+        }
+        previous = Some(token.kind);
+    }
+    for body in bodies {
+        let after = tokens.partition_point(|token| token.start < body.end);
+        let closes = matches!(
+            tokens.get(after..),
+            Some([end, next, ..]) if end.kind == Kind::End && matches!(
+                next.kind,
+                Kind::Method
+                    | Kind::Constructor
+                    | Kind::Destructor
+                    | Kind::Get
+                    | Kind::Set
+                    | Kind::Period
+            )
+        );
+        if !closes {
+            return Err(NoSignature::Body);
+        }
     }
     Ok(())
 }

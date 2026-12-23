@@ -1746,7 +1746,7 @@ A first version left out private members. A mutation campaign and probes on 12.8
 | `NotText` | A control byte or a character that did not decode. |
 | `Unparsed` | A parse error, an unclosed block or a skipped statement in the main block. |
 | `NotAClass` | The text is not one class, interface or enum. |
-| `Body` | A body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR` or an access mode, so the parser may have read past its `END`. |
+| `Body` | The parser may have read past the `END` of a body: the body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR`, an access mode, `STATIC`, `ABSTRACT`, `OVERRIDE`, or a definition of a property or an event; or `END` with `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR`, `GET`, `SET` or a period does not follow it. |
 
 ### The mutation campaign
 
