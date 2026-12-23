@@ -36,7 +36,7 @@ pub use discovery::{
     walk_directory_in_excluding, walk_include_fragments, walk_include_fragments_excluding,
 };
 pub use dotnet_config::DotnetConfig;
-pub use encoding::{DecodedSource, SourceDecoding, SourceEncoding};
+pub use encoding::{DecodedSource, InvalidUtf8, SourceDecoding, SourceEncoding};
 pub use encrypted::{
     ENCRYPTED_CODE, EncryptedSource, HEAD_LEN as ENCRYPTED_HEAD_LEN,
     include_note as encrypted_include_note, is_encrypted, looks_encrypted, may_be_encrypted,

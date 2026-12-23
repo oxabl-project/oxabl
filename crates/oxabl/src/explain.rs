@@ -5,7 +5,7 @@ use oxabl_pipeline::relations::{Relations, read_overrides};
 use oxabl_pipeline::{
     ConfigInputs, ConfigOverrides, EffectFile, Expansion, LintPipeline, PipelineConfig,
 };
-use oxabl_workspace::RealFileSystem;
+use oxabl_workspace::{FileSystem, RealFileSystem};
 
 pub fn run(
     file: &str,
@@ -39,7 +39,8 @@ pub fn run(
     for warning in warnings {
         eprintln!("warning: {warning}");
     }
-    let source = match crate::read_source(path, config.decoding) {
+    let fs = crate::source_note::file_system(&config, path);
+    let source = match fs.read(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: cannot read {file}: {e}");
@@ -63,7 +64,6 @@ pub fn run(
         None
     };
     let result = oxabl_common::catch_panic(|| {
-        let fs = config.file_system();
         let run = LintPipeline::new(&config, &fs);
         let handle = run.with_file(path);
         let expansion = handle.expand(&source);

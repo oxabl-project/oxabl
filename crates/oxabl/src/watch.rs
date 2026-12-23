@@ -203,7 +203,7 @@ fn cycle(
         config.exclude_root(opts.path),
         &config.source_excludes,
     )?;
-    let fs = config.file_system();
+    let fs = crate::source_note::file_system(&config, opts.path);
     let indexed: Vec<PathBuf> = files.iter().map(|f| canonical(f)).collect();
     // Scanned when a file first asks for a `SHARED` producer, not before; with
     // diagnostics off nothing asks, so nothing scans the walk.
@@ -291,7 +291,7 @@ fn cycle(
         fail_on_encrypted: opts.fail_on_encrypted,
         baseline: None,
         format: &format,
-        decoding: config.decoding,
+        reader: &fs,
         collect_includers: false,
         includers: std::sync::OnceLock::new(),
         keep_sources: false,

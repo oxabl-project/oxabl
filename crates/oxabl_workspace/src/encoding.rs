@@ -4,8 +4,10 @@
 //! and become the `String` without a copy. A single-byte encoding costs one scan
 //! for non-ASCII bytes and a copy only when the file has some.
 
+use std::fmt;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use encoding_rs::Encoding;
 use schemars::JsonSchema;
@@ -601,14 +603,11 @@ impl SourceEncoding {
     fn decode(self, bytes: Vec<u8>) -> io::Result<String> {
         match self.codec() {
             Codec::Utf8 => String::from_utf8(bytes).map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "not valid UTF-8 (invalid byte at offset {}); set \
-                         `[workspace.sources] encoding` for a single-byte source",
-                        e.utf8_error().valid_up_to()
-                    ),
-                )
+                io::Error::from(InvalidUtf8 {
+                    offset: e.utf8_error().valid_up_to(),
+                    byte_order_mark: false,
+                    note: None,
+                })
             }),
             _ if bytes.is_ascii() => Ok(ascii_to_string(bytes)),
             _ => Ok(self.decode_single_byte(&bytes)),
@@ -800,7 +799,9 @@ impl SourceDecoding {
         if bytes.starts_with(&UTF8_BOM) {
             bytes.drain(..UTF8_BOM.len());
             return Ok(DecodedSource {
-                text: SourceEncoding::Utf8.decode(bytes)?,
+                text: SourceEncoding::Utf8
+                    .decode(bytes)
+                    .map_err(InvalidUtf8::after_byte_order_mark)?,
                 encoding: SourceEncoding::Utf8,
                 bom: true,
                 undefined: None,
@@ -847,6 +848,72 @@ impl SourceDecoding {
     /// Read and decode the file at `path`.
     pub fn read_file(&self, path: &Path) -> io::Result<DecodedSource> {
         self.decode(std::fs::read(path)?)
+    }
+}
+
+/// A file that is read as UTF-8 holds a byte that is not. It is the inner error
+/// of an [`io::ErrorKind::InvalidData`] error.
+#[derive(Debug, Clone)]
+pub struct InvalidUtf8 {
+    offset: usize,
+    byte_order_mark: bool,
+    note: Option<Arc<str>>,
+}
+
+impl InvalidUtf8 {
+    /// `error` with `note` after its text, when it is this error. A caller that
+    /// knows which configuration chose the encoding says so with it.
+    pub fn with_note(error: io::Error, note: &Arc<str>) -> io::Error {
+        match Self::of(&error) {
+            Some(invalid) => InvalidUtf8 {
+                note: Some(Arc::clone(note)),
+                ..invalid.clone()
+            }
+            .into(),
+            None => error,
+        }
+    }
+
+    fn after_byte_order_mark(error: io::Error) -> io::Error {
+        match Self::of(&error) {
+            Some(invalid) => InvalidUtf8 {
+                byte_order_mark: true,
+                ..invalid.clone()
+            }
+            .into(),
+            None => error,
+        }
+    }
+
+    fn of(error: &io::Error) -> Option<&InvalidUtf8> {
+        error.get_ref().and_then(|inner| inner.downcast_ref())
+    }
+}
+
+impl fmt::Display for InvalidUtf8 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "not valid UTF-8 (invalid byte at offset {})",
+            self.offset
+        )?;
+        if self.byte_order_mark {
+            f.write_str(" after a byte order mark, which always means UTF-8")?;
+        } else {
+            f.write_str("; set `[workspace.sources] encoding` for a single-byte source")?;
+        }
+        match &self.note {
+            Some(note) => write!(f, "; {note}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for InvalidUtf8 {}
+
+impl From<InvalidUtf8> for io::Error {
+    fn from(error: InvalidUtf8) -> Self {
+        io::Error::new(io::ErrorKind::InvalidData, error)
     }
 }
 

@@ -32,7 +32,7 @@ pub fn spell_from(path: &Path, relative: bool, cwd: Option<&Path>) -> String {
         .to_string()
 }
 
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {

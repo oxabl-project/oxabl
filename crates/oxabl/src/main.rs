@@ -40,6 +40,7 @@ mod schema_drift;
 mod schema_inline;
 mod self_update;
 mod skill;
+mod source_note;
 mod unused_cmd;
 mod usage_walk;
 mod watch;
@@ -2067,19 +2068,17 @@ fn style_run_inputs(
     // the way the tree is stored, so it takes the encoding from the config and
     // stays silent about a config it otherwise ignores.
     let (config, warnings) = match cli_style {
-        Some(style) => (
-            PipelineConfig {
+        Some(style) => {
+            let (configured, _) =
+                PipelineConfig::resolve_style_only(path, &ConfigOverrides::from_environment());
+            let config = PipelineConfig {
                 style,
-                decoding: PipelineConfig::resolve_style_only(
-                    path,
-                    &ConfigOverrides::from_environment(),
-                )
-                .0
-                .decoding,
+                decoding: configured.decoding,
+                config_root: configured.config_root,
                 ..PipelineConfig::default()
-            },
-            Vec::new(),
-        ),
+            };
+            (config, Vec::new())
+        }
         None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::from_environment()),
     };
     if let Some(msg) = config_error(&warnings) {
@@ -2172,6 +2171,7 @@ fn run_format(
     // macro text however this run is configured (R4/KTD4) — the formatter's spans
     // must be real byte offsets into the bytes on disk.
     let pipeline = FormatPipeline::new(config.style.clone());
+    let reader = source_note::file_system(&config, path);
 
     let mut any_would_change = false;
     let mut any_io_error = false;
@@ -2180,7 +2180,7 @@ fn run_format(
         &files,
         (),
         || (),
-        |(), file| format_one(&pipeline, config.decoding, file, check, stdout),
+        |(), file| format_one(&pipeline, &reader, file, check, stdout),
         |formatted| {
             eprint!("{}", formatted.messages);
             any_would_change |= formatted.would_change;
@@ -2224,7 +2224,7 @@ struct FormattedFile<'a> {
 /// Read, format and (in write mode) rewrite one file for `run_format`.
 fn format_one<'a>(
     pipeline: &FormatPipeline,
-    decoding: SourceDecoding,
+    reader: &EncodedFileSystem,
     file: &'a Path,
     check: bool,
     stdout: bool,
@@ -2238,7 +2238,7 @@ fn format_one<'a>(
         io_error: false,
     };
     let messages = &mut result.messages;
-    let stored = match decoding.read_file(file) {
+    let stored = match reader.read_file(file) {
         Ok(stored) => stored,
         Err(e) if oxabl_workspace::is_encrypted(&e) => {
             // Never rewritten. `--stdout` still hands back the file as it is.
@@ -2957,7 +2957,7 @@ fn run_check(
         .map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone()))
         .collect();
 
-    let fs = config.file_system();
+    let fs = source_note::file_system(&config, path);
     // One run handle, so one cross-file index spans the whole walk: files sharing
     // a parent class read it once, not once each. The per-file handle below is a
     // pointer copy off this one.
@@ -3068,7 +3068,7 @@ fn run_check(
         fail_on_encrypted,
         baseline: baseline.as_ref(),
         format: &format,
-        decoding: config.decoding,
+        reader: &fs,
         collect_includers: preprocess && !fragments.is_empty(),
         includers: std::sync::OnceLock::new(),
         keep_sources: fixing.is_some(),
@@ -3699,7 +3699,8 @@ struct CheckPass<'a> {
     fail_on_encrypted: bool,
     baseline: Option<&'a baseline::Run>,
     format: &'a FormatPipeline,
-    decoding: SourceDecoding,
+    /// Reads the files of the walk, decoded as configured.
+    reader: &'a EncodedFileSystem,
     /// Whether the roots note their includes, because an include file is
     /// checked too.
     collect_includers: bool,
@@ -3735,7 +3736,7 @@ impl CheckPass<'_> {
     ) -> Unit {
         let mut unit = Unit::default();
         let display = file.display().to_string();
-        let stored = match self.decoding.read_file(file) {
+        let stored = match self.reader.read_file(file) {
             Ok(stored) => stored,
             Err(e) if oxabl_workspace::is_encrypted(&e) => {
                 self.report_encrypted(file, &mut unit, true);
@@ -3998,7 +3999,7 @@ impl CheckPass<'_> {
     fn fragment(&self, lint: &LintPipeline<'_>, file: &Path, indexed_path: &Path) -> Unit {
         let mut unit = Unit::default();
         let display = file.display().to_string();
-        let source = match read_source(file, self.decoding) {
+        let source = match self.reader.read_file(file).map(|stored| stored.text) {
             Ok(s) => s,
             Err(e) if oxabl_workspace::is_encrypted(&e) => {
                 self.report_encrypted(file, &mut unit, false);
@@ -4227,8 +4228,10 @@ fn df_units(
     };
     for target in targets {
         let outcome = if target.named {
-            read_source(&target.file, config.decoding)
-                .map(|text| {
+            pass.reader
+                .read_file(&target.file)
+                .map(|stored| {
+                    let text = stored.text;
                     let lint =
                         oxabl_pipeline::schema_lint::lint_df_text(config, fs, &target.file, &text);
                     (text, lint)
@@ -5005,7 +5008,8 @@ fn run_analyze(
         eprintln!("warning: {warning}");
     }
 
-    let source = match read_source(path, config.decoding) {
+    let fs = source_note::file_system(&config, path);
+    let source = match fs.read(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: cannot read {}: {e}", path.display());
@@ -5013,7 +5017,6 @@ fn run_analyze(
         }
     };
 
-    let fs = config.file_system();
     // Guarded (R20): a panic in the shared pipeline is reported as this file's
     // failure, not an unwind out of the subcommand with a raw backtrace. Aborting
     // is right here — there is exactly one file — which is why `check`'s
@@ -5084,7 +5087,7 @@ fn run_analyze(
     // saying how much of the file the count-gated rules could not judge. The
     // envelope carries both facts as well; neither replaces the other.
     let mut notes = Output::default();
-    surface_collected_preproc(path, &Lines::new(source.as_str()), &collected, &mut notes);
+    surface_collected_preproc(path, &Lines::new(&*source), &collected, &mut notes);
     if !surface_source_context(sem, &mut notes) {
         surface_unjudged_symbols(sem, &mut notes);
     }
@@ -5198,7 +5201,7 @@ fn run_conformance(
 
     // Debug mode: use parse_program() with error recovery and show AST context
     if debug {
-        let real_fs = path_config.file_system();
+        let real_fs = source_note::file_system(&path_config, path);
         for file in &files {
             run_debug_parse(file, preprocess, &real_fs, &path_config);
         }
@@ -5219,7 +5222,7 @@ fn run_conformance(
     }
 
     // Set up filesystem for preprocessing
-    let real_fs = path_config.file_system();
+    let real_fs = source_note::file_system(&path_config, path);
 
     // Parse all files, on `jobs` threads, reported in file order.
     let start = Instant::now();
@@ -5233,7 +5236,7 @@ fn run_conformance(
             if preprocess {
                 parse_file_with_preprocess(file, &real_fs, &path_config)
             } else {
-                (parse_file(file, path_config.decoding), String::new())
+                (parse_file(file, &real_fs), String::new())
             }
         },
         |(result, messages)| {
@@ -5266,9 +5269,9 @@ fn run_conformance(
     }
 }
 
-fn parse_file(path: &Path, decoding: SourceDecoding) -> FileResult {
+fn parse_file(path: &Path, fs: &EncodedFileSystem) -> FileResult {
     // Read the file
-    let source = match read_source(path, decoding) {
+    let source = match fs.read(path) {
         Ok(s) => s,
         Err(e) => {
             return FileResult::IoError {
