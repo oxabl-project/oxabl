@@ -1173,32 +1173,72 @@ fn a_generic_types_arguments_are_class_sites_at_every_declared_type() {
     );
 }
 
-// The parser cannot read a generic type in these positions, so the set is
+// The parser cannot read a generic type in this position, so the set is
 // degraded; if it learns to, the argument must be an edge or a row instead.
 #[test]
 fn a_generic_type_in_a_position_the_parser_skips_is_never_silent() {
-    for source in [
-        "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n\
-         o = CAST(o, Progress.Collections.List<pkg.Gone>).\n",
-        "CLASS A IMPLEMENTS Progress.Collections.IComparable<pkg.Gone>:\nEND CLASS.\n",
+    let source = "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n\
+                  o = CAST(o, Progress.Collections.List<pkg.Gone>).\n";
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(
+        PathBuf::from("/proj/pkg/Thing.cls"),
+        "CLASS pkg.Thing:\nEND CLASS.\n",
+    );
+    let config = config("/proj");
+    let run = LintPipeline::new(&config, &fs);
+    let edges = run
+        .with_file("/proj/p.p")
+        .edge_set(source)
+        .expect("edge set");
+    let named = edges.unresolved().iter().any(|row| row.name == "pkg.gone");
+    assert!(
+        named || !edges.completeness().is_complete(),
+        "{source:?}: complete with no row"
+    );
+}
+
+/// OpenEdge 12.8.9 refuses a declaration with type parameters and reads the
+/// arguments of a supertype only to say that the supertype is not generic; a
+/// later release takes both, so the header names classes in these places.
+#[test]
+fn a_class_in_the_type_arguments_of_a_header_is_a_class_site() {
+    let thing = ("pkg/Thing.cls", "CLASS pkg.Thing:\nEND CLASS.\n");
+    for header in [
+        "CLASS A INHERITS lib.Base<pkg.Thing>:",
+        "CLASS A IMPLEMENTS lib.I, lib.J<pkg.Thing>:",
+        "CLASS A<T AS pkg.Thing>:",
+        "CLASS A<K, V AS lib.Base<pkg.Thing>>:",
+        "INTERFACE A INHERITS lib.I<lib.J<pkg.Thing>>:",
+        "INTERFACE A<T AS pkg.Thing>:",
     ] {
-        let mut fs = InMemoryFileSystem::new();
-        fs.insert(
-            PathBuf::from("/proj/pkg/Thing.cls"),
-            "CLASS pkg.Thing:\nEND CLASS.\n",
-        );
-        let config = config("/proj");
-        let run = LintPipeline::new(&config, &fs);
-        let edges = run
-            .with_file("/proj/p.p")
-            .edge_set(source)
-            .expect("edge set");
-        let named = edges.unresolved().iter().any(|row| row.name == "pkg.gone");
+        let end = if header.starts_with("CLASS") {
+            "END CLASS."
+        } else {
+            "END INTERFACE."
+        };
+        let source = format!("{header}\n{end}\n");
+        let (targets, _) = class_rows("p.cls", &source, &[thing]);
         assert!(
-            named || !edges.completeness().is_complete(),
-            "{source:?}: complete with no row"
+            targets.contains(&"pkg.thing".to_string()),
+            "{header}: got {targets:?}"
+        );
+
+        let lost = source.replace("pkg.Thing", "pkg.Gone");
+        let (_, rows) = class_rows("p.cls", &lost, &[]);
+        assert!(
+            has_row(&rows, "pkg.gone", UnresolvedReason::AbsentFromWorkspace),
+            "{header}: got {rows:?}"
         );
     }
+}
+
+#[test]
+fn a_type_parameter_of_a_header_is_no_class_site() {
+    let source = "CLASS A<T AS Progress.Lang.Object> INHERITS lib.Base<T>:\n\
+                  DEFINE VARIABLE v AS T NO-UNDO.\nEND CLASS.\n";
+    let (targets, rows) = class_rows("p.cls", source, &[]);
+    assert!(targets.is_empty(), "got {targets:?}");
+    assert!(!rows.iter().any(|(name, _)| name == "t"), "got {rows:?}");
 }
 
 #[test]

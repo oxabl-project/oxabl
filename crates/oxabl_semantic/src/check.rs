@@ -1560,6 +1560,8 @@ mod tests {
         let decl = b.var_decl("svc", DataType::Class("Foo".into()));
         let sem = b.analyze(vec![
             stmt_n(StatementKind::Class {
+                type_parameters: None,
+                supertype_arguments: None,
                 name: cls,
                 inherits: None,
                 implements: vec![],
@@ -1600,6 +1602,8 @@ mod tests {
         let cls = b.ident("Foo");
         let sem = b.analyze(vec![
             stmt_n(StatementKind::Class {
+                type_parameters: None,
+                supertype_arguments: None,
                 name: cls,
                 inherits: None,
                 implements: vec![],

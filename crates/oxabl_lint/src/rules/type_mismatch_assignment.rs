@@ -604,6 +604,8 @@ mod tests {
         // Class identity match — no diagnostic on assigning Foo to Foo.
         let stmts = vec![
             stmt_n(StatementKind::Class {
+                type_parameters: None,
+                supertype_arguments: None,
                 name: id("Foo"),
                 inherits: None,
                 implements: vec![],
@@ -761,6 +763,8 @@ mod tests {
     fn class_mismatch_names_the_class() {
         let stmts = vec![
             stmt_n(StatementKind::Class {
+                type_parameters: None,
+                supertype_arguments: None,
                 name: id("Foo"),
                 inherits: None,
                 implements: vec![],
