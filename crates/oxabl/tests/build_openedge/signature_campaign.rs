@@ -36,7 +36,7 @@ use crate::common::openedge::oracle::{Oracle, Verdict};
 use crate::setup;
 
 /// Every unit, each class before the units that use it.
-const UNITS: [&str; 14] = [
+pub(super) const UNITS: [&str; 14] = [
     "pkg/IShape.cls",
     "pkg/Colour.cls",
     "pkg/Style.cls",
@@ -240,7 +240,7 @@ const REPLACEMENTS: &[(&str, &str, &str)] = &[
 ];
 
 /// SplitMix64: the edits of a seed are the same on every machine.
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -251,7 +251,7 @@ impl Random {
         mixed ^ (mixed >> 31)
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub(super) fn below(&mut self, limit: usize) -> usize {
         assert!(limit > 0);
         (self.next() % limit as u64) as usize
     }
@@ -261,13 +261,13 @@ impl Random {
     }
 }
 
-struct Edit {
-    file: &'static str,
-    class: &'static str,
-    text: String,
-    operations: Vec<&'static str>,
+pub(super) struct Edit {
+    pub(super) file: &'static str,
+    pub(super) class: &'static str,
+    pub(super) text: String,
+    pub(super) operations: Vec<&'static str>,
     /// It changes a declaration, so the signature must differ.
-    changes: bool,
+    pub(super) changes: bool,
 }
 
 /// The lines of `lines` that hold `marker`.
@@ -477,7 +477,7 @@ fn changing(
 
 /// Edit `index` of `seed`: one edit in five changes a declaration, the others
 /// are up to three edits that keep them all.
-fn edit(seed: u64, index: usize, sources: &BTreeMap<String, String>) -> Option<Edit> {
+pub(super) fn edit(seed: u64, index: usize, sources: &BTreeMap<String, String>) -> Option<Edit> {
     let mut random = Random(seed ^ (index as u64).wrapping_mul(0xd6e8_feb8_6659_fd93));
     let mut ticket = random.below(TARGETS.iter().map(|&(.., weight)| weight).sum());
     let &(file, class, _) = TARGETS
@@ -534,7 +534,7 @@ fn signature_of(sources: &BTreeMap<String, String>, class: &str) -> Result<Strin
     signature(&unit).map(|signature| signature.text().to_owned())
 }
 
-fn corpus() -> BTreeMap<String, String> {
+pub(super) fn corpus() -> BTreeMap<String, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signature");
     UNITS
         .iter()
@@ -753,7 +753,7 @@ impl<'a> Slot<'a> {
     }
 }
 
-fn number(name: &str, default: u64) -> u64 {
+pub(super) fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| {
         value.parse().unwrap_or_else(|_| panic!("{name}={value}"))
     })
