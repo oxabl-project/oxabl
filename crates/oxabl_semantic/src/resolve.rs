@@ -9998,15 +9998,25 @@ impl<'a> ResolveWalker<'a> {
             return true;
         }
 
-        let table_atom = self.atom_of(table);
+        let database = (db_expr.id, db);
+        let record = (qualifier.id, table);
         if self.ctx.schema.is_multi() {
-            return self.resolve_multi_field_access(
-                (db_expr.id, db),
-                (qualifier.id, table),
-                (expr_id, field),
-                mode,
-            );
+            return self.resolve_multi_field_access(database, record, (expr_id, field), mode);
         }
+        self.resolve_single_field_access(database, record, (expr_id, field), mode)
+    }
+
+    /// [`Self::resolve_db_qualified_field_access`] with one database, whose name oxabl does
+    /// not check: the chain is a field access only when the table has the field.
+    fn resolve_single_field_access(
+        &mut self,
+        (db_node, db): (NodeId, &Identifier),
+        (record_node, table): (NodeId, &Identifier),
+        (expr_id, field): (NodeId, &Identifier),
+        mode: AccessMode,
+    ) -> bool {
+        let db_name = self.fid(db);
+        let table_atom = self.atom_of(table);
         let Some(tid) = self.ctx.schema.resolve_table(&table_atom) else {
             return false;
         };
@@ -10045,7 +10055,7 @@ impl<'a> ResolveWalker<'a> {
         }
 
         self.references.insert(
-            db_expr.id,
+            db_node,
             Resolution::Unresolved {
                 name: self.atom_of_ident(db, db_name),
                 reason: UnresolvedReason::External,
@@ -10053,7 +10063,7 @@ impl<'a> ResolveWalker<'a> {
         );
         let bsym = self.synth_table_buffer_symbol(tid, &table_atom, table);
         self.references
-            .insert(qualifier.id, Resolution::Resolved(bsym));
+            .insert(record_node, Resolution::Resolved(bsym));
         self.bump_count(bsym, AccessMode::Read);
         let resolution = self.field_resolution(bsym, field, mode);
         self.references.insert(expr_id, resolution);
