@@ -69,6 +69,7 @@ pub mod unresolved_call;
 pub mod unused_symbol_shared;
 pub mod unused_variable;
 pub mod valexp_bypassed;
+pub mod walked_index_changed;
 pub mod whole_index_scan;
 
 mod spelling;
@@ -198,6 +199,8 @@ pub const DB009: &str = "DB009";
 pub const DB010: &str = "DB010";
 /// Diagnostic code for `first-with-by` (DB011).
 pub const DB011: &str = "DB011";
+/// Diagnostic code for `walked-index-changed` (DB012).
+pub const DB012: &str = "DB012";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

@@ -63,6 +63,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | DB009 | `class-buffer-unpositioned` | `strict.access` | A method tests AVAILABLE or reads a field of a class default buffer before it positions it, so it answers from an earlier call on the object. |
 | DB010 | `condition-always-false` | `strict.access` | An IF or WHILE condition is never true: AVAILABLE of a buffer that every path released, or a FALSE written by hand. |
 | DB011 | `first-with-by` | `strict.access` | A FOR FIRST or FOR LAST with a BY that its index does not give: the BY sorts nothing, and the record is the first of the index. |
+| DB012 | `walked-index-changed` | `strict.access` | A FOR EACH that assigns a field of the index it walks: the record moves ahead of the cursor and is read again. |
 | HD001 | `handle-not-deleted` | `strict.handles` | A dynamic object that some path loses without deleting it. |
 | HD002 | `delete-not-in-finally` | `strict.handles` | A delete that an error between the create and the delete skips. |
 | HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes, or that a public method runs into the same private field again on every call. |

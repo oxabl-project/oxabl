@@ -440,7 +440,7 @@ fn walk_preproc_if<V: Visitor, T>(
     }
 }
 
-fn walk_expression(v: &mut impl Visitor, p: &AstPools, id: ExprId) {
+pub(super) fn walk_expression(v: &mut impl Visitor, p: &AstPools, id: ExprId) {
     let expr = p.expr(id);
     v.expression(expr);
     match &expr.kind {
