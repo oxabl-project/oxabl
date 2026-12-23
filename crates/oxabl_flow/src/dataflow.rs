@@ -62,6 +62,15 @@ pub trait Analysis {
         self.transfer(cfg, node, fact);
     }
 
+    /// Whether [`transfer_edge`](Self::transfer_edge) over `edge` discards
+    /// `fact`: it gives one result for every such edge and fact, whatever
+    /// node the edge leaves. A forward solve then takes one such edge in a
+    /// visit of its target, however many lead there. Defaults to no.
+    fn discards(&self, edge: &Edge, fact: &Self::Fact) -> bool {
+        let _ = (edge, fact);
+        false
+    }
+
     /// The work of one visit of a node whose joined fact is `fact`, charged
     /// against [`Limits::work`]. A visit clones, joins and compares facts, so a
     /// fact that grows with the unit should return its size here. Defaults to
@@ -271,8 +280,17 @@ pub fn solve_before<A: Analysis>(
         } else {
             &initial
         });
+        // A join is idempotent: the edges that give one fact count once.
+        let mut discarded = false;
         for e in cfg.predecessors(node) {
-            incoming.clone_from(&before[e.from.index()]);
+            let source = &before[e.from.index()];
+            if a.discards(e, source) {
+                if discarded {
+                    continue;
+                }
+                discarded = true;
+            }
+            incoming.clone_from(source);
             a.transfer_edge(cfg, e.from, e, &mut incoming);
             a.join(&mut fact, &incoming);
         }

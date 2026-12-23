@@ -1690,6 +1690,11 @@ impl Analysis for Problem<'_> {
     fn fact_cost(&self, f: &Fact) -> usize {
         f.cost()
     }
+    /// Any live fact is Unknown in every local after a raise, with no source
+    /// and no condition: see [`Problem::edge_step`].
+    fn discards(&self, e: &Edge, f: &Fact) -> bool {
+        matches!(e.kind, EdgeKind::Raise(_)) && !f.dead()
+    }
     fn transfer(&self, c: &Cfg, n: NodeIx, f: &mut Fact) {
         if !matches!(c.node(n).kind, NodeKind::Stmt | NodeKind::Head) {
             return;
@@ -3094,6 +3099,75 @@ mod tests {
                 "program {k} spent its budget:\n{source}"
             );
         }
+    }
+
+    /// The problem of one unit, counting the raise edges that the solver takes.
+    struct Raises<'a, 'p> {
+        problem: &'a Problem<'p>,
+        taken: std::cell::Cell<usize>,
+        visits: std::cell::Cell<usize>,
+    }
+
+    impl Analysis for Raises<'_, '_> {
+        type Fact = Fact;
+        fn direction(&self) -> Direction {
+            self.problem.direction()
+        }
+        fn initial(&self, c: &Cfg) -> Fact {
+            self.problem.initial(c)
+        }
+        fn boundary(&self, c: &Cfg) -> Fact {
+            self.problem.boundary(c)
+        }
+        fn join(&self, a: &mut Fact, b: &Fact) {
+            self.problem.join(a, b);
+        }
+        fn discards(&self, e: &Edge, f: &Fact) -> bool {
+            self.problem.discards(e, f)
+        }
+        fn transfer(&self, c: &Cfg, n: NodeIx, f: &mut Fact) {
+            self.problem.transfer(c, n, f);
+        }
+        fn transfer_edge(&self, c: &Cfg, n: NodeIx, e: &Edge, f: &mut Fact) {
+            if matches!(e.kind, EdgeKind::Raise(_)) {
+                self.taken.set(self.taken.get() + 1);
+            }
+            self.problem.transfer_edge(c, n, e, f);
+        }
+        fn fact_cost(&self, f: &Fact) -> usize {
+            self.visits.set(self.visits.get() + 1);
+            self.problem.fact_cost(f)
+        }
+    }
+
+    #[test]
+    fn a_visit_takes_one_raise_edge_however_many_lead_to_it() {
+        let source = format!(
+            "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nREPEAT:\n{}END.\nMESSAGE x.\n",
+            "    x = INTEGER(\"1\").\n".repeat(20),
+        );
+        let (tokens, program, flow) = parse(&source);
+        let input = FileInput::new(program.statements, &program.pools, &source, &tokens);
+        let mut taken = Vec::new();
+        analyze_inspect(input, &flow, &[], Run::Locals(None), &mut |cfg, p, _| {
+            let counted = Raises {
+                problem: p,
+                taken: std::cell::Cell::new(0),
+                visits: std::cell::Cell::new(0),
+            };
+            let limits = Limits {
+                visits: default_budget(cfg),
+                work: WORK_LIMIT,
+            };
+            solve_before(cfg, &counted, limits).expect("within the limits");
+            let edges = cfg.edges().iter();
+            let raise = edges.filter(|e| matches!(e.kind, EdgeKind::Raise(_)));
+            assert!(raise.count() > 20, "a raise edge for each statement");
+            taken.push((counted.taken.get(), counted.visits.get()));
+        });
+        assert_eq!(taken.len(), 1);
+        let (raises, visits) = taken[0];
+        assert!(raises <= visits, "{raises} raise edges in {visits} visits");
     }
 
     #[test]

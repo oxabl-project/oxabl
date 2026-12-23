@@ -308,6 +308,80 @@ fn a_solve_for_the_facts_before_computes_none_after() {
     }
 }
 
+/// `Assigned` where a raised statement leaves nothing assigned, so a raise
+/// edge discards the fact it starts from.
+struct Lossy<'a> {
+    inner: Assigned<'a>,
+    once: bool,
+    raises: Cell<usize>,
+    visits: Cell<usize>,
+}
+
+impl Analysis for Lossy<'_> {
+    type Fact = BitSet;
+    fn direction(&self) -> Direction {
+        self.inner.direction()
+    }
+    fn initial(&self, cfg: &Cfg) -> BitSet {
+        self.inner.initial(cfg)
+    }
+    fn boundary(&self, cfg: &Cfg) -> BitSet {
+        self.inner.boundary(cfg)
+    }
+    fn join(&self, a: &mut BitSet, b: &BitSet) {
+        self.inner.join(a, b)
+    }
+    fn transfer(&self, cfg: &Cfg, node: NodeIx, fact: &mut BitSet) {
+        self.inner.transfer(cfg, node, fact)
+    }
+    fn transfer_edge(&self, cfg: &Cfg, node: NodeIx, edge: &oxabl_flow::Edge, fact: &mut BitSet) {
+        // The second name is never assigned: only the start value has it.
+        if matches!(edge.kind, EdgeKind::Raise(_)) {
+            self.raises.set(self.raises.get() + 1);
+            if !fact.contains(1) {
+                *fact = BitSet::new_empty(self.inner.names.len());
+            }
+        } else {
+            self.transfer(cfg, node, fact);
+        }
+    }
+    fn discards(&self, edge: &oxabl_flow::Edge, fact: &BitSet) -> bool {
+        self.once && matches!(edge.kind, EdgeKind::Raise(_)) && !fact.contains(1)
+    }
+    fn fact_cost(&self, _: &BitSet) -> usize {
+        self.visits.set(self.visits.get() + 1);
+        1
+    }
+}
+
+#[test]
+fn a_visit_takes_one_of_the_edges_that_discard_their_fact() {
+    let p = parse(&format!(
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nREPEAT:\n{}END.\nMESSAGE x.\n",
+        "    x = INTEGER(\"1\").\n".repeat(20),
+    ));
+    let flow = p.flow();
+    let cfg = &flow.units()[0];
+    let lossy = |once| Lossy {
+        inner: Assigned {
+            parsed: &p,
+            names: vec!["x".into(), "never".into()],
+        },
+        once,
+        raises: Cell::new(0),
+        visits: Cell::new(0),
+    };
+    let (all, one) = (lossy(false), lossy(true));
+    let expected = solve(cfg, &all);
+    let found = solve(cfg, &one);
+    for (n, _) in cfg.nodes() {
+        assert_eq!(found.before(n), expected.before(n), "node {}", n.index());
+    }
+    assert_eq!(one.visits.get(), all.visits.get());
+    // Twenty raise edges lead into one node and one more into another.
+    assert_eq!((all.raises.get(), one.raises.get()), (21, 2));
+}
+
 #[test]
 fn definite_assignment_follows_the_guard_clause() {
     let p = parse(GUARD);
