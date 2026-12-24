@@ -1755,6 +1755,19 @@ One case still has two forms. A unit that names `HashMapIterator<pkg.Item, pkg.I
 
 The oracle does not treat two forms as equal. The type index is inside e-code, whose format is not known, so a rule that accepts it could hide a real change. The [sample check](#verification) still compiles both the first and a later form, because a newer OpenEdge can have a generic type that the four loads do not bring.
 
+## Bytes that no compile writes
+
+A `RUN` statement holds the name that it runs in a record of the e-code segment: the size of the record (2 bytes), 16 (4 bytes), zero (4 bytes), the length of the name (2 bytes), a tag (`04 01`), the size of the slot above 8 (4 bytes) and the slot. The slot is the name, a zero byte and padding up to a multiple of 8. The compiler does not write the padding, so it keeps what the memory of the compiler process held. Measured on OpenEdge 12.8.9 on Linux x86-64:
+
+- Each form of `RUN` makes the record: an external procedure, an internal one, `IN` a handle and `PERSISTENT`. A function call and `DYNAMIC-FUNCTION` make none.
+- The padding often holds a part of a memory address. In a small unit that runs an internal procedure with a 12-character name, only its top byte is not zero. Over 300 compiles, each in a new process, it was `0x55` in 194 and `0x56` in 106. A second unit gave 195 and 105.
+- The padding also holds text and numbers of what the process compiled before. In 1,963 units of a large real-world codebase kept outside the repository, compiled 40 to a process in a shuffled order, 3 to 6 units had padding that no compile in a new process gave. The second compile of the unit in one process gave the bytes of the batched compile in each of these cases.
+- The padding of 1,263 of these units differed between 6 compiles in new processes. The address slots of the oracle covered each such byte, because a tail like `55 00 00` with the bytes before it reads as an address. In 19 of the units only the top byte of an address varied.
+
+So the [sample check](#verification) could report a false `error[class-signature-mismatch]`: a baseline whose compiles all gave one top byte shows no slot, and a kept r-code with the other byte is different. The check compiles a unit 2 times, then up to 8 times more in each of its two forms, so for the unit that runs one internal procedure the error needed a kept `0x56` and 18 new processes with `0x55`. The second form does not help there: in each of 300 processes it gave the padding of the first. With `0x55` in 65% to 69% of the compiles, this is about 1 in 2,500 to 1 in 7,000 samplings of such a unit.
+
+The r-code oracle now ignores the padding. It does so only where each number of the record agrees: the size of the record and the size above 8 both follow from the length of the name, the two constants hold, and the first zero byte of the slot is at that length. Every other byte, also a `0x55` at another place, is compared. `build_tests/build_rcode_oracle.rs` tests each of these conditions on synthetic bytes, and `build_openedge/rcode_oracle.rs` compiles a unit with a `RUN` in 16 processes on a real AVM.
+
 ## Signature-aware keys
 
 The downstream tool keys a class's dependents on the class **signature** (its name,
@@ -1769,8 +1782,9 @@ does the same ([The class entry](#the-class-entry)). The key changed only with t
 2. **An r-code equivalence oracle.** A normaliser that removes the known non-deterministic
    fields from r-code, proven on the corpus: compiling one source twice gives equal
    normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
-   AVM"): the compile time and the memory addresses that a compiler process writes are
-   the only bytes that vary between processes that compile the same units in the
+   AVM"): the compile time, the memory addresses that a compiler process writes and [the
+   padding behind a name](#bytes-that-no-compile-writes) are the only bytes that
+   vary between processes that compile the same units in the
    same order ([R-code that depends on earlier
    compiles](#r-code-that-depends-on-earlier-compiles)), measured on OpenEdge 12.8.9 on Linux x86-64.
 3. **A mutation campaign.** For a sample of at least 1,000 class edits that leave the
@@ -1971,7 +1985,7 @@ The same kind of edits ran over units of a large real-world codebase kept outsid
 | 2 | 300 | 101 | 10,386 | 0 |
 | 3 | 300 | 101 | 11,033 | 0 |
 
-In 163 of these answers one byte differed that the compiler leaves to chance. It follows the name of a procedure or function and holds `0x55` or `0x56`, as the top byte of an address does. Three baseline compiles can all give the same one of the two, so such a difference counted as noise only when 10 more compiles against the unchanged schema gave the byte of the edit. A control run that left the table definitions out of the part gave counterexamples. No unit needed the signature text of a class whose body stopped compiling, so only the synthetic corpus shows that case. The harness of these runs is not in the repository.
+In 163 of these answers one byte differed that the compiler leaves to chance, in [the padding behind a name](#bytes-that-no-compile-writes). Three baseline compiles can all give the same value of it, so such a difference counted as noise only when 10 more compiles against the unchanged schema gave the byte of the edit. The runs were made before the oracle ignored that padding. A control run that left the table definitions out of the part gave counterexamples. No unit needed the signature text of a class whose body stopped compiling, so only the synthetic corpus shows that case. The harness of these runs is not in the repository.
 
 The result says nothing about another OpenEdge version, Windows, a double-byte code page, SQL DDL or `proutil`. It has no file of the reasons `NotText`, `NotAscii` and `Expression`. Its comment rows do not show each condition of [the comment rule](#comments), which its unit tests and a compiler fuzz of single programs cover.
 

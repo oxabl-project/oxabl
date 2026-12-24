@@ -251,14 +251,18 @@ const OTHER: &str = "MESSAGE \"other\".\n";
 /// The units of the change cases, in the order they compile.
 const UNITS: [&str; 3] = ["pkg/Calc.cls", "caller.p", "other.p"];
 
-/// One AVM process compiles [`UNITS`] as `oxabl build` orders them, with the
-/// r-code of the class on the PROPATH for its caller.
-fn compile_units(target: &Target, workspace: &Compile) -> BTreeMap<String, Vec<u8>> {
+/// One AVM process compiles `names` in their order, with the r-code of the
+/// ones before on the PROPATH, as `oxabl build` orders a caller after its class.
+fn compile_units(
+    target: &Target,
+    workspace: &Compile,
+    names: &[&str],
+) -> BTreeMap<String, Vec<u8>> {
     let out: PathBuf = workspace.path("out");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(out.join("pkg")).unwrap();
     let root = &workspace.worker;
-    let compiles: String = UNITS
+    let compiles: String = names
         .iter()
         .map(|unit| {
             format!(
@@ -272,8 +276,43 @@ fn compile_units(target: &Target, workspace: &Compile) -> BTreeMap<String, Vec<u
     );
     assert_eq!(printed.trim(), "COMPILED ALL", "{printed}");
     let units = rcode(&out);
-    assert_eq!(units.len(), UNITS.len(), "{:?}", units.keys());
+    assert_eq!(units.len(), names.len(), "{:?}", units.keys());
     units
+}
+
+/// A `RUN` statement holds the name that it runs in a record whose padding the
+/// compiler does not write: here it keeps the top byte of an address, which is
+/// another one in some of the processes.
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn the_bytes_behind_a_run_name_are_not_compared() {
+    const RUNS: &str = "PROCEDURE proc_aaaaaaa:
+END PROCEDURE.
+RUN proc_aaaaaaa.
+";
+    let target = setup();
+    let workspace = compile_workspace(&target);
+    workspace.write("src/runs.p", RUNS);
+    let builds: Vec<Vec<u8>> = (0..16)
+        .map(|_| {
+            compile_units(&target, &workspace, &["runs.p"])
+                .remove("runs.r")
+                .expect("runs.r")
+        })
+        .collect();
+    let oracle = Oracle::new(&[&builds[0], &builds[1]]).expect("a baseline");
+    for build in &builds[2..] {
+        assert_eq!(oracle.verdict(build), Verdict::Equal);
+    }
+    let padding = |build: &Vec<u8>| {
+        let tag = build
+            .windows(13)
+            .position(|part| part == b"\x04\x01\x08\0\0\0proc_aa")
+            .expect("the record of the RUN statement");
+        build[tag + 6 + 13..tag + 6 + 16].to_vec()
+    };
+    let seen: std::collections::BTreeSet<Vec<u8>> = builds.iter().map(padding).collect();
+    eprintln!("EVIDENCE behind the name of a RUN: {seen:02x?}");
 }
 
 /// One change of one source, and the units it must make different.
@@ -343,15 +382,17 @@ fn every_real_change_is_different() {
         workspace.write("src/other.p", OTHER);
     };
     restore();
-    let before: Vec<_> = (0..3).map(|_| compile_units(&target, &workspace)).collect();
-    let same = judge(&before, &[compile_units(&target, &workspace)]);
+    let before: Vec<_> = (0..3)
+        .map(|_| compile_units(&target, &workspace, &UNITS))
+        .collect();
+    let same = judge(&before, &[compile_units(&target, &workspace, &UNITS)]);
     assert_eq!(same.equal, UNITS.len(), "{same:#?}");
     for change in &CHANGES {
         restore();
         let text = workspace.read(change.file);
         assert_eq!(text.matches(change.from).count(), 1, "{}", change.what);
         workspace.write(change.file, &text.replace(change.from, change.to));
-        let judged = judge(&before, &[compile_units(&target, &workspace)]);
+        let judged = judge(&before, &[compile_units(&target, &workspace, &UNITS)]);
         eprintln!("EVIDENCE {}: {judged:?}", change.what);
         let reported: Vec<&str> = judged
             .different
