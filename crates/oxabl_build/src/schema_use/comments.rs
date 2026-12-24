@@ -11,9 +11,6 @@ use std::borrow::Cow;
 
 /// `text` with a space in place of each comment that no compile reads.
 pub(super) fn without_comments(text: &[u8]) -> Cow<'_, [u8]> {
-    if spells_a_brace(text) {
-        return Cow::Borrowed(text);
-    }
     let mut kept = Vec::new();
     let mut copied = 0;
     let mut walk = Walk::default();
@@ -168,17 +165,6 @@ fn fails_unopened(comment: &[u8]) -> bool {
         && !comment
             .windows(3)
             .any(|bytes| bytes[0] != b':' && bytes[1..] == *b"//")
-}
-
-/// Whether an escape spells `{` as `173`, so that not every reference is visible.
-fn spells_a_brace(text: &[u8]) -> bool {
-    text.windows(3).enumerate().any(|(at, digits)| {
-        let before = &text[..at];
-        digits == b"173"
-            && [&b"~"[..], b"\\", b";?"]
-                .iter()
-                .any(|&escape| before.ends_with(escape))
-    })
 }
 
 /// The end of the comment that starts at `open` when it is safe to leave out,

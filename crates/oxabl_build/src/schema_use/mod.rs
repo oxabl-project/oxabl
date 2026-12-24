@@ -7,9 +7,11 @@
 //! unit uses", lists them. No compile key reads this yet.
 
 mod comments;
+mod escapes;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use comments::without_comments;
@@ -42,6 +44,8 @@ pub enum WholeSchema {
     NotAscii,
     /// An expression of the schema has a preprocessor reference.
     Expression,
+    /// An octal escape spells a part of a name, a brace or another escape.
+    Escape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -258,8 +262,9 @@ fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'#' | b'$' | b'%' | b'&')
 }
 
-/// Adds the words of `text`, and those that it has without its escapes: a `~`
-/// (or `\` on UNIX) inside a name, also before a line break, joins the parts.
+/// Adds the words of `text`, and those that the compiler reads from its
+/// digraphs and escapes (`~`, and `\` on UNIX). An escape inside a name, also
+/// before a line break, joins the parts; `~t`, `~n` and `~r` are white space.
 fn add_words(
     names: &SchemaNames,
     text: &[u8],
@@ -271,21 +276,19 @@ fn add_words(
     {
         return Err(WholeSchema::NotText);
     }
+    let plain = escapes::without_digraphs(text);
+    if escapes::spells_a_byte(&plain) {
+        return Err(WholeSchema::Escape);
+    }
     scan(names, text, words)?;
-    if !text.iter().any(|&byte| matches!(byte, b'~' | b'\\')) {
+    if let Cow::Owned(plain) = &plain {
+        scan(names, plain, words)?;
+    }
+    if !plain.iter().copied().any(escapes::is_escape) {
         return Ok(());
     }
-    let mut joined = Vec::with_capacity(text.len());
-    let mut bytes = text.iter().copied().peekable();
-    while let Some(byte) = bytes.next() {
-        if matches!(byte, b'~' | b'\\') {
-            bytes.next_if_eq(&b'\r');
-            bytes.next_if_eq(&b'\n');
-            continue;
-        }
-        joined.push(byte);
-    }
-    scan(names, &joined, words)
+    scan(names, &escapes::joined(&plain), words)?;
+    scan(names, &escapes::joined(&escapes::spaced(&plain)), words)
 }
 
 fn scan(names: &SchemaNames, text: &[u8], words: &mut BTreeSet<String>) -> Result<(), WholeSchema> {

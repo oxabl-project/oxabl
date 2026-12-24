@@ -1856,7 +1856,7 @@ A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first lette
 - A sequence is named by its whole name only.
 - Each database resolves each word on its own, and a qualifier never narrows the answer: `dba.customer.name` uses the `customer` of every database that has one, because `dba` can be an alias.
 - A used table adds the words of its validation expressions and view-as phrases, and so their tables. The compiler puts them into r-code: a table validation for a `DELETE`, a field validation for an `UPDATE`.
-- A `~` or `\` inside a name, also before a line break, joins its parts, so the words are read with and without them.
+- The words are also read as the compiler reads [digraphs and escapes](#digraphs-and-escapes).
 
 | Whole schema | Condition |
 | --- | --- |
@@ -1864,6 +1864,7 @@ A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first lette
 | `JoinedName` | A preprocessor reference touches a part of a schema name, or two references touch. |
 | `NotAscii` | A schema name is not ASCII, so the code page decides what matches it. |
 | `Expression` | An expression of the schema holds `{`. |
+| `Escape` | An octal escape gives a byte of a name, a brace, `~`, `\` or `;`, or one or two octal digits stand before `{`. |
 
 A key that uses the answer must also hold the `db` and `system` entries of the schema image (r-code holds the CRC of a metaschema table that the unit reads) and the ambiguous words. It must hold the whole identity for a unit whose closure is not complete or that is degraded.
 
@@ -1882,7 +1883,7 @@ Limit: the value of a built-in preprocessor name (`{&OPSYS}`, `{&FILE-NAME}`) is
 - At the start of a file: it is a `/* */` comment with no `//` and no directive in it. An include directly after a name makes its first `/*` a part of that name. The compile then stops at the `*/`, unless something takes the `*/`.
 - The comment has an end.
 
-A file that spells `{` as `~173` keeps all its comments. So the rule leaves out much less than a lexer does: a comment with an apostrophe stays.
+So the rule leaves out much less than a lexer does: a comment with an apostrophe stays.
 
 What OpenEdge 12.8.9 showed, Linux x86-64:
 
@@ -1897,6 +1898,20 @@ What OpenEdge 12.8.9 showed, Linux x86-64:
 - `&SCOPED-DEFINE c a // b` gives `c` the value `a // b`.
 
 Not covered: a directive whose name a reference gives (`{&def} name // text`), another OpenEdge version, Windows and a double-byte code page.
+
+#### Digraphs and escapes
+
+A file can spell a name or a reference with bytes that are not the name. What OpenEdge 12.8.9 showed, Linux x86-64, outside a string and for `~` and `\`:
+
+- `;(`, `;)` and `;?` are `{`, `}` and `~`. So `;(&a;)rier` is a reference before `rier`.
+- Three octal digits are one byte: `~143arrier` is `carrier` and `~173&a~175` is `{&a}`. `~0143` is not: the escape takes three digits.
+- `~t`, `~n`, `~r`, and `~` before a blank, a tab or a CR, are white space: `PUT~tcarrier`. So are they after `\`.
+- A `~` before a line break vanishes with it, also the `~` of a value: with `t` = `car~`, `{&t}` and then `rier` on the next line give `carrier`. A line break with no `~` joins nothing.
+- A `~` before every other letter gives the letter, so `c~arrier` is `carrier`.
+
+`schema_use` reads the words of each file as it is, with `{`, `}` and `~` for the digraphs, without the escapes, and with a space for `~t`, `~n` and `~r`. An octal escape that can give a part of a name makes the whole schema needed. It is not read.
+
+Not covered: another OpenEdge version, Windows, a double-byte code page.
 
 ### The schema campaign
 

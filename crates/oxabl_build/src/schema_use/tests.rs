@@ -235,7 +235,6 @@ fn a_comment_that_a_compile_may_read_keeps_its_words() {
         "{x.v a\\}\n/* carrier */ }",
         "/* } */ {x.v /* carrier */ }",
         "{x.v \u{e9}}\n/* carrier */ }",
-        "~173x.v\n/* carrier */ }",
         // A value can end the comment opener with a `//` or a quote.
         "{1} /* carrier */",
         "{&s} x /* carrier */",
@@ -264,7 +263,6 @@ fn a_comment_that_a_compile_may_read_keeps_its_words() {
         "\n// a *~/ carrier",
         // `;(` is `{`, `;?` is `~` and `;*` is `^`.
         ";(x.v\n/* carrier */ }",
-        ";?173x.v\n/* carrier */ }",
         ";?/;?/ /* carrier */",
         ";/* carrier */",
         "/* a *;?/ carrier /* b */",
@@ -290,5 +288,50 @@ fn a_comment_that_a_compile_may_read_keeps_its_words() {
         "/* /* */ carrier",
     ] {
         assert_eq!(tables(source), ["carrier"], "{source:?}");
+    }
+}
+
+#[test]
+fn an_octal_escape_that_can_spell_a_name_needs_the_whole_schema() {
+    for source in [
+        "FOR EACH ~143arrier",
+        "FOR EACH c\\141rrier",
+        "FOR EACH ;?143arrier",
+        "x = ~173inc.i~175.",
+        "~173x.v\n/* carrier */ }",
+        ";?173x.v\n/* carrier */ }",
+        "&SCOPED-DEFINE x ~~143arrier",
+        "FOR EACH ~1{&x}arrier",
+    ] {
+        assert_eq!(used(source), Err(WholeSchema::Escape), "{source}");
+    }
+    for source in ["x = \"~012 ~040 ~011\".", "x = \"~14 and \\9\"."] {
+        assert!(used(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn an_escape_that_is_white_space_ends_a_word() {
+    for source in [
+        "FOR~tEACH~tcarrier",
+        "FOR EACH~ncarrier",
+        "FOR EACH\\rcarrier",
+        "FOR EACH;?tcarrier",
+        "FOR EACH~tc~arrier",
+        "&SCOPED-DEFINE x EACH~~tcarrier",
+    ] {
+        assert!(tables(source).contains(&"carrier".to_string()), "{source}");
+    }
+}
+
+#[test]
+fn a_reference_that_digraphs_spell_touches_a_name() {
+    for source in [
+        "FOR EACH ;(&a;)house",
+        "FOR EACH ;(&a}house",
+        "FOR EACH ware{&a;)",
+        "FOR EACH ;(&a;);(&b;)",
+    ] {
+        assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source}");
     }
 }
