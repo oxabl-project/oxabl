@@ -80,6 +80,8 @@ mod build_yield;
 mod check_delta;
 #[cfg(unix)]
 mod db_up;
+#[cfg(windows)]
+mod db_up_windows;
 mod schema_drift;
 #[cfg(unix)]
 mod schema_scratch;

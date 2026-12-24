@@ -495,7 +495,6 @@ fn a_killed_up_leaves_an_unfinished_directory_that_counts_as_absent() {
     assert!(!dir.join("oxabl-db.json").exists());
     let listed = expect(&workspace, &["list"], 0);
     assert!(listed.out.contains("not finished"), "{}", listed.out);
-    // A killed worker leaves no `.lk` in the fake.
 
     expect(&workspace, &["up"], 0);
 
@@ -556,4 +555,48 @@ fn list_says_whether_the_schema_files_changed() {
     );
     assert!(text.out.contains("one"), "{}", text.out);
     assert!(text.out.contains("schema files changed"), "{}", text.out);
+}
+
+/// Puts the state directory of `workspace` at `state`.
+fn state_dir(workspace: &Workspace, state: &str) {
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &format!("{config}\n[build]\nstate = \"{state}\"\n"),
+    );
+}
+
+#[test]
+fn connect_pf_quotes_a_path_with_a_space_and_refuses_a_hash() {
+    let spaced = workspace(&[("a.df", BASE)]);
+    state_dir(&spaced, "out dir/build");
+
+    expect(&spaced, &["up"], 0);
+
+    let dir = spaced.path("out dir/build/db/default");
+    let database = fs::canonicalize(&dir).unwrap().join("db");
+    assert_eq!(
+        fs::read_to_string(dir.join("connect.pf")).unwrap(),
+        format!("-db \"{}\" -ld db\n", database.display())
+    );
+    let hashed = workspace(&[("a.df", BASE)]);
+    state_dir(&hashed, "out#dir/build");
+    let refused = expect(&hashed, &["up"], 2);
+    assert!(refused.err.contains(".pf"), "{}", refused.err);
+    assert!(!hashed.path("out#dir/build/db/default").exists());
+}
+
+#[test]
+fn a_root_through_a_link_is_the_same_workspace() {
+    let workspace = workspace(&[("a.df", BASE)]);
+    let link = workspace.path("link");
+    symlink(workspace.root(), &link).unwrap();
+    let link = link.to_str().unwrap();
+    expect(&workspace, &["up"], 0);
+
+    expect(&workspace, &["up", "--root", link], 0);
+    expect(&workspace, &["down", "--root", link], 0);
+
+    assert_eq!(loads(&workspace), 1);
+    assert!(!named(&workspace, "default").exists());
 }
