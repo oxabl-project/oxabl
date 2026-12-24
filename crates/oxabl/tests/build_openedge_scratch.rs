@@ -608,6 +608,34 @@ fn the_raw_digest_follows_every_schema_edit_and_no_row_change() {
     }
 }
 
+/// A `-RO` connection makes the same digest as a writable one, also of a schema
+/// with table and field triggers, and loses no worker.
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn the_raw_digest_of_a_read_only_connection() {
+    let mut scratch = Scratch::new();
+    let db = format!("oxro{}", std::process::id());
+    scratch.create(&db);
+    scratch.load(&db, BASE);
+    scratch.load(&db, TRIGGERS);
+    scratch.load(
+        &db,
+        "UPDATE FIELD \"f1\" OF \"t1\"\n  FIELD-TRIGGER \"ASSIGN\" NO-OVERRIDE PROCEDURE \"f1a.p\" CRC \"?\"\n\n",
+    );
+    let digest = |connection: &str| {
+        let target = scratch.target_with(&db, &db, &[connection]);
+        let workspace = raw_workspace(&target, 1);
+        let report = workspace.build_report();
+        assert!(
+            !report["notes"].to_string().contains("raw digest"),
+            "{connection}: {report}"
+        );
+        raw_build(&workspace).1
+    };
+
+    assert_eq!(digest("-RO"), digest("-1"));
+}
+
 /// `LENGTH(raw)` counts characters in a UTF-8 session; the digest must count
 /// bytes, so it is the same under both code pages.
 #[test]

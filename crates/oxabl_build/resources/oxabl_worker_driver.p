@@ -966,19 +966,31 @@ END PROCEDURE.
    (4 bytes) and the bytes of the record as the database stores it, big-endian.
    With plCut it also notes the record id in ttCut; with plRaw false it only
    does that. LENGTH(x, "RAW") counts bytes; LENGTH(x) counts characters in a
-   UTF-8 session and would cut records. */
+   UTF-8 session and would cut records. With -RO, OpenEdge 12.8 ends the session
+   with error 1500 on a RAW-TRANSFER from _File-Trig or _Field-Trig (kinds 5
+   and 6), so for them the bytes are those of a temp-table copy of the record,
+   on every connection, to make one digest. */
 PROCEDURE rawScan:
     DEFINE INPUT PARAMETER piKind  AS INTEGER   NO-UNDO.
     DEFINE INPUT PARAMETER pcWhere AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER plRaw   AS LOGICAL   NO-UNDO.
     DEFINE INPUT PARAMETER plCut   AS LOGICAL   NO-UNDO.
 
-    DEFINE VARIABLE hBuf AS HANDLE  NO-UNDO.
-    DEFINE VARIABLE rRec AS RAW     NO-UNDO.
-    DEFINE VARIABLE iLen AS INTEGER NO-UNDO.
-    DEFINE VARIABLE lOk  AS LOGICAL NO-UNDO.
+    DEFINE VARIABLE hBuf  AS HANDLE  NO-UNDO.
+    DEFINE VARIABLE hCopy AS HANDLE  NO-UNDO.
+    DEFINE VARIABLE hFrom AS HANDLE  NO-UNDO.
+    DEFINE VARIABLE rRec  AS RAW     NO-UNDO.
+    DEFINE VARIABLE iLen  AS INTEGER NO-UNDO.
+    DEFINE VARIABLE lOk   AS LOGICAL NO-UNDO.
 
     hBuf = ghBuf[piKind].
+    hFrom = hBuf.
+    IF plRaw AND (piKind = 5 OR piKind = 6) THEN DO:
+        CREATE TEMP-TABLE hCopy.
+        hCopy:CREATE-LIKE(hBuf).
+        hCopy:TEMP-TABLE-PREPARE("ttTrigger").
+        hFrom = hCopy:DEFAULT-BUFFER-HANDLE.
+    END.
     ghQuery[piKind]:QUERY-PREPARE("FOR EACH bK" + STRING(piKind) + " " + pcWhere + " NO-LOCK").
     ghQuery[piKind]:QUERY-OPEN().
     REPEAT:
@@ -989,7 +1001,16 @@ PROCEDURE rawScan:
             ttCut.iRecid = INT64(hBuf:RECID).
         END.
         IF NOT plRaw THEN NEXT.
-        lOk = hBuf:RAW-TRANSFER(TRUE, ghRawFld) NO-ERROR.
+        IF VALID-HANDLE(hCopy) THEN DO:
+            hFrom:EMPTY-TEMP-TABLE().
+            hFrom:BUFFER-CREATE().
+            lOk = hFrom:BUFFER-COPY(hBuf) NO-ERROR.
+            IF ERROR-STATUS:ERROR OR lOk <> TRUE THEN DO:
+                RUN failWith("cannot copy a record of " + hBuf:TABLE).
+                LEAVE.
+            END.
+        END.
+        lOk = hFrom:RAW-TRANSFER(TRUE, ghRawFld) NO-ERROR.
         IF ERROR-STATUS:ERROR OR lOk <> TRUE THEN DO:
             RUN failWith("cannot read a record of " + hBuf:TABLE + " as raw bytes").
             LEAVE.
@@ -1005,6 +1026,7 @@ PROCEDURE rawScan:
         giRawRows = giRawRows + 1.
     END.
     ghQuery[piKind]:QUERY-CLOSE().
+    IF VALID-HANDLE(hCopy) THEN DELETE OBJECT hCopy.
 END PROCEDURE.
 
 /* Ends one piece of the raw digest with a RAW line. */

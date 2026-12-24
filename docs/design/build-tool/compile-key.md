@@ -1402,6 +1402,8 @@ bytes, big-endian. The worker puts these into a 1 MB buffer; the SHA-256 of a fu
 starts the next one. The lengths are `LENGTH(x, "RAW")`: `LENGTH(x)` counts characters in a
 `-cpinternal UTF-8` session, which cuts records and makes the digest depend on the code page.
 
+**The trigger tables.** On OpenEdge 12.8.9, a `-RO` session that does a `RAW-TRANSFER` from a `_File-Trig` or `_Field-Trig` record ends with `Read only databases cannot be modified. (1500)`, so the worker was lost in every pass over a schema with a trigger. The other six tables have no such limit. For the two trigger tables the worker copies each record into a temp-table with `BUFFER-COPY` and transfers that record. It does so on every connection, so a `-RO` and a writable connection give one digest.
+
 **Pieces.** The rows of `_File`, `_Sequence` and `_Db` are the piece `head`. The other rows
 go into 16 pieces by the record id of the `_File` row (for `_Index-Field`, the `_Index` row)
 they belong to; the bounds are record ids of `_File` rows, so a piece does not depend on
