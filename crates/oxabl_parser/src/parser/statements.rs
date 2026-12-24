@@ -1202,14 +1202,18 @@ impl Parser<'_> {
         Ok(Some(extent))
     }
 
-    /// Unreserved statement keywords that lex as `Kind::Identifier`: `VMS`, `LOAD`,
-    /// `UNLOAD`, `USE`.
+    /// Statement keywords that lex as `Kind::Identifier`: the operating system
+    /// commands `VMS`, `BTOS`, `CTOS`, `OS2` and `OS400`, and `LOAD`, `UNLOAD`
+    /// and `USE`.
     fn try_dispatch_identifier_statement(&mut self) -> Option<ParseResult<StmtId>> {
         // LOAD "key" [BASE-KEY "root"]. / UNLOAD "key". / USE "key". — Windows registry access.
         // These are not dedicated lexer kinds; detect by identifier name.
         let tok = self.peek();
         let text = tok.slice(self.source);
-        if text.eq_ignore_ascii_case("vms") {
+        if ["vms", "btos", "ctos", "os2", "os400"]
+            .iter()
+            .any(|command| text.eq_ignore_ascii_case(command))
+        {
             self.advance();
             let (_, hi) = self.skip_to_statement_end();
             return Some(Ok(self.skipped_stmt_value_operands(hi)));

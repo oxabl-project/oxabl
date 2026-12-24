@@ -13224,6 +13224,10 @@ fn skipped_forms_with_literal_operands_harvest_only_value_operands() {
         "UNIX SILENT rm work.tmp.",
         "DOS SILENT dir.",
         "VMS SILENT dir.",
+        "BTOS dir.",
+        "CTOS SILENT dir.",
+        "OS2 SILENT copy a.txt b.txt.",
+        "OS400 SILENT dir.",
         "CONNECT -db sports -H host NO-ERROR.",
         "DISCONNECT sports NO-ERROR.",
         "PROCESS EVENTS.",
@@ -13239,6 +13243,7 @@ fn skipped_forms_with_literal_operands_harvest_only_value_operands() {
         "DELETE ALIAS VALUE(v-name).",
         "UNIX SILENT rm VALUE(v-name).",
         "VMS SILENT VALUE(v-name).",
+        "OS2 VALUE(v-name) NO-WAIT.",
         "CONNECT VALUE(v-name) -1 NO-ERROR.",
         "DISCONNECT VALUE(v-name).",
     ] {

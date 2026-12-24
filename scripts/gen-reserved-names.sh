@@ -8,7 +8,8 @@
 #   cargo run -p oxabl_codegen -- reserved
 #
 # The candidates are the keyword spellings of the lexer, the reserved keyword
-# list and the titles of the keyword index, each with all its prefixes.
+# list, the titles of the keyword index and abl_name_candidates.txt, each with
+# all its prefixes.
 set -euo pipefail
 
 : "${DLC:?set DLC to an OpenEdge installation directory}"
@@ -21,6 +22,7 @@ trap 'rm -rf "$work"' EXIT
   grep -o '(b"[^"]*", Kind::' "$repo_root/crates/oxabl_lexer/src/kind.rs" | cut -d'"' -f2
   tail -n +2 "$repo_root/resources/abl_reserved_keywords.txt" | tr -s ' \r' '\n'
   grep -o '"title": *"[^" ,(]*' "$repo_root/resources/abl_keyword_index.json" | sed 's/.*"//'
+  cat "$repo_root/resources/abl_name_candidates.txt"
 } | tr '[:upper:]' '[:lower:]' | { grep -x '[a-z][a-z0-9#$%&_-]*' || true; } \
   | LC_ALL=C sort -u > "$work/candidates.txt"
 

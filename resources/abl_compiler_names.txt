@@ -208,6 +208,7 @@ box ok
 box-selectable ok
 break 329
 browse ok
+btos 329
 buffer ok
 buffer-chars ok
 buffer-comp 329
@@ -239,8 +240,12 @@ buffstatusid ok
 builddate ok
 button ok
 by 329
+by-pointer 329
 by-reference ok
 by-value ok
+by-variant-point 329
+by-variant-pointe 329
+by-variant-pointer 329
 byteorder ok
 bytes-read ok
 bytes-written ok
@@ -359,6 +364,7 @@ compiler 329
 complement ok
 complete ok
 component ok
+component-self 329
 comproperty ok
 config-name ok
 connect ok
@@ -401,6 +407,7 @@ create-node-namespace ok
 create-result-list-entry ok
 created ok
 createrow ok
+ctos 329
 current 329
 current-changed 329
 current-column ok
@@ -419,6 +426,7 @@ current-result-row ok
 current-row-modified ok
 current-value ok
 current-window 329
+current_date 329
 curs 329
 curso 329
 cursor 329
@@ -564,6 +572,7 @@ display-type ok
 dispose ok
 disposedialogonclose ok
 distinct 329
+dll-call-type 329
 do 329
 domain-description ok
 domain-name ok
@@ -659,6 +668,12 @@ exclusive-l 329
 exclusive-lo 329
 exclusive-loc 329
 exclusive-lock 329
+exclusive-web 329
+exclusive-web- 329
+exclusive-web-u 329
+exclusive-web-us 329
+exclusive-web-use 329
+exclusive-web-user 329
 execution-log ok
 exists 329
 exit-code ok
@@ -671,6 +686,7 @@ expression ok
 extent ok
 external ok
 false 247
+false-leaks 329
 fetch 329
 fetch-selected-row ok
 fgc ok
@@ -687,6 +703,13 @@ file ok
 file-create-date ok
 file-create-time ok
 file-info 329
+file-infor 329
+file-inform 329
+file-informa 329
+file-informat 329
+file-informati 329
+file-informatio 329
+file-information 329
 file-mod-date ok
 file-mod-time ok
 file-name ok
@@ -783,6 +806,7 @@ from-pix 329
 from-pixe 329
 from-pixel 329
 from-pixels 329
+fromnoreorder 329
 full-height-chars ok
 full-height-pixels ok
 full-pathname ok
@@ -1177,6 +1201,7 @@ lastkey 329
 lc ok
 ldbname 329
 le ok
+leak-detection 329
 leave 329
 left ok
 left-trim ok
@@ -1246,6 +1271,7 @@ longchar ok
 longchar-to-node-value ok
 lookup 329
 lt ok
+machine-class 329
 main ok
 mandatory ok
 manual-highlight ok
@@ -1356,6 +1382,7 @@ no-fi 329
 no-fil 329
 no-fill 329
 no-focus ok
+no-help 329
 no-hide 329
 no-label 329
 no-labels 329
@@ -1372,6 +1399,9 @@ no-prefe 329
 no-prefet 329
 no-prefetc 329
 no-prefetch 329
+no-return-val 329
+no-return-valu 329
+no-return-value 329
 no-schema-marshal ok
 no-tab-stop ok
 no-undo 329
@@ -1466,6 +1496,8 @@ os-drives 329
 os-error 329
 os-getenv ok
 os-rename 329
+os2 329
+os400 329
 otherwise 329
 output 329
 overlay 329
@@ -1736,12 +1768,16 @@ round ok
 rounded ok
 routine-level ok
 row ok
+row-created 329
+row-deleted 329
 row-height-chars ok
 row-height-pixels ok
 row-level ok
 row-markers ok
+row-modified 329
 row-resizable ok
 row-state ok
+row-unmodified 329
 rowid ok
 rowmodified ok
 rowsadded ok
@@ -1904,6 +1940,7 @@ size-chars ok
 size-pixels ok
 skip 329
 skip-deleted-record ok
+skip-group-duplicates 329
 skipbytes ok
 slider ok
 small-icon ok
@@ -1944,6 +1981,8 @@ status 329
 status-area ok
 status-area-font ok
 stdcall ok
+stomp-detection 329
+stomp-frequency 329
 stop ok
 stop-after 329
 stop-object ok
@@ -1957,6 +1996,7 @@ strict ok
 strict-entity-resolution ok
 string ok
 string-value ok
+string-xref 329
 sub-average ok
 sub-count ok
 sub-maximum ok
@@ -2008,6 +2048,7 @@ temptablepeak ok
 tenant-id ok
 tenant-name ok
 tenant-name-to-id ok
+tenant-where 329
 term 329
 termi ok
 termin ok
@@ -2015,6 +2056,14 @@ termina ok
 terminal 329
 text 329
 text-cursor 329
+text-seg 329
+text-seg- 329
+text-seg-g 329
+text-seg-gr 329
+text-seg-gro 329
+text-seg-grow 329
+text-seg-growt 329
+text-seg-growth 329
 text-selected ok
 then 329
 this-object 329
@@ -2104,6 +2153,8 @@ url-password ok
 url-userid ok
 use ok
 use-index 329
+use-revvideo 329
+use-underline 329
 use-widget-pool ok
 usefullfieldnames ok
 user 329
@@ -2148,6 +2199,7 @@ virtual-height-pixels ok
 virtual-width-chars ok
 virtual-width-pixels ok
 visible ok
+vms 329
 void ok
 wait-for 329
 warning ok
@@ -2172,6 +2224,12 @@ width ok
 width-chars ok
 width-pixels ok
 window 329
+window-delayed-min 329
+window-delayed-mini 329
+window-delayed-minim 329
+window-delayed-minimi 329
+window-delayed-minimiz 329
+window-delayed-minimize 329
 window-maxim 329
 window-maximi 329
 window-maximiz 329

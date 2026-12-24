@@ -24,6 +24,8 @@ cargo run -p oxabl_codegen -- handles # Crawls the handle pages of the ABL Refer
 cargo run -p oxabl_codegen -- summary
 ```
 
+The compiler is asked about the keyword spellings of the lexer, the keyword list, the titles of the keyword index and `resources/abl_name_candidates.txt`, so it judges only words that one of them holds. Add a word that the compiler refuses and no other list holds to `abl_name_candidates.txt`.
+
 Generated files are written directly to their target locations and include a "DO NOT EDIT" header. The CI job `Grammar drift` also regenerates `crates/oxabl_lexer/src/reserved.rs`, `crates/oxabl_pipeline/src/keyword_docs.rs`, `crates/oxabl_pipeline/src/completion/snippets.rs`, `crates/oxabl_pipeline/src/handle_table.rs`, `crates/oxabl_semantic/src/builtin_catalog.bin` and `resources/progress_builtin_join.txt` and fails when a committed file is not the generated one. A change of `clients/vscode/snippets/abl.json` therefore needs `cargo run -p oxabl_codegen -- snippets` in the same change.
 
 ## The VS Code grammar
