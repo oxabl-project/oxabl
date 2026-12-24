@@ -2003,6 +2003,20 @@ In 163 of these answers one byte differed that the compiler leaves to chance, in
 
 The result says nothing about another OpenEdge version, Windows, a double-byte code page, SQL DDL or `proutil`. It has no file of the reasons `NotText`, `NotAscii` and `Expression`. Its comment rows do not show each condition of [the comment rule](#comments), which its unit tests and a compiler fuzz of single programs cover.
 
+### Schema and source edits compared with clean builds
+
+`crates/oxabl/tests/build_openedge/schema/series.rs` (opt-in) runs `oxabl build` over 15 synthetic units and one scratch database, with one worker, no cache and `[build.verify].sample = 1.0`. Each edit changes the schema with a delta `.df`, or changes a source line; an edit after which the build fails is taken back. After every tenth edit each r-code file is compared with a clean build. It needs `OXABL_OPENEDGE_COMMAND` and the other variables of `build_openedge.rs`, and the scratch commands of `schema/mod.rs`: `OXABL_SCHEMA_BUILD_EDITS` (default 100), `OXABL_SCHEMA_BUILD_EVERY` (default 10) and `OXABL_SCHEMA_SEED` (default 1).
+
+On OpenEdge 12.8.9, Linux x86-64:
+
+| Seed | Schema edits | Source edits | Unit results kept after a schema edit that builds | R-code files compared | Differences |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 45 | 55 | 405 of 540 | 150 | 0 |
+| 2 | 49 | 51 | 486 of 615 | 150 | 0 |
+| 3 | 52 | 48 | 504 of 630 | 150 | 0 |
+
+The sample check compared 2,093 kept units and reported none. With the table hashes left out of the key, the sample check gives `error[schema-key-mismatch]`; with the sample check off as well, the comparison with a clean build fails at its first checkpoint.
+
 ## Design: the compile key v3
 
 The key has two parts that narrow what compiles again: [the class entry](#the-class-entry) by signature, and the schema section of each unit. Each holds only where it is proven.

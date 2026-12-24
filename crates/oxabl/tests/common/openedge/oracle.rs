@@ -7,6 +7,77 @@ pub use oxabl_build::verify::oracle::{Oracle, Verdict};
 
 use super::compile::Compile;
 
+/// Clean builds behind the oracle of each unit.
+const CLEAN: usize = 3;
+/// Compiles of a unit alone before its difference counts.
+const ALONE: usize = 8;
+
+/// What [`assert_clean`] compared.
+#[derive(Default)]
+pub struct Compared {
+    pub rcode: usize,
+    /// Units that differ from a clean build of the whole workspace and are
+    /// equal to a compile of them alone.
+    pub history: usize,
+}
+
+/// Every r-code file of `incremental` is what a clean build gives. `clean` makes
+/// a workspace with the same sources and `units` units, not built yet. A clean
+/// build compiles each unit: one that a cache supplied would compare r-code
+/// with itself.
+pub fn assert_clean(
+    clean: impl Fn() -> Compile,
+    incremental: &Compile,
+    units: usize,
+    what: &str,
+    compared: &mut Compared,
+) {
+    let clean: Vec<Compile> = (0..CLEAN)
+        .map(|_| {
+            let workspace = clean();
+            let report = workspace.build_report();
+            assert_eq!(report["summary"]["compiled"], units, "{what}: {report}");
+            workspace
+        })
+        .collect();
+    let builds: Vec<BTreeMap<String, Vec<u8>>> = clean.iter().map(Compile::rcode).collect();
+    let kept = incremental.rcode();
+    assert_eq!(
+        kept.keys().collect::<Vec<_>>(),
+        builds[0].keys().collect::<Vec<_>>(),
+        "{what}: the r-code files differ"
+    );
+    assert_eq!(kept.len(), units, "{what}");
+    for (name, bytes) in &kept {
+        compared.rcode += 1;
+        let samples: Vec<&[u8]> = builds.iter().map(|build| build[name].as_slice()).collect();
+        if Oracle::new(&samples).is_ok_and(|oracle| oracle.verdict(bytes) == Verdict::Equal) {
+            continue;
+        }
+        // R-code can depend on what its process compiled before; a compile of
+        // the unit alone is one such form.
+        let mut alone: Vec<Vec<u8>> = Vec::new();
+        let mut last = String::new();
+        let equal = (0..ALONE).any(|_| {
+            clean[0].remove(&format!("build/r/{name}"));
+            clean[0].build(&["--json"], 0);
+            alone.push(clean[0].bytes(&format!("build/r/{name}")));
+            if alone.len() < 2 {
+                return false;
+            }
+            let samples: Vec<&[u8]> = alone.iter().map(Vec::as_slice).collect();
+            let verdict = Oracle::new(&samples).map(|oracle| oracle.verdict(bytes));
+            last = format!("{verdict:?}");
+            verdict == Ok(Verdict::Equal)
+        });
+        assert!(
+            equal,
+            "{what}: {name} is not the r-code of a clean build: {last}"
+        );
+        compared.history += 1;
+    }
+}
+
 /// An offset whose change the oracle must report.
 pub fn checked_offset(oracle: &Oracle) -> usize {
     (0..oracle.reference().len())

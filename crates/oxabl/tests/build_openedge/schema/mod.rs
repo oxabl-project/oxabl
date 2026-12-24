@@ -28,6 +28,8 @@ mod multi_database_changes;
 mod names;
 #[path = "print.rs"]
 mod print;
+#[path = "series.rs"]
+mod series;
 #[path = "test_databases.rs"]
 mod test_databases;
 #[path = "workers.rs"]

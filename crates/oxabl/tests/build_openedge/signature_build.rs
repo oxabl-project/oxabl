@@ -15,14 +15,9 @@ use serde_json::Value;
 
 use crate::common::openedge::Target;
 use crate::common::openedge::compile::{Compile, Options, compile_workspace_with};
-use crate::common::openedge::oracle::{Oracle, Verdict};
+use crate::common::openedge::oracle::{Compared, assert_clean};
 use crate::setup;
 use crate::signature_campaign::{Random, UNITS, corpus, edit, number};
-
-/// Clean builds behind the oracle of each unit.
-const CLEAN: usize = 3;
-/// Compiles of a unit alone before its difference counts.
-const ALONE: usize = 8;
 
 type Sources = BTreeMap<String, String>;
 
@@ -61,68 +56,6 @@ fn compiled(report: &Value) -> Vec<String> {
         .collect()
 }
 
-#[derive(Default)]
-struct Compared {
-    rcode: usize,
-    /// Units that differ from a clean build of the whole workspace and are
-    /// equal to a compile of them alone.
-    history: usize,
-}
-
-/// Every r-code file of `incremental` is what a clean build of `sources`
-/// gives.
-fn assert_clean(
-    target: &Target,
-    sources: &Sources,
-    incremental: &Compile,
-    what: &str,
-    compared: &mut Compared,
-) {
-    let clean: Vec<Compile> = (0..CLEAN)
-        .map(|_| {
-            let workspace = workspace_with(target, sources);
-            workspace.build(&["--json"], 0);
-            workspace
-        })
-        .collect();
-    let builds: Vec<BTreeMap<String, Vec<u8>>> = clean.iter().map(Compile::rcode).collect();
-    let kept = incremental.rcode();
-    assert_eq!(
-        kept.keys().collect::<Vec<_>>(),
-        builds[0].keys().collect::<Vec<_>>(),
-        "{what}: the r-code files differ"
-    );
-    assert_eq!(kept.len(), UNITS.len(), "{what}");
-    for (name, bytes) in &kept {
-        compared.rcode += 1;
-        let samples: Vec<&[u8]> = builds.iter().map(|build| build[name].as_slice()).collect();
-        if Oracle::new(&samples).is_ok_and(|oracle| oracle.verdict(bytes) == Verdict::Equal) {
-            continue;
-        }
-        // R-code can depend on what its process compiled before; a compile of
-        // the unit alone is one such form.
-        let mut alone: Vec<Vec<u8>> = Vec::new();
-        let mut last = String::new();
-        let equal = (0..ALONE).any(|_| {
-            clean[0].remove(&format!("build/r/{name}"));
-            clean[0].build(&["--json"], 0);
-            alone.push(clean[0].bytes(&format!("build/r/{name}")));
-            if alone.len() < 2 {
-                return false;
-            }
-            let samples: Vec<&[u8]> = alone.iter().map(Vec::as_slice).collect();
-            let verdict = Oracle::new(&samples).map(|oracle| oracle.verdict(bytes));
-            last = format!("{verdict:?}");
-            verdict == Ok(Verdict::Equal)
-        });
-        assert!(
-            equal,
-            "{what}: {name} is not the r-code of a clean build: {last}"
-        );
-        compared.history += 1;
-    }
-}
-
 /// A body of the class at the top of the chain changes: only that class
 /// compiles, and every r-code file is what a clean build gives.
 #[test]
@@ -154,7 +87,8 @@ fn a_body_edit_below_a_chain_of_users_gives_the_rcode_of_a_clean_build() {
         "{report}"
     );
     let mut compared = Compared::default();
-    assert_clean(&target, &sources, &workspace, "body edit", &mut compared);
+    let clean = || workspace_with(&target, &sources);
+    assert_clean(clean, &workspace, UNITS.len(), "body edit", &mut compared);
     eprintln!(
         "EVIDENCE body edit: 1 unit compiled, {candidates} kept, {} r-code compared, {} by a compile alone",
         compared.rcode, compared.history
@@ -259,7 +193,8 @@ fn a_series_of_edits_gives_the_rcode_of_a_clean_build() {
         }
         if done.is_multiple_of(every) || done == edits {
             let what = format!("edit {done}");
-            assert_clean(&target, &sources, &workspace, &what, &mut compared);
+            let clean = || workspace_with(&target, &sources);
+            assert_clean(clean, &workspace, UNITS.len(), &what, &mut compared);
             eprintln!("{done} edits, {} r-code compared", compared.rcode);
         }
     }
