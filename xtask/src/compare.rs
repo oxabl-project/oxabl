@@ -8,8 +8,10 @@
 //! directory afterwards, apart from the [`MASKS`].
 
 mod cases;
+mod masks;
 
 use crate::pgo::{claim_out, remove_dir};
+use masks::MASKS;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,20 +24,13 @@ Runs check, format, build (fake AVM), effects, doc, db diff and a language serve
 both binaries on generated workspaces and on the ABL fixtures of the repository, and fails when
 an exit status, the output or a written file differs. --out changes the work directory (default
 target/compare-binaries), --only runs the cases whose name holds the substring.
+The daemon socket of the language server case is below XDG_RUNTIME_DIR, else TMPDIR: keep
+that path short, or the case does not run.
 
 Exit codes: 0 identical, 1 a difference or a case that did not run, 2 usage error.";
 
 /// Differences that stop the list; the count goes on.
 const REPORTED_MAX: usize = 20;
-
-/// Text that differs between two runs of one binary. A mask replaces it in the files and the
-/// output whose name it matches.
-pub(crate) struct Mask {
-    pub name: &'static str,
-    /// The end of the path of the file, or `stdout`/`stderr`.
-    pub applies: &'static str,
-    pub apply: fn(&str) -> String,
-}
 
 /// Directories of the run directory that are not compared, each with its reason.
 pub(crate) const SKIPPED: &[(&str, &str)] = &[
@@ -45,8 +40,6 @@ pub(crate) const SKIPPED: &[(&str, &str)] = &[
     ),
     (".fake-avm", "the log of the fake AVM: process ids"),
 ];
-
-pub(crate) const MASKS: &[Mask] = &[];
 
 /// What prepares the run directory after the template is copied into it.
 #[derive(Clone)]
@@ -171,10 +164,8 @@ fn compare_all(root: &Path, options: &Options) -> Result<bool, String> {
         println!("compare-binaries: not compared: {directory}/, {reason}");
     }
     for mask in MASKS {
-        println!(
-            "compare-binaries: masked in {}: {}",
-            mask.applies, mask.name
-        );
+        let applies = mask.applies.join(", ");
+        println!("compare-binaries: masked in {applies}: {}", mask.name);
     }
     let count = all.len();
     if failures.is_empty() {
@@ -239,8 +230,9 @@ fn observe(binary: &Path, case: &Case, out: &Path) -> Result<Observation, String
     }
     copy_tree(&case.template, &run)?;
     prepare(&case.setup, &run)?;
-    // Short, because the socket of the language server daemon is in it.
-    let runtime = std::env::temp_dir().join(format!("oxabl-cmp-{}", std::process::id()));
+    // Short, because the socket of the language server daemon is below it.
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let runtime = base.join(format!("oxabl-cmp-{}", std::process::id()));
     remove_dir(&runtime)?;
     create_dir(&runtime)?;
     let mut command = match &case.runner {
@@ -301,7 +293,7 @@ fn observe(binary: &Path, case: &Case, out: &Path) -> Result<Observation, String
 fn masked(name: &str, bytes: Vec<u8>) -> Vec<u8> {
     let mut masks = MASKS
         .iter()
-        .filter(|mask| name.ends_with(mask.applies))
+        .filter(|mask| mask.applies.iter().any(|end| name.ends_with(end)))
         .peekable();
     if masks.peek().is_none() {
         return bytes;

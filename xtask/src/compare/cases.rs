@@ -139,9 +139,13 @@ fn workspace_cases(
     findings: bool,
     fake_avm: &Path,
 ) {
-    let check = if findings { FINDINGS } else { CLEAN };
-    // `strict` reports on the clean workspaces too.
-    check_cases(cases, corpus, template, &["src"], [check, ANY_RESULT]);
+    let shown = if findings { FINDINGS } else { CLEAN };
+    // The findings of the includes are shown only with --include-findings, and `strict` reports
+    // on the clean workspaces too.
+    let hidden = [ANY_RESULT, ANY_RESULT];
+    check_cases(cases, corpus, template, &["src"], hidden);
+    let with_findings = ["--include-findings", "src"];
+    check_cases(cases, corpus, template, &with_findings, [shown, ANY_RESULT]);
     read_cases(cases, corpus, template, "src", [ANY_RESULT, ANY_RESULT]);
     let builds: [&[&str]; 4] = [
         &["build", "--plan", "--json", "--all"],

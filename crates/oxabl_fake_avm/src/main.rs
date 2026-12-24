@@ -118,6 +118,7 @@
 //! `FAKE_AVM_XREF_LOG` receives the XREF mode of each compiled unit's request,
 //! and `view <unit> <kind> <first PROPATH entry>` for each view;
 //! `FAKE_AVM_COMPILE_MS=<n>` makes each compile take `n` milliseconds;
+//! `FAKE_AVM_COMPILED_AT=<n>` writes `n` as the compile time of each r-code;
 //! `FAKE_AVM_DROP_MSG=1` sends one `MSG` line fewer than `DONE` counts;
 //! `FAKE_AVM_BUILD_ID_LOG=<path>` receives the id that `--build-id <id>` gives, one line for
 //! each start.

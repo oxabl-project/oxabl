@@ -3,9 +3,9 @@
 //!
 //! The steps are an instrumented `dist` build, a training run of the commands in [`TRAINING`] and
 //! one language server session on a generated workspace, `llvm-profdata merge`, and a second
-//! `dist` build that uses the merged profile. Nothing here is wired into the release workflow:
-//! a profile-guided build is not bit-for-bit reproducible, so a number belongs to the binary that
-//! was measured.
+//! `dist` build that uses the merged profile. The release workflow runs it for the released Linux
+//! binary (`scripts/build-musl.sh`, `OXABL_PGO=1`) and publishes that binary only when
+//! `compare-binaries` finds no difference from the regular build.
 
 use crate::tools::find_on_path;
 use std::ffi::OsString;
@@ -479,7 +479,7 @@ pub(crate) fn write_build_config(workspace: &Path, fake_avm: &Path) -> Result<()
     let config = format!(
         "{existing}\n[workspace.preprocessor]\nproversion = \"12.8\"\n\n[build]\noutput = \"build/r\"\n\n[build.workers]\n\
          command = [{avm:?}, \"{{program}}\", \"--env\", {env:?}]\n\
-         env = {{ FAKE_AVM_LOG = {log:?}, FAKE_AVM_STATE = {state:?} }}\n",
+         env = {{ FAKE_AVM_LOG = {log:?}, FAKE_AVM_STATE = {state:?}, FAKE_AVM_COMPILED_AT = \"0\" }}\n",
         avm = fake_avm.to_string_lossy(),
         env = state.join("env.json").to_string_lossy(),
         log = state.join("log").to_string_lossy(),
