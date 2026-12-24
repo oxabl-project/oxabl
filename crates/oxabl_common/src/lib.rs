@@ -1,4 +1,5 @@
 mod blank_lines;
+mod caseless_name;
 mod diagnostic;
 mod field_classes;
 mod file_id;
@@ -21,6 +22,7 @@ pub mod test_tally;
 mod virtual_span;
 
 pub use blank_lines::blank_lines_between;
+pub use caseless_name::CaselessName;
 pub use diagnostic::{
     Deferred, Diagnostic, DiagnosticCode, Edit, Fix, FixCondition, Label, Severity, SourceResolver,
     render_diagnostics,

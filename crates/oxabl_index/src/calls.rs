@@ -24,8 +24,10 @@ use oxabl_ast::{
     OnKind, ParameterDirection, ParameterType, PersistentRunTarget, RunTarget, Span, Statement,
     StatementKind, StmtList, TypeSource, WidgetTrigger,
 };
+use oxabl_common::CaselessName;
 use oxabl_lexer::{Kind, Token};
 use oxabl_semantic::{IndexAnswer, IndexName, IndexedFileId, WorkspaceIndex};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Call sites past this many in one file are dropped, and the file is marked
 /// [`FileCalls::truncated`].
@@ -539,8 +541,8 @@ impl FileCalls {
             decls.statement(s, pools, source, tokens)
         });
         let mut out = FileCalls {
-            procedures: decls.procedures.clone(),
-            functions: decls.functions.clone(),
+            procedures: decls.procedures.iter().map(|&p| p.to_owned()).collect(),
+            functions: decls.functions.iter().map(|&f| f.to_owned()).collect(),
             ..FileCalls::default()
         };
         let mut facts = Facts::default();
@@ -623,26 +625,32 @@ fn once_each(mut blockers: Vec<Blocker>) -> Vec<Blocker> {
     blockers
 }
 
-/// The names the file declares that a call may name.
+/// The names the file declares that a call may name. Each is looked up once
+/// for a token or a `RUN`, so no lookup searches a list.
 #[derive(Default)]
-struct Decls {
-    procedures: Vec<String>,
-    functions: Vec<String>,
-    methods: Vec<String>,
+struct Decls<'a> {
+    /// In source order, for [`FileCalls::procedures`].
+    procedures: Vec<&'a str>,
+    /// In source order, for [`FileCalls::functions`].
+    functions: Vec<&'a str>,
+    procedure_names: FxHashSet<CaselessName<'a>>,
+    function_names: FxHashSet<CaselessName<'a>>,
+    methods: FxHashSet<CaselessName<'a>>,
     /// Procedures declared `EXTERNAL`.
-    libraries: Vec<String>,
+    libraries: FxHashSet<CaselessName<'a>>,
     /// Procedures and functions declared `IN h` or `IN SUPER`, with whether
-    /// it is `SUPER`.
-    delegated: Vec<(String, bool)>,
-    /// Handles set by `RUN program PERSISTENT SET h`: (folded name, program).
-    persistent: Vec<(String, String)>,
-    /// Handles written any other way (folded).
-    other_writes: Vec<String>,
+    /// the first such declaration says `SUPER`.
+    delegated: FxHashMap<CaselessName<'a>, bool>,
+    /// Handles set by `RUN program PERSISTENT SET h`: the first program, and
+    /// whether every other one is the same.
+    persistent: FxHashMap<CaselessName<'a>, (&'a str, bool)>,
+    /// Handles written any other way.
+    other_writes: FxHashSet<CaselessName<'a>>,
     /// Names declared `AS HANDLE`, `WIDGET-HANDLE` or `COM-HANDLE`, and
-    /// `TABLE-HANDLE` / `DATASET-HANDLE` parameters (folded).
-    handles: Vec<String>,
+    /// `TABLE-HANDLE` / `DATASET-HANDLE` parameters.
+    handles: FxHashSet<CaselessName<'a>>,
     /// Where routine definitions write their names: not calls.
-    definitions: Vec<u32>,
+    definitions: FxHashSet<u32>,
     /// Whether the file declares a class.
     class: bool,
 }
@@ -652,8 +660,8 @@ fn is_handle(t: &TypeSource) -> bool {
     matches!(t, TypeSource::Explicit(DataType::Handle | DataType::Com))
 }
 
-impl Decls {
-    fn statement(&mut self, s: &Statement, pools: &AstPools, source: &str, tokens: &[Token]) {
+impl<'a> Decls<'a> {
+    fn statement(&mut self, s: &Statement, pools: &'a AstPools, source: &'a str, tokens: &[Token]) {
         match &s.kind {
             StatementKind::Procedure {
                 name,
@@ -663,29 +671,30 @@ impl Decls {
             } => {
                 let text = pools.ident(*name);
                 if *is_external {
-                    self.libraries.push(text.to_owned());
+                    self.libraries.insert(CaselessName(text));
                 } else if *is_prototype {
                     let sup = delegated_to_super(source, tokens, s.span);
-                    self.delegated.push((text.to_owned(), sup));
+                    self.delegate(text, sup);
                 } else {
-                    self.procedures.push(text.to_owned());
+                    self.procedures.push(text);
+                    self.procedure_names.insert(CaselessName(text));
                 }
             }
             StatementKind::Function { name, body, .. } => {
                 let text = pools.ident(*name);
                 if !body.is_empty() {
-                    self.functions.push(text.to_owned());
+                    self.function(text);
                 } else if let Some(sup) = prototype_in(source, tokens, s.span) {
-                    self.delegated.push((text.to_owned(), sup));
-                } else if !self.functions.iter().any(|f| same(f, text)) {
+                    self.delegate(text, sup);
+                } else if !self.function_names.contains(&CaselessName(text)) {
                     // A FORWARD declaration, or a definition with no statements.
-                    self.functions.push(text.to_owned());
+                    self.function(text);
                 }
             }
             StatementKind::Class { .. } => self.class = true,
             StatementKind::Method { name, .. } => {
-                self.methods.push(pools.ident(*name).to_owned());
-                self.definitions.push(name.span.start);
+                self.methods.insert(CaselessName(pools.ident(*name)));
+                self.definitions.insert(name.span.start);
             }
             StatementKind::Run {
                 target: RunTarget::Literal { name, .. },
@@ -693,7 +702,12 @@ impl Decls {
                 ..
             } => {
                 if let Some(hn) = handle_name(*h, pools) {
-                    self.persistent.push((hn, pools.name(*name).to_owned()));
+                    let program = pools.name(*name);
+                    let (first, all_same) = self
+                        .persistent
+                        .entry(CaselessName(hn))
+                        .or_insert((program, true));
+                    *all_same &= same(first, program);
                 }
             }
             StatementKind::Run {
@@ -701,7 +715,7 @@ impl Decls {
                 ..
             } => {
                 if let Some(hn) = handle_name(*h, pools) {
-                    self.other_writes.push(hn);
+                    self.other_writes.insert(CaselessName(hn));
                 }
             }
             _ => {}
@@ -709,32 +723,27 @@ impl Decls {
         match &s.kind {
             StatementKind::VariableDeclaration {
                 name, type_source, ..
-            } if is_handle(type_source) => {
-                self.handles.push(pools.ident(*name).to_ascii_lowercase())
-            }
+            } if is_handle(type_source) => self.handle(pools.ident(*name)),
             StatementKind::DefineParameter {
                 param_type:
                     ParameterType::Variable {
                         name, type_source, ..
                     },
                 ..
-            } if is_handle(type_source) => {
-                self.handles.push(pools.ident(*name).to_ascii_lowercase())
-            }
+            } if is_handle(type_source) => self.handle(pools.ident(*name)),
             StatementKind::DefineParameter {
                 param_type: ParameterType::Handle { name, .. },
                 ..
-            } => self.handles.push(pools.ident(*name).to_ascii_lowercase()),
+            } => self.handle(pools.ident(*name)),
             StatementKind::DefineTempTable(def) => {
                 for f in def.fields.iter().filter(|f| is_handle(&f.type_source)) {
-                    self.handles.push(pools.ident(f.name).to_ascii_lowercase());
+                    self.handle(pools.ident(f.name));
                 }
             }
             StatementKind::Property(def)
                 if matches!(def.data_type, DataType::Handle | DataType::Com) =>
             {
-                self.handles
-                    .push(pools.ident(def.name).to_ascii_lowercase())
+                self.handle(pools.ident(def.name))
             }
             _ => {}
         }
@@ -764,37 +773,45 @@ impl Decls {
                 is_new_global_shared,
                 ..
             } if *is_shared || *is_new_shared || *is_new_global_shared => {
-                self.other_writes
-                    .push(pools.ident(*name).to_ascii_lowercase());
+                self.other_writes.insert(CaselessName(pools.ident(*name)));
             }
             StatementKind::DefineParameter { .. } => {
                 if let Some(name) = parameter_name(source, tokens, s.span) {
-                    self.other_writes.push(name);
+                    self.other_writes.insert(CaselessName(name));
                 }
             }
             _ => {}
         }
     }
 
-    fn write(&mut self, target: ExprId, pools: &AstPools) {
+    fn write(&mut self, target: ExprId, pools: &'a AstPools) {
         if let Some(n) = handle_name(target, pools) {
-            self.other_writes.push(n);
+            self.other_writes.insert(CaselessName(n));
         }
+    }
+
+    fn function(&mut self, name: &'a str) {
+        self.functions.push(name);
+        self.function_names.insert(CaselessName(name));
+    }
+
+    fn handle(&mut self, name: &'a str) {
+        self.handles.insert(CaselessName(name));
+    }
+
+    fn delegate(&mut self, name: &'a str, to_super: bool) {
+        self.delegated.entry(CaselessName(name)).or_insert(to_super);
     }
 
     /// The program every `PERSISTENT SET` of the handle runs, when there is
     /// exactly one and nothing else writes the handle.
-    fn handle_program(&self, handle: &str) -> Option<&str> {
-        if self.other_writes.iter().any(|w| w == handle) {
+    fn handle_program(&self, handle: &str) -> Option<&'a str> {
+        let handle = CaselessName(handle);
+        if self.other_writes.contains(&handle) {
             return None;
         }
-        let mut programs = self
-            .persistent
-            .iter()
-            .filter(|(h, _)| h == handle)
-            .map(|(_, p)| p.as_str());
-        let first = programs.next()?;
-        programs.all(|p| same(p, first)).then_some(first)
+        let &(program, all_same) = self.persistent.get(&handle)?;
+        all_same.then_some(program)
     }
 }
 
@@ -809,10 +826,10 @@ pub fn is_this_procedure(tokens: &[Token], handle: &Expression) -> bool {
     it.next().is_some_and(|t| t.kind == Kind::ThisProcedure) && it.next().is_none()
 }
 
-/// The folded name of a plain variable expression.
-fn handle_name(e: ExprId, pools: &AstPools) -> Option<String> {
+/// The name of a plain variable expression.
+fn handle_name(e: ExprId, pools: &AstPools) -> Option<&str> {
     match &pools.expr(e).kind {
-        ExpressionKind::Identifier(id) => Some(pools.ident(*id).to_ascii_lowercase()),
+        ExpressionKind::Identifier(id) => Some(pools.ident(*id)),
         _ => None,
     }
 }
@@ -853,14 +870,14 @@ fn prototype_in(source: &str, tokens: &[Token], span: Span) -> Option<bool> {
     None
 }
 
-/// The folded name a `DEFINE PARAMETER` statement defines: the word after
+/// The name a `DEFINE PARAMETER` statement defines: the word after
 /// `PARAMETER`.
-fn parameter_name(source: &str, tokens: &[Token], span: Span) -> Option<String> {
+fn parameter_name<'a>(source: &'a str, tokens: &[Token], span: Span) -> Option<&'a str> {
     let mut it = tokens_in(tokens, span);
     it.find(|t| t.kind == Kind::Parameter)?;
     let t = it.next()?;
     (t.kind != Kind::Buffer && t.kind != Kind::Table && t.kind != Kind::TableHandle)
-        .then(|| text(source, t).to_ascii_lowercase())
+        .then(|| text(source, t))
 }
 
 /// The call a `RUN` or `PUBLISH` statement makes.
@@ -923,7 +940,7 @@ fn literal_target(
     }
     match in_handle {
         Some(h) if is_this_procedure(tokens, pools.expr(h)) => internal(name, decls),
-        Some(h) => match handle_name(h, pools).and_then(|hn| decls.handle_program(&hn)) {
+        Some(h) => match handle_name(h, pools).and_then(|hn| decls.handle_program(hn)) {
             Some(program) => CallTarget::InProgram {
                 program: program.to_string(),
                 procedure: name.to_owned(),
@@ -1065,13 +1082,14 @@ fn ends_statement(source: &str, t: &Token) -> bool {
 /// A `RUN name` without a handle: an internal procedure of the file, a
 /// prototype, or another program.
 fn internal(name: &str, decls: &Decls) -> CallTarget {
-    if decls.procedures.iter().any(|p| same(p, name)) {
+    let key = CaselessName(name);
+    if decls.procedure_names.contains(&key) {
         return CallTarget::Procedure(name.to_string());
     }
-    if decls.libraries.iter().any(|p| same(p, name)) {
+    if decls.libraries.contains(&key) {
         return CallTarget::Library(name.to_string());
     }
-    if let Some((_, sup)) = decls.delegated.iter().find(|(p, _)| same(p, name)) {
+    if let Some(sup) = decls.delegated.get(&key) {
         return CallTarget::Unknown {
             name: Some(name.to_string()),
             reason: if *sup {
@@ -1220,7 +1238,9 @@ fn receiver(source: &str, toks: &[&Token], colon: usize, decls: &Decls) -> Recei
             return Receiver::Handle;
         }
         let field = name.rsplit('.').next().unwrap_or(&name);
-        if decls.handles.iter().any(|h| h == &name || h == field) {
+        if decls.handles.contains(&CaselessName(&name))
+            || decls.handles.contains(&CaselessName(field))
+        {
             return Receiver::Handle;
         }
         return Receiver::Object;
@@ -1658,7 +1678,7 @@ fn expression_calls(
             let name = text(source, t);
             match receiver(source, &toks, i - 1, decls) {
                 Receiver::Handle => {}
-                Receiver::This if decls.methods.iter().any(|m| same(m, name)) => {
+                Receiver::This if decls.methods.contains(&CaselessName(name)) => {
                     out.push(CallSite {
                         at: span,
                         kind: CallKind::Call,
@@ -1688,13 +1708,13 @@ fn expression_calls(
         let name = text(source, t);
         if t.kind == Kind::Identifier && same(name, "super") {
             out.push(unknown(UnknownCall::Super));
-        } else if decls.functions.iter().any(|f| same(f, name)) {
+        } else if decls.function_names.contains(&CaselessName(name)) {
             out.push(CallSite {
                 at: span,
                 kind: CallKind::Call,
                 target: CallTarget::Function(name.to_string()),
             });
-        } else if let Some((_, sup)) = decls.delegated.iter().find(|(f, _)| same(f, name)) {
+        } else if let Some(sup) = decls.delegated.get(&CaselessName(name)) {
             out.push(CallSite {
                 at: span,
                 kind: CallKind::Call,
@@ -1707,7 +1727,7 @@ fn expression_calls(
                     },
                 },
             });
-        } else if class && decls.methods.iter().any(|m| same(m, name)) {
+        } else if class && decls.methods.contains(&CaselessName(name)) {
             out.push(CallSite {
                 at: span,
                 kind: CallKind::Call,
