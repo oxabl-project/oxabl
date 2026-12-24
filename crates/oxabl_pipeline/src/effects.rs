@@ -835,11 +835,13 @@ impl CalleeFile {
             .iter()
             .map(|unit| {
                 let mut targets = Vec::new();
+                let mut named = 0u32;
                 let mut node = Node::of_unit(&file.effects, unit, |call| {
                     // A call that runs in another session is left out.
                     (call.kind != oxabl_index::calls::CallKind::Remote).then(|| {
                         targets.push(call.target.clone());
-                        Callee::Node(targets.len() as u32 - 1)
+                        named += 1;
+                        Callee::Node(named - 1)
                     })
                 });
                 node.unknown.extend_from_slice(&file.incomplete);
@@ -974,6 +976,7 @@ impl RunSummaries {
         let mut pending = vec![asked];
         let mut nodes: Vec<Node> = Vec::new();
         // A routine gets its id when it is first seen and its node in that order.
+        let mut found = 1u32;
         while nodes.len() < pending.len() {
             let (path, file, unit) = pending[nodes.len()].clone();
             let unit = &file.units[unit];
@@ -992,7 +995,8 @@ impl RunSummaries {
                     Ok(Some(next)) => {
                         let id = *ids.entry((next.0.clone(), next.2)).or_insert_with(|| {
                             pending.push(next);
-                            pending.len() as u32 - 1
+                            found += 1;
+                            found - 1
                         });
                         calls.push((Callee::Node(id), depth));
                     }

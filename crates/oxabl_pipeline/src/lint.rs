@@ -680,6 +680,28 @@ impl std::fmt::Display for NotObserving {
 
 impl std::error::Error for NotObserving {}
 
+/// Where the rules of one collect read what the callees of a file do.
+enum Callees<'h> {
+    /// No rule asks, or the file has no answer.
+    Unasked,
+    /// A lint run reads a callee when a finding asks.
+    OnDemand(crate::effects::RunCallees<'h, 'h>),
+    /// The summaries of the file and of every program that it reaches.
+    Whole(Arc<crate::WorkspaceEffects>),
+}
+
+impl Callees<'_> {
+    fn provider(&self, file: Option<&Path>) -> Option<&dyn oxabl_lint::CalleeSummaries> {
+        match self {
+            Callees::Unasked => None,
+            Callees::OnDemand(run) => Some(run),
+            Callees::Whole(summaries) => summaries
+                .file(file.unwrap_or(Path::new("")))
+                .map(|found| found as &dyn oxabl_lint::CalleeSummaries),
+        }
+    }
+}
+
 /// The shared lint run, constructed once from resolved configuration and reused
 /// across many files or many edits of one buffer (R1).
 ///
@@ -1413,6 +1435,23 @@ impl<'a> LintPipeline<'a> {
                 Arc::new(self.build_lint_effect_summaries(expansion, self.known_files))
             })
             .clone()
+    }
+
+    /// What the rules of one collect may ask of the callees of its file.
+    fn callees(&self, expansion: &Expansion, source_context: SourceContext) -> Callees<'_> {
+        if !self.callee_summaries_enabled() {
+            return Callees::Unasked;
+        }
+        match &self.run_summaries {
+            // An include checked alone has no summaries: its bare names may be
+            // routines of its includer.
+            Some(_) if source_context == SourceContext::IncludeFragment => Callees::Unasked,
+            Some(summaries) => Callees::OnDemand(crate::effects::RunCallees {
+                summaries,
+                pipeline: self,
+            }),
+            None => Callees::Whole(self.effect_summaries(expansion)),
+        }
     }
 
     /// The batch index that resolves effect callees: this run's own, or
@@ -2212,28 +2251,7 @@ impl<'a> LintPipeline<'a> {
                     Some(path) => Cow::Owned(self.config.lint_severities.for_path(path)),
                     None => Cow::Borrowed(&self.config.lint_severities),
                 };
-                let enabled = self.callee_summaries_enabled();
-                // An include checked alone has no summaries: its bare names
-                // may be routines of its includer.
-                let of_run = self
-                    .run_summaries
-                    .as_deref()
-                    .filter(|_| enabled && source_context != SourceContext::IncludeFragment)
-                    .map(|summaries| crate::effects::RunCallees {
-                        summaries,
-                        pipeline: self,
-                    });
-                let summaries = (enabled && self.run_summaries.is_none())
-                    .then(|| self.effect_summaries(expansion));
-                let provider = of_run
-                    .as_ref()
-                    .map(|run| run as &dyn oxabl_lint::CalleeSummaries)
-                    .or_else(|| {
-                        summaries
-                            .as_ref()
-                            .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
-                            .map(|f| f as &dyn oxabl_lint::CalleeSummaries)
-                    });
+                let callees = self.callees(expansion, source_context);
                 let usage_slot = self.usage_slot(expanded);
                 let class_file = self.file().and_then(|file| self.config.class_file(file));
                 let settings = CollectSettings {
@@ -2242,7 +2260,7 @@ impl<'a> LintPipeline<'a> {
                     lint_severities: &lint_severities,
                     source_context,
                     selection,
-                    summaries: provider,
+                    summaries: callees.provider(self.file()),
                     external_packages: &self.config.external_packages,
                     workspace_class_listing_opaque: self.config.class_listing_opaque(),
                     builtin_catalog_behind: self.config.builtin_catalog_behind(),
