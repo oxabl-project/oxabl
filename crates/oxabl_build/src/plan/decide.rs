@@ -10,7 +10,7 @@ use crate::key::layout::Skips;
 use crate::output::OutputLayout;
 use crate::paths::PathMap;
 use crate::paths::propath::CompileMode;
-use crate::refresh::Outcome;
+use crate::refresh::{Outcome, parallel};
 use crate::store::{OutputRow, Results, StoredEnvironment};
 
 /// One unit in the rebuild set, with every reason that applies, first reason
@@ -130,6 +130,14 @@ fn path_to(outcome: &Outcome, via: &HashMap<u32, u32>, unit: u32, target: u32) -
     path
 }
 
+/// What one unit needs.
+enum Judged {
+    Skipped(String, String),
+    /// With the classes that changed behind an equal signature.
+    Unchanged(String, Vec<String>),
+    Rebuild(Entry),
+}
+
 /// Decide the rebuild set from what the refresh found different, from the
 /// files `named` as changed, and from the keys: a unit without a key
 /// compiles on every build, and a unit that cannot compile where it is is
@@ -175,7 +183,6 @@ pub fn decide(
     let touched_after = reverse_after.reaching(roots.iter().copied());
     let touched_before = reverse_before.reaching(roots.iter().copied());
 
-    let mut scratch = Scratch::new(outcome.names.len());
     let judge = stored.as_ref().map(|s| Stored {
         outcome,
         results: s.results,
@@ -184,13 +191,12 @@ pub fn decide(
         environment: s.environment,
         after,
     });
-    let mut restat = Vec::new();
-    let mut rebuild = Vec::new();
-    let mut unchanged = Vec::new();
-    let mut kept = BTreeMap::new();
-    let mut skipped = Vec::new();
-    let mut skip_reasons = Vec::new();
-    for (position, &unit) in outcome.units.iter().enumerate() {
+    let positions: Vec<usize> = (0..outcome.units.len()).collect();
+    let scratch = || Scratch::new(outcome.names.len());
+    // Each unit is judged alone, and most of the time goes to the stat of its
+    // outputs.
+    let judged = parallel::map_with(&positions, scratch, |scratch, &position| {
+        let unit = outcome.units[position];
         let name = outcome.name(unit).to_string();
         let key = keyed.as_ref().map(|keyed| &keyed.units[position]);
         let skip = match key {
@@ -202,22 +208,21 @@ pub fn decide(
                 .and_then(|skips| skips.reasons[position].clone()),
         };
         if let Some(reason) = skip {
-            skipped.push(name);
-            skip_reasons.push(reason);
-            continue;
+            return (Judged::Skipped(name, reason), Vec::new());
         }
+        let mut restat = Vec::new();
         let touched = touched_after.contains_key(&unit) || touched_before.contains_key(&unit);
         let mut reasons = match &judge {
             Some(judge) => {
                 let in_refresh = match touched {
-                    true => reasons_of(outcome, unit, &targets, &mut scratch, after, before),
+                    true => reasons_of(outcome, unit, &targets, scratch, after, before),
                     false => Vec::new(),
                 };
                 let (named, closure): (Vec<Reason>, Vec<Reason>) = in_refresh
                     .into_iter()
                     .filter(|r| matches!(r, Reason::Named(_) | Reason::ClosureChanged { .. }))
                     .partition(|r| matches!(r, Reason::Named(_)));
-                let verdict = judge.reasons(unit, key, closure.into_iter().next(), &mut scratch);
+                let verdict = judge.reasons(unit, key, closure.into_iter().next(), scratch);
                 restat.extend(verdict.restat);
                 let mut reasons = verdict.reasons;
                 let leading = usize::from(matches!(
@@ -230,7 +235,7 @@ pub fn decide(
                 reasons
             }
             None => match touched {
-                true => reasons_of(outcome, unit, &targets, &mut scratch, after, before),
+                true => reasons_of(outcome, unit, &targets, scratch, after, before),
                 false => Vec::new(),
             },
         };
@@ -241,19 +246,40 @@ pub fn decide(
             ));
             reasons.insert(leading, Reason::Unkeyable(key.unkeyable.clone()));
         }
-        if reasons.is_empty() {
-            if let Some((judge, key)) = judge.as_ref().zip(key) {
-                let classes = judge.changed_behind_signature(unit, key);
+        let judged = if reasons.is_empty() {
+            let classes = match judge.as_ref().zip(key) {
+                Some((judge, key)) => judge.changed_behind_signature(unit, key),
+                None => Vec::new(),
+            };
+            Judged::Unchanged(name, classes)
+        } else {
+            Judged::Rebuild(Entry {
+                path: name,
+                reasons,
+            })
+        };
+        (judged, restat)
+    });
+    let mut restat = Vec::new();
+    let mut rebuild = Vec::new();
+    let mut unchanged = Vec::new();
+    let mut kept = BTreeMap::new();
+    let mut skipped = Vec::new();
+    let mut skip_reasons = Vec::new();
+    for (judged, rows) in judged {
+        restat.extend(rows);
+        match judged {
+            Judged::Skipped(name, reason) => {
+                skipped.push(name);
+                skip_reasons.push(reason);
+            }
+            Judged::Unchanged(name, classes) => {
                 if !classes.is_empty() {
                     kept.insert(name.clone(), classes);
                 }
+                unchanged.push(name);
             }
-            unchanged.push(name);
-        } else {
-            rebuild.push(Entry {
-                path: name,
-                reasons,
-            });
+            Judged::Rebuild(entry) => rebuild.push(entry),
         }
     }
 
