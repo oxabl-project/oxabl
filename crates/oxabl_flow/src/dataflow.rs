@@ -23,8 +23,7 @@
 //! reaches a fixed point. [`solve_within`] also bounds the work and reports
 //! when the bound is hit.
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
 
 use crate::model::{Cfg, Edge, NodeIx, NodeKind};
 
@@ -214,11 +213,12 @@ fn positions(order: &[NodeIx]) -> Vec<u32> {
 struct Sweeps {
     order: Vec<NodeIx>,
     position: Vec<u32>,
-    queued: BitSet,
-    /// (sweep, position), the smallest first. `queued` keeps a node in it once.
-    heap: BinaryHeap<Reverse<(usize, u32)>>,
-    /// The sweep and position of the last node taken.
-    at: (usize, u32),
+    /// The positions left in this sweep. None of them comes before `at`.
+    now: BitSet,
+    /// The positions that wait for the next sweep.
+    next: BitSet,
+    /// The position of the last node taken.
+    at: usize,
 }
 
 impl Sweeps {
@@ -227,27 +227,32 @@ impl Sweeps {
         let n = order.len();
         Self {
             position: positions(&order),
-            queued: BitSet::new_full(n),
-            heap: (0..n as u32).map(|at| Reverse((0, at))).collect(),
-            at: (0, 0),
+            now: BitSet::new_full(n),
+            next: BitSet::new_empty(n),
+            at: 0,
             order,
         }
     }
 
     fn pop(&mut self) -> Option<NodeIx> {
-        let Reverse(at) = self.heap.pop()?;
+        let at = match self.now.first_from(self.at) {
+            Some(at) => at,
+            None => {
+                std::mem::swap(&mut self.now, &mut self.next);
+                self.now.first_from(0)?
+            }
+        };
+        self.now.remove(at);
         self.at = at;
-        let node = self.order[at.1 as usize];
-        self.queued.remove(node.index());
-        Some(node)
+        Some(self.order[at])
     }
 
     fn push(&mut self, node: NodeIx) {
-        if self.queued.insert(node.index()) {
-            let (sweep, from) = self.at;
-            let to = self.position[node.index()];
-            self.heap
-                .push(Reverse((sweep + usize::from(to <= from), to)));
+        let to = self.position[node.index()] as usize;
+        if to > self.at {
+            self.now.insert(to);
+        } else {
+            self.next.insert(to);
         }
     }
 }
@@ -494,6 +499,18 @@ impl BitSet {
             *a = new;
         }
         changed
+    }
+
+    /// The smallest member that is `from` or more.
+    fn first_from(&self, from: usize) -> Option<usize> {
+        let mut mask = u64::MAX << (from % 64);
+        for (w, &word) in self.words.iter().enumerate().skip(from / 64) {
+            if word & mask != 0 {
+                return Some(w * 64 + (word & mask).trailing_zeros() as usize);
+            }
+            mask = u64::MAX;
+        }
+        None
     }
 
     pub fn is_empty(&self) -> bool {
