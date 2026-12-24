@@ -45,7 +45,8 @@ fn search(users: usize) -> (usize, usize) {
         &AtomicBool::new(false),
     )
     .expect("the search answers");
-    let app = format!("references {}", daemon.root.join("src/app").display());
+    let app = daemon.root.join("src").join("app");
+    let app = format!("references {}", app.display());
     let parses = test_tally::counts()
         .expect("the test build counts events")
         .into_iter()
