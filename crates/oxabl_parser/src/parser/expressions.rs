@@ -187,9 +187,9 @@ impl Parser<'_> {
 
         // Consume optional "IN FRAME/BROWSE name" widget qualifier that scopes a widget attribute
         // before the comparison operator (e.g. widget:attr IN FRAME fname EQ value).
-        if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse) {
+        if self.at_in_widget_phrase() {
             self.advance(); // consume IN
-            self.advance(); // consume FRAME or BROWSE
+            self.advance(); // consume the widget type
             self.consume_widget_name();
         }
 
@@ -203,9 +203,9 @@ impl Parser<'_> {
 
         // Consume optional "IN FRAME/BROWSE name" widget qualifier after the right operand
         // (e.g. field-a eq field-b:screen-value IN BROWSE bname).
-        if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse) {
+        if self.at_in_widget_phrase() {
             self.advance(); // consume IN
-            self.advance(); // consume FRAME or BROWSE
+            self.advance(); // consume the widget type
             self.consume_widget_name();
         }
 
@@ -573,10 +573,10 @@ impl Parser<'_> {
 
     fn skip_call_arg_suffixes(&mut self) {
         // Consume optional IN FRAME/BROWSE qualifier (field:handle IN FRAME f)
-        if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse) {
+        if self.at_in_widget_phrase() {
             // consume IN
             self.advance();
-            // consume FRAME or BROWSE
+            // consume the widget type
             self.advance();
             self.consume_widget_name();
         }
@@ -785,6 +785,13 @@ impl Parser<'_> {
             | Kind::Browse
                 if Self::can_be_identifier(self.peek_at(1).kind)
                     || self.check_at(1, Kind::Preprop) =>
+            {
+                Ok(self.parse_handle_prefix_primary())
+            }
+            // `MENU m:HANDLE`. The three words may also be names, so the `:` decides.
+            Kind::Menu | Kind::SubMenu | Kind::MenuItem
+                if Self::can_be_identifier(self.peek_at(1).kind)
+                    && self.check_at(2, Kind::Colon) =>
             {
                 Ok(self.parse_handle_prefix_primary())
             }

@@ -449,3 +449,28 @@ fn output_to_printer_names_the_device() {
     let found = findings("message printer.\n");
     assert_eq!(found, ["1 LINT0001 undefined symbol `printer`"]);
 }
+
+const MENUS: &str = "define sub-menu sm menu-item mi label \"a\".\n\
+                     define menu mb menubar sub-menu sm.\n\
+                     define variable h as handle no-undo.\n";
+
+/// `MENU`, `SUB-MENU` and `MENU-ITEM` say what kind of widget a name is.
+#[test]
+fn a_menu_widget_stands_with_its_type() {
+    for statement in [
+        "h = menu mb:handle.",
+        "h = sub-menu sm:handle in menu mb.",
+        "h = menu-item mi:handle in sub-menu sm.",
+        "menu-item mi:sensitive in menu mb = false.",
+        "assign menu-item mi:sensitive in menu mb = false.",
+        "if h = menu mb:handle then h = ?.",
+        "message menu mb:handle menu-item mi:checked in menu mb.",
+    ] {
+        no_findings(&format!("{MENUS}{statement}\nmessage h.\n"));
+    }
+    no_findings(
+        "define variable menu as handle no-undo.\n\
+         define variable menu-item as integer no-undo.\n\
+         run p.p in menu (menu-item).\n",
+    );
+}

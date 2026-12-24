@@ -1225,9 +1225,9 @@ impl Parser<'_> {
         // Consume optional "IN FRAME/BROWSE framename" qualifier between target and '='
         // e.g. widget:attribute IN FRAME ftab1 = value NO-ERROR.
         // e.g. field:screen-value IN BROWSE bname = value.
-        if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse) {
+        if self.at_in_widget_phrase() {
             self.advance(); // consume IN
-            self.advance(); // consume FRAME or BROWSE
+            self.advance(); // consume the widget type
             self.consume_widget_name();
         }
     }
@@ -6398,10 +6398,9 @@ impl Parser<'_> {
             let pair_start = self.current;
             let target = self.parse_additive()?;
             // Optional IN FRAME/BROWSE before '=': widget:attr IN FRAME f = value
-            if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse)
-            {
+            if self.at_in_widget_phrase() {
                 self.advance(); // consume IN
-                self.advance(); // consume FRAME or BROWSE
+                self.advance(); // consume the widget type
                 self.consume_widget_name();
             }
             // If '=' is missing, the target expression consumed more than just the LHS
@@ -8585,11 +8584,9 @@ impl Parser<'_> {
 
                 let expression = self.parse_expression()?;
                 // Consume optional IN FRAME/BROWSE qualifier (e.g. field:handle IN FRAME f)
-                if self.check(Kind::KwIn)
-                    && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse)
-                {
+                if self.at_in_widget_phrase() {
                     self.advance(); // consume IN
-                    self.advance(); // consume FRAME or BROWSE
+                    self.advance(); // consume the widget type
                     self.consume_widget_name();
                 }
                 args.push(RunArgument {
