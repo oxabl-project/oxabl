@@ -265,6 +265,7 @@ impl SpanIndex {
             while let Some(&(start, span_end, index)) = self.spans.get(from)
                 && start <= at
             {
+                oxabl_common::test_tally::count(oxabl_common::test_tally::SPAN_SCAN);
                 if end <= span_end {
                     found.push(index);
                 }
@@ -1966,7 +1967,7 @@ fn dedupe<T: PartialEq>(targets: Vec<T>) -> Vec<T> {
 
 #[cfg(test)]
 mod span_index_tests {
-    use oxabl_common::VirtualSpan;
+    use oxabl_common::{VirtualSpan, test_tally};
 
     use super::SpanIndex;
 
@@ -2003,5 +2004,23 @@ mod span_index_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_walk_reads_only_the_spans_near_a_place() {
+        let index = SpanIndex::new(
+            (0..1000_u32).map(|at| (VirtualSpan::new(at * 10, at * 10 + 4), at as usize)),
+        );
+        let label = "two places in a thousand spans";
+        let found =
+            test_tally::within(|| label.to_string(), || index.holding_any(&[5000, 9000], 3));
+        assert_eq!(found, [500, 900]);
+        let read: usize = test_tally::counts()
+            .expect("the test build counts events")
+            .into_iter()
+            .filter(|(held, event, _)| held == label && *event == test_tally::SPAN_SCAN)
+            .map(|(.., count)| count)
+            .sum();
+        assert_eq!(read, 2, "the spans that start within four bytes of a place");
     }
 }
