@@ -129,11 +129,12 @@ pub fn build(
         .iter()
         .map(|unit| (outcome.name(*unit), *unit))
         .collect();
+    let skipped: FxHashSet<&str> = plan.skipped.iter().map(String::as_str).collect();
     let compiling: FxHashSet<u32> = outcome
         .units
         .iter()
         .copied()
-        .filter(|unit| !plan.skipped.iter().any(|path| path == outcome.name(*unit)))
+        .filter(|unit| !skipped.contains(outcome.name(*unit)))
         .collect();
     recorder.batch().deletes = results
         .by_unit
