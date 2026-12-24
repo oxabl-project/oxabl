@@ -1116,6 +1116,11 @@ impl Parser<'_> {
 
     /// `ENUM class-name: DEFINE ENUM ... END ENUM.` — skipped to `END [ENUM].`.
     fn parse_enum_statement(&mut self) -> ParseResult<StmtId> {
+        // An enum called `end` is not the end of its body.
+        if self.peek_at(2).kind == Kind::Colon {
+            self.advance();
+            self.advance();
+        }
         self.synchronize();
         // Skip until `END [ENUM].`; the lexer makes `END ENUM` as two tokens.
         while !self.at_end() {
@@ -7958,7 +7963,7 @@ impl Parser<'_> {
         }
 
         // Skip the class name (constructor name must match class — semantic concern)
-        if Self::can_be_identifier(self.peek().kind) {
+        if self.is_class_word(self.peek()) {
             self.advance();
         }
 
@@ -8018,7 +8023,7 @@ impl Parser<'_> {
         }
 
         // Skip class name
-        if Self::can_be_identifier(self.peek().kind) {
+        if self.is_class_word(self.peek()) {
             self.advance();
         }
 

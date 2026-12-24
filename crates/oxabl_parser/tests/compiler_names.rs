@@ -94,9 +94,8 @@ fn an_accepted_name_parses_and_a_refused_one_is_reserved() {
     assert!(accepted > 1000 && refused > 600, "{accepted} {refused}");
 }
 
-#[test]
-fn a_keyword_names_a_class_where_the_compiler_takes_it() {
-    let mut keywords: BTreeSet<&str> = KEYWORD_TABLE
+fn keywords() -> BTreeSet<&'static str> {
+    let keywords: BTreeSet<&str> = KEYWORD_TABLE
         .split("(b\"")
         .skip(1)
         .filter_map(|rest| rest.split_once("\", Kind::"))
@@ -105,6 +104,43 @@ fn a_keyword_names_a_class_where_the_compiler_takes_it() {
         .filter(|word| word.starts_with(|c: char| c.is_ascii_lowercase()))
         .collect();
     assert!(keywords.len() >= 887, "{}", keywords.len());
+    keywords
+}
+
+/// The other places that declare the name of a class, an interface or an enum.
+const DECLARATIONS: [&str; 3] = [
+    "CLASS {w}:\n  CONSTRUCTOR PUBLIC {w}():\n  END CONSTRUCTOR.\n  \
+     DESTRUCTOR PUBLIC {w}():\n  END DESTRUCTOR.\nEND CLASS.\n",
+    "INTERFACE {w}:\nEND INTERFACE.\n",
+    "ENUM {w}:\n  DEFINE ENUM a.\nEND ENUM.\n",
+];
+
+#[test]
+fn a_class_declares_itself_with_any_keyword_that_names_it() {
+    let refused: BTreeSet<&str> = COMPILER_CLASS_NAMES
+        .lines()
+        .filter_map(|line| line.strip_prefix("cls "))
+        .filter_map(|rest| rest.split_once(' '))
+        .map(|(_, word)| word)
+        .collect();
+    let mut wrong = Vec::new();
+    for word in keywords().difference(&refused) {
+        for program in DECLARATIONS {
+            let source = program.replace("{w}", word);
+            let tokens = tokenize(&source);
+            let parsed = Parser::new(&tokens, &source).parse_program();
+            if let Some(error) = parsed.errors.first() {
+                wrong.push(format!("{word}: {} in {program:?}", error.message));
+                break;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_keyword_names_a_class_where_the_compiler_takes_it() {
+    let mut keywords = keywords();
     let mut refused = HashMap::new();
     for line in COMPILER_CLASS_NAMES
         .lines()
