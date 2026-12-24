@@ -41,7 +41,7 @@ use oxabl_common::{
     Diagnostic, FileId, FileSpan, LintSeverityMap, Severity, SourceMap, VirtualSpan,
 };
 use oxabl_lexer::{Kind, Token, TokenCache};
-use oxabl_parser::{Parser, Program};
+use oxabl_parser::{Parser, Program, StatementCache};
 use oxabl_preprocessor::{
     BranchState, DefineDirective, IfBranch, IncludeArguments, Preprocessor, ResolvedInclude,
     SkippedInclude, SkippedText, SpanNode, TextLoss, UnreadableInclude, UnresolvedInclude,
@@ -654,6 +654,19 @@ impl ExpandedFile {
             .iter()
             .map(|include| include.virt.start..include.virt.end);
         TokenCache::shared().tokenize(&self.text, includes)
+    }
+
+    /// A parser of [`tokenize`](Self::tokenize)'s `tokens` that reads no
+    /// comment table. The statements of an include that another expansion
+    /// parsed are copied, not parsed ([`StatementCache`]).
+    pub fn parser<'a>(&'a self, tokens: &'a [Token]) -> Parser<'a> {
+        let includes = self
+            .included
+            .iter()
+            .map(|include| include.virt.start..include.virt.end);
+        Parser::new(tokens, &self.text)
+            .without_comments()
+            .with_shared_regions(StatementCache::shared(), includes)
     }
 
     /// Whether a `{&name}` or an include argument wrote a byte of `span`, which
@@ -2158,7 +2171,7 @@ pub fn collect_from_expanded_with_settings(
 ) -> (Option<Semantic>, CollectedDiagnostics) {
     let tokens = expanded.tokenize();
     index.checkpoint();
-    let mut parser = Parser::new(&tokens, &expanded.text).without_comments();
+    let mut parser = expanded.parser(&tokens);
     let program = parser.parse_program_between(|| index.checkpoint());
     index.checkpoint();
     collect_from_parsed(expanded, &tokens, &program, index, settings)
@@ -2532,9 +2545,7 @@ pub fn database_hints_from_expanded(
         return Vec::new();
     }
     let tokens = expanded.tokenize();
-    let program = Parser::new(&tokens, &expanded.text)
-        .without_comments()
-        .parse_program();
+    let program = expanded.parser(&tokens).parse_program();
     database_hints_from_parsed(
         ParsedExpanded {
             expanded,
@@ -2828,7 +2839,7 @@ fn analyze_expanded(
     let timing = std::env::var_os("OXABL_EDGE_PROFILE").map(|_| std::time::Instant::now());
     let tokens = expanded.tokenize();
     let lexed = timing.map(|t| t.elapsed());
-    let mut parser = Parser::new(&tokens, &expanded.text).without_comments();
+    let mut parser = expanded.parser(&tokens);
     let program = parser.parse_program();
     let parsed = timing.map(|t| t.elapsed());
     inspect(program.statements, &program.pools, &expanded.text, &tokens);

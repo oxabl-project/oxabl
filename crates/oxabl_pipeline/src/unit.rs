@@ -143,9 +143,7 @@ impl ExpandedUnit {
     pub fn parse_between(expanded: Arc<ExpandedFile>, mut between: impl FnMut()) -> Self {
         let tokens = expanded.tokenize();
         between();
-        let program = Parser::new(&tokens, &expanded.text)
-            .without_comments()
-            .parse_program_between(&mut between);
+        let program = expanded.parser(&tokens).parse_program_between(&mut between);
         between();
         ExpandedUnit {
             expanded,

@@ -67,8 +67,8 @@ impl fmt::Debug for StmtId {
 /// Contiguous slice of [`StmtId`]s stored inside a [`StmtPool`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct StmtList {
-    start: u32,
-    len: u32,
+    pub(crate) start: u32,
+    pub(crate) len: u32,
 }
 
 impl StmtList {
@@ -94,8 +94,8 @@ macro_rules! range_handle {
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
         pub struct $name {
-            start: u32,
-            len: u32,
+            pub(crate) start: u32,
+            pub(crate) len: u32,
         }
 
         impl $name {
@@ -202,13 +202,13 @@ fn append<T: Copy>(buffer: &mut Vec<T>, items: &[T], what: &str) -> (u32, u32) {
 /// order of the nodes as source order; follow the lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StmtPool {
-    nodes: Vec<Statement>,
-    lists: Vec<StmtId>,
-    assigns: Vec<AssignPair>,
-    run_args: Vec<RunArgument>,
-    header_records: Vec<HeaderRecord>,
-    join_records: Vec<JoinRecord>,
-    query_records: Vec<QueryRecord>,
+    pub(crate) nodes: Vec<Statement>,
+    pub(crate) lists: Vec<StmtId>,
+    pub(crate) assigns: Vec<AssignPair>,
+    pub(crate) run_args: Vec<RunArgument>,
+    pub(crate) header_records: Vec<HeaderRecord>,
+    pub(crate) join_records: Vec<JoinRecord>,
+    pub(crate) query_records: Vec<QueryRecord>,
 }
 
 impl StmtPool {

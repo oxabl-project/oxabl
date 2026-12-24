@@ -28,6 +28,10 @@ const DEFAULT_BASE: &str = "origin/master";
 /// can make the compiler loop for ever (a loop in a `const` block whose counter
 /// no longer counts), and cargo-mutants applies its test timeout to tests only.
 const BUILD_TIMEOUT_SECONDS: &str = "600";
+/// The most processor time that one process of a run may use, in seconds: more
+/// than any build or test needs. A mutant can make a program that a test starts
+/// loop for ever, and that program outlives the test that the timeout ends.
+const PROCESS_CPU_SECONDS: u32 = 1800;
 const DIFF_OUTPUT_RELATIVE: &str = "target/xtask-mutants/branch.diff";
 const CARGO_MUTANTS: Need = Need::Tool {
     name: "cargo-mutants",
@@ -240,7 +244,8 @@ fn git(root: &Path, arguments: &[&str]) -> Result<String, String> {
 
 fn execute_cargo_mutants(root: &Path, diff_path: Option<&Path>, forwarded: &[String]) -> ExitCode {
     let args = build_cargo_args(diff_path, forwarded);
-    let status = match Command::new("cargo").args(&args).current_dir(root).status() {
+    let mut command = cpu_limited("cargo", PROCESS_CPU_SECONDS);
+    let status = match command.args(&args).current_dir(root).status() {
         Ok(status) => status,
         Err(error) => {
             eprintln!("mutants: cannot run cargo mutants: {error}");
@@ -253,9 +258,36 @@ fn execute_cargo_mutants(root: &Path, diff_path: Option<&Path>, forwarded: &[Str
     }
 }
 
+/// A command that runs `program` with a limit of processor time, which each
+/// process that it starts has too.
+#[cfg(unix)]
+fn cpu_limited(program: &str, seconds: u32) -> Command {
+    let mut command = Command::new("sh");
+    let script = format!("ulimit -t {seconds} && exec \"$@\"");
+    command.args(["-c", &script, "sh", program]);
+    command
+}
+
+#[cfg(not(unix))]
+fn cpu_limited(program: &str, _seconds: u32) -> Command {
+    Command::new(program)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_a_run_starts_has_a_limit_of_processor_time() {
+        let started_by_a_child = ["-c", "sh -c 'ulimit -t'; exit 3"];
+        let output = cpu_limited("sh", 1234)
+            .args(started_by_a_child)
+            .output()
+            .expect("sh runs");
+        assert_eq!(output.stdout, b"1234\n");
+        assert_eq!(output.status.code(), Some(3));
+    }
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

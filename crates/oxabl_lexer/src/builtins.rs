@@ -10,6 +10,10 @@
 //! (`AVAILABLE` -> `AVAIL`, ...) are registered under every legal
 //! prefix, not just the full name.
 
+use std::sync::LazyLock;
+
+use rustc_hash::FxHashSet;
+
 /// Sorted, ASCII-lowercased names of all built-in ABL functions (407 entries).
 pub static BUILTIN_FUNCTIONS: &[&str] = &[
     "abs",
@@ -421,10 +425,13 @@ pub static BUILTIN_FUNCTIONS: &[&str] = &[
     "year",
 ];
 
+static BUILTIN_SET: LazyLock<FxHashSet<&str>> =
+    LazyLock::new(|| BUILTIN_FUNCTIONS.iter().copied().collect());
+
 /// Returns `true` if `name` is a built-in ABL function.
 ///
 /// `name` must already be ASCII-lowercased (callers pass folded atoms).
 #[inline]
 pub fn is_builtin_function(name: &str) -> bool {
-    BUILTIN_FUNCTIONS.binary_search(&name).is_ok()
+    BUILTIN_SET.contains(name)
 }

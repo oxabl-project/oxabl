@@ -3233,6 +3233,7 @@ dependencies = [
  "oxabl_preprocessor",
  "oxabl_workspace",
  "rust_decimal",
+ "rustc-hash",
  "serde",
  "serde_json",
  "smallvec",

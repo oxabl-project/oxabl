@@ -1081,6 +1081,7 @@ pub fn generate_builtins_rs(function_names: &[String], keywords: &[Keyword]) -> 
          //! (`AVAILABLE` -> `AVAIL`, ...) are registered under every legal\n\
          //! prefix, not just the full name.\n\n",
     );
+    output.push_str("use std::sync::LazyLock;\n\nuse rustc_hash::FxHashSet;\n\n");
 
     output.push_str(&format!(
         "/// Sorted, ASCII-lowercased names of all built-in ABL functions ({} entries).\n",
@@ -1093,13 +1094,18 @@ pub fn generate_builtins_rs(function_names: &[String], keywords: &[Keyword]) -> 
     }
     output.push_str("];\n\n");
 
+    // A check asks this for nearly every name that is not a local. A binary
+    // search compared about nine strings for each question; a hash compares one.
     output.push_str(
-        "/// Returns `true` if `name` is a built-in ABL function.\n\
+        "static BUILTIN_SET: LazyLock<FxHashSet<&str>> =\n\
+         \x20   LazyLock::new(|| BUILTIN_FUNCTIONS.iter().copied().collect());\n\
+         \n\
+         /// Returns `true` if `name` is a built-in ABL function.\n\
          ///\n\
          /// `name` must already be ASCII-lowercased (callers pass folded atoms).\n\
          #[inline]\n\
          pub fn is_builtin_function(name: &str) -> bool {\n\
-         \x20   BUILTIN_FUNCTIONS.binary_search(&name).is_ok()\n\
+         \x20   BUILTIN_SET.contains(name)\n\
          }\n",
     );
 

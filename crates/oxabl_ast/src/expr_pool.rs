@@ -64,8 +64,8 @@ impl fmt::Debug for ExprId {
 /// Contiguous slice of [`ExprId`]s stored inside an [`ExprPool`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ExprList {
-    start: u32,
-    len: u32,
+    pub(crate) start: u32,
+    pub(crate) len: u32,
 }
 
 impl ExprList {
@@ -148,12 +148,12 @@ const _: () = assert!(std::mem::size_of::<ExprList>() == 8);
 /// parsed file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExprPool {
-    nodes: Vec<Expression>,
-    lists: Vec<ExprId>,
-    preproc_ifs: Vec<PreprocIf<ExprId>>,
-    type_args: Vec<TypeArguments>,
+    pub(crate) nodes: Vec<Expression>,
+    pub(crate) lists: Vec<ExprId>,
+    pub(crate) preproc_ifs: Vec<PreprocIf<ExprId>>,
+    pub(crate) type_args: Vec<TypeArguments>,
     /// The mode that a call states for an argument, in the order of the argument ids.
-    argument_modes: Vec<(ExprId, ParameterDirection)>,
+    pub(crate) argument_modes: Vec<(ExprId, ParameterDirection)>,
 }
 
 impl ExprPool {

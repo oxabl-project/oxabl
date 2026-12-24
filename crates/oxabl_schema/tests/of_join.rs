@@ -223,3 +223,40 @@ fn an_own_primary_index_replaces_the_inherited_primary_index() {
         named(&[("pk", true), ("own", false)])
     );
 }
+
+/// The direction of an index field, of a table and of a temp-table. A field of
+/// a temp-table with no direction takes that of the field before it.
+#[test]
+fn an_index_keeps_the_direction_of_each_field() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let df = "ADD TABLE \"s\"\n\
+              ADD FIELD \"k\" OF \"s\" AS integer\n\
+              ADD FIELD \"n\" OF \"s\" AS character\n\
+              ADD INDEX \"i\" ON \"s\"\n  PRIMARY\n  \
+              INDEX-FIELD \"k\" DESCENDING\n  INDEX-FIELD \"n\" ASCENDING\n";
+    std::fs::write(dir.path().join("a.df"), df).expect("write");
+    let (schema, diags) = Schema::from_df_dir(dir.path());
+    assert!(diags.is_empty(), "{diags:?}");
+    let table = EffectiveTable::from_schema(schema.table("s").expect("table"));
+    assert_eq!(table.indexes[0].descending, [true, false]);
+
+    let source = "DEFINE TEMP-TABLE t FIELD a AS INTEGER FIELD b AS INTEGER FIELD c AS INTEGER \
+                  INDEX i1 a b DESCENDING c INDEX i2 a DESCENDING b ASCENDING c.";
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let Some(StatementKind::DefineTempTable(def)) = program.top_level().next().map(|s| &s.kind)
+    else {
+        panic!("a temp-table");
+    };
+    let table = EffectiveTable::declare(None, &[], [], &def.indexes, &program.pools.names);
+    let directions: Vec<&[bool]> = table
+        .indexes
+        .iter()
+        .map(|index| &index.descending[..])
+        .collect();
+    assert_eq!(
+        directions,
+        [&[false, true, true][..], &[true, false, false]]
+    );
+}

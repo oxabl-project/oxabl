@@ -15,6 +15,7 @@
 //!   run, whatever the number of threads.
 //! - The text of an include that many roots read is lexed for the first two,
 //!   in place and then alone for the cache, and copied for the others.
+//! - Its statements are parsed for the first two and copied for the others.
 //!
 //! All fixtures are synthetic ABL written for this file.
 
@@ -321,11 +322,11 @@ fn the_text_of_an_include_that_many_roots_read_is_lexed_twice_for_the_run() {
             stdout.contains(&format!("checked {roots} files: no findings")),
             "the fixture must be clean (-j {jobs}): {stdout}"
         );
-        // The parse counts up to the last token, so one root less is the
-        // lower bound.
+        // The bound on the lexer says nothing when the include does not
+        // resolve.
         assert!(
-            counts.parsed > (roots - 1) * include.len(),
-            "the include must be expanded and parsed in each root (-j {jobs}): {counts:?}"
+            counts.parsed > include.len(),
+            "the include must be expanded and parsed (-j {jobs}): {counts:?}"
         );
         // Threads that meet the include at one time may each lex it: at most
         // one for each, after the first root.
@@ -336,6 +337,48 @@ fn the_text_of_an_include_that_many_roots_read_is_lexed_twice_for_the_run() {
             "-j {jobs}: the include ({} bytes) that {roots} roots read was lexed more than \
              {lexes} times: {counts:?}",
             include.len()
+        );
+    }
+}
+
+#[test]
+fn the_statements_of_an_include_that_many_roots_read_are_parsed_twice_for_the_run() {
+    let roots = 12;
+    let tmp = TempDir::new().unwrap();
+    // No `USING`, which changes how the statements after it parse. The first
+    // statement has a finding, so it is among the copied ones.
+    let body = program("i", 30).replace("USING Progress.Lang.*.\n\n", "");
+    let include = format!("MESSAGE iNever.\n{body}");
+    fs::write(tmp.path().join("part.i"), &include).unwrap();
+    let mut root_bytes = 0;
+    for n in 0..roots {
+        let root = format!("MESSAGE \"root {n}\".\n{{part.i}}\n");
+        root_bytes += root.len();
+        fs::write(tmp.path().join(format!("root{n}.p")), root).unwrap();
+    }
+    for jobs in ["1", "4"] {
+        let args = ["check", "-j", jobs, "--no-format", "--json"];
+        let includes = ["--include-findings", "-I", ".", "."];
+        let (counts, stdout) = counted(tmp.path(), &[args.as_slice(), &includes].concat());
+        assert_eq!(
+            stdout.matches("undefined symbol `iNever`").count(),
+            roots,
+            "each root has the finding of its include (-j {jobs}): {stdout}"
+        );
+        // Threads that meet the include at one time may each parse it: at most
+        // one for each, after the first root. A copy still parses the last
+        // statement of the include, a small part of it.
+        let parses = 1 + jobs.parse::<usize>().unwrap();
+        let budget = parses * include.len() + root_bytes + roots * include.len() / 10;
+        assert!(
+            counts.parsed < budget,
+            "-j {jobs}: the include ({} bytes) that {roots} roots read was parsed more than \
+             {parses} times: {counts:?}",
+            include.len()
+        );
+        assert!(
+            counts.parsed > 2 * include.len(),
+            "the include must be expanded and parsed (-j {jobs}): {counts:?}"
         );
     }
 }

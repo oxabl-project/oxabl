@@ -6,7 +6,9 @@
 mod literal;
 mod parser;
 
-pub use parser::{ExpressionUnit, ParseError, ParseResult, Parser, Program};
+pub use parser::{
+    ExpressionUnit, ParseError, ParseResult, Parser, Program, StatementCache, StatementCacheLimits,
+};
 
 use oxabl_common::{InternalPanic, catch_panic};
 
@@ -62,6 +64,13 @@ fn count_parse(tokens: &[oxabl_lexer::Token]) {
     if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
         PARSED_BYTES.fetch_add(last.end.saturating_sub(first.start) as usize, Relaxed);
     }
+}
+
+/// Take back the bytes of a pasted run, which no parse read.
+#[cfg(feature = "test-counters")]
+fn uncount_bytes(bytes: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    PARSED_BYTES.fetch_sub(bytes as usize, Relaxed);
 }
 
 /// How many programs this process parsed, or `None` without the test-only

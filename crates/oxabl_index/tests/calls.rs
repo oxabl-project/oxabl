@@ -116,6 +116,46 @@ RUN go IN hTwo.
 }
 
 #[test]
+fn a_handle_that_another_program_or_a_computed_run_can_set_is_unknown() {
+    for define in ["SHARED", "NEW SHARED", "NEW GLOBAL SHARED"] {
+        let src = format!(
+            "DEFINE {define} VARIABLE h AS HANDLE NO-UNDO.\n\
+             RUN lib.p PERSISTENT SET h.\n\
+             RUN go IN h.\n"
+        );
+        assert_eq!(
+            targets(&src)[1].1,
+            unknown(Some("go"), UnknownCall::Handle),
+            "{define}"
+        );
+    }
+    let src = "\
+DEFINE VARIABLE h AS HANDLE NO-UNDO.
+DEFINE VARIABLE c AS CHARACTER NO-UNDO.
+RUN lib.p PERSISTENT SET h.
+RUN VALUE(c) PERSISTENT SET h.
+RUN go IN h.
+";
+    assert_eq!(targets(src)[2].1, unknown(Some("go"), UnknownCall::Handle));
+}
+
+#[test]
+fn the_routines_of_a_file_are_listed_as_written() {
+    let src = "\
+FUNCTION noBody RETURNS INTEGER ():
+END FUNCTION.
+FUNCTION away RETURNS INTEGER () IN SUPER.
+PROCEDURE Inner:
+    RETURN.
+END PROCEDURE.
+PROCEDURE viaSuper IN SUPER.
+";
+    let calls = calls(src);
+    assert_eq!(calls.functions, ["noBody"]);
+    assert_eq!(calls.procedures, ["Inner"]);
+}
+
+#[test]
 fn an_output_argument_or_a_parameter_makes_a_handle_unknown() {
     let src = "\
 DEFINE INPUT PARAMETER hIn AS HANDLE NO-UNDO.
@@ -155,6 +195,50 @@ END FUNCTION.
             (CallKind::Call, unknown(None, UnknownCall::Dynamic)),
             (CallKind::Publish, unknown(None, UnknownCall::Event)),
         ]
+    );
+}
+
+#[test]
+fn a_parameter_and_a_field_are_handles_when_their_type_is_one() {
+    let src = "\
+DEFINE TEMP-TABLE tt NO-UNDO FIELD hField AS HANDLE FIELD oField AS Progress.Lang.Object.
+DEFINE INPUT PARAMETER hIn AS HANDLE NO-UNDO.
+DEFINE INPUT PARAMETER oIn AS Progress.Lang.Object NO-UNDO.
+DEFINE INPUT PARAMETER TABLE-HANDLE hTable.
+hIn:Go().
+oIn:ToString().
+hTable:Go().
+tt.hField:Go().
+tt.oField:Equals(?).
+";
+    assert_eq!(
+        targets(src),
+        [
+            (
+                CallKind::Call,
+                unknown(Some("ToString"), UnknownCall::Method)
+            ),
+            (CallKind::Call, unknown(Some("Equals"), UnknownCall::Method)),
+        ]
+    );
+}
+
+#[test]
+fn a_method_that_the_class_does_not_declare_is_no_method_of_the_file() {
+    let src = "\
+CLASS demo.Thing:
+    METHOD PUBLIC VOID Go():
+        THIS-OBJECT:Inherited().
+        Inherited().
+    END METHOD.
+END CLASS.
+";
+    assert_eq!(
+        targets(src),
+        [(
+            CallKind::Call,
+            unknown(Some("Inherited"), UnknownCall::Method)
+        )]
     );
 }
 

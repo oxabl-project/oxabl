@@ -4,7 +4,9 @@
 
 use oxabl_ast::{Span, StatementKind, StmtId, StmtList};
 use oxabl_parser::{Program, try_parse};
-use oxabl_schema::{OPERANDS_MAX, Operand, range_operands, range_owner, statement_operands};
+use oxabl_schema::{
+    OPERANDS_MAX, Operand, StatementForm, range_operands, range_owner, statement_operands,
+};
 
 use Operand as O;
 
@@ -419,4 +421,27 @@ fn a_statement_past_the_cap_is_truncated() {
     let (under, truncated) = read(&statement(OPERANDS_MAX - 8));
     assert!(under > OPERANDS_MAX - 8 && !truncated, "{under}");
     assert_eq!(read(&statement(OPERANDS_MAX + 2)), (OPERANDS_MAX, true));
+}
+
+/// The form of a statement that the parser skips comes from its first words.
+#[test]
+fn a_skipped_statement_has_the_form_of_its_first_words() {
+    for (source, expected) in [
+        ("DEFINE QUERY q FOR acct.", StatementForm::DefineQuery),
+        (
+            "OPEN QUERY q FOR EACH acct SOMETHING-NEW.",
+            StatementForm::OpenQuery,
+        ),
+        ("DELETE FROM acct.", StatementForm::SqlDml),
+        ("RAW-TRANSFER acct TO r.", StatementForm::RawTransfer),
+    ] {
+        let program = parse(source);
+        let statement = program.top_level().next().expect("a statement");
+        assert!(
+            matches!(statement.kind, StatementKind::Skipped { .. }),
+            "{source}: {statement:?}"
+        );
+        let tokens = oxabl_lexer::tokenize(source);
+        assert_eq!(StatementForm::of(statement, &tokens), expected, "{source}");
+    }
 }

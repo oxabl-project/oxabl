@@ -72,6 +72,14 @@ impl NodeIdAllocator {
         id
     }
 
+    /// Allocate `count` ids in a row and give the first.
+    pub fn alloc_run(&mut self, count: u32) -> u32 {
+        let first = self.next;
+        debug_assert!(count < u32::MAX - first, "NodeId space exhausted");
+        self.next += count;
+        first
+    }
+
     /// Number of NodeIds allocated so far.
     #[inline]
     pub fn count(&self) -> u32 {

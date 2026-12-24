@@ -177,6 +177,9 @@ pub struct NameInterner {
     pool: NamePool,
     /// A power of two in length, or empty before the first name.
     slots: Vec<Slot>,
+    /// Every name asked for while [`start_log`](Self::start_log) is open.
+    log: Vec<NameId>,
+    logs_open: u32,
 }
 
 /// One interned text: its handle and its bytes in [`NamePool::bytes`]. A slot
@@ -213,7 +216,31 @@ impl NameInterner {
         Self {
             pool: NamePool::with_capacity(name_count, byte_len),
             slots,
+            log: Vec::new(),
+            logs_open: 0,
         }
+    }
+
+    /// Keep every name asked for from now on in [`log`](Self::log), and give
+    /// the place in it where this caller's names start. Logs nest; each ends
+    /// with [`end_log`](Self::end_log).
+    pub fn start_log(&mut self) -> usize {
+        self.logs_open += 1;
+        self.log.len()
+    }
+
+    /// End the innermost log. The end of the outermost one drops the names.
+    pub fn end_log(&mut self) {
+        debug_assert!(self.logs_open > 0, "no name log is open");
+        self.logs_open = self.logs_open.saturating_sub(1);
+        if self.logs_open == 0 {
+            self.log = Vec::new();
+        }
+    }
+
+    /// The names asked for since the outermost open log started.
+    pub fn log(&self) -> &[NameId] {
+        &self.log
     }
 
     /// Intern `text` case-sensitively, returning an existing [`NameId`] if
@@ -240,12 +267,30 @@ impl NameInterner {
                         .get(slot.start as usize..)
                         .is_some_and(|rest| same_prefix(rest, wanted))
                 {
-                    return id;
+                    return self.asked(id);
                 }
                 at = (at + 1) & mask;
             }
         }
-        self.insert(text, hash)
+        let id = self.insert(text, hash);
+        self.asked(id)
+    }
+
+    /// Put `id` in the open log. The check is at each return of
+    /// [`intern`](Self::intern), not around it, which would change what the
+    /// parser inlines.
+    #[inline(always)]
+    fn asked(&mut self, id: NameId) -> NameId {
+        if self.logs_open != 0 {
+            self.log_name(id);
+        }
+        id
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn log_name(&mut self, id: NameId) {
+        self.log.push(id);
     }
 
     /// Store `text`, which the table does not hold, and give its slot.

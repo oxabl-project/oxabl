@@ -41,6 +41,10 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      # GitHub starts the schedule at any hour. Without a limit the shards take
+      # every runner of the account, and a merge queue run beside them passes
+      # the time limit of the queue.
+      max-parallel: 8
       matrix:
         package: [oxabl_schema, oxabl_preprocessor]
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
