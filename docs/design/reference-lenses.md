@@ -318,6 +318,8 @@ A unit that many names are searched in scans its text for the first of them only
 
 The override check of a batch reads every member in one snapshot, so an open class file is indexed once for it and not once for each member (a file on disk has its facts kept already). A write cancels the snapshot as before: the member being read fails, and the rest take a new one.
 
+The server turns the places of each title into lines and columns from where the lines of each file start. It builds no rope of a file for them.
+
 ## The client asks again
 
 A client asks again for the lenses of a file only when that file changes. A

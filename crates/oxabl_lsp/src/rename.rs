@@ -28,7 +28,7 @@ use oxabl_daemon::rename::{Ask, RenameEdits, rename_at, rename_schema_object};
 use oxabl_pipeline::schema_document::{SchemaObject, name_at};
 use serde_json::Value;
 
-use crate::references::{Rendered, Ropes, invalid};
+use crate::references::{Positions, Rendered, invalid};
 use crate::uri::ClientUriMap;
 use crate::{Server, uri_to_path};
 
@@ -108,7 +108,7 @@ fn plan(
     open: &OpenDocuments,
     (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
 ) -> Result<Planned, String> {
-    let mut ropes = Ropes::new(&edits.texts);
+    let mut positions = Positions::new(&edits.texts);
     let mut planned = Planned {
         files: Vec::new(),
         includes: Vec::new(),
@@ -150,7 +150,7 @@ fn plan(
         };
         let mut text_edits = Vec::with_capacity(changes.len());
         for (span, new_text) in changes {
-            let range = ropes
+            let range = positions
                 .range(&path, span, encoding)
                 .ok_or_else(|| format!("a place in {} cannot be shown", path.display()))?;
             text_edits.push(TextEdit { range, new_text });
@@ -275,7 +275,7 @@ fn prepared(
     (asked, offset): (&Path, u32),
     encoding: &PositionEncodingKind,
 ) -> Rendered {
-    let mut ropes = Ropes::new(&edits.texts);
+    let mut positions = Positions::new(&edits.texts);
     let here = edits.files.iter().find_map(|(path, spans)| {
         if canonical_path(path) != asked {
             return None;
@@ -288,7 +288,7 @@ fn prepared(
     let Some((path, span)) = here else {
         return Ok((serde_json::Value::Null, 0));
     };
-    let Some(range) = ropes.range(path, span, encoding) else {
+    let Some(range) = positions.range(path, span, encoding) else {
         return Ok((serde_json::Value::Null, 0));
     };
     let placeholder = edits

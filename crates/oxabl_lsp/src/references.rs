@@ -27,10 +27,9 @@ use oxabl_daemon::references::{
     ReferenceAnswer, ReferenceError, ReferenceQuery, answer_references,
 };
 use oxabl_pipeline::{CallItem, CallItemKind, Gap, Span};
-use ropey::Rope;
 use serde::{Deserialize, Serialize};
 
-use crate::position::{byte_to_position, position_to_byte};
+use crate::position::{LineStarts, position_to_byte};
 use crate::uri::ClientUriMap;
 use crate::{Server, uri_to_path};
 
@@ -239,11 +238,11 @@ impl Server<'_> {
             query,
             "the call hierarchy",
             |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let items: Vec<CallHierarchyItem> = answer
                     .items
                     .iter()
-                    .filter_map(|item| render_item(item, &mut ropes, encoding, uris))
+                    .filter_map(|item| render_item(item, &mut positions, encoding, uris))
                     .collect();
                 let dropped = answer.items.len() - items.len();
                 Ok((
@@ -275,18 +274,18 @@ impl Server<'_> {
             query,
             "the incoming calls",
             move |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let mut calls: Vec<CallHierarchyIncomingCall> = Vec::new();
                 let mut dropped = 0;
                 for call in &answer.incoming {
-                    let Some(from) = render_item(&call.from, &mut ropes, encoding, uris) else {
+                    let Some(from) = render_item(&call.from, &mut positions, encoding, uris) else {
                         dropped += 1;
                         continue;
                     };
                     let from_ranges: Vec<Range> = call
                         .spans
                         .iter()
-                        .filter_map(|span| ropes.range(&call.from.path, *span, encoding))
+                        .filter_map(|span| positions.range(&call.from.path, *span, encoding))
                         .collect();
                     dropped += call.spans.len() - from_ranges.len();
                     calls.push(CallHierarchyIncomingCall { from, from_ranges });
@@ -328,18 +327,18 @@ impl Server<'_> {
             query,
             "the outgoing calls",
             move |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let mut calls: Vec<CallHierarchyOutgoingCall> = Vec::new();
                 let mut dropped = 0;
                 for call in &answer.outgoing {
-                    let Some(to) = render_item(&call.to, &mut ropes, encoding, uris) else {
+                    let Some(to) = render_item(&call.to, &mut positions, encoding, uris) else {
                         dropped += 1;
                         continue;
                     };
                     let from_ranges: Vec<Range> = call
                         .spans
                         .iter()
-                        .filter_map(|span| ropes.range(&caller, *span, encoding))
+                        .filter_map(|span| positions.range(&caller, *span, encoding))
                         .collect();
                     dropped += call.spans.len() - from_ranges.len();
                     calls.push(CallHierarchyOutgoingCall { to, from_ranges });
@@ -609,13 +608,13 @@ pub(crate) fn locations(
     encoding: &PositionEncodingKind,
     uris: &ClientUriMap,
 ) -> Vec<Location> {
-    let mut ropes = Ropes::new(&answer.texts);
+    let mut positions = Positions::new(&answer.texts);
     answer
         .locations
         .iter()
         .filter_map(|target| {
             let uri = uris.uri_for_path(&canonical_path(&target.path))?;
-            let range = ropes.range(&target.path, target.span?, encoding)?;
+            let range = positions.range(&target.path, target.span?, encoding)?;
             Some(Location { uri, range })
         })
         .collect()
@@ -623,7 +622,7 @@ pub(crate) fn locations(
 
 fn render_item(
     item: &CallItem,
-    ropes: &mut Ropes<'_>,
+    positions: &mut Positions<'_>,
     encoding: &PositionEncodingKind,
     uris: &ClientUriMap,
 ) -> Option<CallHierarchyItem> {
@@ -632,8 +631,8 @@ fn render_item(
         (Range::default(), Range::default())
     } else {
         (
-            ropes.range(&item.path, item.span, encoding)?,
-            ropes.range(&item.path, item.selection, encoding)?,
+            positions.range(&item.path, item.span, encoding)?,
+            positions.range(&item.path, item.selection, encoding)?,
         )
     };
     Some(CallHierarchyItem {
@@ -648,17 +647,17 @@ fn render_item(
     })
 }
 
-/// The text of each answered file as a rope, built once.
-pub(crate) struct Ropes<'t> {
+/// The text of each answered file, with where its lines start, found once.
+pub(crate) struct Positions<'t> {
     texts: &'t HashMap<PathBuf, Arc<str>>,
-    ropes: HashMap<PathBuf, Rope>,
+    lines: HashMap<PathBuf, LineStarts>,
 }
 
-impl<'t> Ropes<'t> {
+impl<'t> Positions<'t> {
     pub(crate) fn new(texts: &'t HashMap<PathBuf, Arc<str>>) -> Self {
-        Ropes {
+        Positions {
             texts,
-            ropes: HashMap::new(),
+            lines: HashMap::new(),
         }
     }
 
@@ -668,14 +667,14 @@ impl<'t> Ropes<'t> {
         span: Span,
         encoding: &PositionEncodingKind,
     ) -> Option<Range> {
-        if !self.ropes.contains_key(path) {
-            let text = self.texts.get(path)?;
-            self.ropes.insert(path.to_path_buf(), Rope::from_str(text));
+        let text = self.texts.get(path)?;
+        if !self.lines.contains_key(path) {
+            self.lines.insert(path.to_path_buf(), LineStarts::of(text));
         }
-        let rope = self.ropes.get(path)?;
+        let lines = self.lines.get(path)?;
         Some(Range::new(
-            byte_to_position(rope, span.start as usize, encoding),
-            byte_to_position(rope, span.end as usize, encoding),
+            lines.position(text, span.start as usize, encoding),
+            lines.position(text, span.end as usize, encoding),
         ))
     }
 }

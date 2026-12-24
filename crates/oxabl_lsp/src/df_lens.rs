@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use crate::df_document::{DfAnswer, DfEvent};
 use crate::position::byte_to_position;
 use crate::reference_lens::COMMAND;
-use crate::references::Ropes;
+use crate::references::Positions;
 use crate::uri::ClientUriMap;
 use crate::{Server, uri_to_path};
 
@@ -539,7 +539,7 @@ fn locations_of(context: &Context, found: &ObjectUse) -> Vec<lsp_types::Location
         .map(|place| place.path.clone())
         .collect();
     let texts = oxabl_daemon::usage::read_texts(&context.host, &context.root, &paths);
-    let mut ropes = Ropes::new(&texts);
+    let mut positions = Positions::new(&texts);
     found
         .places
         .iter()
@@ -549,7 +549,7 @@ fn locations_of(context: &Context, found: &ObjectUse) -> Vec<lsp_types::Location
                 start: place.start,
                 end: place.end,
             };
-            let range = ropes.range(&place.path, span, &context.encoding)?;
+            let range = positions.range(&place.path, span, &context.encoding)?;
             Some(lsp_types::Location { uri, range })
         })
         .collect()

@@ -51,6 +51,46 @@ pub fn position_to_byte(rope: &Rope, position: Position, encoding: &PositionEnco
     rope.char_to_byte(position_to_char(rope, position, encoding))
 }
 
+/// Where the lines of a text start, to convert a few byte offsets of a text as
+/// [`byte_to_position`] does without building a rope of it. A line ends at LF,
+/// CR LF or CR, as a line of the rope does.
+pub(crate) struct LineStarts(Vec<usize>);
+
+impl LineStarts {
+    pub(crate) fn of(text: &str) -> LineStarts {
+        let bytes = text.as_bytes();
+        let ends = memchr::memchr2_iter(b'\n', b'\r', bytes)
+            .filter(|&at| bytes[at] == b'\n' || bytes.get(at + 1) != Some(&b'\n'));
+        LineStarts(std::iter::once(0).chain(ends.map(|at| at + 1)).collect())
+    }
+
+    /// The position of byte `offset` of `text`, the text these lines are of.
+    pub(crate) fn position(
+        &self,
+        text: &str,
+        offset: usize,
+        encoding: &PositionEncodingKind,
+    ) -> Position {
+        let offset = offset.min(text.len());
+        // An offset inside a character is at that character.
+        let mut at = offset;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let line = self.0.partition_point(|&start| start <= at) - 1;
+        let start = self.0[line];
+        let character = if *encoding == PositionEncodingKind::UTF8 {
+            offset - start
+        } else {
+            text[start..at].chars().map(char::len_utf16).sum()
+        };
+        Position {
+            line: u32::try_from(line).unwrap_or(u32::MAX),
+            character: u32::try_from(character).unwrap_or(u32::MAX),
+        }
+    }
+}
+
 /// Convert a **byte offset** into `rope` to an LSP [`Position`] in `encoding`.
 /// Used to place diagnostics (U5). Offsets past the end clamp to the document
 /// end.
@@ -142,5 +182,30 @@ mod tests {
             character: 9,
         };
         assert_eq!(position_to_char(&rope, pos, &utf8()), rope.len_chars());
+    }
+
+    #[test]
+    fn line_starts_give_the_positions_that_a_rope_gives() {
+        const PIECES: [&str; 9] = [
+            "a", "\n", "\r", "é", "𝔸", "\u{2028}", "\u{85}", "\u{c}", " ",
+        ];
+        let count = PIECES.len();
+        // Every text of up to four pieces.
+        for number in 0..count.pow(4) {
+            let text: String = (0..4)
+                .map(|at| PIECES[number / count.pow(at) % count])
+                .collect();
+            let rope = Rope::from_str(&text);
+            let lines = LineStarts::of(&text);
+            for offset in 0..=text.len() + 1 {
+                for encoding in [utf8(), utf16()] {
+                    assert_eq!(
+                        lines.position(&text, offset, &encoding),
+                        byte_to_position(&rope, offset, &encoding),
+                        "byte {offset} of {text:?} in {encoding:?}"
+                    );
+                }
+            }
+        }
     }
 }
