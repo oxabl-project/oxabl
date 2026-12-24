@@ -346,6 +346,35 @@ const MIXED: &str = "USING p.q.\n\
     ) .\n\
     FIND FIRST t WHERE t.f = 1 NO-LOCK NO-ERROR.\n";
 
+/// Statements whose nodes keep a part of their own: a box, a type argument, the
+/// words that lead a statement the parser skips.
+#[test]
+fn a_run_of_statements_with_boxed_parts() {
+    let forms = [
+        "DEFINE TEMP-TABLE tt NO-UNDO NAMESPACE-URI \"u\" LIKE t FIELD f AS INTEGER INDEX i f.",
+        "DEFINE DATASET ds SERIALIZE-NAME \"s\" FOR tt, uu DATA-RELATION r FOR tt, uu RELATION-FIELDS (f, g).",
+        "DEFINE VARIABLE v AS acme.Map<acme.Key, acme.List<acme.Item>> NO-UNDO.",
+        "v = NEW acme.List<acme.Item>(1).",
+        "CREATE WIDGET-POOL \"p\".",
+        "CREATE BUTTON h ASSIGN ROW = 1 LABEL = \"b\".",
+        "ON WRITE OF t NEW BUFFER n OLD BUFFER o DO: n.f = o.f. END.",
+        "OPEN QUERY q FOR EACH t WHERE t.f = 1 NO-LOCK.",
+        "PUT STREAM s UNFORMATTED a SKIP.",
+        "FORM a b WITH FRAME f.",
+    ];
+    for form in forms {
+        let region = format!("a = 1.\n{form}\nc = 3.\n");
+        assert_third_pastes(
+            &region,
+            [
+                ("", ""),
+                ("x = y.\n", ""),
+                ("z = f(x, n, o).\n", "d = 1.\n"),
+            ],
+        );
+    }
+}
+
 #[test]
 fn any_region_gives_the_tree_of_a_full_parse() {
     let cache = cache();
