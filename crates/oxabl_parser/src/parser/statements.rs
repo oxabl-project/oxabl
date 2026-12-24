@@ -575,6 +575,15 @@ impl Parser<'_> {
             Kind::Open => Some(self.parse_open_statement()),
             // WAIT-FOR events OF widgets [OR ...] — head-parsed; options stay a skipped tail.
             Kind::WaitFor => Some(self.parse_wait_for_statement()),
+            // `WAIT` is the one shorter spelling that the compiler takes, and it is
+            // also a name: a second word or a string must follow.
+            Kind::Identifier
+                if self.peek_text_eq_ignore_ascii_case("WAIT")
+                    && (self.peek_at(1).kind == Kind::StringLiteral
+                        || Self::can_be_identifier(self.peek_at(1).kind)) =>
+            {
+                Some(self.parse_wait_for_statement())
+            }
             // APPLY event [TO widget] — head-parsed; options stay a skipped tail.
             Kind::Apply => Some(self.parse_apply_statement()),
             // PAUSE / DOWN / UP — head-parsed; options stay a skipped tail.

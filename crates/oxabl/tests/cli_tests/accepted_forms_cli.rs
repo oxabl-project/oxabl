@@ -474,3 +474,17 @@ fn a_menu_widget_stands_with_its_type() {
          run p.p in menu (menu-item).\n",
     );
 }
+
+/// `WAIT` is a spelling of `WAIT-FOR`, and a variable may have that name.
+#[test]
+fn wait_is_a_spelling_of_wait_for() {
+    let button = "define button bt.\ndefine frame fr bt.\n";
+    for statement in ["wait \"choose\" of bt.", "wait choose of bt pause 1."] {
+        no_findings(&format!("{button}{statement}\n"));
+    }
+    no_findings("define variable wait as integer no-undo.\nwait = wait + 1.\n");
+    for statement in ["wai \"choose\" of bt.", "wait-f \"choose\" of bt."] {
+        let found = findings(&format!("{button}{statement}\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}
