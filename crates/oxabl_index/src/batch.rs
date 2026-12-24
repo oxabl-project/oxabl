@@ -189,7 +189,7 @@ struct Memo {
     /// `/src/thing.p` and `/src/sub/../thing.p`, or an include-path entry written
     /// `/src/.`. Keyed verbatim, that mints **two** [`IndexedFileId`]s for one
     /// file, and the ids are what everything downstream compares. It also breaks
-    /// [`BatchIndex::shared_producer`], which scans these values and answers
+    /// [`BatchIndex::shared_producer`], which answers
     /// `Unknowable` when two *different* files define one `SHARED` name: two
     /// entries for one file look exactly like two producers, so a name with one
     /// real producer answers "cannot know" instead of naming it.
@@ -198,6 +198,9 @@ struct Memo {
     /// [`search::normalize_lexically`] for why the real filesystem is not
     /// available here.
     facts: FxHashMap<PathBuf, Observed<Arc<FileFacts>>>,
+    /// The files of `facts` that produce each `SHARED` name, so that a lookup
+    /// does not read every indexed file.
+    shared_definers: FxHashMap<IndexName, Vec<IndexedFileId>>,
     /// Files a lookup has claimed and is indexing outside the lock, by the same
     /// key as `facts`. An entry moves to `facts` when its facts are published.
     pending: FxHashMap<PathBuf, Arc<Pending>>,
@@ -270,6 +273,7 @@ impl<'a> BatchIndex<'a> {
             scan_threads: None,
             memo: RwLock::new(Memo {
                 facts: FxHashMap::default(),
+                shared_definers: FxHashMap::default(),
                 pending: FxHashMap::default(),
                 paths: FxHashMap::default(),
                 classes: FxHashMap::default(),
@@ -848,11 +852,12 @@ impl<'a> BatchIndex<'a> {
             }
         }
         let memo = self.memo_read();
-        for facts in memo.facts.values().map(Observed::value) {
+        for &file in memo.shared_definers.get(name).into_iter().flatten() {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::SHARED_PRODUCER_READ);
             let candidate = reached.is_none_or(|reached| {
-                reached.contains(&facts.file) || seeded.is_some_and(|ids| ids.contains(&facts.file))
+                reached.contains(&file) || seeded.is_some_and(|ids| ids.contains(&file))
             });
-            if candidate && facts.defines_shared(name) && !consider(facts.file) {
+            if candidate && !consider(file) {
                 return IndexAnswer::Unknowable;
             }
         }
@@ -1128,6 +1133,12 @@ impl Memo {
         // Both halves of one mapping, inserted together: `indexed_path` is only sound
         // because nothing can add an entry to one without adding it to the other.
         self.paths.insert(facts.value().file, key.clone());
+        for name in &facts.value().shared_definitions {
+            self.shared_definers
+                .entry(name.clone())
+                .or_default()
+                .push(facts.value().file);
+        }
         self.facts.insert(key, facts.clone());
         facts
     }
@@ -2161,6 +2172,45 @@ mod tests {
             index.shared_producer(&IndexName::new("v-never-defined")),
             IndexAnswer::NotFound
         );
+    }
+
+    #[test]
+    fn a_shared_lookup_reads_only_the_files_that_define_the_name() {
+        use oxabl_common::test_tally::{self, SHARED_PRODUCER_READ};
+
+        let fs = CountingFs::new(&[
+            (
+                "/src/init-globals.p",
+                "DEFINE NEW SHARED VARIABLE v-site-code AS CHARACTER NO-UNDO.",
+            ),
+            (
+                "/src/init-other.p",
+                "DEFINE NEW SHARED VARIABLE v-other AS CHARACTER NO-UNDO.",
+            ),
+            ("/src/report.p", "MESSAGE 1."),
+        ]);
+        let paths = dirs(&["/src"]);
+        let index = BatchIndex::new(&fs, &paths);
+        for program in ["init-globals.p", "init-other.p", "report.p"] {
+            let answer = index.program(&IndexName::new(program));
+            assert!(matches!(answer, IndexAnswer::Found(_)), "{program}");
+        }
+        let reads = |name: &str| {
+            let label = format!("shared lookup of {name}");
+            test_tally::within(
+                || label.clone(),
+                || index.shared_producer(&IndexName::new(name)),
+            );
+            test_tally::counts()
+                .expect("the test build has the counts")
+                .into_iter()
+                .filter(|(at, event, _)| *at == label && *event == SHARED_PRODUCER_READ)
+                .map(|(_, _, count)| count)
+                .sum::<usize>()
+        };
+
+        assert_eq!(reads("v-site-code"), 1);
+        assert_eq!(reads("v-never-defined"), 0);
     }
 
     #[test]

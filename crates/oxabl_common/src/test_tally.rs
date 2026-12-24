@@ -62,6 +62,10 @@ pub const UNSETTLED_WALK: &str = "references.unsettled";
 /// the path of each schema file.
 pub const DOCUMENT_DATABASES: &str = "schema.document-databases";
 
+/// The event of one indexed file that `oxabl_index` examines to find the
+/// producer of a `SHARED` name.
+pub const SHARED_PRODUCER_READ: &str = "index.shared-producer-read";
+
 /// The event of one byte of skipped `&IF` text that `oxabl_analyze` reads to ask
 /// whether it holds a word.
 pub const SKIPPED_TEXT_BYTE: &str = "analyze.skipped_text_byte";

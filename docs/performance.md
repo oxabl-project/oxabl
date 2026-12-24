@@ -957,6 +957,8 @@ the facts of each listed file and keeps only a file that defines the name,
 so the answer does not change. `oxabl::pipeline::definitions_in` and
 `SharedProducers::producers_of` give this superset to a library caller.
 
+A lookup also asks the files that the run has indexed, because a lookup can reach a file that the walk does not list. The index keeps the files that define each name (`Memo::shared_definers`, filled where the facts are published), so a lookup reads only the definers of its name and not every indexed file. On a large real-world codebase kept outside the repository that removed 1.8% of the instructions of `oxabl check -j 1`. A test counts the files that one lookup reads (`SHARED_PRODUCER_READ` of `test_tally`).
+
 `crates/oxabl/tests/cli_tests/check_producer_scan.rs` runs `oxabl check` over a tree
 twice: with a file that asks for a producer, and with a file that does not.
 The difference in parses is the parses of the scan, and the test wants one
