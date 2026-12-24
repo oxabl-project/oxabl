@@ -249,7 +249,26 @@ Include text is 90% of the lexed bytes on a real workspace, and the 10 most shar
 
 The cache is one for the process, behind a read-write lock. It does not look up a region under 2 KiB, keeps a text from its second sight, so a text with arguments of its own does not hide the includes inside it, and holds at most 8 MiB of text and tokens. One run takes at most a quarter of that, and a run that was used is passed over once before it is dropped.
 
-The analysis, `ExpandedUnit`, the effect summaries and the database hints use it. Navigation, references and completion lex the expanded text themselves. The token vector and the parse are still made for each root (#503: the token vector is 18% to 27% of the peak heap); only the lex of the text is saved. `docs/performance.md` has the numbers.
+The analysis, `ExpandedUnit`, the effect summaries and the database hints use it. Navigation, references and completion lex the expanded text themselves. The token vector is still made for each root (#503: the token vector is 18% to 27% of the peak heap); the cache saves the lex of the text. `docs/performance.md` has the numbers.
+
+### A statement cache for shared include text
+
+The parse of include text that another root expanded to before is copied too (`oxabl_parser::StatementCache`, `crates/oxabl_parser/src/parser/shared.rs`, #914). `ExpandedFile::parser` gives the include regions to the parser. The program of a parse that copies is that of a parse of every statement: the same pools, names, node ids and spans.
+
+A **run** is a chain of sibling statements, in the body of a block or at the top of the program, from the first statement that starts in a region. The last statement of the chain is parsed, not copied, so a copied statement read no further than text that is the same. A run is copied only when all of these hold:
+
+- The bytes of the region are those of the run, by a hash and a full compare.
+- A statement starts at the place of the region where the run starts, and the tokens up to the statement after the run have the same kinds.
+- The parser state that lasts longer than one statement is that of the run: whether the text is in an `INTERFACE`, the short names that `USING` imported, and each answer to "does a method of this file have this keyword for its name" that the parse of the run asked for.
+- The run does not go past the nesting limit at this place.
+
+A run ends before an `END`, a `WHEN` or an `OTHERWISE`, which the loop around it must see. It is not kept when its parse records an error, leaves a block to the end of the text, adds a short name of `USING` or a trigger phrase, or reaches a limit. It is not kept either when a handle or a name of its nodes points outside what it cut.
+
+A copy (`oxabl_ast::PoolRun`) appends the range of each pool that the run stored and adds one offset to each kind of handle, to the node ids and to the spans. Names are interned again in the order the parse first asked for them. The trait that moves the nodes lists each field with no `..`, so a new field of a node does not compile until it is listed.
+
+The cache is one for the process. The WebAssembly build does not use it. It does not look up a region under 2 KiB, keeps a run from the second sight of its text, and holds at most 3 MiB of text and nodes, with the rules of the token cache for what to drop. A debug build compares every parse that copied a run with a full parse. `crates/oxabl_parser/src/parser/shared/tests.rs` has a test for each condition, `check_lex_parse_counts.rs` counts the parsed bytes, and the `preprocess_parse` fuzz target parses each input under other text with one cache.
+
+The declare and resolve passes still walk every statement of a root. `docs/performance.md` has the numbers.
 
 ### The daemon
 

@@ -8,9 +8,13 @@
 //! end of the token slice. Callers must check [`Parser::at_end`] first.
 
 pub(crate) mod expressions;
+mod shared;
 pub(crate) mod statements;
 #[cfg(test)]
 mod tests;
+
+use shared::{Level, Sharing};
+pub use shared::{StatementCache, StatementCacheLimits};
 
 use oxabl_ast::{
     AccessModifier, AssignList, AssignPair, AstPools, Comment, CommentKind, DataType, ExprId,
@@ -440,6 +444,13 @@ pub struct Parser<'a> {
     case_ends: u32,
     /// How many `END` tokens the text holds, counted on the first need.
     end_tokens: Option<u32>,
+    /// The deepest [`nesting`](Self::nesting) reached, which a pasted run
+    /// takes into account.
+    deepest: u32,
+    /// Where the next region of [`with_shared_regions`](Self::with_shared_regions)
+    /// starts, `u32::MAX` when none is left.
+    next_region: u32,
+    sharing: Option<Box<Sharing<'a>>>,
 }
 
 /// Whether each kind can stand as an identifier, by `kind as usize`: one load
@@ -468,6 +479,17 @@ fn covers_backslash(tokens: &[Token], source: &str) -> bool {
     }
 }
 
+/// Where the text of `tokens` starts, past the leading comments, and where the
+/// first comment after that is. With none, `advance()` skips its comment loop
+/// and `collect_comments()` returns at once.
+fn comment_places(tokens: &[Token]) -> (usize, Option<usize>) {
+    let is_comment = |token: &Token| token.kind == Kind::Comment;
+    let start = tokens.iter().position(|token| !is_comment(token));
+    let start = start.unwrap_or(tokens.len());
+    let first_after = tokens[start..].iter().position(is_comment);
+    (start, first_after.map(|offset| start + offset))
+}
+
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token], source: &'a str) -> Self {
         assert!(
@@ -475,19 +497,8 @@ impl<'a> Parser<'a> {
             "source length {} exceeds u32::MAX Span limit",
             source.len()
         );
-        let mut current = 0;
-        // Fast-path: skip any leading comments without going through advance().
-        while current < tokens.len() && tokens[current].kind == Kind::Comment {
-            current += 1;
-        }
+        let (current, first_body_comment) = comment_places(tokens);
         let leading_comments_end = current;
-        // Record the first comment after the leading block so `advance()` can
-        // skip its comment loop when none remain and `collect_comments()` can
-        // return in O(1) for comment-free files.
-        let first_body_comment = tokens[current..]
-            .iter()
-            .position(|t| t.kind == Kind::Comment)
-            .map(|offset| current + offset);
         let has_comments = first_body_comment.is_some();
         let first_comment = if current > 0 {
             Some(0)
@@ -561,6 +572,9 @@ impl<'a> Parser<'a> {
             case_end_limit: 0,
             case_ends: 0,
             end_tokens: None,
+            deepest: 0,
+            next_region: u32::MAX,
+            sharing: None,
         }
     }
 
@@ -581,6 +595,7 @@ impl<'a> Parser<'a> {
             return Err(self.too_deep());
         }
         self.nesting += 1;
+        self.deepest = self.deepest.max(self.nesting);
         let result = parse(self);
         self.nesting -= 1;
         result
@@ -967,9 +982,19 @@ impl<'a> Parser<'a> {
     /// top-level statement. A caller that may stop waiting for the answer
     /// unwinds from it, as the analysis of a large file does when its buffer is
     /// edited.
-    pub fn parse_program_between(&mut self, mut between: impl FnMut()) -> Program {
+    pub fn parse_program_between(&mut self, between: impl FnMut()) -> Program {
         #[cfg(feature = "test-counters")]
         crate::count_parse(self.tokens);
+        let program = self.read_program(between);
+        #[cfg(debug_assertions)]
+        if self.has_pasted() {
+            self.assert_full_parse(&program);
+        }
+        program
+    }
+
+    /// The parse of [`parse_program_between`](Self::parse_program_between).
+    fn read_program(&mut self, mut between: impl FnMut()) -> Program {
         let top_base = self.stmt_base();
         let mut kept = top_base;
         self.scratch.reserve(self.estimate_statements());
@@ -979,40 +1004,20 @@ impl<'a> Parser<'a> {
                 break;
             }
             between();
-            let pos_before = self.current;
-            let parsed = match self.parse_statement() {
-                Ok(stmt) => {
-                    self.scratch.push(stmt);
-                    kept = self.scratch.len();
-                    true
-                }
-                Err(err) => {
-                    debug_assert_eq!(self.scratch.len(), kept, "a failed statement left ids");
-                    self.scratch.truncate(kept);
-                    self.record_error(err);
-                    if self.errors.len() >= Self::MAX_ERRORS {
-                        break;
-                    }
-                    self.synchronize();
-                    // If neither parse_statement nor synchronize advanced the
-                    // cursor, we are stuck on a token that can_start_statement
-                    // recognises but parse_statement cannot handle (e.g. END).
-                    // Force progress to avoid an infinite loop.
-                    if self.current == pos_before {
-                        self.advance();
-                    }
-                    false
-                }
-            };
+            if self.at_region() && self.share_run(&mut Level::Top(&mut between)) {
+                kept = self.scratch.len();
+                continue;
+            }
+            let parsed = self.parse_top_statement();
             // Outside the match: a call inside the `Ok` arm costs a copy of
             // every statement.
             if parsed {
                 self.skip_stray_comma();
                 if self.trigger_phrase_open {
                     self.parse_trigger_phrase();
-                    kept = self.scratch.len();
                 }
             }
+            kept = self.scratch.len();
         }
 
         if let Some(err) = self.limit_error.take()
@@ -1042,6 +1047,36 @@ impl<'a> Parser<'a> {
             unclosed_blocks: std::mem::take(&mut self.unclosed_blocks),
             dropped_ranges: merge_overlapping(std::mem::take(&mut self.dropped_ranges)),
             trigger_phrases: std::mem::take(&mut self.trigger_phrases),
+        }
+    }
+
+    /// One statement of the program; true when it parsed. On error the error is
+    /// recorded and the cursor is synchronized to the next statement.
+    #[inline(always)]
+    fn parse_top_statement(&mut self) -> bool {
+        let pos_before = self.current;
+        let kept = self.scratch.len();
+        match self.parse_statement() {
+            Ok(stmt) => {
+                self.scratch.push(stmt);
+                true
+            }
+            Err(err) => {
+                debug_assert_eq!(self.scratch.len(), kept, "a failed statement left ids");
+                self.scratch.truncate(kept);
+                self.record_error(err);
+                if self.errors.len() < Self::MAX_ERRORS {
+                    self.synchronize();
+                    // If neither parse_statement nor synchronize advanced the
+                    // cursor, we are stuck on a token that can_start_statement
+                    // recognises but parse_statement cannot handle (e.g. END).
+                    // Force progress to avoid an infinite loop.
+                    if self.current == pos_before {
+                        self.advance();
+                    }
+                }
+                false
+            }
         }
     }
 
@@ -1178,6 +1213,9 @@ impl<'a> Parser<'a> {
     /// must also bound its loop with `!self.at_end()` to terminate on an
     /// unterminated block.
     fn parse_block_statement_recovering(&mut self) {
+        if self.at_region() && self.share_run(&mut Level::Block) {
+            return;
+        }
         if self.parse_block_statement() {
             self.skip_stray_comma();
             if self.trigger_phrase_open {
@@ -1258,6 +1296,7 @@ impl<'a> Parser<'a> {
             Err(self.too_deep())
         } else {
             self.nesting += 1;
+            self.deepest = self.deepest.max(self.nesting);
             let parsed = self.parse_statement();
             self.nesting -= 1;
             parsed
@@ -3401,29 +3440,34 @@ impl<'a> Parser<'a> {
     /// of this `kind`. A statement keyword used as a method name keeps its keyword
     /// kind, so the declared name is matched by kind, not by spelling.
     fn declares_method_named(&mut self, kind: Kind) -> bool {
+        let declared = self.method_name_kinds().contains(&kind);
+        self.note_method_word(kind, declared);
+        declared
+    }
+
+    /// The token kinds of the method names that the token stream declares.
+    fn method_name_kinds(&mut self) -> &[Kind] {
         let tokens = self.tokens;
-        self.method_name_kinds
-            .get_or_insert_with(|| {
-                let mut kinds = Vec::new();
-                let methods = tokens.iter().enumerate();
-                for (i, _) in methods.filter(|(_, token)| token.kind == Kind::Method) {
-                    // `END METHOD` declares nothing.
-                    if i > 0 && tokens[i - 1].kind == Kind::End {
-                        continue;
-                    }
-                    // The name is the word before the parameter list; a member
-                    // access `o:Method(` has the paren straight after the keyword.
-                    let name = tokens[i + 1..]
-                        .iter()
-                        .take_while(|t| !matches!(t.kind, Kind::Colon | Kind::Eof))
-                        .position(|t| t.kind == Kind::LeftParen);
-                    if let Some(offset) = name.filter(|&o| o > 0) {
-                        kinds.push(tokens[i + offset].kind);
-                    }
+        self.method_name_kinds.get_or_insert_with(|| {
+            let mut kinds = Vec::new();
+            let methods = tokens.iter().enumerate();
+            for (i, _) in methods.filter(|(_, token)| token.kind == Kind::Method) {
+                // `END METHOD` declares nothing.
+                if i > 0 && tokens[i - 1].kind == Kind::End {
+                    continue;
                 }
-                kinds
-            })
-            .contains(&kind)
+                // The name is the word before the parameter list; a member
+                // access `o:Method(` has the paren straight after the keyword.
+                let name = tokens[i + 1..]
+                    .iter()
+                    .take_while(|t| !matches!(t.kind, Kind::Colon | Kind::Eof))
+                    .position(|t| t.kind == Kind::LeftParen);
+                if let Some(offset) = name.filter(|&o| o > 0) {
+                    kinds.push(tokens[i + offset].kind);
+                }
+            }
+            kinds
+        })
     }
 
     /// Whether `token` is spelled like the short name of a `USING` import.

@@ -605,6 +605,31 @@ Tries, on the same workspaces:
 
 The preprocessor also scans the text of an include again for each root. That is not kept by text. On `erp` the scan (`process_source`, `skip_comment_body` and their `memchr` calls) is at most 2.4% of the instructions of `check -j 1` (240 G under callgrind), and 2.2% on `medium`. A kept list of the places of the directives would remove the `memchr` calls and the skip of the comments, which are 1.3% on `erp`, less the hash and compare of each include. It would not remove the work at each directive and reference, which is in the rest.
 
+### The statements of the include text
+
+The parse of such a region is copied too (`oxabl_parser::StatementCache`, `docs/design/shared-unit.md`, "A statement cache for shared include text"). On the `erp` workspace `parse_program` was 71.4 G of the 233.1 G instructions of `check -j 1`, and the expanded roots were 53.3 G of it. `check` takes:
+
+| `oxabl check`, `erp` | before | after |
+| --- | --- | --- |
+| user-space instructions (`perf_event_open`), `-j 1` | 233.1 G | 212.2 G (−9.0%) |
+| CPU time, `-j 8`, median of 7 | 46.6 s | 43.3 s (−7.0%) |
+| peak RSS, `-j 1`, median of 15 | 144 MB | 149 MB (+3.5%) |
+| peak RSS, `-j 8`, median of 7 | 209 MB | 215 MB (+2.9%) |
+
+The times are from a loaded 16-thread host and only their order of size holds.
+
+Tries, on the same workspace, at `-j 1`:
+
+| Limit of the cache | instructions |
+| --- | --- |
+| 3 MiB | 212.2 G |
+| 4 MiB | 208.1 G |
+| 6 MiB | 206.9 G |
+
+- 3 MiB is the limit. With 4 MiB and more the peak RSS of one of the measured cases was more than 5% above that of no cache (8 MiB: +7% at `-j 1`).
+- A run too large for the cache is remembered, so that no later root records it again. Recording costs instructions and saves none when the run is not kept.
+- In a simulation of the cache, a least region of 512 bytes kept no more than one of 2 KiB.
+
 ## The parser's expressions
 
 The expression grammar has a function for each level: `parse_or`,

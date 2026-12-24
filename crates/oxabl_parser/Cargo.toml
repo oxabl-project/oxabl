@@ -12,6 +12,7 @@ oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
 oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
 memchr = "2"
 rust_decimal = "1.40.0"
+rustc-hash = "2"
 smallvec = { version = "1", features = ["union"] }
 serde = { version = "1", optional = true, features = ["derive"] }
 
