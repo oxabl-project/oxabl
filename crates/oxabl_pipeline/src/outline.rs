@@ -107,13 +107,23 @@ pub(crate) const MAX_DEPTH: usize = 32;
 /// is not lexed or parsed again. The answer and the panic guard are those of
 /// `outline(unit.text())`.
 pub fn outline_of(unit: &RawUnit) -> Result<Vec<OutlineSymbol>, InternalPanic> {
+    outline_of_parsed(unit.text(), unit.tokens(), unit.program())
+}
+
+/// [`outline_of`] for the parts of a parse of `source`.
+pub(crate) fn outline_of_parsed(
+    source: &str,
+    tokens: &[Token],
+    program: &oxabl_parser::Program,
+) -> Result<Vec<OutlineSymbol>, InternalPanic> {
     catch_panic(|| {
-        panic_if_injected(panic_sites::OUTLINE, unit.text());
-        outline_parsed(unit.text(), unit.tokens(), unit.program()).0
+        panic_if_injected(panic_sites::OUTLINE, source);
+        outline_parsed(source, tokens, program).0
     })
 }
 
 fn outline_inner(source: &str) -> (Vec<OutlineSymbol>, bool) {
+    oxabl_common::test_tally::count(oxabl_common::test_tally::NAVIGATION_PARSE);
     let tokens = oxabl_lexer::tokenize(source);
     let program = oxabl_parser::Parser::new(&tokens, source)
         .without_comments()

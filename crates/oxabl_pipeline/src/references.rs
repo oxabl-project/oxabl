@@ -2823,7 +2823,13 @@ impl Navigation<'_, '_> {
     fn routine_tree(&self) -> &(Vec<OutlineSymbol>, Vec<Option<usize>>) {
         self.routines.get_or_init(|| {
             let mut routines = Vec::new();
-            let outline = crate::outline(&self.expanded.text).unwrap_or_default();
+            let parsed = self.parsed();
+            let outline = crate::outline::outline_of_parsed(
+                &self.expanded.text,
+                parsed.tokens,
+                parsed.program,
+            )
+            .unwrap_or_default();
             let mut stack: Vec<&OutlineSymbol> = outline.iter().collect();
             while let Some(symbol) = stack.pop() {
                 if routine_kind(symbol.kind).is_some() {

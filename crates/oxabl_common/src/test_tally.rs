@@ -9,6 +9,14 @@
 /// pass of a unit with its sites recorded.
 pub const NAVIGATION_MODEL: &str = "navigation.model";
 
+/// The event of one lex and parse of a text that `oxabl_pipeline` runs for a
+/// navigation analysis or an outline.
+pub const NAVIGATION_PARSE: &str = "navigation.parse";
+
+/// The event of one time `oxabl_pipeline` works out what another file can
+/// name a symbol by.
+pub const SYMBOL_KEYS: &str = "navigation.symbol_keys";
+
 /// The event of one span that a lookup in a span index of `oxabl_pipeline`
 /// examines.
 pub const SPAN_SCAN: &str = "navigation.span_scan";

@@ -23,6 +23,7 @@ mod include_escaped_brace;
 mod include_origin;
 mod multi_database;
 mod navigate_findings;
+mod navigation_cost;
 mod observations;
 mod outline;
 mod outline_includes;
