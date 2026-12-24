@@ -1748,7 +1748,7 @@ So a key stays correct: the two forms of an entry behave the same. A build can s
 
 The oracle does not treat the two forms as equal. The type index is inside e-code, whose format is not known, so a rule that accepts it could hide a real change. The [sample check](#verification) therefore compiles both forms.
 
-A worker that loads `IList`, `ISet` and `IMap` of `Progress.Lang.Object` with `Progress.Lang.Class:GetClass` before its first unit gives the shorter form of these types from the first unit on. The load takes at most a millisecond. With it, all 157 units of the corpus of `rcode_oracle` were equal in both compile orders, against 155 without it. The worker does not do this yet.
+A worker that loads `IList`, `ISet` and `IMap` of `Progress.Lang.Object` with `Progress.Lang.Class:GetClass` before its first unit gives the shorter form of these types from the first unit on. The three loads take 1 to 2 milliseconds. With them, all 158 units of the corpus of `rcode_oracle` were equal in both compile orders, against 156 without them. The worker does not do this yet.
 
 ## Signature-aware keys
 
