@@ -74,7 +74,7 @@ impl<'a> Tree<'a> {
         if include {
             reasons.insert(Reason::IncludeNotRead);
         }
-        if defined || self.view.is_built_from_reference(header) {
+        if defined || self.view.can_differ(header) {
             reasons.insert(Reason::PreprocessorReference);
         }
         if undefined {

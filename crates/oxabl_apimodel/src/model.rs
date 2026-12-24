@@ -80,14 +80,23 @@ pub struct Include {
     /// The `{1}`, `{2}`, ... the file reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positional_arguments: Vec<u32>,
-    /// The `{&name}` references the file reads and does not define itself.
+    /// The `{&name}` references the file reads and does not define itself,
+    /// apart from a default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub named_references: Vec<String>,
+    pub named_references: Vec<NamedReference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defines: Vec<Define>,
     /// The files that include this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub included_by: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NamedReference {
+    pub name: String,
+    /// The file defines the name when its includer did not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

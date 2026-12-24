@@ -36,7 +36,9 @@ fn an_include_file_is_an_item_with_what_it_reads_and_defines() {
     let include = &model.includes[0];
     assert_eq!(include.path, "src/acme/macros.i");
     assert_eq!(include.positional_arguments, [1, 2]);
-    assert_eq!(include.named_references, ["Label"]);
+    let label = &include.named_references[0];
+    assert_eq!((label.name.as_str(), label.optional), ("Label", false));
+    assert_eq!(include.named_references.len(), 1);
     let defines: Vec<_> = include
         .defines
         .iter()
@@ -62,4 +64,46 @@ fn a_member_from_an_include_has_its_place_in_the_include() {
     assert!(from.complete, "{:?}", from.incomplete);
     let label = member(uses, "mLabel");
     assert_eq!(at(&label.place), ("src/acme/macros.i", 4, 1));
+}
+
+#[test]
+fn an_argument_with_a_default_is_listed_as_optional() {
+    let source = "\
+&IF DEFINED(size) = 0 &THEN
+&SCOPED-DEFINE size 8
+&ENDIF
+&IF NOT DEFINED(Kind) &THEN
+&IF OPSYS = \"UNIX\" &THEN
+&SCOPED-DEFINE kind a
+&ENDIF
+&ENDIF
+&IF DEFINED(guard) = 0 &THEN
+&GLOBAL-DEFINE guard yes
+&ENDIF
+&IF DEFINED(own) <> 0 &THEN
+&SCOPED-DEFINE own 1
+&ENDIF
+&IF DEFINED(other) = 0 &THEN
+&ELSE
+&SCOPED-DEFINE other 1
+&ENDIF
+&IF DEFINED(set) = 0 &THEN
+&SCOPED-DEFINE set 1
+&ENDIF
+&SCOPED-DEFINE set 2
+&IF DEFINED(first) = 0 &THEN
+&SCOPED-DEFINE second 1
+&ENDIF
+MESSAGE {&size} {&kind} {&own} {&other} {&set} {&second} {&passed}.
+";
+    let model = model(&[("src/acme/defaults.i", source)]);
+    let references: Vec<_> = model.includes[0]
+        .named_references
+        .iter()
+        .map(|r| (r.name.as_str(), r.optional))
+        .collect();
+    assert_eq!(
+        references,
+        [("kind", true), ("passed", false), ("size", true)]
+    );
 }

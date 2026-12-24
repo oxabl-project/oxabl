@@ -43,6 +43,12 @@
       "positional_arguments": [
         1
       ],
+      "named_references": [
+        {
+          "name": "note",
+          "optional": true
+        }
+      ],
       "defines": [
         {
           "name": "note",
@@ -161,10 +167,7 @@
             "line": 4,
             "column": 1
           },
-          "complete": false,
-          "incomplete": [
-            "preprocessor_reference"
-          ]
+          "complete": true
         },
         {
           "kind": "temp_table",

@@ -141,7 +141,7 @@ DEFINE VARIABLE plain AS INTEGER NO-UNDO.
 #[test]
 fn an_if_around_an_internal_procedure_leaves_the_program_incomplete() {
     let source = "\
-&IF DEFINED(EXCLUDE-doIt) = 0 &THEN
+&IF OPSYS = \"UNIX\" &THEN
 PROCEDURE doIt:
 END PROCEDURE.
 &ENDIF
@@ -155,11 +155,11 @@ END PROCEDURE.
 #[test]
 fn an_if_around_a_local_variable_leaves_the_program_whole() {
     let source = "\
-&IF DEFINED(debug) &THEN
+&IF OPSYS = \"UNIX\" &THEN
 DEFINE VARIABLE d AS INTEGER NO-UNDO.
 &ENDIF
 PROCEDURE doIt:
-    &IF DEFINED(debug) &THEN
+    &IF OPSYS = \"UNIX\" &THEN
     MESSAGE \"x\".
     &ENDIF
 END PROCEDURE.
@@ -174,14 +174,14 @@ END PROCEDURE.
 fn an_if_around_a_parameter_of_a_procedure_marks_the_procedure() {
     let written = "\
 PROCEDURE doIt:
-    &IF DEFINED(wide) &THEN
+    &IF OPSYS = \"UNIX\" &THEN
     DEFINE INPUT PARAMETER p AS INTEGER NO-UNDO.
     &ENDIF
 END PROCEDURE.
 ";
     let included = "PROCEDURE doIt:\n    {acme/params.i}\nEND PROCEDURE.\n";
     let params = "\
-&IF DEFINED(wide) &THEN
+&IF OPSYS = \"UNIX\" &THEN
 DEFINE INPUT PARAMETER p AS INTEGER NO-UNDO.
 &ENDIF
 ";
@@ -208,7 +208,9 @@ fn an_include_that_is_not_found_in_a_procedure_marks_it() {
 #[test]
 fn a_parameter_from_a_reference_is_marked() {
     let source = "\
+&IF OPSYS = \"UNIX\" &THEN
 &SCOPED-DEFINE kind INTEGER
+&ENDIF
 DEFINE INPUT PARAMETER p AS {&kind} NO-UNDO.
 PROCEDURE doIt:
     DEFINE INPUT PARAMETER q AS {&kind} NO-UNDO.
@@ -226,12 +228,12 @@ END PROCEDURE.
 #[test]
 fn an_if_around_a_program_parameter_or_a_shared_definition_marks_the_program() {
     let parameter = "\
-&IF DEFINED(wide) &THEN
+&IF OPSYS = \"UNIX\" &THEN
 DEFINE INPUT PARAMETER p AS INTEGER NO-UNDO.
 &ENDIF
 ";
     let shared = "\
-&IF DEFINED(wide) &THEN
+&IF OPSYS = \"UNIX\" &THEN
 DEFINE SHARED VARIABLE v AS INTEGER NO-UNDO.
 &ENDIF
 ";

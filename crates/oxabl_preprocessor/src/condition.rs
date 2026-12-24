@@ -43,6 +43,9 @@ pub struct Evaluation {
     /// on a stated fact: the `OPSYS` function while `opsys` is not set, or
     /// `DBTYPE` of a database that `database-types` does not name.
     pub reads_default: bool,
+    /// Whether the condition asks the compile environment: `OPSYS`,
+    /// `PROVERSION` or a database function, whatever the configuration states.
+    pub reads_environment: bool,
     /// Whether the condition orders two strings (`<`, `>`, `<=`, `>=`, or
     /// `MAXIMUM` and `MINIMUM` of strings). The AVM orders text by the collation
     /// of the session, which the evaluator does not read: the value is the
@@ -107,6 +110,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
             gaps: Vec::new(),
             reads_unknown_name,
             reads_default: false,
+            reads_environment: false,
             orders_text: false,
         };
     }
@@ -117,6 +121,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
         gaps: Vec::new(),
         guesses: 0,
         read_default: false,
+        read_environment: false,
         orders_text: false,
     };
     let value = parser.parse_or();
@@ -129,6 +134,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
         gaps: parser.gaps,
         reads_unknown_name,
         reads_default: parser.read_default,
+        reads_environment: parser.read_environment,
         orders_text: parser.orders_text,
     }
 }
@@ -661,6 +667,8 @@ struct CondParser<'a> {
     /// is not set, or `DBTYPE` of a database that `database-types` does not
     /// name.
     read_default: bool,
+    /// See [`Evaluation::reads_environment`].
+    read_environment: bool,
     /// See [`Evaluation::orders_text`].
     orders_text: bool,
 }
@@ -919,16 +927,20 @@ impl<'a> CondParser<'a> {
         if self.peek() != Some(&CondToken::LParen) {
             return match upper.as_str() {
                 "OPSYS" => {
+                    self.read_environment = true;
                     self.read_default |= !self.env.config.stated.opsys;
                     CondValue::Str(self.env.config.opsys.clone())
                 }
-                "PROVERSION" => match self.env.config.proversion.as_deref() {
-                    Some(version) => CondValue::Str(version.to_string()),
-                    None => {
-                        self.record(Gap::UnsetProversion);
-                        CondValue::Unknown
+                "PROVERSION" => {
+                    self.read_environment = true;
+                    match self.env.config.proversion.as_deref() {
+                        Some(version) => CondValue::Str(version.to_string()),
+                        None => {
+                            self.record(Gap::UnsetProversion);
+                            CondValue::Unknown
+                        }
                     }
-                },
+                }
                 _ => match name.parse::<i64>() {
                     Ok(n) => CondValue::Num(n),
                     Err(_) => {
@@ -977,6 +989,7 @@ impl<'a> CondParser<'a> {
     /// `DBTYPE`, `CONNECTED` or `LDBNAME` of a logical database name, answered
     /// from the databases the environment lists.
     fn database_call(&mut self, name: &str, args: &[CondValue]) -> CondValue {
+        self.read_environment = true;
         let config = self.env.config;
         // A stated list is all that is connected; one inferred from the schema
         // file names is not, as a file name is not always the logical name.

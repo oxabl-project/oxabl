@@ -13,7 +13,7 @@ use oxabl_workspace::is_encrypted;
 use rustc_hash::FxHashMap;
 
 use crate::Input;
-use crate::condition::{Conditions, conditions, has_conditional_parameter};
+use crate::condition::{Conditions, Varying, conditions, has_conditional_parameter};
 use crate::declaration::Tree;
 use crate::include::include_item;
 use crate::model::{Include, ParseState, ProgramItem, Reason, TypeItem, TypeKind, Unit, UnitKind};
@@ -185,14 +185,15 @@ fn unit_reasons(
     }
     let mut routine_bodies = Vec::new();
     bodies(tree, view.program.statements, &mut routine_bodies);
-    let (include, undefined) = view.elided_outside(&routine_bodies);
-    if include || view.not_expanded {
+    let hidden = view.hidden_outside(&routine_bodies);
+    if hidden.include || view.not_expanded {
         reasons.insert(Reason::IncludeNotRead);
     }
-    if undefined {
+    if hidden.undefined {
         reasons.insert(Reason::UndefinedReference);
     }
-    let mut conditional = written_conditions(source, is_procedure);
+    let mut conditional = written_conditions(source, is_procedure, view.varying());
+    conditional.unit |= hidden.varying;
     conditional.add(included_conditions(
         tree,
         &routine_bodies,
@@ -205,55 +206,44 @@ fn unit_reasons(
     (reasons, conditional)
 }
 
-/// What an `&IF` of the text as written is around.
-fn written_conditions(source: &str, is_procedure: bool) -> Conditions {
-    let tokens = tokenize(source);
-    if !tokens.iter().any(|t| t.kind == Kind::PreprocIf) {
+/// What a varying branch of the text as written is around.
+fn written_conditions(source: &str, is_procedure: bool, varying: Option<&Varying>) -> Conditions {
+    let Some(varying) = varying.filter(|v| !v.is_empty()) else {
         return Conditions::default();
-    }
-    conditions(&parse(&tokens, source), is_procedure)
+    };
+    let tokens = tokenize(source);
+    conditions(&parse(&tokens, source), &tokens, is_procedure, varying)
 }
 
-/// Whether an `&IF` of a fragment could be around a declaration: a word that
-/// declares, or a reference, between `&IF` and `&ENDIF`, or an `&ENDIF` whose
-/// `&IF` is in another file.
-fn condition_can_declare(tokens: &[Token], source: &str) -> bool {
-    let mut depth = 0_u32;
-    let mut in_expression = false;
-    for token in tokens {
-        match token.kind {
-            Kind::PreprocIf => {
-                depth += 1;
-                in_expression = true;
-            }
-            Kind::PreprocElseif => in_expression = true,
-            Kind::PreprocThen => in_expression = false,
-            Kind::PreprocEndif if depth == 0 => return true,
-            Kind::PreprocEndif => depth -= 1,
-            _ if depth == 0 || in_expression => {}
-            Kind::Define
-            | Kind::Variable
-            | Kind::Procedure
-            | Kind::Function
-            | Kind::Method
-            | Kind::Constructor
-            | Kind::Destructor
-            | Kind::Field
-            | Kind::Index
-            | Kind::Class
-            | Kind::Interface => return true,
-            _ if token.slice(source).starts_with('{') => return true,
-            _ => {}
-        }
-    }
-    false
+/// Whether a varying branch of a fragment could be around a declaration: a
+/// word that declares, or a reference, in its body.
+fn condition_can_declare(tokens: &[Token], source: &str, varying: &Varying) -> bool {
+    tokens
+        .iter()
+        .filter(|t| varying.contains(t.start))
+        .any(|t| {
+            matches!(
+                t.kind,
+                Kind::Define
+                    | Kind::Variable
+                    | Kind::Procedure
+                    | Kind::Function
+                    | Kind::Method
+                    | Kind::Constructor
+                    | Kind::Destructor
+                    | Kind::Field
+                    | Kind::Index
+                    | Kind::Class
+                    | Kind::Interface
+            ) || t.slice(source).starts_with('{')
+        })
 }
 
 /// [`written_conditions`] of each include. One outside every body counts for
-/// the file, and so does one that does not parse alone and whose `&IF` could
-/// be around a declaration. One
-/// in the body of an internal procedure counts for that procedure, when an
-/// `&IF` is around a parameter of it.
+/// the file, and so does one that does not parse alone and whose varying branch
+/// could be around a declaration. One in the body of an internal procedure
+/// counts for that procedure, when a varying branch is around a parameter of
+/// it, or when another compile could include another file there.
 fn included_conditions(
     tree: Tree<'_>,
     routine_bodies: &[Span],
@@ -264,26 +254,35 @@ fn included_conditions(
     procedure_bodies(tree, tree.view.program.statements, &mut procedures);
     let mut seen: FxHashMap<PathBuf, (Conditions, bool)> = FxHashMap::default();
     let mut found = Conditions::default();
-    for (at, path) in tree.view.included() {
+    for (at, path, renamed) in tree.view.included() {
         let inside = |b: &Span| at >= b.start && at < b.end;
         let in_body = routine_bodies.iter().any(inside);
         let procedure = procedures.iter().find(|(_, b)| inside(b));
         if in_body && procedure.is_none() {
             continue;
         }
+        if let Some((name, _)) = procedure
+            && renamed
+        {
+            found.routines.insert(name.to_ascii_lowercase());
+        }
+        let Some(varying) = tree.view.varying_in(path) else {
+            continue;
+        };
         let (unit, parameter) = seen.entry(path.to_path_buf()).or_insert_with(|| {
             let Ok(source) = input.fs.read(path) else {
                 return (Conditions::default(), false);
             };
             let tokens = tokenize(&source);
-            if !tokens.iter().any(|t| t.kind == Kind::PreprocIf) {
-                return (Conditions::default(), false);
-            }
             let program = parse(&tokens, &source);
-            let broken = !program.errors.is_empty() && condition_can_declare(&tokens, &source);
-            let mut found = conditions(&program, is_procedure);
+            let broken =
+                !program.errors.is_empty() && condition_can_declare(&tokens, &source, varying);
+            let mut found = conditions(&program, &tokens, is_procedure, varying);
             found.unit |= broken;
-            (found, broken || has_conditional_parameter(&program))
+            (
+                found,
+                broken || has_conditional_parameter(&program, varying),
+            )
         });
         match procedure {
             Some((name, _)) if *parameter => {

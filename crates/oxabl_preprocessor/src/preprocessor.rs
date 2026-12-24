@@ -40,6 +40,8 @@ pub struct Preprocessor<'fs> {
     branch_tracking: bool,
     /// See [`Self::with_define_record`].
     define_record: bool,
+    /// See [`Self::with_varying_environment`].
+    varying: bool,
 }
 
 /// A [`PreprocessorConfig`] with the names it defines, which every run starts
@@ -79,6 +81,20 @@ const CONFIGURED_NAMES: [&str; 5] = [
     "BATCH-MODE",
     "PROCESS-ARCHITECTURE",
     "PROVERSION",
+];
+
+/// The predefined names whose value can differ between two compiles of the
+/// same files, in lower case.
+const VARYING_NAMES: [&str; 9] = [
+    "opsys",
+    "window-system",
+    "window-system-version",
+    "batch-mode",
+    "process-architecture",
+    "proversion",
+    "file-name",
+    "line-number",
+    "sequence",
 ];
 
 /// The predefined names computed from the source being preprocessed.
@@ -131,7 +147,22 @@ impl<'fs> Preprocessor<'fs> {
             includer_unknown: false,
             branch_tracking: false,
             define_record: false,
+            varying: false,
         }
+    }
+
+    /// Say what can differ between two compiles of the same files.
+    ///
+    /// Then the predefined names, the `OPSYS`, `PROVERSION` and database
+    /// functions and the order of two strings are not known, whatever the
+    /// configuration states. A branch that reads one is
+    /// [`BranchState::Undecided`], and [`PreprocessedFile::varying_sites`]
+    /// lists each reference that reads an unknown value. The text is expanded
+    /// as before. It turns [`Self::with_branch_tracking`] on.
+    pub fn with_varying_environment(mut self, varying: bool) -> Self {
+        self.varying = varying;
+        self.branch_tracking |= varying;
+        self
     }
 
     /// Record each define and undefine the run carries out
@@ -226,11 +257,15 @@ impl<'fs> Preprocessor<'fs> {
             include_files: Vec::new(),
             tracking: self.branch_tracking,
             define_record: self.define_record,
-            knowledge: if self.branch_tracking {
+            knowledge: if self.varying {
+                Knowledge::varying(self.includer_unknown, &predefined.config)
+            } else if self.branch_tracking {
                 Knowledge::new(self.includer_unknown, &predefined.config)
             } else {
                 Knowledge::default()
             },
+            varying: self.varying,
+            varying_sites: Vec::new(),
             region_decided: true,
             region_key_safe: true,
             volatile_reads: 0,
@@ -282,6 +317,7 @@ impl<'fs> Preprocessor<'fs> {
         processed.branches = ctx.branches;
         processed.include_files = ctx.include_files;
         processed.missed_expansion = ctx.missed_expansion;
+        processed.varying_sites = std::mem::take(&mut ctx.varying_sites);
         processed.text_losses = ctx.text_losses;
         processed.elided = ctx.elided;
         processed.defines = ctx.defines;
@@ -378,6 +414,10 @@ struct ProcessContext<'a> {
     volatile_taint: bool,
     /// See [`PreprocessedFile::missed_expansion`].
     missed_expansion: bool,
+    /// See [`Preprocessor::with_varying_environment`].
+    varying: bool,
+    /// See [`PreprocessedFile::varying_sites`].
+    varying_sites: Vec<FileSpan>,
     /// Whether the arguments of the include being expanded read a name that is
     /// not known.
     args_uncertain: bool,
@@ -1313,6 +1353,13 @@ impl ProcessContext<'_> {
         self.reads_unknown_name(text)
     }
 
+    /// List `site` when `text`, which it holds, reads a value that can differ.
+    fn note_varying(&mut self, text: &str, site: FileSpan) {
+        if self.varying && self.reads_unknown(text) {
+            self.varying_sites.push(site);
+        }
+    }
+
     /// Whether `text` reads a `{&name}` whose value is not known.
     fn reads_unknown_name(&self, text: &str) -> bool {
         if !self.tracking || self.knowledge.knows_all() {
@@ -1623,7 +1670,8 @@ impl ProcessContext<'_> {
         let decided = !reads_unknown
             && self.text_losses.len() == losses
             && !evaluation.reads_unknown_name
-            && !(self.tracking && evaluation.reads_default);
+            && !(self.tracking && evaluation.reads_default)
+            && !(self.varying && (evaluation.reads_environment || evaluation.orders_text));
         Verdict {
             value: evaluation.value,
             decided,
@@ -2020,6 +2068,7 @@ impl ProcessContext<'_> {
                 end: ref_end as u32,
             },
         };
+        self.note_varying(&source[i..ref_end], site);
         if self.tracking
             && self
                 .knowledge
@@ -2364,6 +2413,9 @@ impl ProcessContext<'_> {
         }
         if in_include && arg_val.is_none_or(str::is_empty) {
             self.elide(ElidedKind::Argument, site);
+        }
+        if self.varying && self.args_uncertain {
+            self.varying_sites.push(site);
         }
 
         match (arg_val, in_include) {
@@ -3165,6 +3217,9 @@ impl ProcessContext<'_> {
             self.missed_expansion = true;
         }
         let written_name = written_include_name(raw_inner);
+        // Another value of the name names another file. Unknown arguments
+        // alone are seen where the include reads them.
+        self.note_varying(&written_name, site);
         let written_computed = self
             .include_name_is_computed(&written_name, args)
             .then_some(written_name.as_str());
@@ -3543,6 +3598,18 @@ impl Knowledge {
                 knowledge.ever_uncertain.insert(name.to_string());
                 knowledge.defaults.insert(name.to_string());
             }
+        }
+        knowledge
+    }
+
+    /// [`Self::new`], with no built-in name known: see
+    /// [`Preprocessor::with_varying_environment`].
+    fn varying(includer_unknown: bool, config: &PreprocessorConfig) -> Self {
+        let mut knowledge = Knowledge::new(includer_unknown, config);
+        for name in VARYING_NAMES {
+            knowledge.uncertain.insert(name.to_string());
+            knowledge.ever_uncertain.insert(name.to_string());
+            knowledge.defaults.insert(name.to_string());
         }
         knowledge
     }

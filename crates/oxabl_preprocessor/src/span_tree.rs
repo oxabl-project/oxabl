@@ -352,6 +352,10 @@ pub struct PreprocessedFile {
     /// a cycle, or passed the depth or expansion limit. Then [`Self::branches`]
     /// lacks the branches of that expansion, whichever file it is.
     pub missed_expansion: bool,
+    /// Each `{&name}`, `{N}` and include reference that read a value that can
+    /// differ between two compiles, or an include name that did. Empty without
+    /// [`crate::Preprocessor::with_varying_environment`].
+    pub varying_sites: Vec<FileSpan>,
     /// Every place, at any depth, where text was dropped or a branch was chosen
     /// without the facts to choose it.
     pub text_losses: Vec<TextLoss>,
@@ -401,6 +405,7 @@ impl PreprocessedFile {
             branches: Vec::new(),
             include_files: Vec::new(),
             missed_expansion: false,
+            varying_sites: Vec::new(),
             text_losses: Vec::new(),
             elided: Vec::new(),
             defines: Vec::new(),

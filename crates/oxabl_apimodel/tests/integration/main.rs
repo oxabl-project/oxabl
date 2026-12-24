@@ -51,6 +51,28 @@ fn model_with_schema(files: &[(&str, &str)], df: &str) -> ApiModel {
 }
 
 fn read_with(fs: &dyn FileSystem, files: &[PathBuf], schema: &Schema, threads: usize) -> ApiModel {
+    read_in(fs, files, schema, &PreprocessorConfig::default(), threads)
+}
+
+/// [`model`] of a workspace whose configuration states `OPSYS`.
+fn model_with_opsys(files: &[(&str, &str)]) -> ApiModel {
+    let mut fs = InMemoryFileSystem::new();
+    for (path, text) in files {
+        fs.insert(root_path(path), *text);
+    }
+    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| root_path(path)).collect();
+    let mut predefined = PreprocessorConfig::default();
+    predefined.stated.opsys = true;
+    read_in(&fs, &paths, &Schema::empty(), &predefined, 2)
+}
+
+fn read_in(
+    fs: &dyn FileSystem,
+    files: &[PathBuf],
+    schema: &Schema,
+    predefined: &PreprocessorConfig,
+    threads: usize,
+) -> ApiModel {
     let include_paths = [root_path("src")];
     build(&Input {
         root: Path::new(ROOT),
@@ -58,7 +80,7 @@ fn read_with(fs: &dyn FileSystem, files: &[PathBuf], schema: &Schema, threads: u
         fs,
         include_paths: &include_paths,
         root_relative_paths: &[],
-        predefined: &PreprocessorConfig::default(),
+        predefined,
         schema,
         case_insensitive_lookup: false,
         threads,

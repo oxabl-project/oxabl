@@ -351,10 +351,10 @@
           }
         },
         "named_references": {
-          "description": "The `{&name}` references the file reads and does not define itself.",
+          "description": "The `{&name}` references the file reads and does not define itself, apart from a default.",
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/NamedReference"
           }
         },
         "path": {
@@ -576,6 +576,21 @@
         "input_output",
         "return"
       ]
+    },
+    "NamedReference": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "optional": {
+          "description": "The file defines the name when its includer did not.",
+          "type": "boolean"
+        }
+      }
     },
     "Parameter": {
       "type": "object",

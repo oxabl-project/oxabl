@@ -9,9 +9,10 @@ use oxabl_common::{FileId, SourceMap};
 use oxabl_index::IncludeContext;
 use oxabl_lexer::{Kind, Token, tokenize};
 use oxabl_parser::{Parser, Program};
-use oxabl_preprocessor::{ElidedKind, PreprocessedFile, Preprocessor, SpanNode};
+use oxabl_preprocessor::{BranchState, ElidedKind, PreprocessedFile, Preprocessor, SpanNode};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::condition::Varying;
 use crate::model::Place;
 use crate::paths::Paths;
 
@@ -31,6 +32,10 @@ struct Splice {
     end: u32,
     /// The include file; `None` for a `{&name}` or `{N}` value.
     path: Option<PathBuf>,
+    /// Another compile of the same files could put another text here.
+    varies: bool,
+    /// The reference itself reads a value that can differ.
+    renamed: bool,
 }
 
 /// A reference that expanded to no text.
@@ -39,6 +44,19 @@ struct Elided {
     at: Option<u32>,
     is_include: bool,
     is_defined: bool,
+    /// The reference reads a value that can differ between two compiles.
+    varies: bool,
+}
+
+/// What the references outside every body can hide.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    /// An include that was not read.
+    pub include: bool,
+    /// A name with no definition here, which another compile could define.
+    pub undefined: bool,
+    /// Another text that another compile could put where a statement starts.
+    pub varying: bool,
 }
 
 struct SourceFile {
@@ -56,6 +74,10 @@ pub(crate) struct View {
     splices: Vec<Splice>,
     elided: Vec<Elided>,
     files: FxHashMap<FileId, SourceFile>,
+    /// The varying branches of each file of the expansion that has any.
+    varying: FxHashMap<FileId, Varying>,
+    /// [`Self::varying`] of each include, all its expansions together.
+    varying_includes: FxHashMap<PathBuf, Varying>,
     /// Each include of this expansion as (the file that names it, the file).
     pub includes: Vec<(PathBuf, PathBuf)>,
     /// The expansion failed as a whole, so the view is the text as written.
@@ -78,6 +100,7 @@ impl View {
         let processed = Preprocessor::new(includes.fs, &search)
             .with_predefined(includes.predefined)
             .with_define_record(true)
+            .with_varying_environment(true)
             .process(ROOT_FILE, source);
         match processed {
             Ok(processed) => View::expanded(path, source, &processed, paths),
@@ -100,6 +123,8 @@ impl View {
             splices: Vec::new(),
             elided: Vec::new(),
             files,
+            varying: FxHashMap::default(),
+            varying_includes: FxHashMap::default(),
             includes: Vec::new(),
             not_expanded: false,
         }
@@ -114,7 +139,15 @@ impl View {
         let text: Arc<str> = processed.to_text().into();
         let tokens = tokenize(&text);
         let program = Parser::new(&tokens, &text).parse_program();
+        let sites: FxHashSet<(FileId, u32)> = processed
+            .varying_sites
+            .iter()
+            .map(|s| (s.file, s.span.start))
+            .collect();
+        let (varying, varying_includes) = varying_bodies(processed);
         let mut walk = Walk {
+            sites: &sites,
+            varying_includes: &varying_includes,
             file_paths: FxHashMap::default(),
             root: path,
             at: 0,
@@ -130,7 +163,7 @@ impl View {
                 files.insert(*id, source_file(paths.relative(file), text));
             }
         }
-        let elided = elided(processed, &walk.segments);
+        let elided = elided(processed, &walk.segments, &sites);
         View {
             text,
             tokens,
@@ -140,6 +173,8 @@ impl View {
             elided,
             files,
             includes: walk.includes,
+            varying,
+            varying_includes,
             not_expanded: false,
         }
     }
@@ -192,7 +227,19 @@ impl View {
     /// Whether a part of `span`, but not all of it, came from a reference or an
     /// include.
     pub fn is_built_from_reference(&self, span: Span) -> bool {
-        self.splices.iter().any(|s| {
+        self.parts_of(span).next().is_some()
+    }
+
+    /// [`Self::is_built_from_reference`], of a part that another compile could
+    /// expand to another text.
+    pub fn can_differ(&self, span: Span) -> bool {
+        self.parts_of(span).any(|s| s.varies)
+    }
+
+    /// The references and includes that give a part of `span` other than
+    /// modifier words.
+    fn parts_of(&self, span: Span) -> impl Iterator<Item = &Splice> {
+        self.splices.iter().filter(move |s| {
             let overlaps = s.start < span.end && span.start < s.end;
             // An include that holds all of `span` wrote it as it stands. One
             // that is no longer than `span` is a part of a declaration.
@@ -252,15 +299,26 @@ impl View {
         }
     }
 
-    /// The include files whose text is in the view, with where each starts.
-    pub fn included(&self) -> impl Iterator<Item = (u32, &Path)> {
+    /// The include files whose text is in the view, with where each starts and
+    /// whether another compile could include another file there.
+    pub fn included(&self) -> impl Iterator<Item = (u32, &Path, bool)> {
         self.splices
             .iter()
-            .filter_map(|s| Some((s.start, s.path.as_deref()?)))
+            .filter_map(|s| Some((s.start, s.path.as_deref()?, s.renamed)))
+    }
+
+    /// The varying branches of the file that is read.
+    pub fn varying(&self) -> Option<&Varying> {
+        self.varying.get(&ROOT_FILE)
+    }
+
+    /// The varying branches of the include at `path`.
+    pub fn varying_in(&self, path: &Path) -> Option<&Varying> {
+        self.varying_includes.get(path)
     }
 
     /// Whether a `{...}` in `span` expanded to nothing: (some include, some
-    /// name with a definition, some name with none).
+    /// varying name with a definition, some varying name with none).
     pub fn elided_in(&self, span: Span) -> (bool, bool, bool) {
         let mut found = (false, false, false);
         for e in &self.elided {
@@ -268,48 +326,56 @@ impl View {
                 at > span.start && at < span.end && (e.is_include || !self.in_modifier_position(at))
             });
             if inside {
+                let name = !e.is_include && e.varies;
                 found.0 |= e.is_include;
-                found.1 |= !e.is_include && e.is_defined;
-                found.2 |= !e.is_include && !e.is_defined;
+                found.1 |= name && e.is_defined;
+                found.2 |= name && !e.is_defined;
             }
         }
         found
     }
 
-    /// Whether a `{...}` outside every range of `bodies` expanded to nothing:
-    /// (an include, a name with no definition that could be a declaration).
-    /// One with no known position counts, since it may be anywhere.
-    pub fn elided_outside(&self, bodies: &[Span]) -> (bool, bool) {
-        let mut found = (false, false);
+    /// What the references outside every range of `bodies` can hide. A name
+    /// that expanded to nothing and has no known position counts, since it may
+    /// be anywhere.
+    pub fn hidden_outside(&self, bodies: &[Span]) -> Hidden {
+        let inside = |at: u32| bodies.iter().any(|b| at > b.start && at < b.end);
+        let mut found = Hidden::default();
         for e in &self.elided {
-            let inside =
-                e.at.is_some_and(|at| bodies.iter().any(|b| at > b.start && at < b.end));
-            if !inside {
-                found.0 |= e.is_include;
-                found.1 |= !e.is_include
-                    && !e.is_defined
-                    && e.at.is_none_or(|at| self.can_hold_declaration(at));
+            if e.at.is_some_and(inside) {
+                continue;
+            }
+            found.include |= e.is_include;
+            if !e.is_include && e.varies && e.at.is_none_or(|at| self.can_hold_declaration(at)) {
+                found.undefined |= !e.is_defined;
+                found.varying |= e.is_defined;
             }
         }
+        found.varying |= self
+            .splices
+            .iter()
+            .any(|s| s.renamed && !inside(s.start) && self.starts_statement(s.start));
         found
     }
 
-    /// Whether the text that a file holds between the two ends of `span` has
-    /// an `&IF`.
+    fn starts_statement(&self, at: u32) -> bool {
+        let before = self.around(at).0;
+        before.is_none_or(|t| t.end <= at && matches!(t.kind, Kind::Period | Kind::Colon))
+    }
+
+    /// Whether a varying branch starts between the two ends of `span`, in the
+    /// file that holds both.
     pub fn has_condition(&self, span: Span) -> bool {
         if self.segments.is_empty() || span.end <= span.start {
             return false;
         }
         let (first, from) = self.source_of(span.start);
         let (last, to) = self.source_of(span.end - 1);
-        if first != last {
-            return false;
-        }
-        let Some(source) = self.files.get(&first) else {
-            return false;
-        };
-        let range = source.text.get(from as usize..to as usize);
-        range.is_some_and(|text| tokenize(text).iter().any(|t| t.kind == Kind::PreprocIf))
+        first == last
+            && self
+                .varying
+                .get(&first)
+                .is_some_and(|v| v.starts_within(from, to))
     }
 
     /// The tokens of the view that start in `span`.
@@ -375,7 +441,34 @@ fn has_reference(tokens: &[Token], source: &str) -> bool {
     })
 }
 
+/// The varying branches of each file of the expansion, and of each include.
+fn varying_bodies(
+    processed: &PreprocessedFile,
+) -> (FxHashMap<FileId, Varying>, FxHashMap<PathBuf, Varying>) {
+    let mut bodies: FxHashMap<FileId, Vec<Span>> = FxHashMap::default();
+    for branch in &processed.branches {
+        if branch.state == BranchState::Undecided {
+            let body = Span {
+                start: branch.body.span.start,
+                end: branch.body.span.end,
+            };
+            bodies.entry(branch.body.file).or_default().push(body);
+        }
+    }
+    let mut included: FxHashMap<PathBuf, Vec<Span>> = FxHashMap::default();
+    for (file, path) in &processed.include_files {
+        if let Some(bodies) = bodies.get(file) {
+            included.entry(path.clone()).or_default().extend(bodies);
+        }
+    }
+    let by_file = bodies.into_iter().map(|(k, v)| (k, Varying::new(v)));
+    let by_path = included.into_iter().map(|(k, v)| (k, Varying::new(v)));
+    (by_file.collect(), by_path.collect())
+}
+
 struct Walk<'a> {
+    sites: &'a FxHashSet<(FileId, u32)>,
+    varying_includes: &'a FxHashMap<PathBuf, Varying>,
     file_paths: FxHashMap<FileId, PathBuf>,
     root: &'a Path,
     at: u32,
@@ -422,11 +515,18 @@ impl Walk<'_> {
                         }
                         None => parent,
                     };
+                    let renamed = self.sites.contains(&(site.file, site.span.start));
                     self.nodes(children, next_parent);
+                    let varies = renamed
+                        || path
+                            .as_ref()
+                            .is_some_and(|p| self.varying_includes.contains_key(p));
                     self.splices.push(Splice {
                         start: from,
                         end: self.at,
                         path: path.clone(),
+                        varies,
+                        renamed,
                     });
                 }
             }
@@ -435,7 +535,11 @@ impl Walk<'_> {
 }
 
 /// Each reference that expanded to nothing, with where it stood in the view.
-fn elided(processed: &PreprocessedFile, segments: &[Segment]) -> Vec<Elided> {
+fn elided(
+    processed: &PreprocessedFile,
+    segments: &[Segment],
+    sites: &FxHashSet<(FileId, u32)>,
+) -> Vec<Elided> {
     if processed.elided.is_empty() {
         return Vec::new();
     }
@@ -468,6 +572,7 @@ fn elided(processed: &PreprocessedFile, segments: &[Segment]) -> Vec<Elided> {
                 at,
                 is_include: e.kind == ElidedKind::Include,
                 is_defined: name.is_some_and(|n| defined.contains(&n.trim().to_ascii_lowercase())),
+                varies: sites.contains(&(e.site.file, e.site.span.start)),
             }
         })
         .collect()

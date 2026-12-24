@@ -14,11 +14,13 @@ A field is absent when it has nothing to say: `false`, an empty list and an abse
 | --- | --- |
 | `format_version` | The version above. |
 | `units` | Each file: `path`, `kind` (`class`, `interface`, `enum`, `procedure`, `window`, `include`), `parse` (`parsed`, `errors`, `unreadable`, `encrypted`, `failed`). |
-| `includes` | Each `.i` file as an item: the positional arguments it reads, the `{&name}` references it reads, the names it defines, the files that include it. |
+| `includes` | Each `.i` file as an item: `path`, `positional_arguments`, `named_references`, `defines`, `included_by`. |
 | `types` | Classes, interfaces and enums with their members. |
 | `programs` | Each procedure and window file that declares no class: `unit`, `parameters`, `routines`, `shared`, `data`, `annotations`. |
 
 `parse` is `failed` when oxabl itself stopped on the file (a panic). The other files are still in the model.
+
+The arguments of an include come from its own tokens, because each includer gives other values. `named_references` holds the `name` of each `{&name}` that the file reads and does not set itself. It has `optional: true` when each definition of the name in the file is in a `&IF DEFINED(name) = 0` (or `NOT DEFINED(name)`) branch: the file uses its default when the includer gives no value. A predefined name is not an argument.
 
 ## Items
 
@@ -73,17 +75,30 @@ A file with no preprocessor reference is read from its text as written. Any othe
 
 An item that the model cannot see whole has `complete: false` and `incomplete`, a sorted list of reasons. The model does not guess.
 
+The model describes one compile: the files and the workspace configuration that it read. An `&IF` or a reference is a reason only when another compile of the same files can give another result. Nothing outside a compile unit can define a preprocessor name, so a condition on the unit's own definitions, on include arguments or on a name that the unit never defines takes the same branch in each compile. So `{&prefix}name` with no definition of `prefix` is `name` in each compile.
+
+A value can differ, and then a branch or a reference "can differ", when:
+
+- it reads a predefined name: `OPSYS`, `WINDOW-SYSTEM`, `WINDOW-SYSTEM-VERSION`, `BATCH-MODE`, `PROCESS-ARCHITECTURE`, `PROVERSION`, `FILE-NAME`, `LINE-NUMBER` or `SEQUENCE`, also when the configuration states its value (`LINE-NUMBER` and `SEQUENCE` are here because the preprocessor does not hold its value of them safe for a cache key);
+- it calls `OPSYS`, `PROVERSION`, `DBTYPE`, `CONNECTED` or `LDBNAME`;
+- it orders two strings, because the order depends on the collation of the session;
+- oxabl cannot evaluate it;
+- it reads a name that an include that was not read, or read in part, could have defined;
+- it reads a name that has one of these values.
+
+`oxabl_preprocessor` decides this (`Preprocessor::with_varying_environment`). The text of the expansion is the same as without it.
+
 | Reason | When |
 | --- | --- |
 | `parse_errors` | The unit, or its expanded text, has a parse error. |
 | `include_not_read` | The expansion could not read an include: not found, unreadable, encrypted, cycle, or a limit. |
-| `conditional_member` | An `&IF` is around a member declaration, in the file or in an include outside every body. Another compile may declare other members. An include that does not parse alone counts when an `&IF` of it is around a word that declares or a reference. In a procedure file, a variable or buffer that is not shared does not count. |
-| `preprocessor_reference` | The name, type or parameters of a member, or the header of a type, come from a `{...}` reference. The model shows the value of this compile. A reference that gives only modifier words (`NEW`, `SHARED`, an access word, `TEMP-TABLE`) does not count. |
-| `undefined_reference` | A `{&name}` or `{N}` outside every body has no definition, expanded to nothing, and could have held a declaration: it stands after a `.` or `:`, and a `.`, the end of the file, `DEFINE` or a word on a later line follows it. A member, parameter or definition whose header has a `{&name}` with no definition, other than as a modifier word, has it too. |
+| `conditional_member` | A branch that can differ is around a member declaration, in the file or in an include outside every body, so another compile may declare other members. A reference that can differ and stands where a statement starts counts too. An include that does not parse alone counts when such a branch in it holds a word that declares or a reference. In a procedure file, a variable or buffer that is not shared does not count. |
+| `preprocessor_reference` | The name, type or parameters of a member, or the header of a type, come from a reference or an include that can differ. The model shows the value of this compile. A reference that gives only modifier words (`NEW`, `SHARED`, an access word, `TEMP-TABLE`) does not count. |
+| `undefined_reference` | A `{&name}` or `{N}` that can differ and has no definition expanded to nothing where it could have held a declaration: outside every body, after a `.` or `:`, with a `.`, the end of the file, `DEFINE` or a word on a later line after it. A member, parameter or definition whose header has such a reference, other than as a modifier word, has it too. |
 | `unread_clause` | The parser skipped a part of a dataset, or the `LIKE` of a temp-table. |
 | `unresolved_like` | The source of a table or field `LIKE` is not found, or the model does not see all of it. |
 
-A program takes the same reasons as a type, and `preprocessor_reference` when a parameter of it comes from a reference. An internal procedure holds its parameters in its body, so it is also marked for `include_not_read` when its body has an include that was not read, and for `conditional_member` when an `&IF` of its body is around a parameter.
+A program takes the same reasons as a type, and `preprocessor_reference` when a parameter of it comes from a reference. An internal procedure holds its parameters in its body, so it is also marked for `include_not_read` when its body has an include that was not read, and for `conditional_member` when a branch that can differ is around one of its parameters.
 
 A type is incomplete when the type itself has a reason. A member is incomplete when the member has one. `conditional_member`, `parse_errors`, `include_not_read` and `undefined_reference` are reasons of the type, because a member may be missing.
 
