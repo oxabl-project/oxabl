@@ -517,3 +517,29 @@ fn display_reads_an_aggregate_phrase() {
         assert!(!found.is_empty(), "{statement}");
     }
 }
+
+/// The options of a variable that only its widget uses.
+#[test]
+fn a_variable_takes_the_options_of_its_widget() {
+    let head = "define variable n as integer no-undo initial 2.\n";
+    for options in [
+        "font 2",
+        "font n",
+        "bgcolor 1 fgc 2",
+        "dcolor 3 pfcol 4",
+        "mouse-p \"a\"",
+        "context-help-id 1",
+        "drop-target",
+        "not case-sensitive",
+    ] {
+        no_findings(&format!(
+            "{head}define variable x as character no-undo {options}.\nmessage x n.\n"
+        ));
+    }
+    for options in ["tooltip \"a\"", "dcol 1", "font"] {
+        let found = findings(&format!(
+            "{head}define variable x as character no-undo {options}.\nmessage x n.\n"
+        ));
+        assert!(!found.is_empty(), "{options}");
+    }
+}

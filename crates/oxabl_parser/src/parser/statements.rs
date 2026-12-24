@@ -1751,9 +1751,55 @@ impl Parser<'_> {
                         .is_some_and(|tokens| tokens.iter().any(|t| t.kind == Kind::NoUndo));
                     return Ok(self.skipped_tail((lo, hi)));
                 }
-                _ => return Ok(None),
+                _ => {
+                    if !self.parse_variable_widget_option()? {
+                        return Ok(None);
+                    }
+                }
             }
         }
+    }
+
+    /// Read one option of `DEFINE VARIABLE` that only its widget uses. Returns
+    /// whether it read one.
+    fn parse_variable_widget_option(&mut self) -> ParseResult<bool> {
+        // Each option with its shortest abbreviation. All take one expression.
+        const WITH_OPERAND: [(&str, usize); 7] = [
+            ("BGCOLOR", 3),
+            ("FGCOLOR", 3),
+            ("DCOLOR", 6),
+            ("PFCOLOR", 3),
+            ("FONT", 4),
+            ("MOUSE-POINTER", 7),
+            ("CONTEXT-HELP-ID", 15),
+        ];
+        let start = self.current;
+        if WITH_OPERAND
+            .iter()
+            .any(|&(full, shortest)| self.peek_abbreviates(full, shortest))
+        {
+            self.advance();
+            self.parse_expression()?;
+        } else if self.peek_text_eq_ignore_ascii_case("DROP-TARGET") {
+            self.advance();
+        } else if self.check(Kind::Not) && self.check_at(1, Kind::CaseSensitive) {
+            self.advance();
+            self.advance();
+        } else {
+            return Ok(false);
+        }
+        self.note_dropped(start);
+        Ok(true)
+    }
+
+    /// Whether the current word is `full`, or its start with `shortest` letters
+    /// or more.
+    fn peek_abbreviates(&self, full: &str, shortest: usize) -> bool {
+        let word = self.peek().slice(self.source);
+        word.len() >= shortest
+            && full
+                .get(..word.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(word))
     }
 
     /// Consume a bracketed array `INITIAL [...]` clause. Returns the range of
