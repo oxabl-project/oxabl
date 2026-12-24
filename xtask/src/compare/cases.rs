@@ -20,6 +20,13 @@ const FINDINGS: &[i32] = &[1];
 /// Fixtures hold broken programs on purpose.
 const ANY_RESULT: &[i32] = &[0, 1];
 
+/// The files that a case runs on.
+#[derive(Clone, Copy)]
+struct Corpus<'a> {
+    name: &'a str,
+    template: &'a Path,
+}
+
 /// Generate the corpora below `out` and give every case.
 pub(super) fn all(root: &Path, out: &Path) -> Result<Vec<Case>, String> {
     let tools = out.join("target-tools");
@@ -38,7 +45,11 @@ pub(super) fn all(root: &Path, out: &Path) -> Result<Vec<Case>, String> {
             };
             let directory = corpus.join(&name);
             generate(&generator, preset, findings, &directory)?;
-            workspace_cases(&mut cases, &name, &directory, findings, &fake_avm);
+            let workspace = Corpus {
+                name: &name,
+                template: &directory,
+            };
+            workspace_cases(&mut cases, workspace, findings, &fake_avm);
             if preset == "ci" && !findings {
                 cases.push(Case {
                     name: format!("{name}: lsp session"),
@@ -52,7 +63,11 @@ pub(super) fn all(root: &Path, out: &Path) -> Result<Vec<Case>, String> {
     }
     let fixtures = corpus.join("fixtures");
     let files = copy_fixtures(root, &fixtures)?;
-    fixture_cases(&mut cases, &fixtures, &files);
+    let corpus = Corpus {
+        name: "fixtures",
+        template: &fixtures,
+    };
+    fixture_cases(&mut cases, corpus, &files);
     Ok(cases)
 }
 
@@ -66,22 +81,15 @@ fn generate(generator: &Path, preset: &str, findings: bool, to: &Path) -> Result
     run_checked(&mut command, &format!("gen-workspace {}", to.display()))
 }
 
-fn push(
-    cases: &mut Vec<Case>,
-    corpus: &str,
-    template: &Path,
-    setup: Setup,
-    args: &[&str],
-    statuses: &[i32],
-) {
+fn push(cases: &mut Vec<Case>, corpus: Corpus, setup: Setup, args: &[&str], statuses: &[i32]) {
     let strict = if matches!(setup, Setup::Strict) {
         " (strict)"
     } else {
         ""
     };
     cases.push(Case {
-        name: format!("{corpus}: {}{strict}", args.join(" ")),
-        template: template.to_owned(),
+        name: format!("{}: {}{strict}", corpus.name, args.join(" ")),
+        template: corpus.template.to_owned(),
         setup,
         runner: Runner::Oxabl(args.iter().map(|arg| (*arg).to_owned()).collect()),
         statuses: statuses.to_vec(),
@@ -89,64 +97,46 @@ fn push(
 }
 
 /// `check`, default and `strict`, as text and JSON, with one thread and with all of them.
-fn check_cases(
-    cases: &mut Vec<Case>,
-    corpus: &str,
-    template: &Path,
-    target: &[&str],
-    statuses: [&[i32]; 2],
-) {
+fn check_cases(cases: &mut Vec<Case>, corpus: Corpus, target: &[&str], statuses: [&[i32]; 2]) {
     let [plain, strict] = statuses;
     for (setup, statuses) in [(Setup::Nothing, plain), (Setup::Strict, strict)] {
         for json in [&[][..], &["--json"][..]] {
             for jobs in [&["-j", "1"][..], &[][..]] {
                 let args = [&["check"], json, jobs, target].concat();
-                push(cases, corpus, template, setup.clone(), &args, statuses);
+                push(cases, corpus, setup.clone(), &args, statuses);
             }
         }
     }
 }
 
 /// `format`, `effects` and `doc` on a directory.
-fn read_cases(
-    cases: &mut Vec<Case>,
-    corpus: &str,
-    template: &Path,
-    target: &str,
-    statuses: [&[i32]; 2],
-) {
+fn read_cases(cases: &mut Vec<Case>, corpus: Corpus, target: &str, statuses: [&[i32]; 2]) {
     let [format, read] = statuses;
     for jobs in [&["-j", "1"][..], &[][..]] {
         let checked = [&["format", "--check"][..], jobs, &[target]].concat();
-        push(cases, corpus, template, Setup::Nothing, &checked, format);
+        push(cases, corpus, Setup::Nothing, &checked, format);
         let written = [&["format"][..], jobs, &[target]].concat();
-        push(cases, corpus, template, Setup::Nothing, &written, format);
+        push(cases, corpus, Setup::Nothing, &written, format);
     }
     for report in ["--index-report", "--relations"] {
         for json in [&[][..], &["--json"][..]] {
             let args = [&["effects", report][..], json, &[target]].concat();
-            push(cases, corpus, template, Setup::Nothing, &args, read);
+            push(cases, corpus, Setup::Nothing, &args, read);
         }
     }
     let doc = ["doc", "--json", target];
-    push(cases, corpus, template, Setup::Nothing, &doc, read);
+    push(cases, corpus, Setup::Nothing, &doc, read);
 }
 
-fn workspace_cases(
-    cases: &mut Vec<Case>,
-    corpus: &str,
-    template: &Path,
-    findings: bool,
-    fake_avm: &Path,
-) {
+fn workspace_cases(cases: &mut Vec<Case>, corpus: Corpus, findings: bool, fake_avm: &Path) {
     let shown = if findings { FINDINGS } else { CLEAN };
     // The findings of the includes are shown only with --include-findings, and `strict` reports
     // on the clean workspaces too.
     let hidden = [ANY_RESULT, ANY_RESULT];
-    check_cases(cases, corpus, template, &["src"], hidden);
+    check_cases(cases, corpus, &["src"], hidden);
     let with_findings = ["--include-findings", "src"];
-    check_cases(cases, corpus, template, &with_findings, [shown, ANY_RESULT]);
-    read_cases(cases, corpus, template, "src", [ANY_RESULT, ANY_RESULT]);
+    check_cases(cases, corpus, &with_findings, [shown, ANY_RESULT]);
+    read_cases(cases, corpus, "src", [ANY_RESULT, ANY_RESULT]);
     let builds: [&[&str]; 4] = [
         &["build", "--plan", "--json", "--all"],
         &["build", "--plan", "--probe", "--json", "--all"],
@@ -155,19 +145,13 @@ fn workspace_cases(
     ];
     for args in builds {
         let setup = Setup::Build(fake_avm.to_owned());
-        push(cases, corpus, template, setup, args, CLEAN);
+        push(cases, corpus, setup, args, CLEAN);
     }
 }
 
-fn fixture_cases(cases: &mut Vec<Case>, template: &Path, files: &[String]) {
-    check_cases(
-        cases,
-        "fixtures",
-        template,
-        &["."],
-        [ANY_RESULT, ANY_RESULT],
-    );
-    read_cases(cases, "fixtures", template, ".", [ANY_RESULT, ANY_RESULT]);
+fn fixture_cases(cases: &mut Vec<Case>, corpus: Corpus, files: &[String]) {
+    check_cases(cases, corpus, &["."], [ANY_RESULT, ANY_RESULT]);
+    read_cases(cases, corpus, ".", [ANY_RESULT, ANY_RESULT]);
     let schemas: BTreeSet<&str> = files
         .iter()
         .map(String::as_str)
@@ -175,26 +159,12 @@ fn fixture_cases(cases: &mut Vec<Case>, template: &Path, files: &[String]) {
         .collect();
     for schema in &schemas {
         for setup in [Setup::Nothing, Setup::Strict] {
-            push(
-                cases,
-                "fixtures",
-                template,
-                setup,
-                &["check", schema],
-                ANY_RESULT,
-            );
+            push(cases, corpus, setup, &["check", schema], ANY_RESULT);
         }
         // A delta that no directive can make is an error with exit 2.
         for format in ["text", "json", "df"] {
             let args = ["db", "diff", "--format", format, "empty.df", schema];
-            push(
-                cases,
-                "fixtures",
-                template,
-                Setup::Nothing,
-                &args,
-                &[0, 1, 2],
-            );
+            push(cases, corpus, Setup::Nothing, &args, &[0, 1, 2]);
         }
     }
     for before in schemas.iter().filter(|path| path.ends_with("/a.df")) {
@@ -202,14 +172,7 @@ fn fixture_cases(cases: &mut Vec<Case>, template: &Path, files: &[String]) {
         if schemas.contains(after.as_str()) {
             for format in ["text", "json", "df"] {
                 let args = ["db", "diff", "--format", format, before, &after];
-                push(
-                    cases,
-                    "fixtures",
-                    template,
-                    Setup::Nothing,
-                    &args,
-                    &[0, 1, 2],
-                );
+                push(cases, corpus, Setup::Nothing, &args, &[0, 1, 2]);
             }
         }
     }
