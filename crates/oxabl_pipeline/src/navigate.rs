@@ -251,23 +251,26 @@ impl SpanIndex {
     }
 
     /// The indices, in order, of the spans that wholly hold one of the
-    /// `places`, which are sorted and `length` bytes each. One walk of the
-    /// spans and the places.
+    /// `places`, which are sorted and `length` bytes each. Only the spans that
+    /// start close enough to a place to hold it are read, each once.
     pub(crate) fn holding_any(&self, places: &[u32], length: u32) -> Vec<usize> {
-        let mut next = 0;
-        let mut found: Vec<usize> = self
-            .spans
-            .iter()
-            .filter(|&&(start, end, _)| {
-                while places.get(next).is_some_and(|&at| at < start) {
-                    next += 1;
+        // The spans before this one are done: a span that starts at or before
+        // a place and ends inside it holds no later place either.
+        let mut from = 0;
+        let mut found = Vec::new();
+        for &at in places {
+            let end = at.saturating_add(length);
+            let low = end.saturating_sub(self.longest);
+            from += self.spans[from..].partition_point(|&(start, _, _)| start < low);
+            while let Some(&(start, span_end, index)) = self.spans.get(from)
+                && start <= at
+            {
+                if end <= span_end {
+                    found.push(index);
                 }
-                places
-                    .get(next)
-                    .is_some_and(|&at| at.saturating_add(length) <= end)
-            })
-            .map(|&(.., index)| index)
-            .collect();
+                from += 1;
+            }
+        }
         found.sort_unstable();
         found
     }
