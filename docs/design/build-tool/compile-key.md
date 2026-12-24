@@ -1848,7 +1848,7 @@ Every compile key holds the whole schema identity, so any change of the schema r
 
 `oxabl_build::schema_use::schema_use` reads the source files of the closure of a unit, as they are on disk, and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
 
-A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, comments, strings, both branches of an `&IF` and include arguments. The rules are what OpenEdge 12.8.9 showed:
+A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, strings, both branches of an `&IF`, include arguments and each [comment](#comments) that a compile may read. The rules are what OpenEdge 12.8.9 showed:
 
 - A word names the table of that name, else the only table that it abbreviates.
 - A word names or abbreviates fields. When the fields are of one table, the unit uses that table. An exact field name does not win: `LIKE zone` is ambiguous (72) when another table has `zonea`.
@@ -1869,6 +1869,35 @@ A key that uses the answer must also hold the `db` and `system` entries of the s
 
 Limit: the value of a built-in preprocessor name (`{&OPSYS}`, `{&FILE-NAME}`) is in no file. A table that such a value spells is not found.
 
+#### Comments
+
+`schema_use` reads one file at a time, so it cannot know the state of the compiler at a `/*` or a `//`: an earlier reference can open a string or a comment there. A comment is left out of the words only when the file shows that no compile reads its text. All of these hold:
+
+- The `/*` or `//` follows the start of the file, white space, `(`, `)`, `[`, `]`, `,`, `=`, `<`, `>`, a quote or a comment that was left out. `/` can be a part of a name, so `ab/*` opens nothing.
+- No `{` reference can be open. In the arguments of a reference a comment marker is argument text.
+- The comment holds no quote, `{`, `~`, `\`, `;(`, `;?` or `;*`. Each can end a string around the comment or move the end of the comment.
+- A `/* */` comment: its line has no reference, `//`, escaped `/` or escaped digit before it. The compiler can be in a `//` comment there, which ends before this comment does.
+- A `//` comment: it holds no `/*` and no `*/`.
+- The comment is not on the line of a `&SCOPED-DEFINE` or `&GLOBAL-DEFINE`, also after a comment joins the next line to it. The value keeps a `//` comment, and an include argument can pass it on as code.
+- At the start of a file: it is a `/* */` comment with no `//` and no directive in it. An include directly after a name makes its first `/*` a part of that name. The compile then stops at the `*/`, unless something takes the `*/`.
+- The comment has an end.
+
+A file that spells `{` as `~173` keeps all its comments. So the rule leaves out much less than a lexer does: a comment with an apostrophe stays.
+
+What OpenEdge 12.8.9 showed, Linux x86-64:
+
+- `/* */` comments nest. A nested `/*` counts after any character. Quotes and `//` mean nothing inside.
+- `/*` and `//` open nothing directly after a letter, a digit, `.`, `:`, `+`, `-`, `*`, `^`, `;`, `|`, a byte order mark or a form feed.
+- An escape can make a marker (`~057*` opens a comment), break one (`/~*` opens nothing) and end a comment (`*~/`).
+- `;(`, `;)` and `;?` are `{`, `}` and `~`. `;*` takes the `*`, so `;*/` ends no comment.
+- A `}` in the arguments of a reference closes it, also inside a quoted argument or a comment.
+- A comment or a string that an include opens goes on in the including file. A `//` comment at the end of an include does not.
+- A `//` comment ends at a CR or an LF, and not at a form feed.
+- `ab{x.i}`, where `x.i` starts with a comment, reads the name `ab/*` or `ab//`.
+- `&SCOPED-DEFINE c a // b` gives `c` the value `a // b`.
+
+Not covered: a directive whose name a reference gives (`{&def} name // text`), another OpenEdge version, Windows and a double-byte code page.
+
 ### The schema campaign
 
 `crates/oxabl/tests/build_openedge_scratch/schema_campaign.rs` (opt-in) loads an edit of one to three `.df` directives into a copy of a scratch database, compiles every unit and compares the r-code with the oracle. The part of a unit is the dump of each table and sequence that `schema_use` gives, with the ambiguous words. A unit whose part did not change must give equal r-code.
@@ -1884,7 +1913,7 @@ Result on OpenEdge 12.8.9, Linux x86-64:
 | 1 | 3,001 | 49,265 | 0 | 31,762 | 7,994 |
 | 2 | 1,001 | 16,380 | 0 | 10,647 | 2,758 |
 
-The campaign fails when `schema_use` is broken: without the expressions of a table, and without the field rule, it reports counterexamples.
+The campaign fails when `schema_use` is broken: without the expressions of a table, and without the field rule, it reports counterexamples. These runs were made while every comment counted.
 
 The corpus is synthetic: 9 tables, one database, 27 units with full and abbreviated names, `LIKE`, buffers, queries, classes, sequences and preprocessor names. The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases. The result says nothing about another OpenEdge version, Windows, two databases, aliases, SQL DDL or `proutil`.
 

@@ -6,10 +6,13 @@
 //! 12.8.9 showed; `docs/design/build-tool/compile-key.md`, "The schema that a
 //! unit uses", lists them. No compile key reads this yet.
 
+mod comments;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
+
+use comments::without_comments;
 
 /// The names of one connected database.
 #[derive(Debug, Default, Clone)]
@@ -187,14 +190,15 @@ impl Matches {
 
 /// The part of the schema that the source files `texts` can name: the unit,
 /// every include and class file of its closure, as they are on disk, so that
-/// each branch of an `&IF` counts.
+/// each branch of an `&IF` counts. A comment counts only when a compile may
+/// read it.
 pub fn schema_use<'a>(
     names: &SchemaNames,
     texts: impl IntoIterator<Item = &'a [u8]>,
 ) -> Result<SchemaUse, WholeSchema> {
     let mut words = BTreeSet::new();
     for text in texts {
-        add_words(names, text, &mut words)?;
+        add_words(names, &without_comments(text), &mut words)?;
     }
     let mut used = SchemaUse::default();
     // The expressions of each new table bring words, which can bring tables.

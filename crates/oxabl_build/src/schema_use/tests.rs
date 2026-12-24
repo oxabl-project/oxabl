@@ -193,3 +193,102 @@ fn text_that_cannot_be_read_needs_the_whole_schema() {
         Err(WholeSchema::Expression)
     );
 }
+
+#[test]
+fn a_comment_names_no_table() {
+    for source in [
+        "/* carrier */",
+        "x = 1. /* FOR EACH carrier /* nested region */ */ y = 2.",
+        "\n// carrier\n",
+        "x = (1) // carrier\n.",
+        "DO:\n\t// carrier\r\nEND.",
+        "f(1,// carrier\n2).",
+        "/* a */// carrier\n",
+        "/* first\n   carrier\n*/",
+        "MESSAGE \"text\"/* carrier */.",
+        "{x.v}\n/* carrier */",
+        "{x.v} // carrier",
+        "MESSAGE \"~{\". /* carrier */",
+        "/**/ /* carrier **/",
+        "c = \"~* and ~~\". /* carrier */",
+        "&SCOPED-DEFINE x 1\n// carrier",
+        "&SCOPED-DEFINE x /* a\n */ 1\n// carrier",
+        "&ENDIF\n// carrier",
+        "/* a; b */ // carrier; (c)",
+        "/* see http://example.test & carrier */",
+    ] {
+        assert_eq!(tables(source), Vec::<String>::new(), "{source:?}");
+    }
+}
+
+/// Each source is one that OpenEdge can compile the word of the comment from,
+/// or one for which no probe showed that it cannot.
+#[test]
+fn a_comment_that_a_compile_may_read_keeps_its_words() {
+    for source in [
+        // Arguments of an include: a comment marker is argument text.
+        "{x.v /* carrier */}",
+        "{x.v \"x\" // carrier\n}",
+        "{x.v\n/* carrier */\n}",
+        "{x.v ~{ }\n/* carrier */ }",
+        "{x.v a~}\n/* carrier */ }",
+        "{x.v a\\}\n/* carrier */ }",
+        "/* } */ {x.v /* carrier */ }",
+        "{x.v \u{e9}}\n/* carrier */ }",
+        "~173x.v\n/* carrier */ }",
+        // A value can end the comment opener with a `//` or a quote.
+        "{1} /* carrier */",
+        "{&s} x /* carrier */",
+        "MESSAGE \"//\" /* carrier */",
+        "~/~/ /* carrier */",
+        "~057~057 /* carrier */",
+        // `/` is a part of a name after a name.
+        "ab/* carrier */",
+        "x./* carrier */",
+        "^/* carrier */",
+        ";/* carrier */",
+        "|/* carrier */",
+        "\u{feff}/* carrier */",
+        "{&e}/* carrier */",
+        "ab// carrier",
+        "x:// carrier",
+        "~/* carrier */",
+        // What the comment holds can be code after a string or another comment.
+        "/* \" carrier */",
+        "/* ' carrier */",
+        "/* {x.v} carrier */",
+        "/* a ~*/ carrier /* b */",
+        "/* a \\ carrier */",
+        "\n// carrier \"",
+        "\n// carrier */",
+        "\n// a *~/ carrier",
+        // `;(` is `{`, `;?` is `~` and `;*` is `^`.
+        ";(x.v\n/* carrier */ }",
+        ";?173x.v\n/* carrier */ }",
+        ";?/;?/ /* carrier */",
+        ";/* carrier */",
+        "/* a *;?/ carrier /* b */",
+        "/* a ;*/ carrier */",
+        "/* a ;( carrier */",
+        // A `//` comment is part of the value that a define gives a name.
+        "&SCOPED-DEFINE x a // carrier",
+        "&GLOBAL-DEFINE x a ~\n// carrier",
+        "&SCOPED-DEFINE x a /* b\n */ // carrier",
+        "&scop x a /* b\n */ /* c\n */ // carrier",
+        // A `//` comment that the compiler reads inside a comment does not
+        // change how deep that comment is.
+        "\n// /* carrier",
+        // An include that starts so may follow a name.
+        "// carrier\n",
+        "/* &scoped carrier */",
+        "/* // carrier */",
+        "/* /**/// carrier */",
+        // The bracket can be the second byte of a character.
+        "\u{e9}]/* carrier */",
+        // No end.
+        "/* carrier",
+        "/* /* */ carrier",
+    ] {
+        assert_eq!(tables(source), ["carrier"], "{source:?}");
+    }
+}
