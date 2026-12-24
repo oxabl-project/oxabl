@@ -23,8 +23,12 @@ oxabl_workspace = { path = "../oxabl_workspace" }
 [dev-dependencies]
 oxabl_analyze = { path = "../oxabl_analyze" }
 oxabl_apimodel = { path = "../oxabl_apimodel" }
+oxabl_flow = { path = "../oxabl_flow" }
 oxabl_index = { path = "../oxabl_index" }
+oxabl_nulls = { path = "../oxabl_nulls" }
 oxabl_preprocessor = { path = "../oxabl_preprocessor" }
+oxabl_schema = { path = "../oxabl_schema", features = ["test-support"] }
+oxabl_scope = { path = "../oxabl_scope" }
 
 # Only the `[[bench]]` targets run under `cargo bench`, so Criterion options
 # after `--` reach them and no libtest harness refuses them.

@@ -132,6 +132,16 @@ The summaries of the programs that a run calls (`LintPipeline::build_run_effect_
 
 The lint of a file takes the calls that this pass extracted for it, so `FileCalls::extract` does not walk the file again ([`shared-unit.md`](design/shared-unit.md), "The TX004 pass"). Generated `medium` and `erp`, strict, `-j 1`: instructions fell 3.5% (123.9 G to 119.6 G, and 1,646 G to 1,588 G). The heap peak of `medium` is 81.1 MB, 0.8% more, because a list lives from the pass to the lint of its file.
 
+### The solves of `oxabl_nulls`
+
+A solve joins the facts of the edges into a node on each visit, and a unit with many statements has a node with thousands of them: the `ERROR` handler of the routine, visited once in each sweep over the loops. Three rules keep the work of one edge small, in `oxabl_flow::dataflow`:
+
+- `Analysis::unreached` skips an edge from a node that no path has reached, where the analysis can tell (`oxabl_nulls::values`, a dead fact). Guard: `a_visit_takes_one_raise_edge_however_many_lead_to_it`.
+- The first edge of a visit is transferred into the joined fact itself, not into a copy that is then joined. Guard: `the_first_edge_into_a_node_is_not_joined`.
+- A fact that owns buffers implements `clone_from` so that it keeps them. The derived `Clone` does not. Guards: `a_copy_into_a_set_keeps_its_buffer` and `crates/oxabl_bench/tests/nulls_solve_alloc.rs`.
+
+On the generated workspaces with `enable = ["strict"]`, `check -j 1`, the instructions fell 5.8% on `medium` (124.5 G to 117.3 G) and 5.3% on `erp` (1,627 G to 1,540 G).
+
 ### CodSpeed's Memory instrument
 
 The job `codspeed-memory` runs the benches of `oxabl_lexer`, `oxabl_parser`,

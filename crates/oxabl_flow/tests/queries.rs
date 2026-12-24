@@ -308,6 +308,60 @@ fn a_solve_for_the_facts_before_computes_none_after() {
     }
 }
 
+/// `Assigned`, counting the joins.
+struct Joined<'a> {
+    inner: Assigned<'a>,
+    joins: Cell<usize>,
+}
+
+impl Analysis for Joined<'_> {
+    type Fact = BitSet;
+    fn direction(&self) -> Direction {
+        self.inner.direction()
+    }
+    fn initial(&self, cfg: &Cfg) -> BitSet {
+        self.inner.initial(cfg)
+    }
+    fn boundary(&self, cfg: &Cfg) -> BitSet {
+        self.inner.boundary(cfg)
+    }
+    fn join(&self, a: &mut BitSet, b: &BitSet) {
+        self.joins.set(self.joins.get() + 1);
+        self.inner.join(a, b)
+    }
+    fn transfer(&self, cfg: &Cfg, node: NodeIx, fact: &mut BitSet) {
+        self.inner.transfer(cfg, node, fact)
+    }
+    fn transfer_edge(&self, cfg: &Cfg, node: NodeIx, edge: &oxabl_flow::Edge, fact: &mut BitSet) {
+        self.inner.transfer_edge(cfg, node, edge, fact)
+    }
+}
+
+#[test]
+fn the_first_edge_into_a_node_is_not_joined() {
+    let p = parse("DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = 1.\nDISPLAY x.");
+    let flow = p.flow();
+    let cfg = &flow.units()[0];
+    let a = Joined {
+        inner: Assigned {
+            parsed: &p,
+            names: vec!["x".into()],
+        },
+        joins: Cell::new(0),
+    };
+    let limits = Limits {
+        visits: default_budget(cfg),
+        work: usize::MAX,
+    };
+    solve_before(cfg, &a, limits).expect("within the limits");
+    // No loop: one visit of each node, and one join for each further way in.
+    let further: usize = cfg
+        .nodes()
+        .map(|(n, _)| cfg.predecessors(n).count().saturating_sub(1))
+        .sum();
+    assert_eq!(a.joins.get(), further);
+}
+
 /// The variables `Assigned` knows, assigned on some path, and the edges the
 /// solver walked to find them.
 struct Reaching<'a> {

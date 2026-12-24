@@ -1718,6 +1718,11 @@ impl Analysis for Problem<'_> {
     fn discards(&self, e: &Edge, f: &Fact) -> bool {
         matches!(e.kind, EdgeKind::Raise(_)) && !f.dead()
     }
+    /// A dead fact stays dead over an edge, except where a loop header writes
+    /// the fields of its buffers: see [`Problem::field_edge`].
+    fn unreached(&self, c: &Cfg, e: &Edge, f: &Fact) -> bool {
+        f.dead() && !(self.fields_only && c.node(e.from).kind == NodeKind::Head)
+    }
     fn transfer(&self, c: &Cfg, n: NodeIx, f: &mut Fact) {
         if !matches!(c.node(n).kind, NodeKind::Stmt | NodeKind::Head) {
             return;
@@ -3172,6 +3177,8 @@ mod tests {
         problem: &'a Problem<'p>,
         taken: std::cell::Cell<usize>,
         visits: std::cell::Cell<usize>,
+        /// The transfers of a fact of a node that no path has reached.
+        dead: std::cell::Cell<usize>,
     }
 
     impl Analysis for Raises<'_, '_> {
@@ -3191,12 +3198,18 @@ mod tests {
         fn discards(&self, e: &Edge, f: &Fact) -> bool {
             self.problem.discards(e, f)
         }
+        fn unreached(&self, c: &Cfg, e: &Edge, f: &Fact) -> bool {
+            self.problem.unreached(c, e, f)
+        }
         fn transfer(&self, c: &Cfg, n: NodeIx, f: &mut Fact) {
             self.problem.transfer(c, n, f);
         }
         fn transfer_edge(&self, c: &Cfg, n: NodeIx, e: &Edge, f: &mut Fact) {
             if matches!(e.kind, EdgeKind::Raise(_)) {
                 self.taken.set(self.taken.get() + 1);
+            }
+            if f.dead() {
+                self.dead.set(self.dead.get() + 1);
             }
             self.problem.transfer_edge(c, n, e, f);
         }
@@ -3228,6 +3241,7 @@ mod tests {
                     problem: p,
                     taken: std::cell::Cell::new(0),
                     visits: std::cell::Cell::new(0),
+                    dead: std::cell::Cell::new(0),
                 };
                 let limits = Limits {
                     visits: default_budget(cfg),
@@ -3237,12 +3251,18 @@ mod tests {
                 let edges = cfg.edges().iter();
                 let raise = edges.filter(|e| matches!(e.kind, EdgeKind::Raise(_)));
                 assert!(raise.count() > 20, "a raise edge for each statement");
-                taken.push((counted.taken.get(), counted.visits.get()));
+                taken.push((
+                    counted.taken.get(),
+                    counted.visits.get(),
+                    counted.dead.get(),
+                ));
             },
         );
         assert_eq!(taken.len(), 1);
-        let (raises, visits) = taken[0];
+        let (raises, visits, dead) = taken[0];
         assert!(raises <= visits, "{raises} raise edges in {visits} visits");
+        // The loop header is visited before the end of the loop is reached.
+        assert_eq!(dead, 0, "transfers of a fact that no path reaches");
     }
 
     #[test]
