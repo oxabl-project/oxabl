@@ -211,11 +211,19 @@ struct MethodModifiers {
     is_final: bool,
 }
 
-/// Parsed `SET` accessor of a `DEFINE PROPERTY` declaration.
-struct PropertySetter {
+/// Parsed `GET` or `SET` accessor of a `DEFINE PROPERTY` declaration.
+struct PropertyAccessor {
     body: Option<StmtList>,
     parameters: StmtList,
     span: Option<Span>,
+}
+
+impl PropertyAccessor {
+    const ABSENT: Self = Self {
+        body: None,
+        parameters: StmtList::EMPTY,
+        span: None,
+    };
 }
 
 /// The operands of a [`StatementKind::Operands`] statement.
@@ -7498,7 +7506,7 @@ impl Parser<'_> {
         self.expect_kind(Kind::KwAs, "Expected AS after property name")?;
         let data_type = self.parse_data_type()?;
         let (extent, no_undo) = self.parse_property_options();
-        let (get_body, get_span) = self.parse_property_getter()?;
+        let getter = self.parse_property_getter()?;
         let setter = self.parse_property_setter()?;
 
         Ok(self.stmt(StatementKind::Property(Box::new(PropertyDef {
@@ -7509,10 +7517,11 @@ impl Parser<'_> {
             data_type,
             extent,
             no_undo,
-            get_body,
+            get_body: getter.body,
             set_body: setter.body,
+            get_parameters: getter.parameters,
             set_parameters: setter.parameters,
-            get_span,
+            get_span: getter.span,
             set_span: setter.span,
         }))))
     }
@@ -7577,30 +7586,19 @@ impl Parser<'_> {
         }
     }
 
-    /// Optional `[access] GET [(...)] (. | : body END [GET].)` clause on `DEFINE PROPERTY`.
-    fn parse_property_getter(&mut self) -> ParseResult<(Option<StmtList>, Option<Span>)> {
+    /// Optional `[access] GET [(params)] (. | : body END [GET].)` clause on `DEFINE PROPERTY`.
+    fn parse_property_getter(&mut self) -> ParseResult<PropertyAccessor> {
         self.skip_accessor_modifier(Kind::Get);
         let get_start = self.current_span().start;
         if !self.check(Kind::Get) {
-            return Ok((None, None));
+            return Ok(PropertyAccessor::ABSENT);
         }
         self.advance(); // consume GET
-        // Optional parameter list: GET() or GET(INPUT p AS TYPE)
-        if self.check(Kind::LeftParen) {
-            let mut depth = 1usize;
-            self.advance(); // consume '('
-            while depth > 0 && !self.at_end() {
-                if self.check(Kind::LeftParen) {
-                    depth += 1;
-                } else if self.check(Kind::RightParen) {
-                    depth -= 1;
-                }
-                if depth > 0 {
-                    self.advance();
-                }
-            }
-            self.advance(); // consume final ')'
-        }
+        let parameters = if self.check(Kind::LeftParen) {
+            self.parse_parenthesized_params()?
+        } else {
+            StmtList::EMPTY
+        };
         let body = if self.check(Kind::Period) {
             self.advance();
             StmtList::EMPTY
@@ -7617,20 +7615,20 @@ impl Parser<'_> {
             start: get_start,
             end: self.prev_end(),
         };
-        Ok((Some(body), Some(span)))
+        Ok(PropertyAccessor {
+            body: Some(body),
+            parameters,
+            span: Some(span),
+        })
     }
 
     /// Optional `[access] SET [(params)] (. | : body END [SET].)` clause on `DEFINE PROPERTY`.
-    fn parse_property_setter(&mut self) -> ParseResult<PropertySetter> {
+    fn parse_property_setter(&mut self) -> ParseResult<PropertyAccessor> {
         // Parse SET accessor (with optional leading access modifier, e.g. "private set.")
         self.skip_accessor_modifier(Kind::Set);
         let set_start = self.current_span().start;
         if !self.check(Kind::Set) {
-            return Ok(PropertySetter {
-                body: None,
-                parameters: StmtList::EMPTY,
-                span: None,
-            });
+            return Ok(PropertyAccessor::ABSENT);
         }
         self.advance(); // consume SET
         // Optional parameter list: SET (INPUT p AS TYPE)
@@ -7655,7 +7653,7 @@ impl Parser<'_> {
             start: set_start,
             end: self.prev_end(),
         };
-        Ok(PropertySetter {
+        Ok(PropertyAccessor {
             body: Some(body),
             parameters,
             span: Some(span),

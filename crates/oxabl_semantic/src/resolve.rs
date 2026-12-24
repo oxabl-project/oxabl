@@ -650,6 +650,7 @@ impl<'a> Walker<'a> {
                     no_undo,
                     get_body,
                     set_body,
+                    get_parameters,
                     set_parameters,
                     get_span,
                     set_span,
@@ -675,6 +676,7 @@ impl<'a> Walker<'a> {
                     let getter = self
                         .tree
                         .push(ScopeKind::PropertyGet, scope, stmt.id, get_span);
+                    self.walk_block(*get_parameters, getter);
                     self.walk_block(*body, getter);
                 }
                 if let Some(body) = set_body {
@@ -4545,6 +4547,7 @@ impl<'a> ResolveWalker<'a> {
                     data_type,
                     get_body,
                     set_body,
+                    get_parameters,
                     set_parameters,
                     is_static,
                     ..
@@ -4561,6 +4564,7 @@ impl<'a> ResolveWalker<'a> {
                 {
                     let span = self.scope_text(gs);
                     self.in_unit(UnitKind::GetAccessor, span, |walker| {
+                        walker.walk_block(*get_parameters, gs);
                         walker.walk_block(*body, gs);
                     });
                 }
@@ -14570,6 +14574,7 @@ mod tests {
             no_undo: false,
             get_body: Some(StmtList::EMPTY),
             set_body: Some(StmtList::EMPTY),
+            get_parameters: list(vec![]),
             set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
@@ -14592,6 +14597,7 @@ mod tests {
             no_undo: false,
             get_body: Some(StmtList::EMPTY),
             set_body: None,
+            get_parameters: list(vec![]),
             set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
@@ -15681,6 +15687,7 @@ mod tests {
                 no_undo: true,
                 get_body: Some(StmtList::EMPTY),
                 set_body: Some(StmtList::EMPTY),
+                get_parameters: StmtList::EMPTY,
                 set_parameters: StmtList::EMPTY,
                 get_span: None,
                 set_span: None,
@@ -17536,6 +17543,7 @@ mod tests {
             no_undo: false,
             get_body: Some(StmtList::EMPTY),
             set_body: Some(StmtList::EMPTY),
+            get_parameters: list(vec![]),
             set_parameters: list(vec![]),
             get_span: None,
             set_span: None,

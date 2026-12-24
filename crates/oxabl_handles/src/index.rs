@@ -797,6 +797,7 @@ impl<'a> FileIndex<'a> {
                     );
                 }
                 self.unit(s.id, unit, |ix| {
+                    ix.walk(def.get_parameters, s.id, false, src);
                     ix.walk(def.set_parameters, s.id, false, src);
                     for body in [def.get_body, def.set_body].into_iter().flatten() {
                         ix.walk(body, s.id, false, src);

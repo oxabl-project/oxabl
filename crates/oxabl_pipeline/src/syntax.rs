@@ -626,6 +626,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         }
         StatementKind::Property(def) => {
             walk_data_type(v, p, &def.data_type);
+            walk_statements(v, p, def.get_parameters);
             walk_statements(v, p, def.set_parameters);
             for body in [&def.get_body, &def.set_body].into_iter().flatten() {
                 walk_statements(v, p, *body);

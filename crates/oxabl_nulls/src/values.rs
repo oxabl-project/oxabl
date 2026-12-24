@@ -638,7 +638,7 @@ fn children<'a>(pools: &'a AstPools, s: &'a Statement, out: &mut Vec<&'a Stateme
                 .get_body
                 .iter()
                 .chain(def.set_body.iter())
-                .chain(std::iter::once(&def.set_parameters))
+                .chain([&def.get_parameters, &def.set_parameters])
                 .flat_map(|list| pools.stmt_iter(*list))
             {
                 children(pools, s, out);
@@ -2627,12 +2627,15 @@ fn analyze_inspect(
             .collect()
     };
     for s in local_all {
-        let parameters = match &s.kind {
-            S::Method { parameters, .. } | S::Constructor { parameters, .. } => *parameters,
-            S::Property(def) => def.set_parameters,
-            _ => StmtList::EMPTY,
-        };
         for cfg in flow.units_defined_by(s.id) {
+            let parameters = match &s.kind {
+                S::Method { parameters, .. } | S::Constructor { parameters, .. } => *parameters,
+                S::Property(def) if cfg.unit().kind == oxabl_flow::UnitKind::PropertyGet => {
+                    def.get_parameters
+                }
+                S::Property(def) => def.set_parameters,
+                _ => StmtList::EMPTY,
+            };
             for param in pools.stmt_iter(parameters) {
                 owners.insert(param.id, cfg.id());
             }

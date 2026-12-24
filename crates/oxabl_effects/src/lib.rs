@@ -1097,6 +1097,7 @@ impl Decls {
             StatementKind::Property(def) => {
                 d.variables
                     .insert(pools.ident(def.name).to_ascii_lowercase());
+                d.declare_parameters(pools, def.get_parameters);
                 d.declare_parameters(pools, def.set_parameters);
             }
             StatementKind::Method { parameters, .. }

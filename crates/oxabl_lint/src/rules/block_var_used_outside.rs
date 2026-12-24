@@ -798,6 +798,7 @@ mod paths {
                     self.walk(*body);
                 }
                 SK::Property(def) => {
+                    self.walk(def.get_parameters);
                     self.walk(def.set_parameters);
                     for b in [&def.get_body, &def.set_body].into_iter().flatten() {
                         self.walk(*b);

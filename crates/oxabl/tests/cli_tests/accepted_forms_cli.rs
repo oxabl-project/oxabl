@@ -297,3 +297,48 @@ fn a_property_takes_no_label() {
     );
     assert!(!found.is_empty(), "{found:#?}");
 }
+
+/// The getter of an array property takes the index as a parameter.
+#[test]
+fn an_indexed_getter_declares_its_parameter() {
+    for parameter in ["input piAt as integer", "piAt as integer"] {
+        no_findings_in_class(&format!(
+            "class t:\n\
+             \x20 define public property pValue as character no-undo extent 3\n\
+             \x20   get({parameter}): message piAt. return string(piAt). end get.\n\
+             \x20   set(input pcValue as character, input piTo as integer):\n\
+             \x20     message pcValue piTo.\n\
+             \x20   end set.\n\
+             end class.\n"
+        ));
+    }
+}
+
+/// The parameter of a getter is visible in the getter only.
+#[test]
+fn the_parameter_of_a_getter_stays_in_the_getter() {
+    let found = findings_of(
+        "t.cls",
+        "class t:\n\
+         \x20 define public property pValue as character no-undo extent 3\n\
+         \x20   get(input piAt as integer): return string(piAt) + string(inGet). end get.\n\
+         \x20   set(input pcValue as character, input piAt as integer):\n\
+         \x20     message pcValue piAt.\n\
+         \x20   end set.\n\
+         \x20 define public property pOther as character no-undo extent 3\n\
+         \x20   get(input piKey as integer): return string(piKey). end get.\n\
+         \x20   set: message piKey. end set.\n\
+         \x20 method public void m():\n\
+         \x20   message piKey.\n\
+         \x20 end method.\n\
+         end class.\n",
+    );
+    assert_eq!(
+        found,
+        [
+            "3 LINT0001 undefined symbol `inGet`",
+            "9 LINT0001 undefined symbol `piKey`",
+            "11 LINT0001 undefined symbol `piKey`",
+        ]
+    );
+}
