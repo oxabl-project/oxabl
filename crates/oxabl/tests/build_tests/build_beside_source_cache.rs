@@ -315,28 +315,28 @@ fn keys_of_directory_mode_do_not_move() {
 
     let keys = keys(&workspace);
 
-    let released: BTreeMap<String, String> = [
+    let pinned: BTreeMap<String, String> = [
         (
             "src/greet.p",
-            "cba0d522640c77082b134452578e3b9e49e665c7f519058b2dd7e6b88812f14c",
+            "c98c250671769af9e7bc8e8351995bc2c8e1b0d6072119e089b283fc7cb93caa",
         ),
         (
             "src/hello.p",
-            "ae15845074bd1bb7343b8d3a8f523f2e953e65365be9752f5ef4abdf49c36815",
+            "ea6cdad53575caf693329ca5a63fca02ea9311d774dc79d80a5f0d98b60ad72e",
         ),
         (
             "src/pkg/Greet.cls",
-            "70a50fecdb7b0eda56fe53b04265b7a058238f9a37a0c73bf40746e8c8a185d0",
+            "e0a0c551a2033053afbfcef88045ff303c10a7e618a7132e23d7660d7ff7db83",
         ),
         (
             "src/withinc.p",
-            "686291d031fb3827f3e6f987aafa3a35ed718b0bd5bed4944a4018241155a6ed",
+            "a66b4468cc1ca191b671a77ef5b0a4d82bfbf3b59d891b32ce1b9966feb265b3",
         ),
     ]
     .into_iter()
     .map(|(path, key)| (path.to_string(), key.to_string()))
     .collect();
-    assert_eq!(keys, released);
+    assert_eq!(keys, pinned);
 }
 
 /// The unit PROPATH of the two modes differs, so no key of one mode is a

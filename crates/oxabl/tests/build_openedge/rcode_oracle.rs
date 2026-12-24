@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use oxabl_build::worker::program::COMPILE_PART;
+
 use crate::common::openedge::Target;
 use crate::common::openedge::compile::{Compile, compile_workspace};
 use crate::common::openedge::oracle::{Oracle, Verdict};
@@ -108,8 +110,19 @@ fn judge(before: &[BTreeMap<String, Vec<u8>>], after: &[BTreeMap<String, Vec<u8>
     judged
 }
 
+/// The procedures of the worker program that load the built-in generic types:
+/// r-code depends on whether the process has met them.
+fn worker_loads() -> &'static str {
+    let start = COMPILE_PART.find("PROCEDURE loadType:").expect("loadType");
+    let end = COMPILE_PART
+        .find("PROCEDURE setupCompile:")
+        .expect("setupCompile");
+    &COMPILE_PART[start..end]
+}
+
 /// Compiles every fixture that compiles, each into a directory of its own,
-/// with the first PROPATH entry above it that works.
+/// with the first PROPATH entry above it that works. The process loads what a
+/// worker loads before its first compile.
 fn compile_fixtures(target: &Target, workspace: &Compile, names: &[String], backwards: bool) {
     let root = &workspace.worker;
     let mut order: Vec<(usize, &String)> = names
@@ -137,6 +150,7 @@ DEFINE VARIABLE cOut AS CHARACTER NO-UNDO.
 DEFINE VARIABLE cRelative AS CHARACTER NO-UNDO.
 DEFINE VARIABLE cDirectory AS CHARACTER NO-UNDO.
 DEFINE STREAM sUnits.
+RUN loadGenericTypes.
 cDlc = PROPATH.
 OS-CREATE-DIR VALUE("{root}/out").
 INPUT STREAM sUnits FROM VALUE("{root}/units.txt").
@@ -164,7 +178,9 @@ REPEAT:
     END.
 END.
 PUT UNFORMATTED "COMPILED ALL" SKIP.
-"#
+{loads}
+"#,
+            loads = worker_loads()
         ),
     );
     assert!(printed.contains("COMPILED ALL"), "{printed}");

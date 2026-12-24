@@ -553,7 +553,7 @@ pub fn compute(
     let base = KeyBase {
         environment: startup.fold(environment.identity()),
         settings: CompileSettings::lower(build),
-        worker: program::key_digest(),
+        worker: program::compile_digest(),
         propaths: propath_digests,
     };
 

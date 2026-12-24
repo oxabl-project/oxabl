@@ -1482,19 +1482,9 @@ A change to the driver part (the protocol, the schema image, the messages), to t
 project's startup program, which the environment identity holds) or to the schema part (it
 dumps and loads `.df` files and runs in no compile) changes none.
 
-**The alias.** Before the split, the section held the BLAKE3 hash of the whole program of
-release 5.3.2. The compile part of the split is, statement for statement, what compiled in
-that release. So, for exactly that one compile-part digest, the section holds the old
-whole-program digest, and no key of any user moves in the release that made the split. Any
-other compile part stands for its own digest. The alias is one constant and one comparison
-(`crates/oxabl_build/src/worker/program.rs`). The first edit of the compile part ends it,
-because the digest then differs, and that edit moves every key once, as a change to the
-compile should.
+**The digest changed once.** Up to release 5.3.2 the section held the BLAKE3 hash of the whole worker program, and the split of the program kept that value for the unchanged compile text, so no key moved. The load of the built-in generic types ([R-code that depends on earlier compiles](#r-code-that-depends-on-earlier-compiles)) is the first change of the compile part since. The alias for the old digest is gone, the section holds the digest of the compile part, and every key moves once.
 
-**The guards.** The golden digest of the compile part and the lint of the driver part
-(`crates/oxabl_build/tests/worker_program.rs`) are described in
-[worker-protocol.md](worker-protocol.md#five-parts). The golden vectors pin the digest that
-release 5.3.2 put in the keys, so a worker program that moves a key fails them.
+**The guards.** The golden digest of the compile part and the lint of the driver part (`crates/oxabl_build/tests/worker_program.rs`) are described in [worker-protocol.md](worker-protocol.md#five-parts). The golden vectors (`crates/oxabl/tests/build_tests/build_key_vectors.rs`) hold the digest of the compile part as a literal, so a worker program that moves a key fails them.
 
 The stored schema images stay bound to the hash of the whole program, because the driver part
 makes them: a new driver images the schema once again, and no unit rebuilds for it.
@@ -1736,7 +1726,7 @@ compares every key.
 
 ## R-code that depends on earlier compiles
 
-One source can give two different r-code files. Which one depends on the built-in generic types that the compiler process already holds. Measured on OpenEdge 12.8.9, Linux x86-64.
+One source can give two different r-code files. Which one depends on the built-in generic types that the compiler process already holds. The worker loads these types before its first compile, so that a unit has one form, except in [one case](#what-is-left-of-two-forms). Measured on OpenEdge 12.8.9, Linux x86-64.
 
 **The bytes.** The action code segment has a table of the types that the unit refers to: 40 bytes for each type (the offset of its name in the text segment, 32 bytes, 4 bytes of flags). A unit that names `Progress.Collections.IList<Progress.Lang.Object>` and is compiled by a process that has not met it also lists the super-interfaces `ICollection<Progress.Lang.Object>` and `IIterable<Progress.Lang.Object>`, with their generic definitions. A later compile of the same process does not list them. `List<Progress.Lang.Object>` and `IMap<Progress.Lang.Object, Progress.Lang.Object>` (with `KeyValuePair`) do the same. What follows from the table differs too: the names in the text segment, the type index that the e-code and the debug segment hold where it moves, the sizes and offsets in the header, the segment table and the initial value segment, and the 32-byte signature of the file in that segment.
 
@@ -1744,11 +1734,26 @@ One source can give two different r-code files. Which one depends on the built-i
 
 **What a program sees.** `RCODE-INFO:SIGNATURE-VALUE` and the size of the file differ. `CRC-VALUE` is equal. `MD5-VALUE` is `?` for every r-code of OpenEdge 12, and `GENERATE-MD5` changes nothing. No difference showed in behaviour: output, the reflection of the types, `TYPE-OF`, `CAST`, an error text, the line in a call stack, `DYNAMIC-NEW`, `DYNAMIC-INVOKE` and a `RUN` with a parameter of a super-interface. This includes the shorter r-code in a new session that never loaded the types, both forms in one session in either order, and a program of one form with a class of the other. A class gives a dependent the same r-code from either form.
 
-So a key stays correct: the two forms of an entry behave the same. A build can still give a file with another signature than a clean build, or than the build of another machine that wrote the cache entry first. A tool that compares deployed r-code by signature or size then reports a change.
+So a key stays correct: the two forms of an entry behave the same. What differs is the signature and the size of a file, which a tool that compares deployed r-code reports as a change.
 
-The oracle does not treat the two forms as equal. The type index is inside e-code, whose format is not known, so a rule that accepts it could hide a real change. The [sample check](#verification) therefore compiles both forms.
+**The load.** `loadGenericTypes` of the compile part gives four names to `Progress.Lang.Class:GetClass`, once in each worker process, before the worker reads its first request and so before the startup program and the first compile. Together they take about a millisecond. All are in `Progress.Collections`, and each type argument is `Progress.Lang.Object`:
 
-A worker that loads `IList`, `ISet` and `IMap` of `Progress.Lang.Object` with `Progress.Lang.Class:GetClass` before its first unit gives the shorter form of these types from the first unit on. The three loads take 1 to 2 milliseconds. With them, all 158 units of the corpus of `rcode_oracle` were equal in both compile orders, against 156 without them. The worker does not do this yet.
+| Load | Without it, these differ between the first and a later compile |
+| --- | --- |
+| `IList<...>` | `List` |
+| `ISet<...>` | `SortedSet`, `KeySet` |
+| `IMap<..., ...>` | `HashMap`, `IMap` |
+| `IIterator<KeyValuePair<..., ...>>` | `HashMapIterator`, `KeySetIterator`, `ListIterator`, `SortedSetIterator` |
+
+OpenEdge 12.8.9 has these generic types: `HashMap`, `HashMapIterator`, `ICollection`, `IComparable`, `IComparer`, `IEqualityComparer`, `IIterable`, `IIterator`, `IList`, `IMap`, `ISet`, `KeySet`, `KeySetIterator`, `KeyValuePair`, `List`, `ListIterator`, `SortedSet` and `SortedSetIterator`. It has no `LinkedList`, `HashSet`, `IOrderedMap` or `IListIterator`. With the four loads, a unit for each type, units that create and iterate the collections, and classes that declare, implement or return them were equal in both compile orders, except for the case below. The opt-in real-AVM test `a_unit_has_one_form_of_rcode_whatever_its_process_compiled_before` fails when any one of the four loads is missing.
+
+A name that the OpenEdge does not have raises an error that `NO-ERROR` catches. The next statement clears `ERROR-STATUS`, and nothing is printed; measured on 12.8.9 with names that it does not have. An OpenEdge without generic types (11.7, 12.2) is expected to do the same, but no such version was run.
+
+### What is left of two forms
+
+One case still has two forms. A unit that names `HashMapIterator<pkg.Item, pkg.Item>`, with a class of the workspace as the type argument, is 363 bytes shorter after a unit of the same process that creates a `HashMap<pkg.Item, pkg.Item>` and iterates it. The loads cannot cover a type over a class of the workspace. A second compile of the unit alone does not give the shorter form, so the sample check can report such a unit as different.
+
+The oracle does not treat two forms as equal. The type index is inside e-code, whose format is not known, so a rule that accepts it could hide a real change. The [sample check](#verification) still compiles both the first and a later form, because a newer OpenEdge can have a generic type that the four loads do not bring.
 
 ## Signature-aware keys
 
@@ -1931,7 +1936,7 @@ The check runs after the compiles of the build:
 2. Each sampled unit is compiled twice, in two AVM processes (with one worker, a new process for the second), into the stage. Nothing is installed.
 3. The two compiles and the installed r-code go to the r-code oracle (`oxabl_build::verify::oracle`, which the tests of the real AVM use too). R-code holds the time stamp of each table it reads, which a schema that was loaded again changes and no key holds. The worker reports the stamps of each database (`STAMPS`), and each place where the first compile holds one is blanked in all three files.
 4. A unit that is not equal is compiled again, each time in a new process, because r-code can depend on what its process compiled before. These cold compiles are the baseline, from 2 and up to 8 of them: two compiles do not always show that an address of the compiler varies.
-5. A unit that the cold compiles leave different is compiled in up to 8 more new processes, each twice; the second compile counts (the warm form). The first compile in a process that meets a built-in generic type writes entries that a later one does not ([R-code that depends on earlier compiles](#r-code-that-depends-on-earlier-compiles)), so a full build keeps both forms. A unit that equals a warm compile is equal. A unit that equals neither form, and whose two forms differ from each other, is not comparable: a process that met some of its types can give r-code between the two. A unit with one form that stays different is different.
+5. A unit that the cold compiles leave different is compiled in up to 8 more new processes, each twice; the second compile counts (the warm form). The first compile in a process that meets a built-in generic type writes entries that a later one does not. The worker loads the types of OpenEdge 12.8.9 first ([R-code that depends on earlier compiles](#r-code-that-depends-on-earlier-compiles)); the warm form covers a type that the loads do not bring. A unit that equals a warm compile is equal. A unit that equals neither form, and whose two forms differ from each other, is not comparable: a process that met some of its types can give r-code between the two. A unit with one form that stays different is different.
 
 The result for each sampled unit is one of three.
 

@@ -182,11 +182,11 @@ struct Confirmation<'a, 'w> {
 
 impl Confirmation<'_, '_> {
     /// Judges the unit again, because r-code depends on what its process
-    /// compiled before: a built-in generic type that the process did not meet
-    /// makes it longer. The kept r-code can have either form. One that has
-    /// neither, of a unit whose forms differ, can come from a process that met
-    /// some of the types, so it is not comparable. `None`: the build was
-    /// cancelled.
+    /// compiled before: a built-in generic type that the process did not meet,
+    /// and that the worker did not load, makes it longer. The kept r-code can
+    /// have either form. One that has neither, of a unit whose forms differ,
+    /// can come from a process that met some of the types, so it is not
+    /// comparable. `None`: the build was cancelled.
     fn verdict(&mut self) -> Option<Verdict> {
         let (cold, verdict) = self.judge_form(Form::Cold)?;
         if !matches!(verdict, Verdict::Different(_)) {

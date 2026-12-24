@@ -5,9 +5,9 @@
 //! checked against the files and against an encoder written from the
 //! specification (`common::key_spec`). The key that `oxabl build --plan
 //! --probe --json` prints must equal the key over that material and the
-//! worker digest that release 5.3.2 put in every key, so a change of the
-//! worker program moves no vector. A vector moves only with a context string
-//! or with the fields of a section.
+//! digest of the compile part, so a change of another part of the worker
+//! program moves no key. A vector moves only with a context string or with the
+//! fields of a section.
 
 use crate::common;
 
@@ -28,15 +28,14 @@ fn document() -> Value {
     serde_json::from_str(&fs::read_to_string(path).expect("key_vectors.json")).unwrap()
 }
 
-/// What the worker section of every key of release 5.3.2 held: the BLAKE3
-/// hash of its whole worker program. It is a literal here and not read from
-/// the worker program in the tree: a worker program that moved a key would
-/// fail this file.
-const RELEASED_WORKER_DIGEST: &str =
-    "cdd13b1ffca241532b7ab473551f2f6d3b31a9680baf30b7dbd363603bc9f019";
+/// What the worker section of every key holds: the BLAKE3 hash of the compile
+/// part of the worker program. It is a literal here and not read from the
+/// worker program in the tree: a worker program that moved a key would fail
+/// this file.
+const WORKER_DIGEST: &str = "de6f450b35f7bad489aec290a204bb9ecd32f78bf5470545772fb5474fc73d84";
 
 fn worker_program_hash() -> [u8; 32] {
-    unhex(RELEASED_WORKER_DIGEST).try_into().unwrap()
+    unhex(WORKER_DIGEST).try_into().unwrap()
 }
 
 fn schema_identity(records: &Value) -> String {
