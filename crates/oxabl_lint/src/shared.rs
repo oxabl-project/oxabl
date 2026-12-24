@@ -179,11 +179,12 @@ impl<'a> RunShared<'a> {
         })
     }
 
-    /// The local value facts of the file and the uses of possible `?`
-    /// values, analysed once and apart from [`nulls`](Self::nulls).
+    /// The uses of locals that may hold `?`, analysed once and apart from
+    /// [`nulls`](Self::nulls). No rule reads the value facts, so the answer
+    /// has none.
     pub fn null_values(&self, program: StmtList, ctx: &AnalysisContext) -> &FileNulls {
         self.null_values.get_or_init(|| {
-            oxabl_nulls::analyze_values(
+            oxabl_nulls::analyze_value_uses(
                 FileInput::new(program, ctx.pools, ctx.source, self.tokens(ctx)),
                 self.flow(program, ctx),
                 self.scopes(program, ctx),
