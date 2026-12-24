@@ -25,6 +25,7 @@ oxabl_analyze = { path = "../oxabl_analyze" }
 oxabl_apimodel = { path = "../oxabl_apimodel" }
 oxabl_flow = { path = "../oxabl_flow" }
 oxabl_index = { path = "../oxabl_index" }
+oxabl_lint = { path = "../oxabl_lint" }
 oxabl_nulls = { path = "../oxabl_nulls" }
 oxabl_preprocessor = { path = "../oxabl_preprocessor" }
 oxabl_schema = { path = "../oxabl_schema", features = ["test-support"] }

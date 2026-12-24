@@ -543,3 +543,21 @@ fn a_lint_run_extracts_the_calls_of_each_file_once() {
         (6, 1, 7)
     );
 }
+
+/// Only the files of the run are linted, so no one takes the calls of a file
+/// that is read because another one runs it.
+#[test]
+fn a_lint_run_keeps_no_calls_of_a_file_that_it_does_not_lint() {
+    use oxabl_lint::CalleeSummaries;
+    let (fs, files) = run_workspace();
+    let config = config();
+    let run = LintPipeline::new(&config, &fs);
+    // `main.p` alone, which reaches `a.p`, `b.p`, `writes.p` and `lib.p`.
+    let summaries = run.build_run_effect_summaries(&files[..1], 1);
+    let kept: Vec<bool> = files
+        .iter()
+        .filter_map(|path| summaries.file(path))
+        .map(|file| file.take_file_calls().is_some())
+        .collect();
+    assert_eq!(kept, [true, false, false, false, false]);
+}

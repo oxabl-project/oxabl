@@ -44,8 +44,8 @@ pub struct EffectFile {
     unit_includes: Vec<Option<(PathBuf, u32)>>,
     unknown_calls: Vec<usize>,
     callees: HashMap<u32, u32>,
-    /// The calls of the file, until the lint of the same text takes them. Only
-    /// the summaries of a lint run keep them.
+    /// The calls of a file that a lint run lints, until the lint of the same
+    /// text takes them.
     calls: Mutex<Option<FileCalls>>,
     solved: Arc<Vec<Summary>>,
     names: Arc<Vec<String>>,
@@ -909,10 +909,13 @@ impl LintPipeline<'_> {
         let solved = Arc::new(summary::summarize(&nodes, &summary::graph_of(&nodes)));
         let names = Arc::new(names);
         let remote = Arc::new(reaches(&nodes, remote));
+        let linted: HashSet<PathBuf> = known.iter().map(|p| key(p)).collect();
         let mut out = WorkspaceEffects::default();
         for (fi, (f, callees)) in files.into_iter().zip(callees_by_file).enumerate() {
             let base = bases[fi] as usize;
             let end = base + f.effects.units().len();
+            // No one takes the calls of a file that the run does not lint.
+            let calls = f.calls.filter(|_| linted.contains(&f.path));
             out.files.insert(
                 f.path,
                 EffectFile {
@@ -932,7 +935,7 @@ impl LintPipeline<'_> {
                         .collect(),
                     summary_range: base..end,
                     callees,
-                    calls: Mutex::new(f.calls),
+                    calls: Mutex::new(calls),
                     solved: Arc::clone(&solved),
                     names: Arc::clone(&names),
                     remote: Arc::clone(&remote),

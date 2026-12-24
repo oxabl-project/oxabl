@@ -2948,6 +2948,7 @@ dependencies = [
  "oxabl_flow",
  "oxabl_index",
  "oxabl_lexer",
+ "oxabl_lint",
  "oxabl_nulls",
  "oxabl_parser",
  "oxabl_pipeline",
