@@ -85,6 +85,21 @@ analyses 12%, `Reading::results` 10%, `walk_units` 13%, `PathMap::canonical` 9%,
 The kernel adds 0.43 G instructions: 27,374 `statx` (11,727 of them absent paths), 23,855
 `newfstatat` and 2,563 `openat` (`strace -c -f`).
 
+### What runs side by side
+
+The phases in the table ran one after the other. Since 2026-12-24:
+
+- The walk runs beside `Reading::load` (`refresh::session`).
+- `Reading::analyses` and the decode run beside the stat sweep, when the request needs the graph or the keys.
+- `plan::decide` judges the units on the threads of `refresh::parallel`, so the stats of the outputs are spread over them.
+- A compile key is encoded once for the key and its section digests (`key::compile_key::identity`).
+
+On the `erp` preset, on another machine (24 threads) under a load average of 14 to 18, mean of two medians of 7 runs: a plan with no change went from 262 to 184 ms, a build with no change from 414 to 296 ms, and an on-save build of one changed unit from 460 to 333 ms. The instructions of that last build went from 2.61 G to 2.22 G. The CPU time did not go down: the threads compete on a loaded machine.
+
+With the load and the analyses behind other work, a flat file could save little more than the time of `Reading::results`, which runs alone. SQLite and `rusqlite` are 11% of the instructions of the one-unit build.
+
+The editor waits for `oxabl.build.debounce` (500 ms) before it starts the build, which is longer than the check.
+
 ### An edit of a widely included file
 
 The 5,037 includers of `h0.i` observed it, so each is analysed again
@@ -279,5 +294,4 @@ its time before.
   16 KB a set.
 - The `syncfs` cost on a busy file system is the largest part of a one-set store. A
   `sync_data` of the files of the batch could cost less there; measure before changing.
-- `walk_units` is one thread for 30 ms of the plan. The parallel walk of
-  `oxabl_workspace` is other work; when it lands, measure the plan again.
+- `walk_units` is one thread. It runs beside the load, which takes about as long, so a parallel walk saves little until the load is shorter. The parallel walk of `oxabl_workspace` is other work; when it lands, measure the plan again.
