@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use oxabl_apimodel::{ApiModel, Input, Member, TypeItem, build};
+use oxabl_apimodel::{ApiModel, Input, Member, ProgramItem, Routine, TypeItem, build};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem, PreprocessorConfig};
 
 mod completeness;
 mod determinism;
 mod include;
+mod procedures;
 mod schema;
 mod surface;
 
@@ -66,4 +67,19 @@ fn member<'a>(item: &'a TypeItem, name: &str) -> &'a Member {
 /// (file, line, column) of a place.
 fn at(place: &oxabl_apimodel::Place) -> (&str, u32, u32) {
     (place.file.as_str(), place.line, place.column)
+}
+
+fn program<'a>(model: &'a ApiModel, unit: &str) -> &'a ProgramItem {
+    model
+        .programs
+        .iter()
+        .find(|p| p.unit == unit)
+        .unwrap_or_else(|| panic!("no program {unit} in {:?}", model.programs))
+}
+
+fn routine<'a>(item: &'a ProgramItem, name: &str) -> &'a Routine {
+    item.routines
+        .iter()
+        .find(|r| r.name == name)
+        .unwrap_or_else(|| panic!("no routine {name} in {}", item.unit))
 }

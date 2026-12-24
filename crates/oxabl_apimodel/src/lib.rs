@@ -20,14 +20,16 @@ mod include;
 mod members;
 mod model;
 mod paths;
+mod program;
 mod types;
 mod unit;
 mod view;
 
 pub use model::{
     Access, Accessor, Annotation, ApiModel, Attribute, Define, DefineScope, EnumValue, Extent,
-    FORMAT_VERSION, Include, Member, MemberKind, Mode, Parameter, ParameterForm, ParseState, Place,
-    Reason, SuperType, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
+    External, FORMAT_VERSION, Include, Member, MemberKind, Mode, Parameter, ParameterForm,
+    ParseState, Place, ProgramItem, Reason, Routine, RoutineKind, Shared, SharedKind, SharedScope,
+    SuperType, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
 };
 
 use paths::Paths;
@@ -111,11 +113,13 @@ fn merge(reads: Vec<Read>) -> ApiModel {
     let mut units = Vec::with_capacity(reads.len());
     let mut includes = Vec::new();
     let mut types = Vec::new();
+    let mut programs = Vec::new();
     let mut included_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for read in reads {
         units.push(read.unit);
         includes.extend(read.include);
         types.extend(read.types);
+        programs.extend(read.program);
         for (by, file) in read.includes {
             included_by.entry(file).or_default().insert(by);
         }
@@ -129,11 +133,13 @@ fn merge(reads: Vec<Read>) -> ApiModel {
     }
     types.sort_by_cached_key(|t| (t.name.to_lowercase(), t.unit.clone(), t.place.line));
     name_resolved(&mut types);
+    programs.sort_by(|a, b| a.unit.cmp(&b.unit));
     ApiModel {
         format_version: FORMAT_VERSION,
         units,
         includes,
         types,
+        programs,
     }
 }
 

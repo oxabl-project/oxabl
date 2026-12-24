@@ -5,6 +5,7 @@
   "required": [
     "format_version",
     "includes",
+    "programs",
     "types",
     "units"
   ],
@@ -18,6 +19,13 @@
       "type": "array",
       "items": {
         "$ref": "#/definitions/Include"
+      }
+    },
+    "programs": {
+      "description": "Each procedure and window file.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ProgramItem"
       }
     },
     "types": {
@@ -150,6 +158,26 @@
       "type": "object",
       "properties": {
         "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "External": {
+      "type": "object",
+      "required": [
+        "library"
+      ],
+      "properties": {
+        "library": {
+          "description": "The library, without its quotes.",
+          "type": "string"
+        },
+        "ordinal": {
           "type": [
             "integer",
             "null"
@@ -454,6 +482,56 @@
         }
       }
     },
+    "ProgramItem": {
+      "description": "A procedure or window file: what `RUN` of it takes and what it declares for others.",
+      "type": "object",
+      "required": [
+        "complete",
+        "unit"
+      ],
+      "properties": {
+        "annotations": {
+          "description": "Annotations of the main block that are on no routine and no shared definition: those of the program itself are here.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Annotation"
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Reason"
+          }
+        },
+        "parameters": {
+          "description": "The parameters of the program.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Parameter"
+          }
+        },
+        "routines": {
+          "description": "Internal procedures, functions and external declarations.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Routine"
+          }
+        },
+        "shared": {
+          "description": "`NEW SHARED`, `NEW GLOBAL SHARED` and `SHARED` definitions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Shared"
+          }
+        },
+        "unit": {
+          "type": "string"
+        }
+      }
+    },
     "Reason": {
       "description": "Why an item is not whole.",
       "type": "string",
@@ -463,6 +541,218 @@
         "parse_errors",
         "preprocessor_reference",
         "undefined_reference"
+      ]
+    },
+    "Routine": {
+      "description": "An internal procedure, a user-defined function or a declaration of one that is elsewhere.",
+      "type": "object",
+      "required": [
+        "access",
+        "complete",
+        "kind",
+        "name",
+        "place"
+      ],
+      "properties": {
+        "access": {
+          "description": "`private` or `public`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Access"
+            }
+          ]
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Annotation"
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "declared_in": {
+          "description": "What follows `IN`, as written: `SUPER`, a handle, and so on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Extent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "external": {
+          "description": "`PROCEDURE ... EXTERNAL`: an entry point of a shared library.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/External"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Reason"
+          }
+        },
+        "kind": {
+          "$ref": "#/definitions/RoutineKind"
+        },
+        "maps_to": {
+          "description": "The name after `MAP TO`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Parameter"
+          }
+        },
+        "place": {
+          "$ref": "#/definitions/Place"
+        },
+        "type": {
+          "description": "The return type of a function.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TypeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "RoutineKind": {
+      "type": "string",
+      "enum": [
+        "procedure",
+        "function"
+      ]
+    },
+    "Shared": {
+      "description": "A definition that other programs see.",
+      "type": "object",
+      "required": [
+        "complete",
+        "kind",
+        "name",
+        "place",
+        "scope"
+      ],
+      "properties": {
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Annotation"
+          }
+        },
+        "buffer_for": {
+          "description": "The table of a buffer, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "extent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Extent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Reason"
+          }
+        },
+        "kind": {
+          "$ref": "#/definitions/SharedKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/definitions/Place"
+        },
+        "scope": {
+          "$ref": "#/definitions/SharedScope"
+        },
+        "type": {
+          "description": "The type of a variable.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TypeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SharedKind": {
+      "type": "string",
+      "enum": [
+        "variable",
+        "buffer",
+        "temp_table",
+        "work_table",
+        "dataset",
+        "data_source",
+        "stream",
+        "query",
+        "browse",
+        "frame"
+      ]
+    },
+    "SharedScope": {
+      "oneOf": [
+        {
+          "description": "`NEW SHARED`",
+          "type": "string",
+          "enum": [
+            "new"
+          ]
+        },
+        {
+          "description": "`NEW GLOBAL SHARED`",
+          "type": "string",
+          "enum": [
+            "new_global"
+          ]
+        },
+        {
+          "description": "`SHARED`: another program makes it.",
+          "type": "string",
+          "enum": [
+            "shared"
+          ]
+        }
       ]
     },
     "SuperType": {

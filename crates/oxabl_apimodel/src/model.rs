@@ -14,6 +14,8 @@ pub struct ApiModel {
     pub units: Vec<Unit>,
     pub includes: Vec<Include>,
     pub types: Vec<TypeItem>,
+    /// Each procedure and window file.
+    pub programs: Vec<ProgramItem>,
 }
 
 /// One file.
@@ -283,6 +285,124 @@ pub struct Parameter {
     pub bind: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub append: bool,
+}
+
+/// A procedure or window file: what `RUN` of it takes and what it declares
+/// for others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ProgramItem {
+    pub unit: String,
+    /// The parameters of the program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<Parameter>,
+    /// Internal procedures, functions and external declarations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<Routine>,
+    /// `NEW SHARED`, `NEW GLOBAL SHARED` and `SHARED` definitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<Shared>,
+    /// Annotations of the main block that are on no routine and no shared
+    /// definition: those of the program itself are here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<Reason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineKind {
+    Procedure,
+    Function,
+}
+
+/// An internal procedure, a user-defined function or a declaration of one
+/// that is elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Routine {
+    pub kind: RoutineKind,
+    pub name: String,
+    /// `private` or `public`.
+    pub access: Access,
+    /// The return type of a function.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub ty: Option<TypeRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<Extent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<Parameter>,
+    /// `PROCEDURE ... EXTERNAL`: an entry point of a shared library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<External>,
+    /// What follows `IN`, as written: `SUPER`, a handle, and so on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_in: Option<String>,
+    /// The name after `MAP TO`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maps_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
+    pub place: Place,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<Reason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct External {
+    /// The library, without its quotes.
+    pub library: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedKind {
+    Variable,
+    Buffer,
+    TempTable,
+    WorkTable,
+    Dataset,
+    DataSource,
+    Stream,
+    Query,
+    Browse,
+    Frame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedScope {
+    /// `NEW SHARED`
+    New,
+    /// `NEW GLOBAL SHARED`
+    NewGlobal,
+    /// `SHARED`: another program makes it.
+    Shared,
+}
+
+/// A definition that other programs see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Shared {
+    pub kind: SharedKind,
+    pub name: String,
+    pub scope: SharedScope,
+    /// The type of a variable.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub ty: Option<TypeRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<Extent>,
+    /// The table of a buffer, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
+    pub place: Place,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<Reason>,
 }
 
 /// An annotation, raw.

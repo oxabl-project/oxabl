@@ -22,6 +22,15 @@ fn files() -> Vec<(String, String)> {
             ),
         ));
     }
+    for n in 0..20 {
+        files.push((
+            format!("src/acme/run{n}.p"),
+            format!(
+                "DEFINE INPUT PARAMETER p AS INTEGER.\n{{acme/inner.i {n}}}\n\
+                 PROCEDURE a:\nEND.\nFUNCTION b RETURNS INTEGER () IN SUPER.\n"
+            ),
+        ));
+    }
     files
 }
 

@@ -38,8 +38,15 @@ fn a_model_is_valid_against_the_schema() {
             "src/acme/E.cls",
             "ENUM acme.E:\n  DEFINE ENUM One = 1.\nEND ENUM.\n",
         ),
+        (
+            "src/acme/run.p",
+            "DEFINE INPUT PARAMETER pId AS INTEGER.\nDEFINE NEW SHARED VARIABLE g AS DATE.\n\
+             PROCEDURE ext EXTERNAL \"a.dll\" ORDINAL 2:\nEND.\n\
+             FUNCTION f RETURNS INTEGER EXTENT 2 () IN SUPER.\n",
+        ),
     ]);
     assert_eq!((model.types.len(), model.includes.len()), (2, 1));
+    assert_eq!(model.programs.len(), 1);
     let mut schemas = boon::Schemas::new();
     let mut compiler = boon::Compiler::new();
     let schema = ApiModel::json_schema().unwrap_or_else(|e| panic!("{e}"));

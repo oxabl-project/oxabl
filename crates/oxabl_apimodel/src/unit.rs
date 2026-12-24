@@ -1,6 +1,6 @@
 //! One file of the input, read into its items.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,13 +10,15 @@ use oxabl_lexer::{Kind, Token, tokenize};
 use oxabl_parser::{Parser, Program};
 use oxabl_semantic::{ClassResolution, ImportContext};
 use oxabl_workspace::is_encrypted;
+use rustc_hash::FxHashMap;
 
 use crate::Input;
-use crate::condition::declares_conditionally;
+use crate::condition::{Conditions, conditions, has_conditional_parameter};
 use crate::declaration::Tree;
 use crate::include::include_item;
-use crate::model::{Include, ParseState, Reason, TypeItem, TypeKind, Unit, UnitKind};
+use crate::model::{Include, ParseState, ProgramItem, Reason, TypeItem, TypeKind, Unit, UnitKind};
 use crate::paths::Paths;
+use crate::program::program;
 use crate::types::types;
 use crate::view::View;
 
@@ -26,6 +28,7 @@ pub(crate) struct Read {
     pub include: Option<Include>,
     /// `resolved` holds the folded name that the index gave.
     pub types: Vec<TypeItem>,
+    pub program: Option<ProgramItem>,
     /// Each include of the file's expansion, as the model writes the paths:
     /// (the file that names it, the file).
     pub includes: Vec<(String, String)>,
@@ -57,6 +60,7 @@ pub(crate) fn empty(path: &Path, paths: &Paths, parse: ParseState) -> Read {
         },
         include: None,
         types: Vec::new(),
+        program: None,
         includes: Vec::new(),
     }
 }
@@ -83,9 +87,15 @@ pub(crate) fn read(path: &Path, input: &Input<'_>, paths: &Paths, index: &BatchI
     } else {
         ParseState::Errors
     };
-    let reasons = unit_reasons(tree, &source, input);
+    let is_procedure = matches!(
+        kind_by_extension(path),
+        UnitKind::Procedure | UnitKind::Window
+    );
+    let (reasons, conditional) = unit_reasons(tree, &source, input, is_procedure);
     let unit_path = paths.relative(path);
     let mut types = types(tree, &unit_path, &reasons);
+    let program = (is_procedure && types.is_empty())
+        .then(|| program(tree, &unit_path, &reasons, &conditional.routines));
     resolve(&view, &mut types, index);
     let kind = match types.first() {
         Some(first) => match first.kind {
@@ -108,6 +118,7 @@ pub(crate) fn read(path: &Path, input: &Input<'_>, paths: &Paths, index: &BatchI
         },
         include: None,
         types,
+        program,
         includes,
     }
 }
@@ -156,8 +167,14 @@ fn body_after(tree: Tree<'_>, stmt: &Statement, after: u32, out: &mut Vec<Span>)
     });
 }
 
-/// The reasons that hold for every item of the file.
-fn unit_reasons(tree: Tree<'_>, source: &Arc<str>, input: &Input<'_>) -> BTreeSet<Reason> {
+/// The reasons that hold for every item of the file, and what an `&IF` is
+/// around.
+fn unit_reasons(
+    tree: Tree<'_>,
+    source: &Arc<str>,
+    input: &Input<'_>,
+    is_procedure: bool,
+) -> (BTreeSet<Reason>, Conditions) {
     let view = tree.view;
     let mut reasons = BTreeSet::new();
     if !view.program.errors.is_empty() {
@@ -172,42 +189,95 @@ fn unit_reasons(tree: Tree<'_>, source: &Arc<str>, input: &Input<'_>) -> BTreeSe
     if undefined {
         reasons.insert(Reason::UndefinedReference);
     }
-    if is_conditional(source) || included_is_conditional(view, &routine_bodies, input) {
+    let mut conditional = written_conditions(source, is_procedure);
+    conditional.add(included_conditions(
+        tree,
+        &routine_bodies,
+        input,
+        is_procedure,
+    ));
+    if conditional.unit {
         reasons.insert(Reason::ConditionalMember);
     }
-    reasons
+    (reasons, conditional)
 }
 
-/// Whether the text as written has an `&IF` around a declaration.
-fn is_conditional(source: &str) -> bool {
+/// What an `&IF` of the text as written is around.
+fn written_conditions(source: &str, is_procedure: bool) -> Conditions {
     let tokens = tokenize(source);
-    let has_if = tokens.iter().any(|t| t.kind == Kind::PreprocIf);
-    if !has_if {
-        return false;
+    if !tokens.iter().any(|t| t.kind == Kind::PreprocIf) {
+        return Conditions::default();
     }
-    declares_conditionally(&parse(&tokens, source))
+    conditions(&parse(&tokens, source), is_procedure)
 }
 
-/// [`is_conditional`] of each include whose text is outside every body. One
-/// that does not parse alone and has an `&IF` counts.
-fn included_is_conditional(view: &View, routine_bodies: &[Span], input: &Input<'_>) -> bool {
-    let mut seen: HashMap<PathBuf, ()> = HashMap::new();
-    view.included().any(|(at, path)| {
-        let in_body = routine_bodies.iter().any(|b| at >= b.start && at < b.end);
-        if in_body || seen.insert(path.to_path_buf(), ()).is_some() {
-            return false;
+/// [`written_conditions`] of each include. One outside every body counts for
+/// the file, and so does one that does not parse alone and has an `&IF`. One
+/// in the body of an internal procedure counts for that procedure, when an
+/// `&IF` is around a parameter of it.
+fn included_conditions(
+    tree: Tree<'_>,
+    routine_bodies: &[Span],
+    input: &Input<'_>,
+    is_procedure: bool,
+) -> Conditions {
+    let mut procedures = Vec::new();
+    procedure_bodies(tree, tree.view.program.statements, &mut procedures);
+    let mut seen: FxHashMap<PathBuf, (Conditions, bool)> = FxHashMap::default();
+    let mut found = Conditions::default();
+    for (at, path) in tree.view.included() {
+        let inside = |b: &Span| at >= b.start && at < b.end;
+        let in_body = routine_bodies.iter().any(inside);
+        let procedure = procedures.iter().find(|(_, b)| inside(b));
+        if in_body && procedure.is_none() {
+            continue;
         }
-        let Ok(source) = input.fs.read(path) else {
-            return false;
-        };
-        let tokens = tokenize(&source);
-        let has_if = tokens.iter().any(|t| t.kind == Kind::PreprocIf);
-        if !has_if {
-            return false;
+        let (unit, parameter) = seen.entry(path.to_path_buf()).or_insert_with(|| {
+            let Ok(source) = input.fs.read(path) else {
+                return (Conditions::default(), false);
+            };
+            let tokens = tokenize(&source);
+            if !tokens.iter().any(|t| t.kind == Kind::PreprocIf) {
+                return (Conditions::default(), false);
+            }
+            let program = parse(&tokens, &source);
+            let broken = !program.errors.is_empty();
+            let mut found = conditions(&program, is_procedure);
+            found.unit |= broken;
+            (found, broken || has_conditional_parameter(&program))
+        });
+        match procedure {
+            Some((name, _)) if *parameter => {
+                found.routines.insert(name.to_ascii_lowercase());
+            }
+            Some(_) => {}
+            None => {
+                found.unit |= unit.unit;
+                found.routines.extend(unit.routines.iter().cloned());
+            }
         }
-        let program = parse(&tokens, &source);
-        !program.errors.is_empty() || declares_conditionally(&program)
-    })
+    }
+    found
+}
+
+/// Each internal procedure of the main block with the range of its body.
+fn procedure_bodies(tree: Tree<'_>, list: StmtList, out: &mut Vec<(String, Span)>) {
+    for stmt in tree.pools.stmt_iter(list) {
+        match &stmt.kind {
+            StatementKind::Block(inner) => procedure_bodies(tree, *inner, out),
+            StatementKind::Procedure { name, .. } => {
+                let header = tree.header(stmt, name.span.end);
+                out.push((
+                    tree.name(*name),
+                    Span {
+                        start: header.end,
+                        end: stmt.span.end,
+                    },
+                ));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Put the folded name that the index resolves each supertype to in
