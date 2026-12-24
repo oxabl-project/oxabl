@@ -330,6 +330,26 @@ fn a_unit_that_cannot_be_compared_is_compiled_and_said() {
     }
 }
 
+/// The signature kept a user that the compiler refuses now, so the class did
+/// change for it.
+#[test]
+fn a_kept_unit_that_no_longer_compiles_is_a_difference() {
+    let workspace = built("", &["src/a.p"], "/* FAKE-FAIL-ONCE */\n");
+    // With no place for its marker, the fake fails on every compile.
+    std::fs::remove_dir_all(workspace.path("fake-state")).unwrap();
+    workspace.write(CLASS, &foo("MESSAGE \"two\"."));
+
+    let (code, report, stderr) = build(&workspace);
+
+    assert_eq!(code, 1, "{report}{stderr}");
+    let different = &report["sample"]["different"];
+    assert_eq!(different["path"], "src/a.p", "{report}{stderr}");
+    assert_eq!(different["why"], "it does not compile now", "{report}");
+    let error = "error[class-signature-mismatch]: src/a.p: ";
+    assert!(stderr.contains(error), "{stderr}");
+    assert!(!workspace.exists("build/r/a.r"), "no r-code in doubt stays");
+}
+
 /// A compile can fail on a body alone, so the users of that class are kept.
 /// A check would bind the class that failed.
 #[test]
