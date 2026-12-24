@@ -17667,3 +17667,11 @@ fn an_unknown_head_of_a_value_operand_statement_stays_skipped() {
         );
     }
 }
+
+#[test]
+fn the_first_comment_after_the_leading_ones_is_found() {
+    let tokens = tokenize("/*a*/ /*b*/ /*c*/ x = 1. /*d*/ y = 2.");
+    assert_eq!(super::comment_places(&tokens), (3, Some(7)));
+    let tokens = tokenize("/*a*/ x = 1.");
+    assert_eq!(super::comment_places(&tokens), (1, None));
+}
