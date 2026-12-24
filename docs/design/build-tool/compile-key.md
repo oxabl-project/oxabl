@@ -1886,7 +1886,11 @@ No part bounds the name in these cases, and the unit needs the whole schema:
 
 - Two references touch (`{&a}{&b}`).
 - A `~` or a `\` stands between a part and a reference, also with a line break. The escape can take a letter of the part, or join it to the value. A line break with no escape joins nothing: CR, LF and CRLF.
-- A value can end in an escape or in a part of an octal escape, and a file of the closure has a reference: two escapes in a row, a `~` before an empty line or at the end of a file, or one or two octal digits after a `~`. `car~` as a value joins the next line to `car`.
+
+A value can also end in an escape, which then changes what follows its reference: with `car~~` as the value of `t`, `{&t}` and then `rier` on the next line give `carrier`. It ends there only when white space, a quote, `{`, `}`, `/` or the end of the file follows the escape: `car~~x` and `car~~.` go on. The places are two escapes in a row, a `~` before an empty line or at the end of a file, and one or two octal digits after a `~`. When a file of the closure has a reference, the name right before such a place is a part too, so `car` brings `carrier`. A comment between the name and the escape does not count: `car/* c */~~` is the same value. The unit needs the whole schema when:
+
+- a reference stands before the escape (`{&a}~~`), or a comment end with no start;
+- a part starts with an octal digit: with `~~` alone as a value, `{&t}143arrier` is `carrier`.
 
 #### Comments
 

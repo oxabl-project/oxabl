@@ -63,14 +63,19 @@ pub(super) fn spells_a_byte(text: &[u8]) -> bool {
     })
 }
 
-/// Whether a value that `text` gives can end in an escape or in a part of an
-/// octal escape: two escapes, a continuation before an empty line or the end of
-/// the file, an escape at the end of the file, or one or two octal digits.
-pub(super) fn can_end_a_value(text: &[u8]) -> bool {
+/// Where a value that `text` gives can end in an escape or in a part of an
+/// octal escape. For each place, the name right before it, which then joins
+/// what follows the reference, or `None` when that name comes from a reference.
+pub(super) fn value_ends(text: &[u8]) -> impl Iterator<Item = Option<&[u8]>> {
     let is_break = |byte: &u8| matches!(byte, b'\r' | b'\n');
-    text.iter().enumerate().any(|(at, &byte)| {
+    let ends = |rest: &[u8]| {
+        rest.first().is_none_or(|byte| {
+            byte.is_ascii_whitespace() || matches!(byte, b'"' | b'\'' | b'{' | b'}' | b'/')
+        })
+    };
+    text.iter().enumerate().filter_map(move |(at, &byte)| {
         if !is_escape(byte) {
-            return false;
+            return None;
         }
         let rest = &text[at + 1..];
         let digits = rest
@@ -81,11 +86,50 @@ pub(super) fn can_end_a_value(text: &[u8]) -> bool {
             .strip_prefix(b"\r\n")
             .or_else(|| rest.strip_prefix(b"\n"))
             .or_else(|| rest.strip_prefix(b"\r"));
-        rest.is_empty()
-            || rest.first().copied().is_some_and(is_escape)
-            || matches!(digits, 1 | 2)
-            || continued.is_some_and(|line| line.first().is_none_or(is_break))
+        let open = rest.is_empty()
+            || rest.first().copied().is_some_and(is_escape) && ends(&rest[1..])
+            || matches!(digits, 1 | 2) && ends(&rest[digits..])
+            || continued.is_some_and(|line| line.first().is_none_or(is_break));
+        open.then(|| name_before(&text[..at]))
     })
+}
+
+/// The name before the escape that follows `text`. A comment between the two
+/// is not part of the value, so the name stands before it.
+fn name_before(mut text: &[u8]) -> Option<&[u8]> {
+    let is_gap = |byte: &&u8| is_escape(**byte) || matches!(byte, b'\r' | b'\n');
+    loop {
+        text = &text[..text.len() - text.iter().rev().take_while(is_gap).count()];
+        if !text.ends_with(b"*/") {
+            break;
+        }
+        text = &text[..comment_start(text)?];
+    }
+    let name = |byte: &&u8| super::is_name_byte(**byte);
+    let start = text.len() - text.iter().rev().take_while(name).count();
+    let from_a_reference = start == text.len() && text.last() == Some(&b'}');
+    (!from_a_reference).then(|| &text[start..])
+}
+
+/// Where the comment starts that `text` ends with, or `None` when none does.
+fn comment_start(text: &[u8]) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut end = text.len();
+    while end >= 2 {
+        match &text[end - 2..end] {
+            b"*/" => depth += 1,
+            b"/*" => depth -= 1,
+            _ => {
+                end -= 1;
+                continue;
+            }
+        }
+        end -= 2;
+        if depth == 0 {
+            return Some(end);
+        }
+    }
+    None
 }
 
 /// `text` without its escape bytes and the line breaks behind them.

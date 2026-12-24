@@ -219,28 +219,86 @@ fn an_escape_between_a_name_and_a_reference_needs_the_whole_schema() {
     assert!(used("{a.i}\nFOR EACH carrier: END.\n{b.i}").is_ok());
 }
 
-/// `car~` and a line break give `carrier`, so no part of the answer is sure.
+/// `car~` and a line break give `carrier`, which holds `car`.
 #[test]
-fn a_value_that_can_end_in_an_escape_needs_the_whole_schema() {
+fn a_name_before_an_escape_that_can_end_a_value_is_a_part() {
+    let names = SchemaNames::new(&[database()]).unwrap();
     for value in [
         "&SCOPED-DEFINE t car~~\n&SCOPED-DEFINE u 1\n",
+        "&SCOPED-DEFINE t car~~  \n",
+        "&SCOPED-DEFINE t car~~/* c */\n",
+        "&SCOPED-DEFINE t \"car~~\"",
+        "&SCOPED-DEFINE t 'car~~'",
+        "{a.i car~~}",
         "&SCOPED-DEFINE t car~\r\r",
         "&SCOPED-DEFINE t car~\n\n",
+        "&SCOPED-DEFINE t car~\n~\n\n",
         "&SCOPED-DEFINE t car;?\r\n\r\n",
         "&SCOPED-DEFINE t car~1\n",
         "&SCOPED-DEFINE t car~14",
         "&SCOPED-DEFINE t car~",
         "&SCOPED-DEFINE t car\\\\\n",
+        "&SCOPED-DEFINE t car/* c */~~\n",
+        "&SCOPED-DEFINE t car/**//* /* n */ */~~\n",
+        "&SCOPED-DEFINE t car/*\n*/~~\n",
+        "&SCOPED-DEFINE t car~\n~~\n",
+        "&SCOPED-DEFINE t CAR~~\n",
     ] {
-        let names = SchemaNames::new(&[database()]).unwrap();
-        let answer = schema_use(&names, [value.as_bytes(), b"{&t}\nrier"]);
-        assert_eq!(answer, Err(WholeSchema::JoinedName), "{value:?}");
-        // With no reference, nothing reads the value.
-        assert!(used(value).is_ok(), "{value:?}");
+        let texts: [&[u8]; 2] = [value.as_bytes(), b"{&t}\nrier"];
+        let answer = schema_use(&names, texts);
+        let answer = answer.unwrap_or_else(|whole| panic!("{value:?}: {whole:?}"));
+        assert!(answer.parts.contains("car"), "{value:?}: {answer:?}");
+        assert!(answer.tables.contains(&(0, "carrier".into())), "{value:?}");
     }
-    for value in ["x = \"~012 ~\" \\ \". ", "x = car~\nrier. ", "x = a~ \n"] {
-        let source = format!("{value}{{&t}}");
-        assert!(used(&source).is_ok(), "{source:?}");
+    // With no reference, nothing reads the value.
+    assert!(used("x = car~~\n").unwrap().parts.is_empty());
+    // The value does not end here, or no name stands before the escape.
+    for value in [
+        "&SCOPED-DEFINE t car~~x",
+        "&SCOPED-DEFINE t car~~.",
+        "&SCOPED-DEFINE t car~1x",
+        "x = \"~012 ~\" \\ \". ",
+        "x = replace(y, '~\\', '~\\~\\').",
+        "x = car~\nrier. ",
+        "x = a~ \n",
+        "&SCOPED-DEFINE t car ~~",
+        "&SCOPED-DEFINE t \"car\"~~",
+    ] {
+        let source = format!("{value}\n{{a.i}}");
+        let parts = used(&source).unwrap().parts;
+        assert!(parts.is_empty(), "{source:?}: {parts:?}");
+    }
+}
+
+/// With `t` = `~`, `{&t}143arrier` is `carrier`: no name holds a part of it.
+#[test]
+fn a_value_that_is_only_an_escape_can_need_the_whole_schema() {
+    let names = SchemaNames::new(&[database()]).unwrap();
+    for value in [
+        "&SCOPED-DEFINE t ~~\n",
+        "&SCOPED-DEFINE t ~14\n",
+        "&SCOPED-DEFINE t ~~{&empty}\n",
+    ] {
+        let texts: [&[u8]; 2] = [value.as_bytes(), b"{&t}143arrier"];
+        let answer = schema_use(&names, texts);
+        assert_eq!(answer, Err(WholeSchema::JoinedName), "{value:?}");
+        let texts: [&[u8]; 2] = [value.as_bytes(), b"ware{&t}\nrier"];
+        let answer = schema_use(&names, texts).unwrap();
+        assert!(
+            answer.tables.contains(&(0, "warehouse".into())),
+            "{value:?}"
+        );
+        // No value makes an escape, so the digits stay digits.
+        assert!(used("{&t}143arrier").is_ok());
+    }
+    for source in [
+        "&SCOPED-DEFINE t {&u}~~\n",
+        "&SCOPED-DEFINE t {&u}/* c */~~\n",
+        "&SCOPED-DEFINE t {&u}~~{&empty}\n",
+        "&SCOPED-DEFINE t car~~{&empty}\n",
+        "{a.i}\nx = \"*/~~\".",
+    ] {
+        assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source:?}");
     }
 }
 

@@ -219,14 +219,24 @@ pub fn schema_use<'a>(
     let mut found = Found::default();
     for text in texts {
         add_words(&without_comments(text), &mut found)?;
-    }
-    // The value of one file can stand in the next one.
-    if found.open_value && found.references {
-        return Err(WholeSchema::JoinedName);
+        // A comment in a value takes no place in it: the text as it is.
+        add_value_ends(&escapes::without_digraphs(text), &mut found);
     }
     let Found {
-        mut words, parts, ..
+        mut words,
+        mut parts,
+        value_ends,
+        references,
     } = found;
+    // The value of one file can stand in another one.
+    if let Some(ends) = value_ends.filter(|_| references) {
+        // A value that is only an escape makes a letter of the digits after it.
+        let octal = |part: &String| part.starts_with(|c| matches!(c, '0'..='7'));
+        if ends.from_a_reference || parts.iter().any(octal) {
+            return Err(WholeSchema::JoinedName);
+        }
+        parts.extend(ends.names);
+    }
     let mut used = SchemaUse::default();
     for part in &parts {
         resolve_part(names, part, &mut used);
@@ -310,11 +320,18 @@ fn is_name_byte(byte: u8) -> bool {
 struct Found {
     words: BTreeSet<String>,
     parts: BTreeSet<String>,
-    /// A value can end in an escape, which then joins or changes what follows
-    /// its reference.
-    open_value: bool,
+    /// Set when a value can end in an escape, which then joins or changes what
+    /// follows its reference.
+    value_ends: Option<ValueEnds>,
     /// A file has a reference.
     references: bool,
+}
+
+#[derive(Default)]
+struct ValueEnds {
+    /// The names that stand right before such an escape.
+    names: BTreeSet<String>,
+    from_a_reference: bool,
 }
 
 /// Adds the words of `text`, and those that the compiler reads from its
@@ -335,7 +352,6 @@ fn add_words(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
         return Err(WholeSchema::BuiltIn);
     }
     found.references |= plain.contains(&b'{');
-    found.open_value |= escapes::can_end_a_value(&plain);
     scan(text, found)?;
     if let Cow::Owned(plain) = &plain {
         scan(plain, found)?;
@@ -345,6 +361,20 @@ fn add_words(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
     }
     scan(&escapes::joined(&plain), found)?;
     scan(&escapes::joined(&escapes::spaced(&plain)), found)
+}
+
+fn add_value_ends(text: &[u8], found: &mut Found) {
+    for name in escapes::value_ends(text) {
+        let ends = found.value_ends.get_or_insert_default();
+        match name {
+            Some([]) => {}
+            Some(name) => {
+                let name = name.iter().map(|byte| byte.to_ascii_lowercase());
+                ends.names.insert(name.map(char::from).collect());
+            }
+            None => ends.from_a_reference = true,
+        }
+    }
 }
 
 fn scan(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
