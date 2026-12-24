@@ -250,6 +250,7 @@ impl FileSystem for EncodedFileSystem {
     }
 
     fn exists(&self, path: &Path) -> bool {
+        oxabl_common::test_tally::count_path(path, oxabl_common::test_tally::FILE_LOOKUP);
         path.exists()
     }
 
