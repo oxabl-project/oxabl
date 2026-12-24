@@ -1126,10 +1126,11 @@ impl Parser<'_> {
 
     /// `ENUM class-name: DEFINE ENUM ... END ENUM.` — skipped to `END [ENUM].`.
     fn parse_enum_statement(&mut self) -> ParseResult<StmtId> {
-        // An enum called `end` is not the end of its body.
-        if self.peek_at(2).kind == Kind::Colon {
-            self.advance();
-            self.advance();
+        self.advance(); // consume ENUM
+        // The name is read whole: an enum called `end` is not the end of its body.
+        let unnamed = self.check(Kind::End) && self.check_at(1, Kind::KwEnum);
+        if !unnamed && self.is_class_word(self.peek()) {
+            self.parse_class_qualified_name()?;
         }
         self.synchronize();
         // Skip until `END [ENUM].`; the lexer makes `END ENUM` as two tokens.

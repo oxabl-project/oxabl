@@ -108,11 +108,12 @@ fn keywords() -> BTreeSet<&'static str> {
 }
 
 /// The other places that declare the name of a class, an interface or an enum.
-const DECLARATIONS: [&str; 3] = [
+const DECLARATIONS: [&str; 4] = [
     "CLASS {w}:\n  CONSTRUCTOR PUBLIC {w}():\n  END CONSTRUCTOR.\n  \
      DESTRUCTOR PUBLIC {w}():\n  END DESTRUCTOR.\nEND CLASS.\n",
     "INTERFACE {w}:\nEND INTERFACE.\n",
     "ENUM {w}:\n  DEFINE ENUM a.\nEND ENUM.\n",
+    "ENUM shop.{w}:\n  DEFINE ENUM a.\nEND ENUM.\n",
 ];
 
 #[test]
