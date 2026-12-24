@@ -43,6 +43,8 @@ What each crate holds and the rules that come with it. Read the entry of the cra
 
 A rule that guesses a misspelled name uses `oxabl_lint/src/rules/spelling.rs`, which holds the one rule for "clearly near" and its comparison bounds, and puts the answer in `Diagnostic::hint`, never in `message` (`docs/design/finding-hints.md`).
 
+A lint rule walks nothing that another rule has walked: it reads the facts of `RunShared` (`docs/performance.md`, "The walks of the lint rules").
+
 (Not exhaustive — the workspace also holds `oxabl_preprocessor`, `oxabl_schema`, `oxabl_lint`, `oxabl_analyze`, `oxabl_formatter`, `oxabl_style`, and `oxabl_wasm`; see the status section below.)
 
 ## Lexer (`oxabl_lexer`)

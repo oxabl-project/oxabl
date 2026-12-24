@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::rules::class_buffer::ClassBuffers;
+use crate::rules::expression_index::ExpressionIndex;
 use crate::rules::record_state::Statements;
 
 use oxabl_ast::StmtList;
@@ -39,6 +40,7 @@ pub struct RunShared<'a> {
     nulls: OnceCell<FileNulls>,
     class_buffers: OnceCell<Option<ClassBuffers>>,
     statements: OnceCell<Statements>,
+    expressions: OnceCell<ExpressionIndex>,
     null_values: OnceCell<FileNulls>,
     null_fields: OnceCell<FileNulls>,
 }
@@ -79,6 +81,12 @@ impl<'a> RunShared<'a> {
     /// The complete or partial summary of the callee at this call site.
     pub fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary> {
         self.summaries?.callee_summary(at)
+    }
+
+    /// The expressions of the file by kind, from one walk.
+    pub(crate) fn expressions(&self, program: StmtList, ctx: &AnalysisContext) -> &ExpressionIndex {
+        self.expressions
+            .get_or_init(|| ExpressionIndex::of(program, ctx.pools))
     }
 
     /// Each statement with the records and references it holds.

@@ -49,7 +49,8 @@ use oxabl_semantic::{
 
 use super::PF005;
 use super::pitfall_support::{holds_word, occurrences};
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
+use crate::shared::RunShared;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "app-error-without-number";
@@ -63,13 +64,25 @@ pub const DESCRIPTION: &str =
 
 /// Entry point.
 pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] with the expression index that the run shares.
+pub fn check(
+    program: StmtList,
+    sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     let mut walker = Walker {
         sem,
         ctx,
         diags: Vec::new(),
         reads_return_value: None,
     };
-    walk_block(&mut walker, ctx.pools, program);
+    for &id in &shared.expressions(program, ctx).news {
+        walker.expression(ctx.pools.expr(id));
+    }
     walker.diags
 }
 
@@ -81,7 +94,7 @@ struct Walker<'a> {
     reads_return_value: Option<bool>,
 }
 
-impl Visitor for Walker<'_> {
+impl Walker<'_> {
     fn expression(&mut self, expr: &Expression) {
         let ExpressionKind::New { arguments, .. } = expr.kind else {
             return;

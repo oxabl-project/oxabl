@@ -42,7 +42,8 @@ use oxabl_common::Diagnostic;
 use oxabl_semantic::{AnalysisContext, Resolution, ResolvedType, Semantic, SymbolKind};
 
 use super::LINT0007;
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
+use crate::shared::RunShared;
 
 const HELP_RANGE: &str = "The compiler refuses this subscript (error 367): an array \
                           subscript runs from 1 to the EXTENT of the field. Use a subscript \
@@ -53,6 +54,16 @@ const HELP_SCALAR: &str = "The compiler refuses a subscript on a field with no E
 
 /// Entry point.
 pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] with the expression index that the run shares.
+pub fn check(
+    program: StmtList,
+    sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     if !ctx.schema_loaded {
         return Vec::new();
     }
@@ -61,7 +72,9 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         ctx,
         diags: Vec::new(),
     };
-    walk_block(&mut v, ctx.pools, program);
+    for &id in &shared.expressions(program, ctx).subscripts {
+        v.expression(ctx.pools.expr(id));
+    }
     v.diags
 }
 
@@ -120,7 +133,7 @@ impl Problem {
     }
 }
 
-impl Visitor for Subscripts<'_> {
+impl Subscripts<'_> {
     fn expression(&mut self, expr: &Expression) {
         let ExpressionKind::ArrayAccess { array, index } = &expr.kind else {
             return;

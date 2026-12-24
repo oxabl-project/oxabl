@@ -142,6 +142,16 @@ A solve joins the facts of the edges into a node on each visit, and a unit with 
 
 On the generated workspaces with `enable = ["strict"]`, `check -j 1`, the instructions fell 5.8% on `medium` (124.5 G to 117.3 G) and 5.3% on `erp` (1,627 G to 1,540 G).
 
+### The walks of the lint rules
+
+A rule that walks the whole tree to look at one kind of expression costs about 0.6 G instructions on the generated `medium` workspace (`check -j 1`), whatever it then does: 0.5% of a strict check for each such rule. `RunShared::expressions` walks the tree once for a file and keeps its function calls, method calls, `NEW` expressions and subscripts, and six rules read it. On `medium` with `enable = ["strict"]` the instructions fell 2.6% (117.3 G to 114.2 G); the default check did not change (18.4 G).
+
+A new rule stays cheap when it reads what `RunShared` already has and walks nothing of its own:
+
+- A rule that looks at one kind of expression reads its list, and registers with `FnRule::with_shared`. Add a kind to `ExpressionIndex` (`rules/expression_index.rs`) rather than a walk. Guard: `shared_walk.rs` in `crates/oxabl_lint/tests/integration` fails when a strict run walks the expressions of a file more than twice.
+- A walk of statements only (`Visitor::EXPRESSIONS = false`) is much cheaper, about 0.2 G.
+- A rule gates on what it needs before it asks for any fact: a text test (`memptr-not-resized`), a type in the file (`lob-field-misuse`), a loaded schema (`extent-out-of-range`).
+
 ### CodSpeed's Memory instrument
 
 The job `codspeed-memory` runs the benches of `oxabl_lexer`, `oxabl_parser`,

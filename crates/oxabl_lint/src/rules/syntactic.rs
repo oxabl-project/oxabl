@@ -33,6 +33,10 @@ pub(super) trait Visitor {
         true
     }
 
+    /// Called for every expression with its handle, before
+    /// [`expression`](Self::expression).
+    fn expression_id(&mut self, _id: ExprId) {}
+
     /// Called for every expression, including nested operands and arguments.
     fn expression(&mut self, _expr: &Expression) {
         debug_assert!(
@@ -476,6 +480,7 @@ pub(super) fn walk_expression<V: Visitor>(v: &mut V, p: &AstPools, id: ExprId) {
     }
     oxabl_common::test_tally::count("lint.expression_walked");
     let expr = p.expr(id);
+    v.expression_id(id);
     v.expression(expr);
     match &expr.kind {
         ExpressionKind::Literal(_)
