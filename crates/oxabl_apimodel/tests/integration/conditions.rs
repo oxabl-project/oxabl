@@ -88,6 +88,13 @@ fn a_reference_glued_to_the_colon_of_a_routine_header_is_in_its_body() {
 }
 
 #[test]
+fn a_reference_before_the_colon_of_a_routine_header_is_outside_of_its_body() {
+    let model = model(&[("src/a.p", "PROCEDURE p{gone.i}:\nEND PROCEDURE.\n")]);
+    let item = program(&model, "src/a.p");
+    assert_eq!(item.incomplete, [Reason::IncludeNotRead]);
+}
+
+#[test]
 fn a_reference_glued_to_the_end_of_a_routine_is_outside_of_it() {
     let model = model(&[("src/a.p", "PROCEDURE p:\nEND PROCEDURE.{gone.i}\n")]);
     let item = program(&model, "src/a.p");
