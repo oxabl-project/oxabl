@@ -430,6 +430,11 @@ fn direct(
         }
     };
     oxabl_common::test_tally::count(oxabl_common::test_tally::SUMMARY_EFFECTS);
+    // Only the pass of a lint run reads at table level: its other files are
+    // the `RUN` targets, whose lists `strict.calls` asks the index for.
+    if detail == oxabl_effects::Detail::Tables {
+        index.offer_expanded_signatures(text, program);
+    }
     let file = ParsedFile {
         path,
         expanded,

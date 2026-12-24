@@ -213,17 +213,28 @@ and the run reads them many times.
   `BatchIndex::with_shared_facts` refuses an index that has done a lookup.
 - **The parameter lists of a target** (`strict.calls`) live in the same slot.
   When the parse that gives the facts of a program shows the lists of its main
-  block and of all its internal procedures whole, the slot keeps them, and no
-  stage reads or parses the target again. When the text as written does not
-  show them (an `{include}` or an `&IF` may hold a parameter) or the target is
-  a class, the first index that asks reads the target again, with its
-  expansion, and the slot keeps the answer for the run. This second read is
-  left work: one more parse for each such target, one time for the run.
-  Every index computes the lists from the facts parse, also where nothing
-  reads them: an index with no `SharedFacts` (the daemon's feature queries) drops them and reads
-  the target again when it asks, and a run without `strict.calls` keeps them
-  in the slot until the end of the run. This is left work too; the cost is
-  small (one walk of the top-level statements of each file).
+  block and of all its internal procedures whole, and the facts need no
+  expansion, the slot keeps them, and no stage reads or parses the target
+  again. When they are not whole there (an `{include}` or an `&IF` may hold a
+  parameter), or the facts come from the expanded text, the slot keeps what the
+  text as written shows. The first index that asks then reads the target again
+  and expands it if a list is not whole, but does not parse the text as written
+  again. So the written text of a target is parsed once for the run.
+- **The expanded text of a target** is parsed once for the run too, when the
+  `TX004` pass runs. That pass parses each `RUN` target as expanded, before the
+  first root is linted, and offers the lists of that parse to the run
+  (`BatchIndex::offer_expanded_signatures`). The index expands the target and
+  takes the offered lists only for a text with the same hash (blake3). An
+  offered answer depends on that text and on nothing else: the tokens, the tree
+  and `ProgramSignatures::of` are functions of the text. A target whose two
+  expansions differ (another search path, `--no-preprocess`) is parsed by the
+  index. Without the pass, the index parses the expanded text itself, once.
+  This removed 4.7 G of 112.07 G instructions from a strict check of the
+  generated `medium` workspace (616 targets, 74 MB of expanded text).
+  An index with no `SharedFacts` (the daemon's feature queries) keeps none of
+  this and reads and parses the target when it asks. A run without
+  `strict.calls` keeps the lists in the slots until its end; this is left work,
+  and the cost is small (one walk of the top-level statements of each file).
 - **Key.** The run assumes that no file changes while it runs, as the memo of
   each index does. So the key is the path. The daemon keys by file and disk
   revision (salsa inputs), which is the content stamp.

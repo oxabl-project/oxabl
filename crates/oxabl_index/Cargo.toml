@@ -31,6 +31,7 @@ oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
 oxabl_workspace = { path = "../oxabl_workspace", version = "7.0.0" }
 memchr = "2"
 rustc-hash = "2"
+blake3 = "1"
 
 [dev-dependencies]
 # Tests only: the edge-set tests resolve schema table edges against a real

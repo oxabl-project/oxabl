@@ -299,6 +299,70 @@ fn a_file_that_many_roots_run_is_indexed_once_for_the_run() {
     }
 }
 
+/// The targets of `run_workspace`, with the parameter of the main block in an
+/// include, so that only the expanded text shows their lists. Returns the bytes
+/// of the targets as written and as expanded.
+fn move_parameters_to_an_include(dir: &Path) -> (usize, usize) {
+    let include = "DEFINE INPUT PARAMETER piTop AS INTEGER NO-UNDO.\n";
+    let lib = dir.join("lib");
+    fs::write(lib.join("top.i"), include).unwrap();
+    let (mut written, mut expanded) = (0, 0);
+    for name in ["alpha", "beta", "gamma"] {
+        let path = lib.join(format!("{name}.p"));
+        let source = fs::read_to_string(&path).unwrap();
+        let source = source.replacen(include, "{top.i}\n", 1);
+        assert!(source.contains("{top.i}"), "the parameter must be moved");
+        written += source.len();
+        expanded += source.len() - "{top.i}".len() + include.len();
+        fs::write(path, source).unwrap();
+    }
+    (written, expanded)
+}
+
+#[test]
+fn a_run_target_is_parsed_once_as_written_and_once_as_expanded_for_its_lists() {
+    let roots = 24;
+    // `strict.calls` alone parses the expanded target for its lists. With
+    // TX004, the effect pass parses it anyway, and it also reads each root
+    // for its `RUN`s.
+    for (rules, root_parses) in [
+        ("\"strict.calls\"", 1),
+        ("\"strict.calls\", \"strict.transactions\"", 2),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let lint = format!("[workspace.lint]\nenable = [{rules}]\n");
+        let (_, root_bytes) = run_workspace(tmp.path(), &lint, roots);
+        let (written, expanded) = move_parameters_to_an_include(tmp.path());
+        for jobs in ["1", "4"] {
+            let (counts, stdout) =
+                counted(tmp.path(), &["check", "-j", jobs, "--no-format", "src"]);
+            assert!(
+                stdout.contains(&format!("checked {roots} files: no findings")),
+                "the arguments must match the lists from the include ({rules}, -j {jobs}): \
+                 {stdout}"
+            );
+            let once = root_parses * root_bytes + written + expanded;
+            assert!(
+                counts.parsed <= once + written / 2,
+                "{rules}, -j {jobs}: a text of a target was parsed twice (written {written}, \
+                 expanded {expanded}, roots {root_bytes}): {counts:?}"
+            );
+            assert!(
+                counts.parsed >= once,
+                "{rules}, -j {jobs}: the targets must be read with their include: {counts:?}"
+            );
+        }
+        // A list from an include still answers a call that does not match it.
+        fs::write(
+            tmp.path().join("src/wrong.p"),
+            "DEFINE VARIABLE iTop AS INTEGER NO-UNDO.\nRUN alpha.p (OUTPUT iTop).\n",
+        )
+        .unwrap();
+        let (_, stdout) = counted(tmp.path(), &["check", "-j", "1", "--no-format", "src"]);
+        assert!(stdout.contains("CL003"), "{rules}: {stdout}");
+    }
+}
+
 #[test]
 fn the_text_of_an_include_that_many_roots_read_is_lexed_twice_for_the_run() {
     let roots = 10;

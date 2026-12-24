@@ -25,7 +25,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{ClassFacts, FileFacts};
 use crate::producers::{DeferredProducers, SharedProducers, may_define_shared, scan_procedures};
-use crate::{IncludeContext, index_file_and_signatures_at, program_signatures_at, search};
+use crate::{
+    IncludeContext, index_file_and_signatures_at, program_signatures_at, search,
+    signatures_after_written,
+};
 
 /// The generation a batch reports.
 ///
@@ -111,6 +114,11 @@ pub struct BatchIndex<'a> {
 pub struct SharedFacts {
     files: Mutex<FxHashMap<PathBuf, Arc<Pending>>>,
     next_file_id: AtomicU32,
+    /// The parameter lists of expanded texts that another stage of the run
+    /// parsed ([`BatchIndex::offer_expanded_signatures`]), by the hash of the
+    /// text. They depend on the text and on nothing else. `None` for a text
+    /// that does not parse.
+    offered: Mutex<FxHashMap<blake3::Hash, Option<Arc<ProgramSignatures>>>>,
 }
 
 impl Default for SharedFacts {
@@ -118,6 +126,7 @@ impl Default for SharedFacts {
         SharedFacts {
             files: Mutex::default(),
             next_file_id: AtomicU32::new(1),
+            offered: Mutex::default(),
         }
     }
 }
@@ -134,9 +143,33 @@ impl SharedFacts {
             id: IndexedFileId::new(self.next_file_id.fetch_add(1, Ordering::Relaxed)),
             facts: OnceLock::new(),
             signatures: OnceLock::new(),
+            written: OnceLock::new(),
         });
         files.insert(key.to_path_buf(), Arc::clone(&slot));
         slot
+    }
+
+    fn offer(&self, text: &str, program: &oxabl_parser::Program) {
+        let lists = crate::expansion_scan::is_whole_expanded(program)
+            .then(|| Arc::new(ProgramSignatures::of(program.statements, &program.pools)));
+        let hash = blake3::hash(text.as_bytes());
+        self.offered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(hash, lists);
+    }
+
+    /// The lists of the expanded text `text`: an offered answer for the same
+    /// text, or a parse.
+    fn expanded_signatures(&self, text: &str) -> Option<Arc<ProgramSignatures>> {
+        let hash = blake3::hash(text.as_bytes());
+        let offered = self
+            .offered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&hash)
+            .cloned();
+        offered.unwrap_or_else(|| crate::parse_signatures(text, true).map(Arc::new))
     }
 
     /// How many files the run has indexed or is indexing.
@@ -669,10 +702,18 @@ impl<'a> BatchIndex<'a> {
             }
             memo.paths.get(&file).cloned()?
         };
-        let read = || Observed::capture(self.fs, || self.read_signatures(&path).map(Arc::new));
         let answer = match self.shared_facts {
-            Some(shared) => shared.slot(&path).signatures.get_or_init(read).clone(),
-            None => read(),
+            Some(shared) => {
+                let slot = shared.slot(&path);
+                let read = || {
+                    Observed::capture(self.fs, || {
+                        self.read_shared_signatures(&path, slot.written.get(), shared)
+                            .map(Arc::new)
+                    })
+                };
+                slot.signatures.get_or_init(read).clone()
+            }
+            None => Observed::capture(self.fs, || self.read_signatures(&path).map(Arc::new)),
         };
         let kept = answer.clone();
         self.memo().signatures.insert(file, answer);
@@ -683,6 +724,36 @@ impl<'a> BatchIndex<'a> {
         let source = self.fs.read(path).ok()?;
         let predefined = self.predefined();
         program_signatures_at(path, &source, &self.includes(&predefined)).0
+    }
+
+    /// [`read_signatures`](Self::read_signatures) with what the run knows
+    /// already: `written`, from the parse of the facts, and the lists of an
+    /// expanded text that another stage offered.
+    fn read_shared_signatures(
+        &self,
+        path: &Path,
+        written: Option<&Option<ProgramSignatures>>,
+        shared: &SharedFacts,
+    ) -> Option<ProgramSignatures> {
+        let Some(written) = written else {
+            return self.read_signatures(path);
+        };
+        let source = self.fs.read(path).ok()?;
+        let predefined = self.predefined();
+        let includes = self.includes(&predefined);
+        signatures_after_written(path, &source, &includes, written.clone(), |text| {
+            shared.expanded_signatures(text)
+        })
+        .0
+    }
+
+    /// Give the run the parameter lists of the expanded text `text`, which a
+    /// stage parsed into `program`, so that the index does not parse the text
+    /// again. Without [`SharedFacts`], there is nothing to give them to.
+    pub fn offer_expanded_signatures(&self, text: &str, program: &oxabl_parser::Program) {
+        if let Some(shared) = self.shared_facts {
+            shared.offer(text, program);
+        }
     }
 
     /// See [`WorkspaceIndex::workspace_defines_procedure`].
@@ -1050,6 +1121,10 @@ struct Pending {
     /// The parameter lists of the file. Indexing sets them when the parse of
     /// the facts settles them; otherwise the first index that asks reads them.
     signatures: OnceLock<Observed<Option<Arc<ProgramSignatures>>>>,
+    /// The lists of the text as written, from the parse of the facts, when
+    /// they do not settle `signatures`. `None` inside for a text that does not
+    /// parse whole.
+    written: OnceLock<Option<ProgramSignatures>>,
 }
 
 impl Pending {
@@ -1071,14 +1146,19 @@ impl Pending {
                     Some(source) => {
                         let (facts, shown, _) =
                             index_file_and_signatures_at(self.id, key, &source, includes);
-                        (Arc::new(facts), shown.map(Arc::new))
+                        (Arc::new(facts), Some(shown))
                     }
                     None => (Arc::new(FileFacts::unparseable(self.id)), None),
                 });
-                if let Some(shown) = &indexed.value().1 {
-                    let _ = self
-                        .signatures
-                        .set(indexed.with_value(Some(Arc::clone(shown))));
+                match &indexed.value().1 {
+                    Some(shown) if shown.settled => {
+                        let lists = shown.lists.clone().map(Arc::new);
+                        let _ = self.signatures.set(indexed.with_value(lists));
+                    }
+                    Some(shown) => {
+                        let _ = self.written.set(shown.lists.clone());
+                    }
+                    None => {}
                 }
                 indexed.with_value(Arc::clone(&indexed.value().0))
             })
@@ -1110,6 +1190,7 @@ impl Memo {
                     id: IndexedFileId::new(self.next_file_id),
                     facts: OnceLock::new(),
                     signatures: OnceLock::new(),
+                    written: OnceLock::new(),
                 });
                 self.next_file_id += 1;
                 pending

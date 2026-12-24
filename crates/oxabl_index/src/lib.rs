@@ -183,22 +183,45 @@ pub fn program_signatures_at(
     source: &str,
     includes: &IncludeContext<'_>,
 ) -> (Option<ProgramSignatures>, Vec<PathBuf>) {
-    fn parse(source: &str, expanded: bool) -> Option<ProgramSignatures> {
-        let tokens = oxabl_lexer::tokenize(source);
-        let program = Parser::new(&tokens, source)
-            .without_comments()
-            .parse_program();
-        let whole = if expanded {
-            expansion_scan::is_whole_expanded(&program)
-        } else {
-            expansion_scan::is_whole(&program, source)
-        };
-        whole.then(|| ProgramSignatures::of(program.statements, &program.pools))
-    }
-    let Some(written) = parse(source, false) else {
+    let written = parse_signatures(source, false);
+    signatures_after_written(path, source, includes, written, |text| {
+        parse_signatures(text, true).map(Arc::new)
+    })
+}
+
+/// The lists of `source`, or `None` when it does not parse whole.
+pub(crate) fn parse_signatures(source: &str, expanded: bool) -> Option<ProgramSignatures> {
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = Parser::new(&tokens, source)
+        .without_comments()
+        .parse_program();
+    let whole = if expanded {
+        expansion_scan::is_whole_expanded(&program)
+    } else {
+        expansion_scan::is_whole(&program, source)
+    };
+    whole.then(|| ProgramSignatures::of(program.statements, &program.pools))
+}
+
+/// Whether `signatures` leaves nothing for the includes of its file to add.
+fn every_list_is_whole(signatures: &ProgramSignatures) -> bool {
+    signatures.main.is_some() && signatures.procedures.iter().all(|(_, list)| list.is_some())
+}
+
+/// [`program_signatures_at`] after the parse of the text as written, which
+/// gave `written`. `of_expanded` gives the lists of the expanded text, or
+/// `None` when that does not parse.
+pub(crate) fn signatures_after_written(
+    path: &Path,
+    source: &str,
+    includes: &IncludeContext<'_>,
+    written: Option<ProgramSignatures>,
+    of_expanded: impl FnOnce(&str) -> Option<Arc<ProgramSignatures>>,
+) -> (Option<ProgramSignatures>, Vec<PathBuf>) {
+    let Some(written) = written else {
         return (None, Vec::new());
     };
-    if written.main.is_some() && written.procedures.iter().all(|(_, s)| s.is_some()) {
+    if every_list_is_whole(&written) {
         return (Some(written), Vec::new());
     }
     let paths = includes.paths_for(path, source);
@@ -213,8 +236,8 @@ pub fn program_signatures_at(
     let read = included_paths(&expansion.processed);
     let signatures = expansion
         .text
-        .and_then(|text| parse(&text, true))
-        .map(|expanded| expanded.marking_includes(&written));
+        .and_then(|text| of_expanded(&text))
+        .map(|expanded| Arc::unwrap_or_clone(expanded).marking_includes(&written));
     (Some(signatures.unwrap_or(written)), read)
 }
 
@@ -266,18 +289,24 @@ pub fn index_file_with_includes(
     (facts, read)
 }
 
-/// [`index_file_at`], and the parameter lists of the file when the parse that
-/// the facts come from settles them: the text as written needs no expansion
-/// and shows the lists of its main block and of every internal procedure whole.
-/// That is what [`program_signatures_at`] answers for such a file, without a
-/// second read and parse. The lists are `None` when the file needs more than
-/// this one parse; ask [`program_signatures_at`] then.
+/// What the parse of the text as written, which gives the facts of a file, says
+/// about its parameter lists.
+pub(crate) struct WrittenSignatures {
+    /// `None` when the text does not parse whole.
+    pub(crate) lists: Option<ProgramSignatures>,
+    /// Whether the lists are what [`program_signatures_at`] answers and the
+    /// facts needed no include: the text as written needs no expansion and
+    /// shows the lists of its main block and of every internal procedure whole.
+    pub(crate) settled: bool,
+}
+
+/// [`index_file_at`], and what its parse says about the parameter lists.
 pub(crate) fn index_file_and_signatures_at(
     file: IndexedFileId,
     path: &Path,
     source: &str,
     includes: &IncludeContext<'_>,
-) -> (FileFacts, Option<ProgramSignatures>, Vec<PathBuf>) {
+) -> (FileFacts, WrittenSignatures, Vec<PathBuf>) {
     let paths = includes.paths_for(path, source);
     let includes = IncludeContext {
         include_paths: &paths,
@@ -292,12 +321,18 @@ fn index_file_and_signatures(
     source: &str,
     includes: &IncludeContext<'_>,
     signatures: bool,
-) -> (FileFacts, Option<ProgramSignatures>, Vec<PathBuf>) {
+) -> (FileFacts, WrittenSignatures, Vec<PathBuf>) {
     let written = Written::parse(source, false);
+    let lists = written
+        .as_ref()
+        .filter(|_| signatures)
+        .map(|w| ProgramSignatures::of(w.program.statements, &w.program.pools));
+    let mut shown = WrittenSignatures {
+        lists,
+        settled: false,
+    };
     if let Some(written) = written.as_ref().filter(|w| !w.needs_expansion()) {
-        let shown = signatures
-            .then(|| ProgramSignatures::of(written.program.statements, &written.program.pools))
-            .filter(|s| s.main.is_some() && s.procedures.iter().all(|(_, list)| list.is_some()));
+        shown.settled = shown.lists.as_ref().is_some_and(every_list_is_whole);
         return (written.facts(file, None, true), shown, Vec::new());
     }
     // The facts of the text as written are read only when the expansion does
@@ -309,7 +344,7 @@ fn index_file_and_signatures(
         )
     };
     let Some(expansion) = expand(source, includes) else {
-        return (as_written(None), None, Vec::new());
+        return (as_written(None), shown, Vec::new());
     };
     let read = included_paths(&expansion.processed);
     let expanded = expansion
@@ -318,15 +353,15 @@ fn index_file_and_signatures(
         .and_then(|text| Written::parse(text, true))
         .map(|expanded| expanded.facts(file, None, false));
     match expanded {
-        Some(expanded) => (expanded, None, read),
+        Some(expanded) => (expanded, shown, read),
         // The expansion settled and its text does not parse: the values of
         // the references are known, so the text as written can still be whole.
         None if expansion.text.is_some() => (
             as_written(Some(&KnownValues::of(&expansion.processed))),
-            None,
+            shown,
             read,
         ),
-        None => (as_written(None), None, read),
+        None => (as_written(None), shown, read),
     }
 }
 
