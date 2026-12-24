@@ -1890,13 +1890,14 @@ impl Navigation<'_, '_> {
         let mut spelled: HashMap<(u32, u32), bool> = HashMap::new();
         // The places of the sites whose answer is not certain.
         let mut doubted: HashSet<(u32, u32)> = HashSet::new();
+        // A site whose text does not hold the name cannot name a referent
+        // that is always written whole: no resolution needed.
+        let written = (referent.whole_name && !referent.name.is_empty())
+            .then(|| Written::of(&self.expanded.text, &referent.name));
         for (at, site) in symbols.sites().iter().enumerate() {
-            // A site whose text does not hold the name cannot name a referent
-            // that is always written whole: no resolution needed.
-            if referent.whole_name
-                && !self
-                    .text(site.span)
-                    .is_some_and(|text| contains_folded(text, &referent.name))
+            if written
+                .as_ref()
+                .is_some_and(|written| !written.is_within(site.span))
             {
                 continue;
             }
@@ -3002,6 +3003,47 @@ fn contains_folded(text: &str, name: &str) -> bool {
         &text[..=last],
     )
     .any(|at| text[at + 1..at + name.len()].eq_ignore_ascii_case(rest))
+}
+
+/// Where a name is written in a text, in any case. It is found once, so that
+/// each of the many spans of the text that may hold it costs a binary search.
+struct Written {
+    /// The start of each place, in order.
+    at: Vec<u32>,
+    length: u32,
+}
+
+impl Written {
+    fn of(text: &str, name: &str) -> Written {
+        let (text, name) = (text.as_bytes(), name.as_bytes());
+        let mut written = Written {
+            at: Vec::new(),
+            length: u32::try_from(name.len()).unwrap_or(u32::MAX),
+        };
+        let Some((&first, rest)) = name.split_first() else {
+            return written;
+        };
+        let Some(last) = text.len().checked_sub(name.len()) else {
+            return written;
+        };
+        written.at = memchr::memchr2_iter(
+            first.to_ascii_lowercase(),
+            first.to_ascii_uppercase(),
+            &text[..=last],
+        )
+        .filter(|&at| text[at + 1..at + name.len()].eq_ignore_ascii_case(rest))
+        .filter_map(|at| u32::try_from(at).ok())
+        .collect();
+        written
+    }
+
+    /// Whether one place of the name is wholly inside `span`.
+    fn is_within(&self, span: VirtualSpan) -> bool {
+        let next = self.at.partition_point(|&at| at < span.start);
+        self.at
+            .get(next)
+            .is_some_and(|&at| at.saturating_add(self.length) <= span.end)
+    }
 }
 
 /// Whether `text` has a word, outside string literals, that is `name` or,
