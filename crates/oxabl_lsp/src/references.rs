@@ -29,6 +29,8 @@ use oxabl_daemon::references::{
 use oxabl_pipeline::{CallItem, CallItemKind, Gap, Span};
 use serde::{Deserialize, Serialize};
 
+use oxabl_common::test_tally;
+
 use crate::position::{LineStarts, position_to_byte};
 use crate::uri::ClientUriMap;
 use crate::{Server, uri_to_path};
@@ -608,13 +610,22 @@ pub(crate) fn locations(
     encoding: &PositionEncodingKind,
     uris: &ClientUriMap,
 ) -> Vec<Location> {
-    let mut positions = Positions::new(&answer.texts);
+    locations_with(answer, encoding, uris, &mut LineCache::default())
+}
+
+/// [`locations`], with line starts that answers over the same texts share.
+pub(crate) fn locations_with(
+    answer: ReferenceAnswer,
+    encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
+    lines: &mut LineCache,
+) -> Vec<Location> {
     answer
         .locations
         .iter()
         .filter_map(|target| {
             let uri = uris.uri_for_path(&canonical_path(&target.path))?;
-            let range = positions.range(&target.path, target.span?, encoding)?;
+            let range = lines.range(&answer.texts, &target.path, target.span?, encoding)?;
             Some(Location { uri, range })
         })
         .collect()
@@ -647,17 +658,49 @@ fn render_item(
     })
 }
 
-/// The text of each answered file, with where its lines start, found once.
+/// Where the lines of answered texts start, found once for each text. The
+/// titles of a batch share one, as they list places in the same files.
+#[derive(Default)]
+pub(crate) struct LineCache(HashMap<PathBuf, (Arc<str>, LineStarts)>);
+
+impl LineCache {
+    fn range(
+        &mut self,
+        texts: &HashMap<PathBuf, Arc<str>>,
+        path: &std::path::Path,
+        span: Span,
+        encoding: &PositionEncodingKind,
+    ) -> Option<Range> {
+        let text = texts.get(path)?;
+        // Another answer can have read the file before or after an edit.
+        let held = self
+            .0
+            .get(path)
+            .is_some_and(|(of, _)| Arc::ptr_eq(of, text));
+        if !held {
+            test_tally::count(test_tally::LINE_STARTS);
+            let found = (Arc::clone(text), LineStarts::of(text));
+            self.0.insert(path.to_path_buf(), found);
+        }
+        let (_, lines) = self.0.get(path)?;
+        Some(Range::new(
+            lines.position(text, span.start as usize, encoding),
+            lines.position(text, span.end as usize, encoding),
+        ))
+    }
+}
+
+/// The places of one answer, as lines and columns.
 pub(crate) struct Positions<'t> {
     texts: &'t HashMap<PathBuf, Arc<str>>,
-    lines: HashMap<PathBuf, LineStarts>,
+    lines: LineCache,
 }
 
 impl<'t> Positions<'t> {
     pub(crate) fn new(texts: &'t HashMap<PathBuf, Arc<str>>) -> Self {
         Positions {
             texts,
-            lines: HashMap::new(),
+            lines: LineCache::default(),
         }
     }
 
@@ -667,14 +710,47 @@ impl<'t> Positions<'t> {
         span: Span,
         encoding: &PositionEncodingKind,
     ) -> Option<Range> {
-        let text = self.texts.get(path)?;
-        if !self.lines.contains_key(path) {
-            self.lines.insert(path.to_path_buf(), LineStarts::of(text));
-        }
-        let lines = self.lines.get(path)?;
-        Some(Range::new(
-            lines.position(text, span.start as usize, encoding),
-            lines.position(text, span.end as usize, encoding),
-        ))
+        self.lines.range(self.texts, path, span, encoding)
+    }
+}
+
+#[cfg(test)]
+mod line_cache_tests {
+    use super::*;
+
+    #[test]
+    fn line_starts_are_found_once_for_a_text_and_again_for_another() {
+        let path = PathBuf::from("a.p");
+        let range = |cache: &mut LineCache, texts: &HashMap<PathBuf, Arc<str>>| {
+            cache
+                .range(
+                    texts,
+                    &path,
+                    Span { start: 4, end: 5 },
+                    &PositionEncodingKind::UTF8,
+                )
+                .expect("the text is held")
+                .start
+        };
+        let first = HashMap::from([(path.clone(), Arc::from("one\ntwo\n"))]);
+        let edited = HashMap::from([(path.clone(), Arc::from("o\n\n\ntwo\n"))]);
+        let label = "line cache of a.p";
+        test_tally::within(
+            || label.to_string(),
+            || {
+                let mut cache = LineCache::default();
+                for _ in 0..3 {
+                    assert_eq!(range(&mut cache, &first), lsp_types::Position::new(1, 0));
+                }
+                assert_eq!(range(&mut cache, &edited), lsp_types::Position::new(3, 0));
+            },
+        );
+        let built: usize = test_tally::counts()
+            .expect("the test build counts events")
+            .into_iter()
+            .filter(|(held, event, _)| held == label && *event == test_tally::LINE_STARTS)
+            .map(|(.., count)| count)
+            .sum();
+        assert_eq!(built, 2);
     }
 }

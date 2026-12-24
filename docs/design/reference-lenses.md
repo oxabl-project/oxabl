@@ -320,7 +320,7 @@ For a name that is always written whole, one walk of the sites of the unit and o
 
 The override check of a batch reads every member in one snapshot, so an open class file is indexed once for it and not once for each member (a file on disk has its facts kept already). A write cancels the snapshot as before: the member being read fails, and the rest take a new one.
 
-The server turns the places of each title into lines and columns from where the lines of each file start. It builds no rope of a file for them.
+The server turns the places of each title into lines and columns from where the lines of each file start. It builds no rope of a file for them, and the titles of a batch find the line starts of a text once.
 
 ## The client asks again
 

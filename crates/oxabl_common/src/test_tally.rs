@@ -103,6 +103,10 @@ pub const SITE_VISIT: &str = "references.site_visit";
 /// statement touches, in a references search of `oxabl_pipeline`.
 pub const TOUCHED_WALK: &str = "references.touched_walk";
 
+/// The event of one text whose line starts `oxabl_lsp` finds, to place
+/// reference locations in it.
+pub const LINE_STARTS: &str = "lsp.line_starts";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

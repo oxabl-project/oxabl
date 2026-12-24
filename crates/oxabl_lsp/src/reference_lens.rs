@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use crate::code_lens::lens_file;
 use crate::position::byte_to_position;
-use crate::references::{InFlight, locations, with_dropped};
+use crate::references::{InFlight, LineCache, locations_with, with_dropped};
 use crate::uri::ClientUriMap;
 use crate::{Server, uri_to_path};
 
@@ -1169,10 +1169,17 @@ fn run_batch(batch: &Batch, job: &BatchJob) {
         oxabl_common::hold_if_injected(oxabl_common::panic_sites::LSP_REFERENCE_LENS_ANSWER, text);
     }
     let mut overrides = member_overrides(batch, job, &answers);
+    let mut lines = LineCache::default();
     finish(batch, job, |at| {
         let answer = answers[at].take()?;
         let overrides = overrides.remove(&at).unwrap_or(Ok(false));
-        Some(lens_outcome(batch, job, at, answer, overrides))
+        Some(lens_outcome(
+            batch,
+            job,
+            at,
+            (answer, overrides),
+            &mut lines,
+        ))
     });
 }
 
@@ -1233,8 +1240,11 @@ fn lens_outcome(
     batch: &Batch,
     job: &BatchJob,
     at: usize,
-    answer: Result<ReferenceAnswer, ReferenceError>,
-    overrides: Result<bool, ReferenceError>,
+    (answer, overrides): (
+        Result<ReferenceAnswer, ReferenceError>,
+        Result<bool, ReferenceError>,
+    ),
+    lines: &mut LineCache,
 ) -> Outcome {
     let (kind, offset) = batch.lenses[at];
     match (answer, overrides) {
@@ -1247,7 +1257,7 @@ fn lens_outcome(
             );
             let volatile = answer.volatile;
             let pass = answer.pass.clone();
-            let mut title = title(answer, kind, overrides, (&job.encoding, &job.uris));
+            let mut title = title(answer, kind, overrides, (&job.encoding, &job.uris, lines));
             title.settled = !volatile && title.opens;
             if title.settled
                 && let Some(made) = batch.key.generations
@@ -1391,7 +1401,7 @@ fn title(
     answer: ReferenceAnswer,
     kind: Kind,
     overrides: bool,
-    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
+    (encoding, uris, lines): (&PositionEncodingKind, &ClientUriMap, &mut LineCache),
 ) -> Title {
     if !answer.resolved {
         return unknown("oxabl does not resolve this name");
@@ -1404,7 +1414,7 @@ fn title(
         .iter()
         .map(|target| canonical_path(&target.path))
         .collect();
-    let places = locations(answer, encoding, uris);
+    let places = locations_with(answer, encoding, uris, lines);
     let shown = places.len();
     // The gaps of this answer come first: they can date or cut the search.
     let mut reasons: Vec<String> = with_dropped(&gaps, wanted - shown)
