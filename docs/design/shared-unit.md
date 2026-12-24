@@ -259,7 +259,7 @@ snapshot) analyses its files with `ReverseGraph::analyse_parts`, one
 pass, as `check` does (the first slice): a file that many analyses reach is
 indexed once for the pass and not once for each thread. The pass makes the
 `SharedFacts` and drops it at its end, so the key is the path, as in `check`:
-the pass reads each file once, through `Stamping`, which keeps the first read.
+the pass reads each shared include once ([One read of each file](#one-read-of-each-file)), and `Stamping` keeps the stamp of the first read of each file.
 Each analysis still lists the files it took its facts from, because the facts
 carry the observations of the read that made them
 (`docs/design/workspace-pass.md`, "The facts of the pass"). The facts of the
@@ -468,6 +468,75 @@ of the first pass, about the same again. To do it, one of these must hold:
 
 None of these is a part of the raw unit. #251 stays open with this as its
 design.
+
+## One read of each file
+
+Issue #914 (section 2 of #912). A run reads and decodes each shared include one time, and asks one time whether a path exists. A run is one `oxabl check`, one pass of `check --watch`, `oxabl effects` or `db check`, one workspace pass of the daemon, or one `oxabl build` refresh. Before, each analysis read its includes again: on a generated workspace of 14,380 files, one `check` opened 287,000 files and made 870,000 `statx` calls.
+
+### Where it lives
+
+`oxabl_workspace::CachedFileSystem` wraps the `FileSystem` of a run. It is not a part of `SharedFacts`: every stage that reads through the `FileSystem` trait gets it with no change, and it works for runs that have no facts. Each run makes its own and drops it.
+
+| Run | Layers, outermost first |
+| --- | --- |
+| `check`, each pass of `check --watch`, `effects`, `db check` | `CachedFileSystem`, `EncodedFileSystem` |
+| Daemon workspace pass | `ObservingFileSystem`, `CachedFileSystem`, `Stamping`, the files of the session |
+| `oxabl build` refresh | `ObservingFileSystem`, `CachedFileSystem`, `SnapshotFs` |
+
+The observer is above the cache, so each analysis records each path that it asked for, also when the answer is a kept one. `Stamping` and `SnapshotFs` are below it: the stamp or the hash is of the one read that all analyses share.
+
+`format --check` and `analyze` of one file read each file one time already, so they have no cache.
+
+### What it keeps
+
+- **Include texts**, from the first read: at most 64 KiB for one file and 2 MiB for all files. The includes that make nearly all the reads of a run are a few hundred small files, asked for early.
+- **Nothing of a program** (`.p`, `.w`, `.cls`): neither its text nor whether it exists. A run reads a program for its own analysis and not often again, the programs of a tree are far larger than the bound, and a path for each of them costs memory.
+- **Name resolutions and existence answers** of the other paths.
+- **Failed reads** that the file itself gives (missing, a directory, bytes that do not decode). The error is rebuilt with the same kind and message. Other errors are not kept.
+
+The key is the exact spelling of the path. Two spellings of one file are two reads, which is correct. `x.i/` and `x.i` are equal as `Path` values and do not read the same.
+
+Threads that ask for one file at the same time wait for one read of that file. No lock of the map is held over a read. A hit takes a read lock of one shard and clones no path.
+
+### Changes during a run
+
+A run that reads an include one time sees one text of it, also when a person saves the file during the run.
+
+- `check --watch` and the daemon make a new cache for each pass.
+- `check --fix` never writes an include (`docs/design/quick-fixes.md`), and its second run makes a new cache.
+- `oxabl build` checks after the analyses that each file is still as they saw it. Before it analyses again, it drops all kept answers (`CachedFileSystem::clear`). Without this, a kept text of a file that is gone would make each round see the same change, and the refresh would fail.
+
+### The guard
+
+With `OXABL_TEST_FS_TALLY` set, a test build counts the reads (`fs.read`) and the existence checks (`fs.exists`) of each path. `crates/oxabl/tests/cli_tests/read_counts.rs` fails when `check` (at 1 and 8 jobs), `effects` or `build --plan` reads an include of many programs more than one time. `crates/oxabl/tests/lsp_tests/read_counts_lsp.rs` does the same for a workspace pass of the daemon. `build_plan_race.rs` removes an include while a refresh is held after its analysis (`OXABL-TEST-HOLD:build.analysed`).
+
+### Measurements
+
+A generated `erp` workspace (14,380 files), release build, 24 cores. System calls of one `check --json`:
+
+| Call | Before | After |
+| --- | ---: | ---: |
+| `openat` | 287,221 | 45,509 |
+| `read` | 573,658 | 90,247 |
+| `statx` | 870,175 | 70,836 |
+
+Median of three runs, on a loaded machine:
+
+| `check --json` | Wall | User CPU | System CPU | Peak RSS |
+| --- | --- | --- | --- | --- |
+| `-j 1` | 29.7 s to 25.0 s | 27.9 s to 24.4 s | 1.68 s to 0.48 s | 150.5 MB to 154.2 MB (+2.5%) |
+| `-j 8` | 4.11 s to 3.88 s | 30.6 s to 30.3 s | 1.95 s to 0.69 s | 270.6 MB to 273.3 MB (+1.0%) |
+| `-j 24` | 1.95 s to 1.63 s | 32.1 s to 31.8 s | 2.33 s to 0.91 s | 604.9 MB to 613.7 MB (+1.5%) |
+
+2 MiB is the bound because of the peak memory on one thread: with 4 MiB it rose about 5%, and saved few further reads (`openat` 40,284).
+
+The other runs on the same workspace: `effects --index-report` goes from 287,025 to 48,624 `openat` calls. A cold `build --plan` goes from 279,729 to 43,720, and its system CPU from about 2.5 s to 1.0 s. A cold workspace pass of the daemon keeps its wall time and peak memory, and its system CPU goes from 2.4–3.6 s to 0.9–1.5 s.
+
+The output of `check --json`, `analyze`, `effects` and `format --check` is the same, byte for byte, with the same exit code, at 1, 8 and 24 jobs, also with the `strict` groups on.
+
+### Not done: a table of the scan places of an include
+
+The preprocessor scans the text of an include again for each expansion of it (`scan.rs`). A table of the braces, `&`, quotes and comments of each text could be made one time. On 100 programs of the `erp` workspace, all of the preprocessor is about 3% of the instructions and its scanning about 1.7%, so a table cannot gain the 2% that would make it worth its code.
 
 ## Measurements of the first slice
 
