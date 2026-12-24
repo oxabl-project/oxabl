@@ -51,6 +51,7 @@ mod record_field_resolution;
 mod registry;
 mod security;
 mod sequences;
+mod shared_walk;
 mod skipped_tail_reads;
 mod stream_io_file_name;
 mod style;

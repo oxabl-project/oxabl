@@ -1,3 +1,4 @@
+mod bounded_file;
 mod build_config;
 mod cached;
 mod code_page_tables;
@@ -12,10 +13,13 @@ mod include_paths;
 pub mod init;
 mod observations;
 mod observing;
+pub mod openedge_properties;
 mod relations_file;
+mod routes_config;
 mod run_config;
 mod workspace;
 
+pub use bounded_file::{open_for_check, read_bytes};
 pub use build_config::{
     BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildScratch, BuildVerify, BuildWorkers,
     ClassKey, RcodePlace, SampleRate, Size, TimeSpan, XrefFormat,
@@ -53,5 +57,6 @@ pub use include_paths::{
 pub use observations::{Observations, Observed, unobserved};
 pub use observing::ObservingFileSystem;
 pub use relations_file::{RELATIONS_FILE, RelationEntry, RelationsFile, parse_relations_file};
+pub use routes_config::{ConventionKind, HttpMethod, RouteConvention, RoutesConfig};
 pub use run_config::{RunConfig, RunMode};
 pub use workspace::Workspace;

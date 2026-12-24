@@ -434,6 +434,13 @@ impl FnRule {
         self
     }
 
+    /// Run the rule through `check`, which reads what the run shares, such
+    /// as the expression index, so the rule walks nothing of its own.
+    pub(crate) const fn with_shared(mut self, check: CallsFn) -> Self {
+        self.body = Body::Calls(check);
+        self
+    }
+
     /// [`over_effects`](Self::over_effects) for a rule that reads the field
     /// facts of the effects. A run with no such rule enabled does not compute
     /// them.
@@ -728,7 +735,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         )
         .with_default_severity(Severity::Error),
         extent_out_of_range::run,
-    ),
+    )
+    .with_shared(extent_out_of_range::check),
     FnRule::new(
         RuleMeta::new(
             LINT0008,
@@ -1437,7 +1445,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         json_write_output::DESCRIPTION,
         json_write_output::DEFAULT_SEVERITY,
         json_write_output::run,
-    ),
+    )
+    .with_shared(json_write_output::check),
     strict_rule(
         PF003,
         empty_then::NAME,
@@ -1461,7 +1470,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         app_error_without_number::DESCRIPTION,
         app_error_without_number::DEFAULT_SEVERITY,
         app_error_without_number::run,
-    ),
+    )
+    .with_shared(app_error_without_number::check),
     strict_rule(
         PF006,
         buffer_compare_mode::NAME,
@@ -1469,7 +1479,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         buffer_compare_mode::DESCRIPTION,
         buffer_compare_mode::DEFAULT_SEVERITY,
         buffer_compare_mode::run,
-    ),
+    )
+    .with_shared(buffer_compare_mode::check),
     strict_rule(
         PF007,
         set_parameter_output::NAME,
@@ -1477,7 +1488,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         set_parameter_output::DESCRIPTION,
         set_parameter_output::DEFAULT_SEVERITY,
         set_parameter_output::run,
-    ),
+    )
+    .with_shared(set_parameter_output::check),
     strict_rule(
         PF008,
         find_next_not_caught::NAME,
@@ -1501,7 +1513,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         time_format_decimal::DESCRIPTION,
         time_format_decimal::DEFAULT_SEVERITY,
         time_format_decimal::run,
-    ),
+    )
+    .with_shared(time_format_decimal::check),
     FnRule {
         meta: RuleMeta::new(
             HD006,

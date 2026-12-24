@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::build_config::BuildConfig;
 use crate::dotnet_config::DotnetConfig;
+use crate::routes_config::RoutesConfig;
 use crate::run_config::RunConfig;
 
 /// Top-level configuration deserialized from `oxabl.toml`.
@@ -33,6 +34,10 @@ pub struct WorkspaceConfig {
     /// Where the catalog of .NET types comes from (`[dotnet]`).
     #[serde(default)]
     pub dotnet: DotnetConfig,
+
+    /// Where the API model finds the HTTP routes (`[routes]`).
+    #[serde(default)]
+    pub routes: RoutesConfig,
 }
 
 /// The `[workspace]` section of `oxabl.toml`.
@@ -1161,6 +1166,7 @@ impl WorkspaceConfig {
             build: BuildConfig::default(),
             run: RunConfig::default(),
             dotnet: DotnetConfig::default(),
+            routes: RoutesConfig::default(),
         }
     }
 
@@ -1234,6 +1240,7 @@ impl WorkspaceConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ConventionKind, HttpMethod};
     use oxabl_common::LintRuleRef;
 
     fn style_of(table: &str) -> Result<StyleGuide, String> {
@@ -1285,6 +1292,77 @@ mod tests {
         assert!(style_of("preset = 3\n").is_err());
         assert!(style_of("preset = \"oestandards\"\nindent_sise = 2\n").is_err());
         assert!(style_of("preset = \"oestandards\"\nindent_size = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn routes_table_reads_its_places_and_conventions() {
+        let toml = r#"
+[workspace]
+name = "p"
+
+[routes]
+handlers = ["web"]
+instances = ["pas/dev"]
+properties = ["conf/openedge.properties"]
+
+[[routes.convention]]
+class = "app.api.{name}Handler"
+uri = "/api/{name}/{id}"
+methods = ["PUT", "GET", "PUT"]
+
+[[routes.convention]]
+program = "web/{file_path}.p"
+uri = "/legacy/{file_path}"
+"#;
+        let routes = WorkspaceConfig::from_toml(toml).unwrap().routes;
+        assert_eq!(routes.handlers, [PathBuf::from("web")]);
+        assert_eq!(routes.instances, [PathBuf::from("pas/dev")]);
+        assert_eq!(
+            routes.properties,
+            [PathBuf::from("conf/openedge.properties")]
+        );
+        let [class, program] = routes.convention.as_slice() else {
+            panic!("{routes:?}");
+        };
+        assert_eq!(class.kind(), ConventionKind::Class);
+        assert_eq!(class.methods(), [HttpMethod::Get, HttpMethod::Put]);
+        assert_eq!(class.capture("App.Api.OrderHandler"), Some("Order"));
+        assert_eq!(class.capture("app.api.sub.OrderHandler"), None);
+        assert_eq!(class.capture("app.api.Handler"), None);
+        assert_eq!(class.uri("Order"), "/api/Order/{id}");
+        assert_eq!(program.kind(), ConventionKind::Program);
+        assert_eq!(program.capture("web/a/b.p"), Some("a/b"));
+        assert_eq!(program.capture("lib/a.p"), None);
+        assert_eq!(program.capture("web/a.w"), None);
+    }
+
+    #[test]
+    fn a_route_convention_that_is_not_understood_is_an_error_with_its_place() {
+        for (table, says) in [
+            (
+                "class = \"a.{n}\"\nprogram = \"{n}.p\"\nuri = \"/{n}\"",
+                "one of them",
+            ),
+            ("uri = \"/{n}\"", "one of them"),
+            ("class = \"a.*\"\nuri = \"/{n}\"", "not understood"),
+            ("class = \"a.{n}*\"\nuri = \"/{n}\"", "not understood"),
+            ("class = \"a.{n}{m}\"\nuri = \"/{n}\"", "not understood"),
+            ("class = \"a.{}\"\nuri = \"/{n}\"", "not understood"),
+            ("class = \"a.{n-m}\"\nuri = \"/{n-m}\"", "not understood"),
+            ("class = \"a.{n}\"\nuri = \"/x\"", "once"),
+            ("class = \"a.{n}\"\nuri = \"/{n}/{n}\"", "once"),
+            ("class = \"a.{n}\"\nuri = \"x/{n}\"", "start with `/`"),
+            (
+                "class = \"a.{n}\"\nuri = \"/{n}\"\nmethods = [\"get\"]",
+                "get",
+            ),
+            ("class = \"a.{n}\"\nuri = \"/{n}\"\nverbs = []", "verbs"),
+        ] {
+            let toml = format!("[workspace]\nname = \"p\"\n\n[[routes.convention]]\n{table}\n");
+            let error = WorkspaceConfig::from_toml(&toml).unwrap_err();
+            assert!(error.contains(says), "{table}: {error}");
+            assert!(error.contains("line "), "{table}: {error}");
+        }
     }
 
     #[test]

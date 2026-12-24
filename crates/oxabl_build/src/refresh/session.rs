@@ -19,7 +19,7 @@ use super::snapshot::SnapshotFs;
 use super::walk::walk_units;
 use crate::config::BuildWorkspace;
 use crate::paths::PathMap;
-use crate::store::{Analysis, FileRow, Loaded, Reading, tracked};
+use crate::store::{Analysis, FileRow, Loaded, Reading, StoreError, tracked};
 use oxabl_pipeline::tokens::TokenKey;
 
 /// What a caller needs from a refresh besides the store changes.
@@ -44,11 +44,6 @@ pub fn run(
     let config = &workspace.config;
     let observed_ns = now_ns();
     let paths = PathMap::new(&settings.root, settings.dlc.as_deref());
-    let loaded = match reading {
-        Some(reading) => reading.load()?,
-        None => Loaded::empty(),
-    };
-    let generation = loaded.generation + 1;
     // The build already resolved `OXABL_DLC_SOURCES` into its settings; the
     // analysis uses the same directory.
     let overrides = ConfigOverrides {
@@ -74,6 +69,20 @@ pub fn run(
         .chain(&schema_warnings)
         .map(ToString::to_string)
         .collect();
+    // The walk needs the configuration only, so it runs while the store loads.
+    let (loaded, units) = std::thread::scope(|scope| {
+        let walk = scope.spawn(|| walk_units(settings, &paths, &pipeline.root_extensions));
+        let loaded = match reading {
+            Some(reading) => reading.load(),
+            None => Ok(Loaded::empty()),
+        };
+        let units = walk
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (loaded, units)
+    });
+    let loaded = loaded?;
+    let generation = loaded.generation + 1;
     let (binary, binary_row) = executable_hash(loaded.binary.as_ref(), observed_ns);
     let layout = &pipeline.schema_layout;
     let identity = analysis_identity(&binary, config, settings, &schema_files, layout);
@@ -87,7 +96,7 @@ pub fn run(
         .map(|(id, _)| *id)
         .collect();
 
-    let units = walk_units(settings, &paths, &pipeline.root_extensions)?;
+    let units = units?;
     let unit_ids: Vec<u32> = units
         .iter()
         .map(|u| interner.intern(&u.canonical))
@@ -152,7 +161,16 @@ pub fn run(
         }))
         .collect();
     let mut files = Files::new(observed_ns, generation);
-    files.probe_all(jobs, &mut old_rows, &snapshot);
+    // A request for the graph or the keys reads every analysis, so they are
+    // read while the files are probed.
+    let early = std::thread::scope(|scope| {
+        let probing = scope.spawn(|| files.probe_all(jobs, &mut old_rows, &snapshot));
+        let early = (request.need_graph || request.need_keys).then(|| read_analyses(reading));
+        if let Err(panic) = probing.join() {
+            std::panic::resume_unwind(panic);
+        }
+        early
+    });
     let orphan_rows: Vec<u32> = old_rows.keys().copied().collect();
 
     let mut listings = Listings::check(
@@ -176,12 +194,7 @@ pub fn run(
     let fs = ObservingFileSystem::new(CachedFileSystem::new(snapshot));
     let mut analyses = Analyses::default();
     if !skipped {
-        let mut old: FxHashMap<u32, Analysis> = FxHashMap::default();
-        if let Some(reading) = reading {
-            for (id, stored) in reading.analyses()? {
-                old.insert(id, stored.decode()?);
-            }
-        }
+        let old = early.unwrap_or_else(|| read_analyses(reading))?;
         let cutoff = Cutoff::new(&files, &interner, &pipeline.preprocessor);
         let affected: FxHashSet<u32> = files
             .changed
@@ -259,4 +272,15 @@ pub fn run(
     });
     outcome.warnings = warnings;
     Ok(outcome)
+}
+
+/// Every analysis of the store, decoded.
+fn read_analyses(reading: Option<&Reading<'_>>) -> Result<FxHashMap<u32, Analysis>, StoreError> {
+    let mut old = FxHashMap::default();
+    if let Some(reading) = reading {
+        for (id, stored) in reading.analyses()? {
+            old.insert(id, stored.decode()?);
+        }
+    }
+    Ok(old)
 }

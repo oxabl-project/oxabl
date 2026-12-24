@@ -6281,6 +6281,18 @@ fn parse_define_temp_table_like_validate() {
 }
 
 #[test]
+fn parse_define_temp_table_reference_only_like() {
+    let source = "DEFINE TEMP-TABLE tt NO-UNDO REFERENCE-ONLY LIKE Customer.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
+    let StatementKind::DefineTempTable(def) = stmt.kind else {
+        panic!("Expected DefineTempTable statement");
+    };
+    assert!(def.like_table.is_some());
+}
+
+#[test]
 fn parse_define_temp_table_like_use_index() {
     let source =
         "DEFINE TEMP-TABLE tt LIKE Customer USE-INDEX CustNum USE-INDEX CountryPost AS PRIMARY.";
@@ -17654,4 +17666,12 @@ fn an_unknown_head_of_a_value_operand_statement_stays_skipped() {
             stmts[0].kind
         );
     }
+}
+
+#[test]
+fn the_first_comment_after_the_leading_ones_is_found() {
+    let tokens = tokenize("/*a*/ /*b*/ /*c*/ x = 1. /*d*/ y = 2.");
+    assert_eq!(super::comment_places(&tokens), (3, Some(7)));
+    let tokens = tokenize("/*a*/ x = 1.");
+    assert_eq!(super::comment_places(&tokens), (1, None));
 }

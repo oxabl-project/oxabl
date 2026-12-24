@@ -488,6 +488,10 @@ of the first pass, about the same again. To do it, one of these must hold:
 None of these is a part of the raw unit. #251 stays open with this as its
 design.
 
+One product is kept: the calls of each file (`FileCalls`). The first pass of a lint run extracts them for the files whose effects it computes and for the files that have a `RUN`, and the lint of the file takes them from the summaries (`CalleeSummaries::take_file_calls`) instead of walking the file again. The summaries keep a list only for a file that the run lints: no one takes the list of a file that is read because another one runs it. A kept list is the same as a new one because `FileCalls::extract` reads only the expanded text, its tokens and its tree. The tokens are a function of the text, and the tree is a function of the tokens and the text (the pass parses without the comment table, which changes no statement). The lint gets the summaries of a file only when the fingerprint of its expansion (the text is part of it) is the one the pass read, so an edited file extracts its calls again. No rule setting, schema or thread count is an input. The bytes kept are bounded by the lists of the files that the run has not linted yet: the lint of a file takes its list and frees it with the rest of the file's analysis. A list has at most `MAX_SITES` calls and blockers.
+
+The other products of the first pass are not kept. The lint needs effects with field facts where the pass computes them without (`Detail::Tables`), and a kept tree, flow graphs or scopes would grow the peak by the size of the analysis of the workspace.
+
 ## One read of each file
 
 Issue #914 (section 2 of #912). A run reads and decodes each shared include one time, and asks one time whether a path exists. A run is one `oxabl check`, one pass of `check --watch`, `oxabl effects` or `db check`, one workspace pass of the daemon, or one `oxabl build` refresh. Before, each analysis read its includes again: on a generated workspace of 14,380 files, one `check` opened 287,000 files and made 870,000 `statx` calls.

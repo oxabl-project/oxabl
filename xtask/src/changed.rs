@@ -126,8 +126,11 @@ const WINDOWS_CLI_MODULES: [&str; 6] = [
 pub const CLI_TARGET: &str = "cli_tests";
 
 /// Crates that derive the schema of `oxabl.toml`, and the crates that feed its rule list.
-const SCHEMA_CRATES: [&str; 5] = [
+/// `oxabl_apimodel` derives the schema of its own model, which its tests compare; it is here
+/// because every crate that derives a schema is.
+const SCHEMA_CRATES: [&str; 6] = [
     UMBRELLA,
+    "oxabl_apimodel",
     "oxabl_workspace",
     "oxabl_style",
     "oxabl_lint",

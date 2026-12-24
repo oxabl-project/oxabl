@@ -71,6 +71,15 @@ pub trait Analysis {
         false
     }
 
+    /// Whether [`transfer_edge`](Self::transfer_edge) over `edge` turns `fact`
+    /// into a fact that [`join`](Self::join) ignores, as for the fact of a
+    /// node that no path has reached. A forward solve then skips the edge and
+    /// copies nothing. Defaults to no.
+    fn unreached(&self, cfg: &Cfg, edge: &Edge, fact: &Self::Fact) -> bool {
+        let _ = (cfg, edge, fact);
+        false
+    }
+
     /// The work of one visit of a node whose joined fact is `fact`, charged
     /// against [`Limits::work`]. A visit clones, joins and compares facts, so a
     /// fact that grows with the unit should return its size here. Defaults to
@@ -328,24 +337,37 @@ pub fn solve_before<A: Analysis>(
     let mut incoming = initial.clone();
     while let Some(node) = work.pop() {
         budget = budget.checked_sub(1).ok_or(Exhausted)?;
-        fact.clone_from(if node == cfg.entry() {
-            &boundary
-        } else {
-            &initial
-        });
+        // Whether `fact` holds the boundary or an edge yet.
+        let mut filled = node == cfg.entry();
+        if filled {
+            fact.clone_from(&boundary);
+        }
         // A join is idempotent: the edges that give one fact count once.
         let mut discarded = false;
         for e in cfg.predecessors(node) {
             let source = &before[e.from.index()];
+            if a.unreached(cfg, e, source) {
+                continue;
+            }
             if a.discards(e, source) {
                 if discarded {
                     continue;
                 }
                 discarded = true;
             }
-            incoming.clone_from(source);
-            a.transfer_edge(cfg, e.from, e, &mut incoming);
-            a.join(&mut fact, &incoming);
+            if filled {
+                incoming.clone_from(source);
+                a.transfer_edge(cfg, e.from, e, &mut incoming);
+                a.join(&mut fact, &incoming);
+            } else {
+                // The initial value is the identity of the join.
+                filled = true;
+                fact.clone_from(source);
+                a.transfer_edge(cfg, e.from, e, &mut fact);
+            }
+        }
+        if !filled {
+            fact.clone_from(&initial);
         }
         if heads.contains(node.index()) {
             a.join(&mut fact, &before[node.index()]);
@@ -424,10 +446,25 @@ fn solve_backward<A: Analysis>(
 }
 
 /// A fixed-size set of small integers.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct BitSet {
     words: Vec<u64>,
     len: usize,
+}
+
+impl Clone for BitSet {
+    fn clone(&self) -> Self {
+        BitSet {
+            words: self.words.clone(),
+            len: self.len,
+        }
+    }
+
+    /// Reuses the words: a solve copies a fact for each edge it takes.
+    fn clone_from(&mut self, source: &Self) {
+        self.words.clone_from(&source.words);
+        self.len = source.len;
+    }
 }
 
 impl BitSet {
@@ -545,6 +582,16 @@ impl BitSet {
 #[cfg(test)]
 mod tests {
     use super::BitSet;
+
+    #[test]
+    fn a_copy_into_a_set_keeps_its_buffer() {
+        let source = BitSet::new_full(200);
+        let mut set = BitSet::new_empty(200);
+        let buffer = set.words.as_ptr();
+        set.clone_from(&source);
+        assert_eq!(set.words.as_ptr(), buffer);
+        assert_eq!(set, source);
+    }
 
     #[test]
     fn the_first_member_from_a_place_is_never_one_before_it() {

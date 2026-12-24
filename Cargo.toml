@@ -32,6 +32,7 @@ members = [
     "crates/oxabl_dap",
     "crates/oxabl_sys",
     "crates/oxabl_dotnet",
+    "crates/oxabl_apimodel",
     "crates/oxabl_bench",
     "xtask",
 ]

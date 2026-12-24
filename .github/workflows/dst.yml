@@ -36,8 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       - name: Run seeded simulation sweep
         env:
           SHARD: ${{ matrix.shard }}

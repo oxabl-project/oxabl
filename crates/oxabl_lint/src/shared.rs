@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::rules::class_buffer::ClassBuffers;
+use crate::rules::expression_index::ExpressionIndex;
 use crate::rules::record_state::Statements;
 
 use oxabl_ast::StmtList;
@@ -39,6 +40,7 @@ pub struct RunShared<'a> {
     nulls: OnceCell<FileNulls>,
     class_buffers: OnceCell<Option<ClassBuffers>>,
     statements: OnceCell<Statements>,
+    expressions: OnceCell<ExpressionIndex>,
     null_values: OnceCell<FileNulls>,
     null_fields: OnceCell<FileNulls>,
 }
@@ -46,6 +48,13 @@ pub struct RunShared<'a> {
 /// Answers in expanded byte coordinates. Missing and partial answers are Unknown.
 pub trait CalleeSummaries {
     fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary>;
+
+    /// The calls of the file, when the pass that made the summaries extracted
+    /// them from the same expanded text. They are given once: the run that
+    /// takes them frees them with the rest of the file's analysis.
+    fn take_file_calls(&self) -> Option<FileCalls> {
+        None
+    }
 }
 
 impl<'a> RunShared<'a> {
@@ -72,6 +81,12 @@ impl<'a> RunShared<'a> {
     /// The complete or partial summary of the callee at this call site.
     pub fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary> {
         self.summaries?.callee_summary(at)
+    }
+
+    /// The expressions of the file by kind, from one walk.
+    pub(crate) fn expressions(&self, program: StmtList, ctx: &AnalysisContext) -> &ExpressionIndex {
+        self.expressions
+            .get_or_init(|| ExpressionIndex::of(program, ctx.pools))
     }
 
     /// Each statement with the records and references it holds.
@@ -161,8 +176,19 @@ impl<'a> RunShared<'a> {
 
     /// The calls the file makes and what each one calls, extracted once.
     pub fn calls(&self, program: StmtList, ctx: &AnalysisContext) -> &FileCalls {
-        self.calls
-            .get_or_init(|| FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx)))
+        self.calls.get_or_init(|| {
+            self.summaries
+                .and_then(|s| s.take_file_calls())
+                .unwrap_or_else(|| {
+                    FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx))
+                })
+        })
+    }
+
+    /// The calls, for a holder that keeps them after the run. `None` when
+    /// nothing asked for them.
+    pub fn into_calls(self) -> Option<FileCalls> {
+        self.calls.into_inner()
     }
 
     /// The failed finds of the file and the field references they reach,

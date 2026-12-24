@@ -1,0 +1,1058 @@
+{
+  "format_version": 1,
+  "includes": [
+    {
+      "defines": [
+        {
+          "name": "note",
+          "place": {
+            "column": 1,
+            "file": "src/acme/state.i",
+            "line": 3
+          },
+          "scope": "scoped"
+        }
+      ],
+      "doc": {
+        "body": "The state of a greeter.",
+        "raw": "/** The state of a greeter. */",
+        "summary": "The state of a greeter."
+      },
+      "included_by": [
+        "src/acme/Greeter.cls"
+      ],
+      "named_references": [
+        {
+          "name": "note",
+          "optional": true
+        }
+      ],
+      "path": "src/acme/state.i",
+      "positional_arguments": [
+        1
+      ]
+    }
+  ],
+  "programs": [
+    {
+      "complete": false,
+      "data": [
+        {
+          "access": "private",
+          "complete": true,
+          "kind": "temp_table",
+          "name": "ttOut",
+          "place": {
+            "column": 19,
+            "file": "src/run.p",
+            "line": 5
+          },
+          "table": {
+            "fields": [
+              {
+                "format": ">>>>9",
+                "from": "Customer",
+                "label": "Cust Num",
+                "name": "CustNum",
+                "type": {
+                  "data_type": "INTEGER"
+                }
+              },
+              {
+                "from": "Customer",
+                "name": "Name",
+                "type": {
+                  "data_type": "CHARACTER"
+                }
+              }
+            ],
+            "indexes": [
+              {
+                "fields": [
+                  {
+                    "name": "CustNum"
+                  }
+                ],
+                "from": "Customer",
+                "name": "CustNum",
+                "primary": true,
+                "unique": true
+              }
+            ],
+            "like": "Customer"
+          }
+        },
+        {
+          "access": "private",
+          "complete": false,
+          "incomplete": [
+            "unresolved_like"
+          ],
+          "kind": "temp_table",
+          "name": "ttLost",
+          "place": {
+            "column": 19,
+            "file": "src/run.p",
+            "line": 6
+          },
+          "table": {
+            "like": "Missing"
+          }
+        }
+      ],
+      "incomplete": [
+        "include_not_read"
+      ],
+      "parameters": [
+        {
+          "form": "value",
+          "mode": "input",
+          "name": "pId",
+          "type": {
+            "data_type": "INTEGER"
+          }
+        },
+        {
+          "form": "table",
+          "mode": "output",
+          "name": "ttOut"
+        }
+      ],
+      "routines": [
+        {
+          "access": "public",
+          "complete": true,
+          "declared_in": "SUPER",
+          "kind": "function",
+          "name": "other",
+          "place": {
+            "column": 10,
+            "file": "src/run.p",
+            "line": 9
+          },
+          "type": {
+            "data_type": "CHARACTER"
+          }
+        },
+        {
+          "access": "public",
+          "complete": true,
+          "declared_in": "hProc",
+          "kind": "function",
+          "maps_to": "near",
+          "name": "far",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "x",
+              "type": {
+                "data_type": "INTEGER"
+              }
+            }
+          ],
+          "place": {
+            "column": 10,
+            "file": "src/run.p",
+            "line": 10
+          },
+          "type": {
+            "data_type": "LOGICAL"
+          }
+        },
+        {
+          "access": "private",
+          "complete": true,
+          "doc": {
+            "body": "Saves the name.",
+            "raw": "/*------------------------------------------------------------------------------\n    Purpose: Saves the name.\n    Parameters:  <none>\n  ------------------------------------------------------------------------------*/",
+            "summary": "Saves the name."
+          },
+          "kind": "procedure",
+          "name": "save",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "pName",
+              "type": {
+                "data_type": "CHARACTER"
+              }
+            }
+          ],
+          "place": {
+            "column": 11,
+            "file": "src/run.p",
+            "line": 12
+          }
+        },
+        {
+          "access": "public",
+          "complete": true,
+          "external": {
+            "library": "kernel32.dll",
+            "ordinal": 4
+          },
+          "kind": "procedure",
+          "name": "beep",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "freq",
+              "type": {
+                "data_type": "LONG"
+              }
+            }
+          ],
+          "place": {
+            "column": 11,
+            "file": "src/run.p",
+            "line": 20
+          }
+        },
+        {
+          "access": "public",
+          "complete": true,
+          "kind": "function",
+          "name": "total",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "pId",
+              "type": {
+                "data_type": "INTEGER"
+              }
+            }
+          ],
+          "place": {
+            "column": 10,
+            "file": "src/run.p",
+            "line": 24
+          },
+          "type": {
+            "data_type": "DECIMAL"
+          }
+        }
+      ],
+      "shared": [
+        {
+          "complete": true,
+          "kind": "variable",
+          "name": "gName",
+          "place": {
+            "column": 35,
+            "file": "src/run.p",
+            "line": 3
+          },
+          "scope": "new_global",
+          "type": {
+            "data_type": "CHARACTER"
+          }
+        },
+        {
+          "complete": true,
+          "kind": "stream",
+          "name": "sOut",
+          "place": {
+            "column": 22,
+            "file": "src/run.p",
+            "line": 4
+          },
+          "scope": "shared"
+        }
+      ],
+      "unit": "src/run.p"
+    },
+    {
+      "complete": true,
+      "parameters": [
+        {
+          "form": "value",
+          "mode": "input",
+          "name": "pTitle",
+          "type": {
+            "data_type": "CHARACTER"
+          }
+        }
+      ],
+      "unit": "src/view.w"
+    }
+  ],
+  "route_problems": [
+    {
+      "kind": "invalid_entry",
+      "place": {
+        "column": 5,
+        "file": "web/shop.handlers",
+        "line": 7
+      }
+    }
+  ],
+  "routes": [
+    {
+      "class": "${WEB.defaultHandler}",
+      "complete": false,
+      "incomplete": [
+        "class_reference"
+      ],
+      "is_default": true,
+      "source": {
+        "kind": "openedge_properties",
+        "place": {
+          "column": 1,
+          "file": "conf/openedge.properties",
+          "line": 3
+        }
+      },
+      "web_app": "store"
+    },
+    {
+      "class": "acme.Orders",
+      "complete": true,
+      "operations": [
+        {
+          "class": "acme.Orders",
+          "member": "HandleGet",
+          "method": "GET"
+        }
+      ],
+      "order": 1,
+      "path": "/web/legacy",
+      "source": {
+        "kind": "openedge_properties",
+        "place": {
+          "column": 1,
+          "file": "conf/openedge.properties",
+          "line": 2
+        }
+      },
+      "uri": "/legacy",
+      "web_app": "store"
+    },
+    {
+      "complete": true,
+      "operations": [
+        {
+          "method": "GET"
+        }
+      ],
+      "path": "/web/run/run",
+      "program": "src/run.p",
+      "source": {
+        "kind": "convention",
+        "place": {
+          "column": 1,
+          "file": "src/run.p",
+          "line": 1
+        }
+      },
+      "uri": "/run/run"
+    },
+    {
+      "class": "acme.Gone",
+      "complete": false,
+      "incomplete": [
+        "class_not_found"
+      ],
+      "path": "/web/shop/gone",
+      "service": "shop",
+      "source": {
+        "kind": "handlers",
+        "place": {
+          "column": 5,
+          "file": "web/shop.handlers",
+          "line": 6
+        }
+      },
+      "uri": "/gone"
+    },
+    {
+      "class": "acme.Orders",
+      "complete": true,
+      "is_disabled": true,
+      "operations": [
+        {
+          "class": "acme.Orders",
+          "member": "HandleGet",
+          "method": "GET"
+        },
+        {
+          "method": "PUT"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "id",
+          "pattern": "[0-9]+"
+        }
+      ],
+      "path": "/web/shop/orders/{id}",
+      "service": "shop",
+      "source": {
+        "kind": "handlers",
+        "place": {
+          "column": 5,
+          "file": "web/shop.handlers",
+          "line": 5
+        }
+      },
+      "uri": "/orders/{id:[0-9]+}"
+    }
+  ],
+  "types": [
+    {
+      "complete": true,
+      "is_abstract": true,
+      "kind": "class",
+      "members": [
+        {
+          "access": "public",
+          "complete": true,
+          "is_abstract": true,
+          "kind": "method",
+          "name": "Run",
+          "place": {
+            "column": 31,
+            "file": "src/acme/Base.cls",
+            "line": 2
+          }
+        }
+      ],
+      "name": "acme.Base",
+      "place": {
+        "column": 7,
+        "file": "src/acme/Base.cls",
+        "line": 1
+      },
+      "unit": "src/acme/Base.cls"
+    },
+    {
+      "complete": true,
+      "is_flags": true,
+      "kind": "enum",
+      "name": "acme.Color",
+      "place": {
+        "column": 6,
+        "file": "src/acme/Color.cls",
+        "line": 1
+      },
+      "unit": "src/acme/Color.cls",
+      "values": [
+        {
+          "doc": {
+            "body": "Like blood.",
+            "raw": "/** Like blood. */",
+            "summary": "Like blood."
+          },
+          "name": "Red",
+          "place": {
+            "column": 5,
+            "file": "src/acme/Color.cls",
+            "line": 4
+          }
+        },
+        {
+          "name": "Green",
+          "place": {
+            "column": 9,
+            "file": "src/acme/Color.cls",
+            "line": 4
+          },
+          "value": "4"
+        },
+        {
+          "name": "Blue",
+          "place": {
+            "column": 19,
+            "file": "src/acme/Color.cls",
+            "line": 4
+          }
+        }
+      ]
+    },
+    {
+      "complete": true,
+      "doc": {
+        "body": "Greets [who is there] with a [Color], by [Greeter:Greet].",
+        "findings": [
+          {
+            "kind": "unresolved_link",
+            "name": "Color"
+          }
+        ],
+        "links": [
+          {
+            "text": "Color"
+          },
+          {
+            "member": "Greet",
+            "text": "Greeter:Greet",
+            "type": "acme.Greeter"
+          }
+        ],
+        "raw": "/// Greets [who is there] with a [Color], by [Greeter:Greet].",
+        "summary": "Greets [who is there] with a [Color], by [Greeter:Greet]."
+      },
+      "implements": [
+        {
+          "name": "acme.IGreets",
+          "resolved": "acme.IGreets"
+        }
+      ],
+      "inherits": [
+        {
+          "name": "acme.Base",
+          "resolved": "acme.Base"
+        }
+      ],
+      "is_final": true,
+      "is_serializable": true,
+      "kind": "class",
+      "members": [
+        {
+          "access": "private",
+          "complete": true,
+          "kind": "variable",
+          "name": "mName",
+          "place": {
+            "column": 1,
+            "file": "src/acme/state.i",
+            "line": 5
+          },
+          "type": {
+            "data_type": "CHARACTER"
+          }
+        },
+        {
+          "access": "private",
+          "complete": true,
+          "kind": "temp_table",
+          "name": "ttCust",
+          "place": {
+            "column": 21,
+            "file": "src/acme/Greeter.cls",
+            "line": 5
+          },
+          "table": {
+            "fields": [
+              {
+                "doc": {
+                  "body": "The key.",
+                  "raw": "/** The key. */",
+                  "summary": "The key."
+                },
+                "format": ">>>>9",
+                "label": "Cust Num",
+                "like": "Customer.CustNum",
+                "name": "num",
+                "place": {
+                  "column": 11,
+                  "file": "src/acme/Greeter.cls",
+                  "line": 6
+                },
+                "serialize_name": "id",
+                "type": {
+                  "data_type": "INTEGER"
+                }
+              },
+              {
+                "extent": {
+                  "size": 2
+                },
+                "initial": [
+                  "a",
+                  "b"
+                ],
+                "name": "tags",
+                "place": {
+                  "column": 11,
+                  "file": "src/acme/Greeter.cls",
+                  "line": 7
+                },
+                "serialize_hidden": true,
+                "type": {
+                  "data_type": "CHARACTER"
+                }
+              },
+              {
+                "format": "x(20)",
+                "label": "Note",
+                "name": "note",
+                "place": {
+                  "column": 11,
+                  "file": "src/acme/Greeter.cls",
+                  "line": 8
+                },
+                "type": {
+                  "data_type": "CHARACTER"
+                },
+                "xml_node_name": "memo",
+                "xml_node_type": "ATTRIBUTE"
+              }
+            ],
+            "indexes": [
+              {
+                "fields": [
+                  {
+                    "descending": true,
+                    "name": "num"
+                  }
+                ],
+                "name": "byNum",
+                "primary": true,
+                "unique": true
+              }
+            ],
+            "serialization": {
+              "namespace_uri": "urn:acme",
+              "serialize_name": "customers"
+            }
+          }
+        },
+        {
+          "access": "private",
+          "complete": true,
+          "kind": "temp_table",
+          "name": "ttOrder",
+          "place": {
+            "column": 21,
+            "file": "src/acme/Greeter.cls",
+            "line": 10
+          },
+          "table": {
+            "fields": [
+              {
+                "format": ">>>>9",
+                "from": "Customer",
+                "label": "Cust Num",
+                "name": "CustNum",
+                "type": {
+                  "data_type": "INTEGER"
+                }
+              },
+              {
+                "from": "Customer",
+                "name": "Name",
+                "type": {
+                  "data_type": "CHARACTER"
+                }
+              },
+              {
+                "name": "ordNum",
+                "place": {
+                  "column": 11,
+                  "file": "src/acme/Greeter.cls",
+                  "line": 11
+                },
+                "type": {
+                  "data_type": "INTEGER"
+                }
+              }
+            ],
+            "indexes": [
+              {
+                "fields": [
+                  {
+                    "name": "CustNum"
+                  }
+                ],
+                "from": "Customer",
+                "name": "CustNum",
+                "primary": true,
+                "unique": true
+              }
+            ],
+            "like": "Customer"
+          }
+        },
+        {
+          "access": "private",
+          "complete": true,
+          "dataset": {
+            "buffers": [
+              "ttCust",
+              "ttOrder"
+            ],
+            "relations": [
+              {
+                "child": "ttOrder",
+                "fields": [
+                  {
+                    "child": "CustNum",
+                    "parent": "num"
+                  }
+                ],
+                "foreign_key_hidden": true,
+                "name": "byCust",
+                "nested": true,
+                "parent": "ttCust"
+              }
+            ],
+            "serialization": {
+              "serialize_name": "orders"
+            }
+          },
+          "kind": "dataset",
+          "name": "dsCust",
+          "place": {
+            "column": 18,
+            "file": "src/acme/Greeter.cls",
+            "line": 12
+          }
+        },
+        {
+          "access": "private",
+          "buffer_for": "ttCust",
+          "complete": true,
+          "kind": "buffer",
+          "name": "bCust",
+          "place": {
+            "column": 17,
+            "file": "src/acme/Greeter.cls",
+            "line": 14
+          }
+        },
+        {
+          "access": "public",
+          "complete": true,
+          "kind": "event",
+          "name": "Greeted",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "who",
+              "type": {
+                "data_type": "CHARACTER"
+              }
+            }
+          ],
+          "place": {
+            "column": 23,
+            "file": "src/acme/Greeter.cls",
+            "line": 16
+          }
+        },
+        {
+          "access": "public",
+          "complete": true,
+          "get": {
+            "access": "public"
+          },
+          "is_static": true,
+          "kind": "property",
+          "name": "Count",
+          "place": {
+            "column": 33,
+            "file": "src/acme/Greeter.cls",
+            "line": 17
+          },
+          "set": {
+            "access": "private"
+          },
+          "type": {
+            "data_type": "INTEGER"
+          }
+        },
+        {
+          "access": "public",
+          "complete": true,
+          "kind": "constructor",
+          "name": "Greeter",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "pName",
+              "type": {
+                "data_type": "CHARACTER"
+              }
+            }
+          ],
+          "place": {
+            "column": 3,
+            "file": "src/acme/Greeter.cls",
+            "line": 19
+          }
+        },
+        {
+          "access": "public",
+          "annotations": [
+            {
+              "attributes": [
+                {
+                  "name": "type",
+                  "quoted": true,
+                  "value": "REST"
+                },
+                {
+                  "name": "path",
+                  "quoted": true,
+                  "value": "/greet"
+                }
+              ],
+              "name": "openapi.openedge.export"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "since",
+                  "quoted": true,
+                  "value": "2.0"
+                },
+                {
+                  "name": "message",
+                  "quoted": true,
+                  "value": "Use [Run]."
+                }
+              ],
+              "name": "Deprecated"
+            }
+          ],
+          "complete": true,
+          "doc": {
+            "body": "Says hello.",
+            "deprecated": {
+              "message": "Use [Run].",
+              "since": "2.0"
+            },
+            "findings": [
+              {
+                "kind": "unknown_param",
+                "name": "nobody"
+              }
+            ],
+            "params": [
+              {
+                "name": "who",
+                "text": "the name"
+              },
+              {
+                "name": "nobody",
+                "text": "there is no such parameter"
+              }
+            ],
+            "raw": "/**\n   * Says hello.\n   *\n   * @param who the name\n   * @param nobody there is no such parameter\n   * @return the greeting\n   * @throws Progress.Lang.AppError when it cannot\n   * @author somebody\n   */",
+            "returns": "the greeting",
+            "summary": "Says hello.",
+            "tags": [
+              {
+                "name": "author",
+                "text": "somebody"
+              }
+            ],
+            "throws": [
+              {
+                "text": "when it cannot",
+                "type": "Progress.Lang.AppError"
+              }
+            ]
+          },
+          "kind": "method",
+          "name": "Greet",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "who",
+              "type": {
+                "data_type": "CHARACTER"
+              }
+            }
+          ],
+          "place": {
+            "column": 27,
+            "file": "src/acme/Greeter.cls",
+            "line": 33
+          },
+          "type": {
+            "data_type": "CHARACTER"
+          }
+        },
+        {
+          "access": "public",
+          "complete": true,
+          "is_override": true,
+          "kind": "method",
+          "name": "Run",
+          "place": {
+            "column": 31,
+            "file": "src/acme/Greeter.cls",
+            "line": 37
+          }
+        },
+        {
+          "access": "protected",
+          "complete": true,
+          "kind": "method",
+          "name": "Fill",
+          "parameters": [
+            {
+              "by_reference": true,
+              "form": "table",
+              "mode": "input_output",
+              "name": "ttCust"
+            },
+            {
+              "bind": true,
+              "form": "dataset_handle",
+              "mode": "output",
+              "name": "hData"
+            },
+            {
+              "extent": {},
+              "form": "value",
+              "mode": "input",
+              "name": "totals",
+              "type": {
+                "data_type": "DECIMAL"
+              }
+            },
+            {
+              "append": true,
+              "form": "table_handle",
+              "mode": "input",
+              "name": "hTable"
+            }
+          ],
+          "place": {
+            "column": 25,
+            "file": "src/acme/Greeter.cls",
+            "line": 40
+          }
+        }
+      ],
+      "name": "acme.Greeter",
+      "place": {
+        "column": 7,
+        "file": "src/acme/Greeter.cls",
+        "line": 2
+      },
+      "unit": "src/acme/Greeter.cls"
+    },
+    {
+      "complete": true,
+      "kind": "interface",
+      "members": [
+        {
+          "access": "public",
+          "complete": true,
+          "kind": "method",
+          "name": "Greet",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "who",
+              "type": {
+                "data_type": "CHARACTER"
+              }
+            }
+          ],
+          "place": {
+            "column": 27,
+            "file": "src/acme/IGreets.cls",
+            "line": 2
+          },
+          "type": {
+            "data_type": "CHARACTER"
+          }
+        }
+      ],
+      "name": "acme.IGreets",
+      "place": {
+        "column": 11,
+        "file": "src/acme/IGreets.cls",
+        "line": 1
+      },
+      "unit": "src/acme/IGreets.cls"
+    },
+    {
+      "complete": true,
+      "inherits": [
+        {
+          "name": "OpenEdge.Web.WebHandler"
+        }
+      ],
+      "kind": "class",
+      "members": [
+        {
+          "access": "public",
+          "complete": true,
+          "is_override": true,
+          "kind": "method",
+          "name": "HandleGet",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "req",
+              "type": {
+                "class": "OpenEdge.Web.IWebRequest"
+              }
+            }
+          ],
+          "place": {
+            "column": 37,
+            "file": "src/acme/Orders.cls",
+            "line": 2
+          },
+          "type": {
+            "data_type": "INTEGER"
+          }
+        }
+      ],
+      "name": "acme.Orders",
+      "place": {
+        "column": 7,
+        "file": "src/acme/Orders.cls",
+        "line": 1
+      },
+      "unit": "src/acme/Orders.cls"
+    }
+  ],
+  "units": [
+    {
+      "kind": "class",
+      "parse": "parsed",
+      "path": "src/acme/Base.cls"
+    },
+    {
+      "kind": "enum",
+      "parse": "parsed",
+      "path": "src/acme/Color.cls"
+    },
+    {
+      "kind": "class",
+      "parse": "parsed",
+      "path": "src/acme/Greeter.cls"
+    },
+    {
+      "kind": "interface",
+      "parse": "parsed",
+      "path": "src/acme/IGreets.cls"
+    },
+    {
+      "kind": "class",
+      "parse": "parsed",
+      "path": "src/acme/Orders.cls"
+    },
+    {
+      "kind": "include",
+      "parse": "parsed",
+      "path": "src/acme/state.i"
+    },
+    {
+      "kind": "procedure",
+      "parse": "parsed",
+      "path": "src/run.p"
+    },
+    {
+      "kind": "window",
+      "parse": "parsed",
+      "path": "src/view.w"
+    }
+  ]
+}

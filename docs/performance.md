@@ -126,6 +126,34 @@ are the same on a loaded machine. They can differ by a few hundred between
 machines, libc versions and Rust toolchains: compare two commits on the same
 machine with the same toolchain.
 
+### The heap of a strict check
+
+The summaries of the programs that a run calls (`LintPipeline::build_run_effect_summaries`) live for the whole run. They keep no table of line starts, which only `explain` reads. On the generated `medium` workspace with `enable = ["strict"]`, `check -j 1` (DHAT on a build with the system allocator, `--cfg oxabl_system_allocator`), the heap peak went from 91.7 MB to 80.4 MB (-12%).
+
+The lint of a file takes the calls that this pass extracted for it, so `FileCalls::extract` does not walk the file again ([`shared-unit.md`](design/shared-unit.md), "The TX004 pass"). Generated `medium` and `erp`, strict, `-j 1`: instructions fell 3.5% (123.9 G to 119.6 G, and 1,646 G to 1,588 G). The heap peak of `medium` is 81.1 MB, 0.8% more, because a list lives from the pass to the lint of its file.
+
+### The solves of `oxabl_nulls`
+
+A solve joins the facts of the edges into a node on each visit, and a unit with many statements has a node with thousands of them: the `ERROR` handler of the routine, visited once in each sweep over the loops. Three rules keep the work of one edge small, in `oxabl_flow::dataflow`:
+
+- `Analysis::unreached` skips an edge from a node that no path has reached, where the analysis can tell (`oxabl_nulls::values`, a dead fact). Guard: `a_visit_takes_one_raise_edge_however_many_lead_to_it`.
+- The first edge of a visit is transferred into the joined fact itself, not into a copy that is then joined. Guard: `the_first_edge_into_a_node_is_not_joined`.
+- A fact that owns buffers implements `clone_from` so that it keeps them. The derived `Clone` does not. Guards: `a_copy_into_a_set_keeps_its_buffer` and `crates/oxabl_bench/tests/nulls_solve_alloc.rs`.
+
+On the generated workspaces with `enable = ["strict"]`, `check -j 1`, the instructions fell 5.8% on `medium` (124.5 G to 117.3 G) and 5.3% on `erp` (1,627 G to 1,540 G).
+
+### The walks of the lint rules
+
+A rule that walks the whole tree to look at one kind of expression costs about 0.6 G instructions on the generated `medium` workspace (`check -j 1`), whatever it then does: 0.5% of a strict check for each such rule. `RunShared::expressions` walks the tree once for a file and keeps its function calls, method calls, `NEW` expressions and subscripts, and six rules read it. On `medium` with `enable = ["strict"]` the instructions fell 2.6% (117.3 G to 114.2 G); the default check did not change (18.4 G).
+
+A rule that reports at the use site also costs in includes: an include that holds one of its findings is analysed once more alone, with every context-free rule, to see which findings the include reports itself. On the same workspace these runs are 3.0 G (2.6% of the strict run, 133 includes). Running only the rules of the findings there would save at most 1.6 G (1.4%), because the rest is the expansion, lex, parse, semantic analysis, flow and scopes that the finding itself needs.
+
+A new rule stays cheap when it reads what `RunShared` already has and walks nothing of its own:
+
+- A rule that looks at one kind of expression reads its list, and registers with `FnRule::with_shared`. Add a kind to `ExpressionIndex` (`rules/expression_index.rs`) rather than a walk. Guard: `shared_walk.rs` in `crates/oxabl_lint/tests/integration` fails when a strict run walks the expressions of a file more than twice.
+- A walk of statements only (`Visitor::EXPRESSIONS = false`) is much cheaper, about 0.2 G.
+- A rule gates on what it needs before it asks for any fact: a text test (`memptr-not-resized`), a type in the file (`lob-field-misuse`), a loaded schema (`extent-out-of-range`).
+
 ### CodSpeed's Memory instrument
 
 The job `codspeed-memory` runs the benches of `oxabl_lexer`, `oxabl_parser`,
@@ -466,25 +494,25 @@ perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/er
 
 ## Why a check needs more CPU time on many threads
 
-`check` on the `erp` workspace, release build, on a virtual machine with 24 cores and one thread for each core, with other work on it (load 16 to 20). Five alternated runs, smallest and median:
+`check` on the `erp` workspace, release build, on a virtual machine with 24 cores and one thread for each core, with other work on it (load 9 to 17). Five alternated runs, smallest and median:
 
 | `-j` | 1 | 2 | 4 | 8 | 16 | 24 |
 | --- | --- | --- | --- | --- | --- | --- |
-| wall, s | 22.8 / 25.4 | 12.9 / 13.4 | 6.1 / 6.6 | 3.27 / 3.28 | 2.06 / 2.20 | 2.26 / 2.36 |
-| CPU, s | 22.8 / 25.3 | 26.2 / 27.1 | 25.0 / 26.9 | 26.4 / 26.4 | 27.3 / 27.7 | 28.1 / 29.1 |
-| peak RSS, MB | 101 | 131 | 184 | 284 | 448 | 594 |
+| wall, s | 25.7 / 27.0 | 13.0 / 14.3 | 6.9 / 7.0 | 3.50 / 3.76 | 2.18 / 2.24 | 1.60 / 1.81 |
+| CPU, s | 25.5 / 26.7 | 26.7 / 29.2 | 28.2 / 28.4 | 28.8 / 30.0 | 30.0 / 31.5 | 30.0 / 30.7 |
+| peak RSS, MB | 99 | 131 | 185 | 273 | 343 | 434 |
 
-The CPU time at `-j 8` is about 16% above that of one thread. It is not a cost of the threads in one process:
+The CPU time at `-j 8` is about 12% above that of one thread. It is not a cost of the threads in one process:
 
-- The user instructions are equal (232.9 G and 233.1 G), so nothing spins.
-- One check takes 79 G user cycles with `-j 1`, 81.5 to 81.8 G with `-j 8`, and 81.3 to 82.9 G when eight separate `-j 1` processes run at once. Locks, the atom set, the allocator and shared cache lines cost nothing that this can see.
-- A program that only computes needs 6 to 12% more CPU time in total on 8 threads than on 1. That is the clock of the host.
-- The threads share the last-level cache: its misses go from 98 M to 139 M, as much as for separate processes or less.
-- The kernel time grows by 0.25 s. No thread waits: eight times the wall time is not above the CPU time.
+- The user instructions are equal (226.8 G and 227.0 G), so nothing spins.
+- One check takes a median of 78.6 G user cycles with `-j 1`, 80.2 G with `-j 8`, and 79.5 G when eight separate `-j 1` processes run at once. Locks, the atom set, the allocator and shared cache lines cost little or nothing that this can see.
+- A program that only computes needs about 9% more CPU time for each of eight copies than for one (median; load 25). That is the clock of the host.
+- The threads share the last-level cache. Its misses are the same at `-j 1` and `-j 8` within the spread (medians 244 M and 258 M), and fewer than for separate processes (302 M for each).
+- The kernel time grows by 0.5 s. No thread waits: eight times the wall time is about the CPU time, not above it by more than the spread.
 
 So measure the cost of many threads against that of as many processes (`perf stat -e cycles:u`), not against one thread. A machine with two threads for each core adds the cost of two threads on one core, which this host cannot show.
 
-Tried on `check -j 8` and left out, each under 2% of the wall and CPU time: the jemalloc settings `narenas`, `percpu_arena`, `thp`, `metadata_thp`, `dirty_decay_ms`, `tcache_max` and `background_thread` (`narenas:8` lowers the peak RSS by 13% and no time); buffers that a worker keeps from file to file (the whole allocator is 2.5% of the cycles); fewer `statx` calls (all kernel time is 2.8% of the CPU time); a different order of the files.
+Tried on `check -j 8` and left out, each under 2% of the wall and CPU time (measured on a busier host, not repeated): the jemalloc settings `narenas`, `percpu_arena`, `thp`, `metadata_thp`, `dirty_decay_ms`, `tcache_max` and `background_thread` (`narenas:8` lowers the peak RSS by 13% and no time); buffers that a worker keeps from file to file (the whole allocator is 2.5% of the cycles); fewer `statx` calls (all kernel time is 2.8% of the CPU time); a different order of the files.
 
 ## The lexer
 

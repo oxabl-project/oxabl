@@ -25,6 +25,7 @@ pub mod delete_not_in_finally;
 pub mod descending_inherited;
 pub mod dynamic_invoke;
 pub mod empty_then;
+pub(crate) mod expression_index;
 pub mod extent_out_of_range;
 pub mod field_after_failed_find;
 pub mod find_in_loop;

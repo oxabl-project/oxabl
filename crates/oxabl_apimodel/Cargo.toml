@@ -1,0 +1,38 @@
+[package]
+name = "oxabl_apimodel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A versioned model of the API of an ABL workspace, for the Oxabl ABL tooling suite"
+repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_apimodel"
+
+# Library crates only: a tool outside the repository takes this crate and gets
+# nothing of the command, the server or the daemon (`cargo xtask ci check`).
+[dependencies]
+oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
+oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
+oxabl_index = { path = "../oxabl_index", version = "11.0.0" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
+oxabl_parser = { path = "../oxabl_parser", version = "9.0.0" }
+oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.4" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.9.0" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "7.0.0" }
+# The Markdown of doc comments: their paragraphs and links, never HTML.
+pulldown-cmark = { version = "0.13", default-features = false }
+rustc-hash = "2"
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+[dev-dependencies]
+boon = "0.6"
+# Counts the list entries that the model reads, so a test shows that the cost
+# grows with the file and not with its square.
+oxabl_common = { path = "../oxabl_common", version = "5.0.0", features = [
+    "test-panics",
+] }
+tempfile = "3"
+
+[lints]
+workspace = true

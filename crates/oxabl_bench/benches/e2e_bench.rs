@@ -23,6 +23,8 @@
 //!   phrase, a file of an include, consumers, classes and files not read.
 //! - `format/file_end_to_end`: `FormatPipeline::format` from the source text
 //!   of `lsp_bench.p`, as `oxabl format` and Format Document call it.
+//! - `apimodel/workspace`: the API model of the generated `ci` workspace, on
+//!   one thread so that the measured work does not depend on the machine.
 //! - `navigation/definitions`: one go to definition request on `lsp_bench.p`:
 //!   the expansion, the navigation analysis and the definitions of one name.
 //! - `navigation/links`: one document links request on the generated root with
@@ -33,6 +35,7 @@
 use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use oxabl_apimodel::{Input, build};
 use oxabl_bench::alloc::Counting;
 use oxabl_bench::generate::{GenFile, Knobs, Preset, generate};
 use oxabl_bench::{bench, fixtures};
@@ -352,10 +355,48 @@ fn bench_navigation(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_api_model(c: &mut Criterion) {
+    let dir = PathBuf::from("/model");
+    let workspace = generate(&Preset::Ci.knobs());
+    let (fs, config) = fixtures::in_memory(&workspace, &dir);
+    let mut files: Vec<PathBuf> = workspace
+        .files
+        .iter()
+        .map(|file| dir.join(&file.path))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|e| ["p", "w", "cls", "i"].iter().any(|abl| e == *abl))
+        })
+        .collect();
+    files.sort_unstable();
+    let input = Input {
+        root: &dir,
+        files: &files,
+        fs: &fs,
+        include_paths: &config.include_paths,
+        root_relative_paths: &[],
+        predefined: &config.preprocessor,
+        schema: &config.schema,
+        case_insensitive_lookup: false,
+        threads: 1,
+        route_files: &[],
+        route_conventions: &[],
+    };
+    let model = build(&input);
+    assert_eq!(model.units.len(), files.len());
+    assert!(!model.types.is_empty() && !model.programs.is_empty());
+    let mut group = c.benchmark_group("apimodel");
+    bench(&mut group, "apimodel", "workspace", || {
+        build(&input).units.len()
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_check_and_format,
     bench_producer_scan,
-    bench_navigation
+    bench_navigation,
+    bench_api_model
 );
 criterion_main!(benches);

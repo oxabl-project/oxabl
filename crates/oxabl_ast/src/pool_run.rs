@@ -58,11 +58,6 @@ impl PoolMark {
             query_records: count(stmts.query_records.len()),
         }
     }
-
-    /// The expression and statement nodes stored since `from`.
-    pub fn nodes_since(self, from: PoolMark) -> (u32, u32) {
-        (self.exprs - from.exprs, self.stmts - from.stmts)
-    }
 }
 
 /// One end of a run.
@@ -793,3 +788,56 @@ variants!(ParameterType {
 variants!(ParameterExtent { Indeterminate, Fixed(a), Unresolved(a) });
 variants!(SubscribeTarget { InHandle(a), Anywhere });
 variants!(DataSourceKeys { Fields(a), Rowid });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unknown() -> Expression {
+        Expression::new(ExpressionKind::Literal(Literal::Unknown(UnknownLiteral {
+            span: Span::DUMMY,
+        })))
+    }
+
+    fn negate(operand: ExprId) -> Expression {
+        Expression::new(ExpressionKind::Negate(operand))
+    }
+
+    /// `- (- unknown)`: node 0 is the operand of node 1, and node 1 of node 2.
+    fn chain() -> ExprPool {
+        let mut exprs = ExprPool::default();
+        let operand = exprs.push(unknown());
+        let inner = exprs.push(negate(operand));
+        exprs.push(negate(inner));
+        exprs
+    }
+
+    fn cut(exprs: &ExprPool, from: u32, to: u32) -> Option<PoolRun> {
+        let mark = |exprs| RunMark {
+            pools: PoolMark {
+                exprs,
+                ..PoolMark::default()
+            },
+            ..RunMark::default()
+        };
+        let pools = (exprs, &StmtPool::default(), &NameInterner::new());
+        PoolRun::cut(pools, (mark(from), mark(to)), &[], 0)
+    }
+
+    #[test]
+    fn a_run_with_a_handle_to_a_node_before_it_is_not_cut() {
+        let exprs = chain();
+        assert!(cut(&exprs, 0, 3).is_some());
+        assert!(cut(&exprs, 1, 3).is_none());
+        assert!(cut(&exprs, 2, 3).is_none());
+    }
+
+    #[test]
+    fn a_run_with_a_handle_to_a_node_after_it_is_not_cut() {
+        let mut exprs = ExprPool::default();
+        exprs.push(negate(ExprId::from_index(1)));
+        exprs.push(unknown());
+        assert!(cut(&exprs, 0, 2).is_some());
+        assert!(cut(&exprs, 0, 1).is_none());
+    }
+}

@@ -24,6 +24,7 @@ mod check_hygiene;
 mod ci_output;
 mod clean_cmd;
 mod display_path;
+mod doc_cmd;
 mod dotnet_cmd;
 mod effects_cmd;
 mod explain;
@@ -408,6 +409,21 @@ enum Cli {
     /// one. Exit 0 with a report, 2 for a configuration error, no schema, or a
     /// table the schema does not have.
     Effects(effects_cmd::EffectsArgs),
+    /// A model of the API of the workspace, as JSON.
+    ///
+    /// The model holds each file read (a unit), each include file with the
+    /// arguments it reads and the names it defines, and each class, interface
+    /// and enum with its members, annotations and places. It has its own
+    /// version (`format_version`) and a JSON Schema. An item that oxabl cannot
+    /// read whole has `"complete": false` and the reasons.
+    ///
+    /// The model lists the HTTP routes too: from `*.handlers` files, and from
+    /// the `openedge.properties` files and conventions that `[routes]` of
+    /// oxabl.toml names.
+    ///
+    /// Exit 0 with the model, 1 when a file of it or a route file could not be
+    /// read, 2 for a usage, configuration or output error.
+    Doc(doc_cmd::DocArgs),
     /// The routines and members that nothing in the workspace calls.
     ///
     /// Reports the internal procedures and functions, and the public and
@@ -1543,6 +1559,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             schema,
         } => explain::run(&file, json, calls, &include_paths, schema.as_deref()),
         Cli::Effects(args) => effects_cmd::run(&args),
+        Cli::Doc(args) => doc_cmd::run(&args),
         Cli::Unused(args) => unused_cmd::run(&args),
         Cli::Format {
             path,
@@ -4765,6 +4782,14 @@ impl Staged {
 /// The first half of [`write_atomic`]: everything but the rename.
 fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
     use std::io::Write as _;
+    stage_atomic_with(path, |file| file.write_all(bytes))
+}
+
+/// [`stage_atomic`] for a file that is written as its content is made.
+fn stage_atomic_with(
+    path: &Path,
+    content: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<Staged> {
     let real = oxabl_common::canonical_path(path)?;
     // Opens with no truncation: only the permission check matters.
     drop(std::fs::OpenOptions::new().write(true).open(&real)?);
@@ -4780,7 +4805,7 @@ fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
             .write(true)
             .create_new(true)
             .open(&tmp)?;
-        file.write_all(bytes)?;
+        content(&mut file)?;
         file.set_permissions(mode)?;
         file.sync_all()
     })();

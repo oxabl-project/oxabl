@@ -5,6 +5,9 @@ use super::options::CompileSettings;
 use crate::paths::propath::CompileMode;
 use crate::store::{Components, SECTIONS};
 
+/// Room for what is not the closure: the unit, the PROPATH and the settings.
+const FIXED_BYTES: usize = 1024;
+
 /// Where the environment identity sits among the sections.
 pub const ENVIRONMENT_SECTION: usize = 3;
 
@@ -98,92 +101,150 @@ pub struct Material<'a> {
     pub worker: blake3::Hash,
 }
 
-/// The encoded bytes of each section of the key, in order.
-fn sections(material: &Material<'_>) -> [Vec<u8>; SECTIONS] {
-    let mut unit = Encoder::new();
+/// The encoded sections of the key, one after the other, and where each ends.
+/// One buffer of about the final size: this runs for every unit.
+fn sections(material: &Material<'_>) -> (Vec<u8>, [usize; SECTIONS]) {
+    let closure_bytes: usize = material
+        .closure
+        .iter()
+        .map(|file| file.path.len() + file.algorithm.name().len() + 48)
+        .sum();
+    let mut bytes = Encoder::with_capacity(closure_bytes + FIXED_BYTES);
+    let mut ends = [0; SECTIONS];
     // The mode changes what the output name is, which the key does not hold,
     // so a unit that compiles from its own directory has a section of its own.
     let unit_name = match material.mode {
         CompileMode::Propath => "unit",
         CompileMode::OwnDirectory => "unit-own-directory",
     };
-    unit.section(unit_name)
+    bytes
+        .section(unit_name)
         .str(material.unit_path)
         .str(material.compile_name)
         .hash(&blake3::Hash::from_bytes(material.unit_content));
-    let mut closure = Encoder::new();
+    ends[0] = bytes.len();
     let name = match material.source {
         ClosureSource::Parsed => "closure",
         ClosureSource::Observed => "observed-closure",
         ClosureSource::Tree(_) => "propath-tree",
         ClosureSource::Declared => "declared-reads",
     };
-    closure.section(name).u64(material.closure.len() as u64);
+    bytes.section(name).u64(material.closure.len() as u64);
     for file in material.closure {
-        closure
+        bytes
             .str(file.path)
             .str(file.algorithm.name())
             .hash(&blake3::Hash::from_bytes(file.hash));
     }
     if let ClosureSource::Tree(parts) = material.source {
-        closure.u64(parts.len() as u64);
+        bytes.u64(parts.len() as u64);
         for part in parts {
-            closure
+            bytes
                 .str(part.entry)
                 .u64(part.files)
                 .hash(&blake3::Hash::from_bytes(part.digest));
         }
     }
-    let mut propath = Encoder::new();
-    propath
-        .section("propath")
-        .u64(material.propath.len() as u64);
+    ends[1] = bytes.len();
+    bytes.section("propath").u64(material.propath.len() as u64);
     for (entry, digest) in material.propath {
-        propath.str(entry).str(&digest.text());
+        bytes.str(entry).str(&digest.text());
     }
-    let mut environment = Encoder::new();
-    environment
-        .section("environment")
-        .hash(&material.environment);
+    ends[2] = bytes.len();
+    bytes.section("environment").hash(&material.environment);
+    ends[3] = bytes.len();
     let pairs = material.settings.pairs();
-    let mut options = Encoder::new();
-    options.section("options").u64(pairs.len() as u64);
+    bytes.section("options").u64(pairs.len() as u64);
     for (name, value) in pairs {
-        options.str(name).str(value);
+        bytes.str(name).str(value);
     }
+    ends[4] = bytes.len();
     let outputs = material.settings.outputs();
-    let mut kinds = Encoder::new();
-    kinds.section("outputs").u64(outputs.len() as u64);
+    bytes.section("outputs").u64(outputs.len() as u64);
     for kind in outputs {
-        kinds.str(kind);
+        bytes.str(kind);
     }
-    let mut worker = Encoder::new();
-    worker.section("worker").hash(&material.worker);
-    [
-        unit.finish(),
-        closure.finish(),
-        propath.finish(),
-        environment.finish(),
-        options.finish(),
-        kinds.finish(),
-        worker.finish(),
-    ]
+    ends[5] = bytes.len();
+    bytes.section("worker").hash(&material.worker);
+    ends[6] = bytes.len();
+    (bytes.finish(), ends)
 }
 
-/// The compile key of `material`.
-pub fn compile_key(material: &Material<'_>) -> blake3::Hash {
-    derive(KEY_CONTEXT, &sections(material).concat())
-}
-
-/// The digest of each section of the key of `material`, which the planner
-/// compares to name what changed. The environment section is the environment
-/// identity itself.
-pub fn components(material: &Material<'_>) -> Components {
-    let sections = sections(material);
+/// The compile key of `material`, and the digest of each of its sections,
+/// which the planner compares to name what changed. The environment section is
+/// the environment identity itself.
+pub fn identity(material: &Material<'_>) -> (blake3::Hash, Components) {
+    let (bytes, ends) = sections(material);
     let mut digests = [[0u8; 32]; SECTIONS];
-    for (at, section) in sections.iter().enumerate() {
-        digests[at] = *blake3::hash(section).as_bytes();
+    let mut start = 0;
+    for (digest, end) in digests.iter_mut().zip(ends) {
+        *digest = *blake3::hash(&bytes[start..end]).as_bytes();
+        start = end;
     }
+    assert_eq!(start, bytes.len());
     digests[ENVIRONMENT_SECTION] = *material.environment.as_bytes();
-    digests
+    (derive(KEY_CONTEXT, &bytes), digests)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stores keep these bytes: a change rebuilds every unit, so it needs a
+    /// new `KEY_CONTEXT` on purpose.
+    #[test]
+    fn the_key_and_the_section_digests_of_a_material_are_stable() {
+        let closure = [
+            ClosureFile {
+                path: "inc/a.i",
+                algorithm: Algorithm::Blake3,
+                hash: [1; 32],
+            },
+            ClosureFile {
+                path: "src/cls/b.cls",
+                algorithm: Algorithm::Signature,
+                hash: [2; 32],
+            },
+        ];
+        let tree = [TreePart {
+            entry: "src",
+            files: 2,
+            digest: [3; 32],
+        }];
+        let propath = [
+            ("src".to_string(), EntryDigest::Dir),
+            ("lib.pl".to_string(), EntryDigest::Library("ab".to_string())),
+        ];
+        let settings = CompileSettings::lower(&Default::default());
+        let material = Material {
+            unit_path: "src/u.p",
+            compile_name: "u.p",
+            mode: CompileMode::OwnDirectory,
+            unit_content: [4; 32],
+            closure: &closure,
+            source: ClosureSource::Tree(&tree),
+            propath: &propath,
+            environment: blake3::Hash::from_bytes([5; 32]),
+            settings: &settings,
+            worker: blake3::Hash::from_bytes([6; 32]),
+        };
+        let (key, components) = identity(&material);
+        let digests = components.map(|digest| blake3::Hash::from_bytes(digest).to_hex());
+        assert_eq!(
+            key.to_hex().as_str(),
+            "330fbc2efab26fce0e5d99440e8a9f768da51e998d96857672d3a68ed90dc0d9"
+        );
+        assert_eq!(
+            digests.map(|hex| hex[..16].to_string()),
+            [
+                "e869969f8077ed5e",
+                "a46c4f772848b1e9",
+                "7e1a603887870716",
+                "0505050505050505",
+                "f51eaa0c6844141c",
+                "47205245b8fef67e",
+                "d60253dc3e806068",
+            ]
+        );
+    }
 }

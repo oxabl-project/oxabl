@@ -91,6 +91,10 @@ pub const XREF_LINK_BYTE: &str = "build.xref_link_byte";
 /// `oxabl_pipeline`.
 pub const SUMMARY_EFFECTS: &str = "effects.summary_analysis";
 
+/// The event of one walk of a parsed file for its calls
+/// (`oxabl_index::calls::FileCalls::extract`).
+pub const FILE_CALLS: &str = "index.file_calls";
+
 /// The event of one path that `oxabl check` resolves on disk to find the files
 /// with fixes that another root includes.
 pub const INCLUDED_ROOT_RESOLVED: &str = "check.included_root_resolved";
@@ -122,6 +126,10 @@ pub const FILE_READ: &str = "fs.read";
 /// The event of one look on disk for whether a path exists, counted for the
 /// path as the caller spelled it.
 pub const FILE_LOOKUP: &str = "fs.exists";
+
+/// The event of one entry of a list that `oxabl_apimodel` reads to answer a
+/// question about one item of a file, counted for the path of the file.
+pub const MODEL_STEP: &str = "apimodel.step";
 
 #[cfg(feature = "test-panics")]
 mod armed {

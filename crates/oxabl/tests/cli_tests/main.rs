@@ -56,6 +56,8 @@ mod debug_sessions_cli;
 mod debug_variables_cli;
 #[cfg(unix)]
 mod deep_nesting;
+mod doc_cli;
+mod doc_snapshot;
 mod dotnet_catalog_cli;
 mod effects_cli;
 mod encrypted_source_cli;

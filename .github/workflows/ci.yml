@@ -44,8 +44,6 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # Every job on a merge group and on request, and on a pull request with the label
       # `full-ci`. A diff that only bumps versions (a release pull request, also as a merge
       # group) gets the lint jobs only: the decision reads the content of the diff
@@ -99,8 +97,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The steps are in xtask/src/jobs.rs.
       - run: cargo xtask ci check
 
@@ -114,7 +110,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           bins: cargo-nextest@0.9.152
       # Full runs compile every test binary once and pack a nextest archive, plus run doctests
       # while `target/` is hot. Sharded `test` runners extract the archive without recompiling.
@@ -146,7 +141,6 @@ jobs:
           fetch-depth: ${{ needs.changes.outputs.scoped != 'true' && 1 || 0 }}
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           # The tigerstyle tests of `xtask` run clippy.
           components: clippy
           bins: cargo-nextest@0.9.152
@@ -177,8 +171,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The tests start the real cache server and drive its admin tool and member
       # command line, built at the revision that Cargo.toml pins. The job builds
       # them only when the cached directory does not hold that revision.
@@ -198,7 +190,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           components: clippy
       # The tests copy the built binary and update the copy from a fake GitHub
       # on a loopback port.
@@ -213,8 +204,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       - run: cargo xtask ci install-script
 
   musl-binary:
@@ -226,8 +215,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # Only `cache.yml` saves the cache, on master: the entry is 1 GB, and a pull request would
       # evict the others.
       - uses: actions/cache/restore@v6
@@ -252,7 +239,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           # `windows-binary` runs clippy on the workspace (xtask/src/jobs.rs).
           components: clippy
       # The release workflow publishes the archive that this job builds. The steps
@@ -268,8 +254,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The tests start `oxabl lsp`, `oxabl daemon` and `oxabl mcp` on real named pipes. The
       # steps, and the temporary directory that they use, are in xtask/src/jobs.rs.
       - run: cargo xtask ci windows-lsp
@@ -283,8 +267,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The runtime is the fake AVM: no OpenEdge install is on the runner. The steps are in
       # xtask/src/jobs.rs.
       - run: cargo xtask ci windows-build
@@ -299,7 +281,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           components: rustfmt
       - run: cargo xtask ci fmt
 
@@ -313,7 +294,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           components: clippy
       - run: cargo xtask ci clippy
 
@@ -327,7 +307,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           components: clippy, rustfmt
       # The cargo-fuzz targets are outside the workspace, so the jobs above do not
       # build them. This keeps them compiling; running them needs nightly and
@@ -344,7 +323,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           bins: cargo-audit@0.23.0
       # The RustSec advisories of Cargo.lock and fuzz/Cargo.lock. Only a change of a lock file, a
       # manifest or .cargo/audit.toml selects it, so a new advisory does not stop unrelated work;
@@ -361,7 +339,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           targets: wasm32-unknown-unknown
       - run: cargo xtask ci wasm
 
@@ -374,8 +351,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       - run: cargo xtask ci benches
 
   schema-drift:
@@ -387,8 +362,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The VS Code client's oxabl.toml JSON Schema is generated from the Rust
       # config structs. The job regenerates it and fails if the committed copy has drifted.
       - run: cargo xtask ci schema-drift
@@ -402,8 +375,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The grammar, the keyword docs and the completion snippets are generated.
       # The job regenerates each and fails if a committed copy has drifted.
       - run: cargo xtask ci grammar-drift
@@ -417,8 +388,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # Node must be set up BEFORE pnpm/action-setup: action-setup runs pnpm
       # under the ambient Node, and pnpm 11 requires Node >= 22.13. This matches
       # the dev toolchain (Node 22 + pnpm 11).
@@ -444,8 +413,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # Node must be set up BEFORE pnpm/action-setup: action-setup runs pnpm
       # under the ambient Node, and pnpm 11 requires Node >= 22.13. This matches
       # the dev toolchain (Node 22 + pnpm 11).
@@ -481,8 +448,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -525,8 +490,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # As in `vscode-e2e`: Node first, then pnpm.
       - uses: actions/setup-node@v4
         with:

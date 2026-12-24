@@ -55,7 +55,8 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::PF007;
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
+use crate::shared::RunShared;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "set-parameter-output";
@@ -67,12 +68,24 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Error;
 pub const DESCRIPTION: &str = "SET-PARAMETER of a CALL object with mode OUTPUT or INPUT-OUTPUT and a value that is no variable";
 
 /// Entry point.
-pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] with the expression index that the run shares.
+pub fn check(
+    program: StmtList,
+    _sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     let mut walker = Walker {
         ctx,
         diags: Vec::new(),
     };
-    walk_block(&mut walker, ctx.pools, program);
+    for &id in &shared.expressions(program, ctx).method_calls {
+        walker.expression(ctx.pools.expr(id));
+    }
     walker.diags
 }
 
@@ -81,7 +94,7 @@ struct Walker<'a> {
     diags: Vec<Diagnostic>,
 }
 
-impl Visitor for Walker<'_> {
+impl Walker<'_> {
     fn expression(&mut self, expr: &Expression) {
         let ExpressionKind::MethodCall {
             method, arguments, ..

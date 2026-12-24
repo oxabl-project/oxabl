@@ -10,15 +10,17 @@
 
 mod files;
 pub mod params;
-pub mod properties;
 pub mod words;
+
+pub use oxabl_workspace::openedge_properties as properties;
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Serialize;
 
-use files::{read_bytes, sha256_hex};
+use files::sha256_hex;
+use oxabl_workspace::read_bytes;
 use params::{Connection, HostMap, ParameterFile};
 use properties::{Properties, Section};
 use words::{Origin, Place, Variables};

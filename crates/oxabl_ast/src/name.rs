@@ -466,6 +466,22 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_outermost_log_drops_the_names() {
+        let mut interner = NameInterner::new();
+        interner.intern("before");
+        assert_eq!(interner.start_log(), 0);
+        let first = interner.intern("first");
+        assert_eq!(interner.start_log(), 1);
+        let second = interner.intern("second");
+        interner.end_log();
+        assert_eq!(interner.log(), [first, second]);
+        interner.end_log();
+        assert_eq!(interner.log(), []);
+        interner.intern("after");
+        assert_eq!(interner.log(), []);
+    }
+
+    #[test]
     fn interner_deduplicates_case_sensitively() {
         let mut interner = NameInterner::new();
         let a = interner.intern("Customer");

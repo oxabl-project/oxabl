@@ -536,6 +536,7 @@ impl FileCalls {
         source: &str,
         tokens: &[Token],
     ) -> FileCalls {
+        oxabl_common::test_tally::count(oxabl_common::test_tally::FILE_CALLS);
         let mut decls = Decls::default();
         walk(program, pools, &mut |s| {
             decls.statement(s, pools, source, tokens)

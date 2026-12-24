@@ -1002,7 +1002,7 @@ struct Sites {
 /// being false proves (G5): on every path the find set `ERROR-STATUS` last,
 /// or its buffer was refilled. A find not in `maybe` is always in
 /// `error_status`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Fact {
     maybe: BitSet,
     error_status: BitSet,
@@ -1013,6 +1013,25 @@ struct Fact {
     /// held before it, and `b` was not found again with `NO-ERROR` since. A
     /// proof of `c` then proves `b` (G9). Empty implies held.
     pairs: BitSet,
+}
+
+impl Clone for Fact {
+    fn clone(&self) -> Self {
+        Self {
+            maybe: self.maybe.clone(),
+            error_status: self.error_status.clone(),
+            empty: self.empty.clone(),
+            pairs: self.pairs.clone(),
+        }
+    }
+
+    /// Reuses the sets of `self`: the solver copies a fact for each edge.
+    fn clone_from(&mut self, source: &Self) {
+        self.maybe.clone_from(&source.maybe);
+        self.error_status.clone_from(&source.error_status);
+        self.empty.clone_from(&source.empty);
+        self.pairs.clone_from(&source.pairs);
+    }
 }
 
 impl Fact {
