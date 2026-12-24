@@ -5717,7 +5717,15 @@ impl<'a> ResolveWalker<'a> {
                     StreamOperation::From(target)
                     | StreamOperation::To { target, .. }
                     | StreamOperation::Through(target) => {
-                        if let Some(e) = target.expression() {
+                        // `PRINTER` is the device: the word names nothing
+                        // that a source declares.
+                        if let Some(e) = target.expression()
+                            && !matches!(
+                                &self.ctx.pools.expr(e).kind,
+                                ExpressionKind::Identifier(i)
+                                    if self.ctx.pools.name(i.name).eq_ignore_ascii_case("PRINTER")
+                            )
+                        {
                             self.walk_expression(e, scope, AccessMode::Read);
                         }
                     }

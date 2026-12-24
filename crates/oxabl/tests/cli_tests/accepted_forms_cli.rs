@@ -432,3 +432,20 @@ fn import_and_export_of_an_unknown_name_is_a_finding() {
     let found = findings_in(&project, "t.p", "import customer.\nexport nothere.\n");
     assert_eq!(found, ["2 LINT0001 undefined symbol `nothere`"]);
 }
+
+/// `PRINTER` after `TO` is the device, even with a variable of that name.
+#[test]
+fn output_to_printer_names_the_device() {
+    for statement in [
+        "output to printer.",
+        "output to printer lp0.",
+        "define stream s. output stream s to printer binary no-echo.",
+        "output to printer value(session:printer-name) num-copies 2 landscape.",
+    ] {
+        no_findings(&format!("{statement}\n"));
+    }
+    let found = findings("define variable printer as integer no-undo.\noutput to printer.\n");
+    assert_eq!(found, ["1 LINT0002 unused variable `printer`"]);
+    let found = findings("message printer.\n");
+    assert_eq!(found, ["1 LINT0001 undefined symbol `printer`"]);
+}
