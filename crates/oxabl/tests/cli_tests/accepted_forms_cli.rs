@@ -9,11 +9,15 @@ use tempfile::TempDir;
 
 /// The findings of `check` for `source`, as `line CODE message`.
 fn findings(source: &str) -> Vec<String> {
+    findings_of("t.p", source)
+}
+
+fn findings_of(file: &str, source: &str) -> Vec<String> {
     let tmp = TempDir::new().unwrap();
-    fs::write(tmp.path().join("t.p"), source).unwrap();
+    fs::write(tmp.path().join(file), source).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .current_dir(tmp.path())
-        .args(["check", "--json", "--no-format", "t.p"])
+        .args(["check", "--json", "--no-format", file])
         .output()
         .unwrap();
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -246,4 +250,50 @@ fn format_keeps_the_lines_of_a_definition_trigger_phrase() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
+}
+
+/// `class_text` is the class `t`, which gives no finding.
+#[track_caller]
+fn no_findings_in_class(class_text: &str) {
+    let found = findings_of("t.cls", class_text);
+    assert!(found.is_empty(), "{class_text}\n{found:#?}");
+}
+
+/// The options of a property stand in any order. A parser that reads one order
+/// only loses the accessors and closes the class at `END GET.`.
+#[test]
+fn a_property_takes_its_options_in_any_order() {
+    for options in [
+        "extent 2 no-undo",
+        "no-undo extent 2",
+        "extent no-undo",
+        "no-undo extent",
+        "initial \"a\" extent 2",
+        "no-undo extent 2 initial [\"a\", \"b\"]",
+        "serialize-name \"a\" no-undo extent 2",
+        "no-undo serialize-name \"a\" initial \"a\"",
+    ] {
+        no_findings_in_class(&format!(
+            "class t:\n\
+             \x20 define public property pValue as character {options} get. set.\n\
+             \x20 define private variable cLater as character no-undo.\n\
+             \x20 method public void m():\n\
+             \x20   cLater = \"x\".\n\
+             \x20   message cLater.\n\
+             \x20 end method.\n\
+             end class.\n"
+        ));
+    }
+}
+
+/// `LABEL` is no option of a property, so the text is still a finding.
+#[test]
+fn a_property_takes_no_label() {
+    let found = findings_of(
+        "t.cls",
+        "class t:\n\
+         \x20 define public property pValue as character no-undo label \"a\" get. set.\n\
+         end class.\n",
+    );
+    assert!(!found.is_empty(), "{found:#?}");
 }

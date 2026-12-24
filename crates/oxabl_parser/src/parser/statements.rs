@@ -13,13 +13,13 @@ use oxabl_ast::{
     DeleteObjectKind, DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType,
     FrameField, HandleParamKind, HandlePassingOptions, HeaderRecord, HeaderStrength, Identifier,
     IndexField, JoinRecord, Literal, LockType, NameId, OnAction, OnEventClause, OnKind,
-    ParameterDirection, ParameterType, ParentIdRelation, PersistentRunTarget, PreprocIf,
-    PropertyDef, QueryRecord, RunArgList, RunArgument, RunTarget, SkippedTail, SortDirection, Span,
-    StatementKind, StmtId, StmtList, StreamDirection, StreamOperation, StreamTarget, StringLiteral,
-    SubscribeTarget, TempTableDef, TempTableField, TempTableIndex, TriggerAssignParam,
-    TriggerProcedureDef, TriggerReferencing, TypeArgsId, TypeArgument, TypeArguments, TypeSource,
-    UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger,
-    XmlSerializeOptions,
+    ParameterDirection, ParameterExtent, ParameterType, ParentIdRelation, PersistentRunTarget,
+    PreprocIf, PropertyDef, QueryRecord, RunArgList, RunArgument, RunTarget, SkippedTail,
+    SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
+    StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
+    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeArgsId, TypeArgument,
+    TypeArguments, TypeSource, UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef,
+    WidgetTrigger, XmlSerializeOptions,
 };
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
@@ -7497,8 +7497,7 @@ impl Parser<'_> {
         let name = self.parse_identifier()?;
         self.expect_kind(Kind::KwAs, "Expected AS after property name")?;
         let data_type = self.parse_data_type()?;
-        let extent = self.parse_extent_clause();
-        let no_undo = self.parse_property_options();
+        let (extent, no_undo) = self.parse_property_options();
         let (get_body, get_span) = self.parse_property_getter()?;
         let setter = self.parse_property_setter()?;
 
@@ -7518,20 +7517,32 @@ impl Parser<'_> {
         }))))
     }
 
-    /// Consume `NO-UNDO` and `INITIAL [expr]` options on `DEFINE PROPERTY`.
-    fn parse_property_options(&mut self) -> bool {
-        // Consume NO-UNDO and INITIAL [n] in any order (properties can have both)
+    /// Consume the `EXTENT`, `NO-UNDO`, `INITIAL` and `SERIALIZE-NAME` options of
+    /// `DEFINE PROPERTY`, which the compiler accepts in any order.
+    fn parse_property_options(&mut self) -> (Option<ParameterExtent>, bool) {
+        let mut extent = None;
         let mut no_undo = false;
         loop {
-            if self.check(Kind::NoUndo) {
+            if self.check(Kind::Extent) {
+                extent = self.parse_extent_clause();
+            } else if self.check(Kind::SerializeName) {
+                self.advance();
+                if self.check(Kind::StringLiteral) {
+                    self.advance();
+                }
+            } else if self.check(Kind::NoUndo) {
                 self.advance();
                 no_undo = true;
             } else if self.check(Kind::Initial) {
                 self.advance();
-                // INITIAL can be followed by a value expression or nothing
-                if !matches!(
+                // INITIAL can be followed by a value, a list of values or nothing
+                if self.check(Kind::LeftBracket) {
+                    self.skip_bracketed_initial();
+                } else if !matches!(
                     self.peek().kind,
                     Kind::NoUndo
+                        | Kind::Extent
+                        | Kind::SerializeName
                         | Kind::Get
                         | Kind::Set
                         | Kind::Period
@@ -7547,7 +7558,7 @@ impl Parser<'_> {
                 break;
             }
         }
-        no_undo
+        (extent, no_undo)
     }
 
     /// Skip an access modifier directly preceding `accessor` (`GET` or `SET`).
