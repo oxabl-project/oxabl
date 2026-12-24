@@ -1937,22 +1937,33 @@ Not covered: another OpenEdge version, Windows, a double-byte code page.
 
 ### The schema campaign
 
-`crates/oxabl/tests/build_openedge_scratch/schema_campaign.rs` (opt-in) loads an edit of one to three `.df` directives into a copy of a scratch database, compiles every unit and compares the r-code with the oracle. The part of a unit is the dump of each table and sequence that `schema_use` gives, with the ambiguous words. A unit whose part did not change must give equal r-code.
+`crates/oxabl/tests/build_openedge_scratch/schema_campaign.rs` (opt-in) loads an edit of one to three `.df` directives into a copy of a scratch database, compiles every unit and compares the r-code with the oracle. The part of a unit is the dump of each table and sequence that `schema_use` gives, with the ambiguous words. A unit whose part did not change must give equal r-code. A unit that needs the whole schema has the whole dump as its part.
+
+A class that a key would hold by its signature gives its signature text, as [`sources`](#classes-that-the-key-holds-by-their-signature) lists. When an edit stops the body of such a class from compiling, a user that keeps its part is compiled against the signature text of the class, and must give its r-code.
 
 R-code holds the time stamp (`_File._Last-change`) of each table it reads. The schema identity leaves it out, and r-code runs against a database that was loaded later from the same `.df`, so the campaign blanks those bytes before it compares.
 
 `OXABL_SCHEMA_EDITS` is the number of edits that must load and change the schema (default 100), `OXABL_SCHEMA_SEED` chooses them (1) and `OXABL_SCHEMA_SLOTS` is the number of compiler sessions (2).
 
+The corpus is synthetic. One part has one database (10 tables, 58 units): full and abbreviated names, `LIKE`, buffers, queries, classes of three levels, includes, preprocessor values and arguments, names that the preprocessor joins, digraphs, escapes, and table and field names in comments and strings. The other has two databases with tables of one name and an alias (13 units). The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases.
+
 Result on OpenEdge 12.8.9, Linux x86-64:
 
-| Seed | Edits | Unit answers with the same part | Counterexamples | Unit answers with another part | Of those, another r-code or compile |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 3,001 | 49,265 | 0 | 31,762 | 7,994 |
-| 2 | 1,001 | 16,380 | 0 | 10,647 | 2,758 |
+| Seed | Databases | Edits | Unit answers with the same part | Counterexamples | Unit answers with another part | Of those, another r-code or compile |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 1,001 | 28,701 | 0 | 29,357 | 5,406 |
+| 2 | 1 | 1,001 | 28,902 | 0 | 29,156 | 5,366 |
+| 3 | 1 | 1,001 | 28,461 | 0 | 29,597 | 5,607 |
+| 1 | 2 | 1,000 | 6,488 | 0 | 6,512 | 1,526 |
+| 2 | 2 | 1,001 | 6,412 | 0 | 6,601 | 1,482 |
+| 3 | 2 | 1,001 | 6,464 | 0 | 6,549 | 1,488 |
 
-The campaign fails when `schema_use` is broken: without the expressions of a table, and without the field rule, it reports counterexamples. These runs were made while every comment counted.
+The campaign was run with one rule of `schema_use` taken out at a time. 26 of 28 such changes give counterexamples. Two give none, and each only makes the part larger:
 
-The corpus is synthetic: 9 tables, one database, 27 units with full and abbreviated names, `LIKE`, buffers, queries, classes, sequences and preprocessor names. The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases. The result says nothing about another OpenEdge version, Windows, two databases, aliases, SQL DDL or `proutil`.
+- The words of the expressions of a table that an expression brought. No probe shows that the compiler compiles such an expression into the unit.
+- The whole schema for an escape between a part and a reference. The readings without the escapes give the same part in each case of the corpus.
+
+The result says nothing about another OpenEdge version, Windows, a double-byte code page, SQL DDL or `proutil`. It has no file of the reasons `NotText`, `NotAscii` and `Expression`. Its comment rows do not show each condition of [the comment rule](#comments), which its unit tests and a compiler fuzz of single programs cover.
 
 ## Design: the compile key v2
 
@@ -2016,6 +2027,4 @@ The check does not remove an entry that an earlier build stored in a cache under
 
 ### Before a key changes
 
-The words of comments count today. A comment is not compiled, so leaving comments out makes the part of a unit much smaller. It needs the comment rules of the compiler (the oxabl lexer), probes and a new campaign run with table names in comments.
-
-No proof covers another OpenEdge version, Windows, two connected databases, aliases, SQL DDL or `proutil`. Until it does, the sample is the guard.
+The [campaign](#the-schema-campaign) is synthetic. The same edits over the units of a real application are still open. No proof covers another OpenEdge version, Windows, SQL DDL or `proutil`. Until it does, the sample is the guard.
