@@ -1963,6 +1963,16 @@ The campaign was run with one rule of `schema_use` taken out at a time. 26 of 28
 - The words of the expressions of a table that an expression brought. No probe shows that the compiler compiles such an expression into the unit.
 - The whole schema for an escape between a part and a reference. The readings without the escapes give the same part in each case of the corpus.
 
+The same kind of edits ran over units of a large real-world codebase kept outside the repository, with its schema, on the same OpenEdge. Only units with a part of the schema count. A unit that the edit left different was compiled again alone before it counted.
+
+| Seed | Units | Edits | Unit answers with the same part | Counterexamples |
+| --- | --- | --- | --- | --- |
+| 1 | 300 | 101 | 10,406 | 0 |
+| 2 | 300 | 101 | 10,386 | 0 |
+| 3 | 300 | 101 | 11,033 | 0 |
+
+In 163 of these answers one byte differed that the compiler leaves to chance. It follows the name of a procedure or function and holds `0x55` or `0x56`, as the top byte of an address does. Three baseline compiles can all give the same one of the two, so such a difference counted as noise only when 10 more compiles against the unchanged schema gave the byte of the edit. A control run that left the table definitions out of the part gave counterexamples. No unit needed the signature text of a class whose body stopped compiling, so only the synthetic corpus shows that case. The harness of these runs is not in the repository.
+
 The result says nothing about another OpenEdge version, Windows, a double-byte code page, SQL DDL or `proutil`. It has no file of the reasons `NotText`, `NotAscii` and `Expression`. Its comment rows do not show each condition of [the comment rule](#comments), which its unit tests and a compiler fuzz of single programs cover.
 
 ## Design: the compile key v2
@@ -2027,4 +2037,4 @@ The check does not remove an entry that an earlier build stored in a cache under
 
 ### Before a key changes
 
-The [campaign](#the-schema-campaign) is synthetic. The same edits over the units of a real application are still open. No proof covers another OpenEdge version, Windows, SQL DDL or `proutil`. Until it does, the sample is the guard.
+The [campaign](#the-schema-campaign) passed on the synthetic corpus and on units of a real application. No proof covers another OpenEdge version, Windows, a double-byte code page, SQL DDL or `proutil`. Until one does, the sample is the guard.
