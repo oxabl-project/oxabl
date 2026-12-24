@@ -129,9 +129,6 @@ fn main_block<'a>(tree: Tree<'a>, list: StmtList, out: &mut Vec<&'a Statement>) 
 
 fn descend<'a>(tree: Tree<'a>, stmt: &'a Statement, out: &mut Vec<&'a Statement>) {
     match &stmt.kind {
-        StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
-            main_block(tree, *body, out);
-        }
         StatementKind::Do { body, .. }
         | StatementKind::Repeat { body, .. }
         | StatementKind::ForEach { body, .. } => main_block(tree, *body, out),
@@ -398,17 +395,7 @@ fn shared_kind(kind: Kind) -> Option<SharedKind> {
 fn shared(tree: Tree<'_>, stmt: &Statement) -> Option<Shared> {
     let mut words = tree.view.tokens_in(stmt.span);
     let first = words.next()?;
-    // A statement of a list has no `DEFINE` of its own.
-    let is_variable = matches!(
-        &stmt.kind,
-        StatementKind::VariableDeclaration {
-            is_shared,
-            is_new_shared,
-            is_new_global_shared,
-            ..
-        } if *is_shared || *is_new_shared || *is_new_global_shared
-    );
-    if first.kind != Kind::Define && !is_variable {
+    if first.kind != Kind::Define {
         return None;
     }
     let mut scope = SharedScope::Shared;
