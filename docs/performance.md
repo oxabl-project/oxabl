@@ -494,25 +494,25 @@ perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/er
 
 ## Why a check needs more CPU time on many threads
 
-`check` on the `erp` workspace, release build, on a virtual machine with 24 cores and one thread for each core, with other work on it (load 16 to 20). Five alternated runs, smallest and median:
+`check` on the `erp` workspace, release build, on a virtual machine with 24 cores and one thread for each core, with other work on it (load 9 to 17). Five alternated runs, smallest and median:
 
 | `-j` | 1 | 2 | 4 | 8 | 16 | 24 |
 | --- | --- | --- | --- | --- | --- | --- |
-| wall, s | 22.8 / 25.4 | 12.9 / 13.4 | 6.1 / 6.6 | 3.27 / 3.28 | 2.06 / 2.20 | 2.26 / 2.36 |
-| CPU, s | 22.8 / 25.3 | 26.2 / 27.1 | 25.0 / 26.9 | 26.4 / 26.4 | 27.3 / 27.7 | 28.1 / 29.1 |
-| peak RSS, MB | 101 | 131 | 184 | 284 | 448 | 594 |
+| wall, s | 25.7 / 27.0 | 13.0 / 14.3 | 6.9 / 7.0 | 3.50 / 3.76 | 2.18 / 2.24 | 1.60 / 1.81 |
+| CPU, s | 25.5 / 26.7 | 26.7 / 29.2 | 28.2 / 28.4 | 28.8 / 30.0 | 30.0 / 31.5 | 30.0 / 30.7 |
+| peak RSS, MB | 99 | 131 | 185 | 273 | 343 | 434 |
 
-The CPU time at `-j 8` is about 16% above that of one thread. It is not a cost of the threads in one process:
+The CPU time at `-j 8` is about 12% above that of one thread. It is not a cost of the threads in one process:
 
-- The user instructions are equal (232.9 G and 233.1 G), so nothing spins.
-- One check takes 79 G user cycles with `-j 1`, 81.5 to 81.8 G with `-j 8`, and 81.3 to 82.9 G when eight separate `-j 1` processes run at once. Locks, the atom set, the allocator and shared cache lines cost nothing that this can see.
-- A program that only computes needs 6 to 12% more CPU time in total on 8 threads than on 1. That is the clock of the host.
-- The threads share the last-level cache: its misses go from 98 M to 139 M, as much as for separate processes or less.
-- The kernel time grows by 0.25 s. No thread waits: eight times the wall time is not above the CPU time.
+- The user instructions are equal (226.8 G and 227.0 G), so nothing spins.
+- One check takes a median of 78.6 G user cycles with `-j 1`, 80.2 G with `-j 8`, and 79.5 G when eight separate `-j 1` processes run at once. Locks, the atom set, the allocator and shared cache lines cost little or nothing that this can see.
+- A program that only computes needs about 9% more CPU time for each of eight copies than for one (median; load 25). That is the clock of the host.
+- The threads share the last-level cache. Its misses are the same at `-j 1` and `-j 8` within the spread (medians 244 M and 258 M), and fewer than for separate processes (302 M for each).
+- The kernel time grows by 0.5 s. No thread waits: eight times the wall time is about the CPU time, not above it by more than the spread.
 
 So measure the cost of many threads against that of as many processes (`perf stat -e cycles:u`), not against one thread. A machine with two threads for each core adds the cost of two threads on one core, which this host cannot show.
 
-Tried on `check -j 8` and left out, each under 2% of the wall and CPU time: the jemalloc settings `narenas`, `percpu_arena`, `thp`, `metadata_thp`, `dirty_decay_ms`, `tcache_max` and `background_thread` (`narenas:8` lowers the peak RSS by 13% and no time); buffers that a worker keeps from file to file (the whole allocator is 2.5% of the cycles); fewer `statx` calls (all kernel time is 2.8% of the CPU time); a different order of the files.
+Tried on `check -j 8` and left out, each under 2% of the wall and CPU time (measured on a busier host, not repeated): the jemalloc settings `narenas`, `percpu_arena`, `thp`, `metadata_thp`, `dirty_decay_ms`, `tcache_max` and `background_thread` (`narenas:8` lowers the peak RSS by 13% and no time); buffers that a worker keeps from file to file (the whole allocator is 2.5% of the cycles); fewer `statx` calls (all kernel time is 2.8% of the CPU time); a different order of the files.
 
 ## The lexer
 
