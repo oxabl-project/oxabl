@@ -351,6 +351,22 @@ fn the_parameter_of_a_getter_stays_in_the_getter() {
     );
 }
 
+/// A parameter of a getter that nothing reads is unused, as one of a setter is.
+#[test]
+fn an_unused_parameter_of_a_getter_is_a_finding() {
+    let found = findings_of(
+        "t.cls",
+        "class t:\n\
+         \x20 define public property pValue as character no-undo extent 3\n\
+         \x20   get(input piAt as integer): return \"a\". end get.\n\
+         \x20   set(input pcValue as character, input piTo as integer):\n\
+         \x20     message pcValue piTo.\n\
+         \x20   end set.\n\
+         end class.\n",
+    );
+    assert_eq!(found, ["3 LINT0002 unused parameter `piAt`"]);
+}
+
 /// A temp-table, a second buffer of it and an index, for the record phrases.
 const TABLES: &str = "define temp-table tt no-undo field f1 as integer index ix f1.\n\
                       define buffer b for tt.\n";
