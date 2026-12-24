@@ -982,6 +982,7 @@ version = "6.0.0"
 dependencies = [
  "memchr",
  "rust_decimal",
+ "rustc-hash",
  "string_cache 0.11.0",
  "string_cache_codegen 0.11.2",
 ]

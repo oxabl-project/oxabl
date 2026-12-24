@@ -1,5 +1,5 @@
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
-use oxabl_lexer::tokenize;
+use oxabl_lexer::{CacheLimits, TokenCache, tokenize};
 use std::fs;
 use std::path::Path;
 
@@ -42,6 +42,23 @@ fn lexer_benchmarks(c: &mut Criterion) {
     group.throughput(Throughput::Bytes(identifiers.len() as u64));
     group.bench_function("repeated_identifiers", |b| {
         b.iter(|| tokenize(black_box(&identifiers)))
+    });
+
+    // The text of an include that the cache holds, in the text of a source:
+    // what `TokenCache` copies, to compare with `repeated_identifiers`.
+    let Ok(end) = u32::try_from(identifiers.len()) else {
+        panic!("a fixture is short");
+    };
+    let include = 0..end;
+    let cache = TokenCache::new(CacheLimits {
+        held_bytes_max: 1 << 20,
+        region_bytes_min: 0,
+    });
+    for _ in 0..2 {
+        cache.tokenize(&identifiers, [include.clone()]);
+    }
+    group.bench_function("cached_region", |b| {
+        b.iter(|| cache.tokenize(black_box(&identifiers), [include.clone()]))
     });
 
     group.finish();

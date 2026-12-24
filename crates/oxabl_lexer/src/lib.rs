@@ -23,6 +23,9 @@ mod fold;
 mod keyword_table_tests;
 mod keywords;
 mod kind;
+mod regions;
+#[cfg(test)]
+mod regions_tests;
 mod reserved;
 mod reserved_lookup;
 mod scan;
@@ -30,6 +33,7 @@ use crate::keywords::match_keyword;
 pub use builtins::{BUILTIN_FUNCTIONS, is_builtin_function};
 pub use callable::{CALLABLE_FUNCTION_KINDS, is_callable_kind};
 pub use kind::Kind;
+pub use regions::{CacheLimits, TokenCache};
 pub use reserved::RESERVED_KEYWORDS;
 pub use reserved_lookup::is_reserved_keyword;
 
@@ -410,6 +414,11 @@ impl<'a> Lexer<'a> {
             LEXES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             LEXED_BYTES.fetch_add(source.len(), std::sync::atomic::Ordering::Relaxed);
         }
+        Self::uncounted(source)
+    }
+
+    /// [`new`](Self::new) with no count, for the check of the debug build.
+    fn uncounted(source: &'a str) -> Self {
         Self {
             source,
             bytes: source.as_bytes(),
