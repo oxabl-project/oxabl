@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use oxabl_common::catch_panic;
+use oxabl_common::{catch_panic, test_tally};
 use oxabl_index::BatchIndex;
 use oxabl_schema::Schema;
 use oxabl_workspace::{FileSystem, PreprocessorConfig};
@@ -91,8 +91,11 @@ pub fn build(input: &Input<'_>) -> ApiModel {
             let Some(path) = input.files.get(at) else {
                 return done;
             };
-            let read = catch_panic(|| unit::read(path, input, &paths, &index))
-                .unwrap_or_else(|_| unit::empty(path, &paths, ParseState::Failed));
+            let read = test_tally::within(
+                || path.display().to_string(),
+                || catch_panic(|| unit::read(path, input, &paths, &index)),
+            )
+            .unwrap_or_else(|_| unit::empty(path, &paths, ParseState::Failed));
             done.push(read);
         }
     };
@@ -116,6 +119,11 @@ pub fn build(input: &Input<'_>) -> ApiModel {
     });
     assert_eq!(reads.len(), input.files.len());
     merge(reads)
+}
+
+/// Count one entry that is read of a list, for the tests of the cost.
+fn step() {
+    test_tally::count(test_tally::MODEL_STEP);
 }
 
 /// The model of the files read, in the order of the format.

@@ -1,8 +1,7 @@
 //! The members of a class or an interface.
 
 use oxabl_ast::{
-    AccessModifier, Annotation, BufferTarget, PropertyDef, Span, Statement, StatementKind,
-    StmtList, associate_annotations,
+    AccessModifier, Annotation, BufferTarget, PropertyDef, Span, Statement, StatementKind, StmtList,
 };
 use oxabl_lexer::Kind;
 
@@ -19,13 +18,10 @@ pub(crate) fn members(
     class: &str,
     scope: &mut Scope<'_>,
 ) -> Vec<Member> {
-    let annotated = associate_annotations(&tree.pools.stmts, body);
+    let annotated = tree.annotations_of(body);
     let mut out = Vec::new();
     for stmt in tree.pools.stmt_iter(body) {
-        let annotations = annotated
-            .iter()
-            .find(|a| a.target.is_some_and(|t| t.id == stmt.id))
-            .map_or(&[][..], |a| &a.annotations);
+        let annotations = annotated.get(&stmt.id).map_or(&[][..], Vec::as_slice);
         let first = annotations.first().map(|a| a.name.span);
         let above = tree.comments().declaration(first, stmt.span.start);
         add(scope, stmt, (annotations, above), class, &mut out);
@@ -237,6 +233,8 @@ fn accessor(tree: Tree<'_>, stmt: &Statement, span: Span, property: Access) -> A
         Some(Kind::Public) => Access::Public,
         Some(Kind::Protected) => Access::Protected,
         Some(Kind::Private) => Access::Private,
+        Some(Kind::PackagePrivate) => Access::PackagePrivate,
+        Some(Kind::PackageProtected) => Access::PackageProtected,
         _ => property,
     };
     Accessor { access }

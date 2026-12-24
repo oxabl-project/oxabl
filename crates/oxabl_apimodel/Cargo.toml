@@ -27,6 +27,11 @@ serde_json = "1"
 
 [dev-dependencies]
 boon = "0.6"
+# Counts the list entries that the model reads, so a test shows that the cost
+# grows with the file and not with its square.
+oxabl_common = { path = "../oxabl_common", version = "5.0.0", features = [
+    "test-panics",
+] }
 
 [lints]
 workspace = true

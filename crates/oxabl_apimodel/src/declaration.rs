@@ -4,16 +4,21 @@
 use std::collections::BTreeSet;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, DataType, HandleParamKind, ParameterDirection, ParameterExtent,
-    ParameterType, Span, Statement, StatementKind, StmtList, TypeArguments, TypeSource,
+    AccessModifier, AstPools, DataType, HandleParamKind, NodeId, ParameterDirection,
+    ParameterExtent, ParameterType, Span, Statement, StatementKind, StmtList, TypeArguments,
+    TypeSource, associate_annotations,
 };
 use oxabl_lexer::Kind;
+use rustc_hash::FxHashMap;
 
 use crate::comment::Comments;
 use crate::model::{
     Access, Annotation, Attribute, Extent, Mode, Parameter, ParameterForm, Reason, TypeRef,
 };
 use crate::view::View;
+
+/// The annotations before each statement of a list.
+pub(crate) type Annotations<'a> = FxHashMap<NodeId, Vec<&'a oxabl_ast::Annotation>>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Tree<'a> {
@@ -31,6 +36,15 @@ impl<'a> Tree<'a> {
 
     pub fn comments(&self) -> Comments<'a> {
         Comments::of(self.view)
+    }
+
+    /// The annotations of each statement of `list` that has some.
+    pub fn annotations_of(&self, list: StmtList) -> Annotations<'a> {
+        associate_annotations(&self.pools.stmts, list)
+            .into_iter()
+            .inspect(|_| crate::step())
+            .filter_map(|a| Some((a.target?.id, a.annotations)))
+            .collect()
     }
 
     pub fn name(&self, id: oxabl_ast::Identifier) -> String {

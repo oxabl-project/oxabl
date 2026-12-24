@@ -1,6 +1,7 @@
 //! One file as the model reads it: its text as written or expanded, the tree of
 //! that text, and the way back from an offset in it to a file and a line.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +38,8 @@ struct Splice {
     varies: bool,
     /// The reference itself reads a value that can differ.
     renamed: bool,
+    /// The splice that this one is a part of, as a place in [`View::splices`].
+    parent: Option<usize>,
 }
 
 /// A reference that expanded to no text.
@@ -72,7 +75,9 @@ pub(crate) struct View {
     pub program: Program,
     /// Empty when the view is the text as written.
     segments: Vec<Segment>,
+    /// In order of their start, one before its parts.
     splices: Vec<Splice>,
+    /// In order of their place, those with none first.
     elided: Vec<Elided>,
     files: FxHashMap<FileId, SourceFile>,
     /// The varying branches of each file of the expansion that has any.
@@ -166,6 +171,7 @@ impl View {
             includes: Vec::new(),
         };
         walk.nodes(&processed.tree, path);
+        nest(&mut walk.splices);
         let mut files = FxHashMap::default();
         files.insert(ROOT_FILE, source_file(paths.relative(path), source));
         for (id, file) in &walk.file_paths {
@@ -297,7 +303,16 @@ impl View {
     /// The references and includes that give a part of `span` other than
     /// modifier words.
     fn parts_of(&self, span: Span) -> impl Iterator<Item = &Splice> {
-        self.splices.iter().filter(move |s| {
+        // Those that start before `span` and overlap it are the last one that
+        // does and the splices that hold that one.
+        let from = self.splices.partition_point(|s| s.start < span.start);
+        let before = std::iter::successors(from.checked_sub(1), |at| self.splices[*at].parent)
+            .map(|at| &self.splices[at]);
+        let within = self.splices[from..]
+            .iter()
+            .take_while(move |s| s.start < span.end);
+        before.chain(within).filter(move |s| {
+            crate::step();
             let overlaps = s.start < span.end && span.start < s.end;
             // An include that holds all of `span` wrote it as it stands. One
             // that is no longer than `span` is a part of a declaration.
@@ -379,11 +394,13 @@ impl View {
     /// varying name with a definition, some varying name with none).
     pub fn elided_in(&self, span: Span) -> (bool, bool, bool) {
         let mut found = (false, false, false);
-        for e in &self.elided {
-            let inside = e.at.is_some_and(|at| {
-                at > span.start && at < span.end && (e.is_include || !self.in_modifier_position(at))
-            });
-            if inside {
+        let from = self.elided.partition_point(|e| e.at <= Some(span.start));
+        let within = self.elided[from..]
+            .iter()
+            .take_while(|e| e.at.is_some_and(|at| at < span.end));
+        for e in within {
+            crate::step();
+            if e.is_include || e.at.is_some_and(|at| !self.in_modifier_position(at)) {
                 let name = !e.is_include && e.varies;
                 found.0 |= e.is_include;
                 found.1 |= name && e.is_defined;
@@ -397,7 +414,8 @@ impl View {
     /// that expanded to nothing and has no known position counts, since it may
     /// be anywhere.
     pub fn hidden_outside(&self, bodies: &[Span]) -> Hidden {
-        let inside = |at: u32| bodies.iter().any(|b| at > b.start && at < b.end);
+        let bodies = Varying::new(bodies.to_vec());
+        let inside = |at: u32| bodies.surrounds(at);
         let mut found = Hidden::default();
         for e in &self.elided {
             if e.at.is_some_and(inside) {
@@ -585,6 +603,7 @@ impl Walk<'_> {
                         path: path.clone(),
                         varies,
                         renamed,
+                        parent: None,
                     });
                 }
             }
@@ -612,7 +631,7 @@ fn elided(
         .iter()
         .map(|d| d.name.to_ascii_lowercase())
         .collect();
-    processed
+    let mut elided: Vec<Elided> = processed
         .elided
         .iter()
         .map(|e| {
@@ -633,5 +652,23 @@ fn elided(
                 varies: sites.contains(&(e.site.file, e.site.span.start)),
             }
         })
-        .collect()
+        .collect();
+    elided.sort_by_key(|e| e.at);
+    elided
+}
+
+/// Put `splices` in order of their start, one before its parts, and give each
+/// the splice that it is a part of. Two splices are apart or one holds the
+/// other.
+fn nest(splices: &mut [Splice]) {
+    splices.sort_by_key(|s| (s.start, Reverse(s.end)));
+    let mut open: Vec<usize> = Vec::new();
+    for at in 0..splices.len() {
+        let start = splices[at].start;
+        while open.last().is_some_and(|top| splices[*top].end <= start) {
+            open.pop();
+        }
+        splices[at].parent = open.last().copied();
+        open.push(at);
+    }
 }

@@ -123,6 +123,10 @@ pub const FILE_READ: &str = "fs.read";
 /// path as the caller spelled it.
 pub const FILE_LOOKUP: &str = "fs.exists";
 
+/// The event of one entry of a list that `oxabl_apimodel` reads to answer a
+/// question about one item of a file, counted for the path of the file.
+pub const MODEL_STEP: &str = "apimodel.step";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

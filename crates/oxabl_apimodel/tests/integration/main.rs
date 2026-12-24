@@ -11,6 +11,8 @@ mod determinism;
 mod doc_comments;
 mod include;
 mod procedures;
+mod robustness;
+mod scaling;
 mod schema;
 mod surface;
 mod tables;

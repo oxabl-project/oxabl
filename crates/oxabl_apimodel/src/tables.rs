@@ -2,6 +2,9 @@
 //! is a declaration before it in the same scope, or a table of the schema.
 //! What is not found so is reported, not guessed.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
+
 use oxabl_ast::{
     BufferTarget, DataRelation, DatasetDef, Span, Statement, StatementKind, TempTableDef,
     TempTableField, TypeSource, XmlSerializeOptions,
@@ -22,9 +25,28 @@ use crate::model::{
 struct Source {
     name: String,
     fields: Vec<Field>,
+    /// The place in `fields` of each, by name in lower case, made when a
+    /// `LIKE` first asks for one field.
+    by_name: OnceCell<FxHashMap<String, usize>>,
     indexes: Vec<EffectiveIndex>,
     /// Nothing of it is missing.
     whole: bool,
+}
+
+impl Source {
+    /// The first field with the name `written`, in any case.
+    fn field(&self, written: &str) -> Option<&Field> {
+        let by_name = self.by_name.get_or_init(|| {
+            let mut places = FxHashMap::default();
+            for (at, field) in self.fields.iter().enumerate() {
+                crate::step();
+                places.entry(field.name.to_ascii_lowercase()).or_insert(at);
+            }
+            places
+        });
+        let at = by_name.get(&written.to_ascii_lowercase())?;
+        Some(&self.fields[*at])
+    }
 }
 
 /// What the declarations of one class or of one main block have declared so
@@ -140,17 +162,26 @@ impl<'a> Scope<'a> {
 
     /// The table that `written` names: a temp-table, a buffer or a table of
     /// the schema, in that order.
-    fn source(&self, written: &str) -> Option<Source> {
+    fn source(&self, written: &str) -> Option<Cow<'_, Source>> {
+        match self.temp_source(written) {
+            Some(table) => Some(Cow::Borrowed(table)),
+            None => self
+                .schema_table(self.target(written))
+                .map(|table| Cow::Owned(schema_source(table))),
+        }
+    }
+
+    /// The temp-table that `written` names, itself or as a buffer of it.
+    fn temp_source(&self, written: &str) -> Option<&Source> {
         let folded = written.to_ascii_lowercase();
-        if let Some(table) = self.tables.get(&folded) {
-            return Some(table.clone());
-        }
-        let target = self.buffers.get(&folded);
-        if let Some(table) = target.and_then(|t| self.tables.get(t)) {
-            return Some(table.clone());
-        }
-        self.schema_table(target.map_or(written, String::as_str))
-            .map(schema_source)
+        let table = self.tables.get(&folded);
+        table.or_else(|| self.tables.get(self.buffers.get(&folded)?))
+    }
+
+    /// The table that the buffer `written` is for, else `written`.
+    fn target<'s>(&'s self, written: &'s str) -> &'s str {
+        let target = self.buffers.get(&written.to_ascii_lowercase());
+        target.map_or(written, String::as_str)
     }
 
     /// The table `written`, `t` or `db.t`, of the schema.
@@ -190,11 +221,16 @@ impl<'a> Scope<'a> {
         let Some((table, field)) = written.rsplit_once('.') else {
             return self.variables.get(&written.to_ascii_lowercase()).cloned();
         };
-        let source = self.source(table)?;
-        source
+        if let Some(source) = self.temp_source(table) {
+            return source.field(field).cloned();
+        }
+        let table = self.schema_table(self.target(table))?;
+        let named = table
             .fields
-            .into_iter()
-            .find(|f| f.name.eq_ignore_ascii_case(field))
+            .iter()
+            .inspect(|_| crate::step())
+            .find(|f| f.display_name.eq_ignore_ascii_case(field));
+        named.map(schema_field)
     }
 
     /// The table of `def`, and why its `LIKE` clauses do not give all of it.
@@ -214,7 +250,7 @@ impl<'a> Scope<'a> {
             fields.push(built);
         }
         let unknown = like.is_some() && source.is_none();
-        let indexes = self.indexes(def, source, unknown);
+        let indexes = self.indexes(def, source.as_deref(), unknown);
         let table = TempTable {
             like,
             serialization: def.xml_options.as_deref().map(|o| self.serialization(o)),
@@ -224,6 +260,7 @@ impl<'a> Scope<'a> {
         let key = name.to_ascii_lowercase();
         let source = Source {
             name,
+            by_name: OnceCell::new(),
             fields: table.fields.clone(),
             indexes: indexes.into_iter().map(|(i, _)| i).collect(),
             whole: !unresolved,
@@ -242,7 +279,7 @@ impl<'a> Scope<'a> {
     fn indexes(
         &self,
         def: &TempTableDef,
-        source: Option<Source>,
+        source: Option<&Source>,
         unknown: bool,
     ) -> Vec<(EffectiveIndex, Option<String>)> {
         let names = &self.tree.pools.names;
@@ -255,7 +292,7 @@ impl<'a> Scope<'a> {
         let from = source.as_ref().map(|s| s.name.clone());
         let inherited = source.map(|s| EffectiveTable {
             fields: Vec::new(),
-            indexes: s.indexes,
+            indexes: s.indexes.clone(),
         });
         let effective =
             EffectiveTable::declare(inherited, &def.use_indexes, [], &def.indexes, names);
@@ -322,8 +359,14 @@ impl<'a> Scope<'a> {
 
     /// The parts of the statement at `span` that the parser dropped.
     fn dropped(&self, span: Span) -> impl Iterator<Item = Span> {
-        let dropped = self.tree.view.program.dropped_ranges.iter().copied();
-        dropped.filter(move |d| d.start < span.end && d.end > span.start)
+        // The ranges are sorted and apart.
+        let dropped = &self.tree.view.program.dropped_ranges;
+        let from = dropped.partition_point(|d| d.end <= span.start);
+        dropped[from..]
+            .iter()
+            .copied()
+            .inspect(|_| crate::step())
+            .take_while(move |d| d.start < span.end)
     }
 
     fn unread(&self, span: Span) -> Vec<Reason> {
@@ -527,33 +570,33 @@ fn index(index: &EffectiveIndex, from: &Option<String>) -> Index {
 fn schema_source(table: &Table) -> Source {
     let mut ordered: Vec<_> = table.fields.iter().collect();
     ordered.sort_by_key(|f| f.order.unwrap_or(u32::MAX));
-    let fields = ordered
-        .into_iter()
-        .map(|field| {
-            let extra = |wanted: &str| {
-                let named = |name: &str| name.eq_ignore_ascii_case(wanted);
-                let found = field.extras.iter().find(|(name, _)| named(name.as_ref()));
-                found.map(|(_, value)| unquote(value))
-            };
-            Field {
-                name: field.display_name.clone(),
-                ty: schema_type(&field.data_type),
-                extent: field.extent.and_then(extent_of_size),
-                format: field.format.clone(),
-                label: field.label.clone(),
-                initial: field.initial.clone().into_iter().collect(),
-                serialize_name: extra("SERIALIZE-NAME"),
-                xml_node_type: extra("XML-NODE-TYPE"),
-                xml_node_name: extra("XML-NODE-NAME"),
-                ..Field::default()
-            }
-        })
-        .collect();
+    let fields: Vec<Field> = ordered.into_iter().map(schema_field).collect();
     Source {
         name: table.display_name.clone(),
+        by_name: OnceCell::new(),
         fields,
         indexes: EffectiveTable::from_schema(table).indexes,
         whole: true,
+    }
+}
+
+fn schema_field(field: &oxabl_schema::Field) -> Field {
+    let extra = |wanted: &str| {
+        let named = |name: &str| name.eq_ignore_ascii_case(wanted);
+        let found = field.extras.iter().find(|(name, _)| named(name.as_ref()));
+        found.map(|(_, value)| unquote(value))
+    };
+    Field {
+        name: field.display_name.clone(),
+        ty: schema_type(&field.data_type),
+        extent: field.extent.and_then(extent_of_size),
+        format: field.format.clone(),
+        label: field.label.clone(),
+        initial: field.initial.clone().into_iter().collect(),
+        serialize_name: extra("SERIALIZE-NAME"),
+        xml_node_type: extra("XML-NODE-TYPE"),
+        xml_node_name: extra("XML-NODE-NAME"),
+        ..Field::default()
     }
 }
 

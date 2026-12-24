@@ -48,6 +48,7 @@ pub(crate) fn program(
     };
     let mut reasons = unit_reasons.clone();
     let mut taken = FxHashSet::default();
+    let mut routines = Routines::default();
     for stmt in main {
         let here = annotations.get(&stmt.span.start).copied().unwrap_or(&[]);
         let mut data = matches!(
@@ -68,7 +69,7 @@ pub(crate) fn program(
             routine.annotations = tree.annotations(here);
             let body = routine_body(tree, stmt);
             routine.doc = pick(above(), body).map(Box::new);
-            add_routine(&mut item.routines, routine);
+            routines.add(routine);
         } else if let Some(mut shared) = shared(tree, stmt) {
             shared.annotations = tree.annotations(here);
             shared.doc = finish(above(), &shared.annotations, Some(&[]), false);
@@ -82,6 +83,7 @@ pub(crate) fn program(
         }
         taken.insert(stmt.span.start);
     }
+    item.routines = routines.list.into_iter().flatten().collect();
     for entry in &annotated {
         if entry.target.is_none_or(|t| !taken.contains(&t.span.start)) {
             item.annotations
@@ -156,28 +158,42 @@ fn descend<'a>(tree: Tree<'a>, stmt: &'a Statement, out: &mut Vec<&'a Statement>
     }
 }
 
-/// Add `routine`. A `FORWARD` declaration and the definition of a function are
-/// one item: the definition, which may leave the parameters to the other.
-fn add_routine(routines: &mut Vec<Routine>, mut routine: Routine) {
-    let same = |other: &Routine| {
-        other.kind == RoutineKind::Function
-            && routine.kind == RoutineKind::Function
-            && other.name.eq_ignore_ascii_case(&routine.name)
-    };
-    let Some(at) = routines.iter().position(same) else {
-        routines.push(routine);
-        return;
-    };
-    let first = routines.remove(at);
+/// The routines of a file in order. A `FORWARD` declaration and the
+/// definition of a function are one item, at the place of the definition.
+#[derive(Default)]
+struct Routines {
+    /// `None` where a declaration was before it moved to its definition.
+    list: Vec<Option<Routine>>,
+    /// The place in `list` of each function, by name in lower case.
+    functions: FxHashMap<String, usize>,
+}
+
+impl Routines {
+    /// Add `routine`. The definition of a function may leave the parameters to
+    /// its declaration.
+    fn add(&mut self, mut routine: Routine) {
+        if routine.kind == RoutineKind::Function {
+            let name = routine.name.to_ascii_lowercase();
+            let earlier = self.functions.insert(name, self.list.len());
+            if let Some(first) = earlier.and_then(|at| self.list[at].take()) {
+                merge_declaration(&mut routine, first);
+            }
+        }
+        self.list.push(Some(routine));
+    }
+}
+
+/// Give `routine` what the earlier declaration `first` of it says.
+fn merge_declaration(routine: &mut Routine, first: Routine) {
     if routine.parameters.is_empty() {
         routine.parameters = first.parameters;
     }
-    routine.extent = routine.extent.or(first.extent);
-    routine.doc = pick(first.doc.map(|d| *d), routine.doc.map(|d| *d)).map(Box::new);
+    routine.extent = routine.extent.take().or(first.extent);
+    let own = routine.doc.take().map(|d| *d);
+    routine.doc = pick(first.doc.map(|d| *d), own).map(Box::new);
     if first.access == Access::Private {
         routine.access = Access::Private;
     }
-    routines.push(routine);
 }
 
 fn routine(tree: Tree<'_>, stmt: &Statement, conditional: &FxHashSet<String>) -> Option<Routine> {

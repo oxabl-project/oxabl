@@ -6,8 +6,8 @@ use oxabl_lexer::{Kind, Token};
 use oxabl_parser::Program;
 use rustc_hash::FxHashSet;
 
-/// The bodies of the branches of one file that another compile could choose
-/// otherwise, sorted and merged.
+/// Parts of one file, sorted and merged: the bodies of the branches that
+/// another compile could choose otherwise, or of the routines.
 #[derive(Debug, Default)]
 pub(crate) struct Varying(Vec<Span>);
 
@@ -22,6 +22,12 @@ impl Varying {
             overlaps
         });
         Varying(bodies)
+    }
+
+    /// Whether `at` is in a body and is not its first byte.
+    pub fn surrounds(&self, at: u32) -> bool {
+        let after = self.0.partition_point(|b| b.start < at);
+        after > 0 && at < self.0[after - 1].end
     }
 
     pub fn is_empty(&self) -> bool {

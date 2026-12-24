@@ -3,9 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use oxabl_ast::{
-    Annotation, Identifier, Span, Statement, StatementKind, StmtList, associate_annotations,
-};
+use oxabl_ast::{Annotation, Identifier, Span, Statement, StatementKind, StmtList};
 use oxabl_lexer::{Kind, Token};
 use oxabl_schema::Schema;
 
@@ -89,7 +87,7 @@ fn type_doc(tree: Tree<'_>, annotations: &[&Annotation], at: u32) -> Option<Doc>
 
 /// Recursion is bounded by the nesting limit of the parser.
 fn class_items(tree: Tree<'_>, list: StmtList, file: File<'_>, out: &mut Vec<TypeItem>) {
-    let annotated = associate_annotations(&tree.pools.stmts, list);
+    let annotated = tree.annotations_of(list);
     for stmt in tree.pools.stmt_iter(list) {
         if let StatementKind::PreprocIf(branches) = &stmt.kind {
             let lists = std::iter::once(branches.then_branch)
@@ -100,10 +98,7 @@ fn class_items(tree: Tree<'_>, list: StmtList, file: File<'_>, out: &mut Vec<Typ
             }
             continue;
         }
-        let annotations = annotated
-            .iter()
-            .find(|a| a.target.is_some_and(|t| t.id == stmt.id))
-            .map_or(&[][..], |a| &a.annotations);
+        let annotations = annotated.get(&stmt.id).map_or(&[][..], Vec::as_slice);
         if let Some(item) = class_item(tree, stmt, annotations, file) {
             out.push(item);
         }

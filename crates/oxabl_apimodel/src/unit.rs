@@ -253,12 +253,14 @@ fn included_conditions(
 ) -> Conditions {
     let mut procedures = Vec::new();
     procedure_bodies(tree, tree.view.program.statements, &mut procedures);
+    let routine_bodies = Varying::new(routine_bodies.to_vec());
     let mut seen: FxHashMap<PathBuf, (Conditions, bool)> = FxHashMap::default();
     let mut found = Conditions::default();
     for (at, path, renamed) in tree.view.included() {
-        let inside = |b: &Span| at >= b.start && at < b.end;
-        let in_body = routine_bodies.iter().any(inside);
-        let procedure = procedures.iter().find(|(_, b)| inside(b));
+        let in_body = routine_bodies.contains(at);
+        // The procedures of a file are in order and apart.
+        let next = procedures.partition_point(|(_, b)| b.start <= at);
+        let procedure = procedures[..next].last().filter(|(_, b)| at < b.end);
         if in_body && procedure.is_none() {
             continue;
         }

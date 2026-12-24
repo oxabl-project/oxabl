@@ -181,6 +181,27 @@ fn a_member_has_its_type_extent_and_accessors() {
 }
 
 #[test]
+fn a_package_word_before_an_accessor_is_its_own_access() {
+    let text = "\
+CLASS acme.Held:
+  DEFINE PUBLIC PROPERTY Seen AS INTEGER NO-UNDO
+    PACKAGE-PRIVATE GET.
+    PACKAGE-PROTECTED SET.
+END CLASS.
+";
+    let model = model(&[("src/acme/Held.cls", text)]);
+    let seen = member(type_named(&model, "acme.Held"), "Seen");
+    assert_eq!(
+        seen.get.as_ref().map(|a| a.access),
+        Some(Access::PackagePrivate)
+    );
+    assert_eq!(
+        seen.set.as_ref().map(|a| a.access),
+        Some(Access::PackageProtected)
+    );
+}
+
+#[test]
 fn a_parameter_has_its_mode_form_and_passing_words() {
     let model = model(&files());
     let greeter = type_named(&model, "acme.Greeter");
