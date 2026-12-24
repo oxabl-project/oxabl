@@ -2,7 +2,7 @@
 //! (`docs/design/builtin-catalog.md`, "The catalog"). A change of the importer, the filter or the
 //! committed file that loses one of these facts fails here.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
@@ -150,7 +150,8 @@ fn a_type_that_does_not_load_is_never_complete() {
         if t.get("not_loaded").is_some() {
             count += 1;
             assert_eq!(t["complete"], false, "{}", t["name"]);
+            assert_eq!(t["tried"], json!(["windows-gui"]), "{}", t["name"]);
         }
     }
-    assert_eq!(count, 49);
+    assert_eq!(count, 23);
 }

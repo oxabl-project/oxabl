@@ -46,7 +46,17 @@ The command sets the PROPATH to `$DLC/tty` and the `.pl` libraries of a fixed li
 | `OpenEdge.Security.*` (`PAMStatusEnum`, `Provider.*`, `STS.*`) | 12 | No library, loose r-code or archive of the installation holds them. A search of `$DLC` and the management directory for the name `PAMStatusEnum` finds nothing, and the same search finds a class that does load (`HashAlgorithmEnum`) in the libraries. The classes are not part of this installation. Where they come from is not known. |
 | `Progress.Lang.Annotation`, `OpenEdge.Web.CatalogWebHandler`, `OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter`, `OpenAPI31ServiceWriter`, `OpenAPI32ServiceWriter` | 5 | No library of the installation holds the r-code of the four `OpenEdge.Web` types, and the runtime does not have `Progress.Lang.Annotation`. They are probably new in 13.x: the crawl does not record the bundle of a type. |
 
-The catalog writes each of them with the message number. The table keeps their documented members as documentation-only rows (see "The table"). No library of this installation can be added to the PROPATH to load more of them. #857 tracks the reflection of the first three groups on Windows.
+No library of this installation can be added to the PROPATH to load more of them.
+
+The GUI for .NET client of OpenEdge 12.8 on Windows (`prowin.exe -b`, the `.pl` libraries of `$DLC/gui`) loads 26 of them: the 14 of `Progress.Data.*`, the 6 of `Progress.Util.*Helper` and 6 of `Progress.Windows.*`. Its closure adds 3 types that no list holds (`Progress.Data.DataSource`, `Progress.Data.IDataSource`, `Progress.Windows.IFormCommon`). The catalog takes these 29 from it (see "Another installation"). 23 types still do not load there:
+
+| Types | Count | Why |
+| --- | --- | --- |
+| `Progress.Windows.MDIChildRadForm`, `MDIChildRadRibbonForm`, `MDIChildShapedForm`, `OERadForm`, `OERadRibbonForm`, `OEShapedForm` | 6 | The documentation gives them a `Telerik.WinControls.UI` superclass, and the installation has no Telerik control assemblies. |
+| `OpenEdge.Security.*` | 12 | The Windows installation does not load them either. |
+| `Progress.Lang.Annotation` and the 4 `OpenEdge.Web` types | 5 | The same. |
+
+The catalog writes each of the 23 with the message number and `"tried": ["windows-gui"]`. The table keeps their documented members as documentation-only rows (see "The table").
 
 ### The source of the `OpenEdge.*` and `Ccs.*` classes
 
@@ -122,7 +132,7 @@ The import reads these details. The program writes the same form, so that the im
 - **Members.** A member flag list is a comma list of `static`, `abstract`, `final` and `override`, or `-`. A member line holds a `Public` or `Protected` member. A private or package member is a `HIDDEN` line (`<constructor | method | property | event | variable>`, a name and an access that is not `Public` or `Protected`). A constructor line has an access and its parameters only. A getter or setter access is the name of an access mode, or `-` for none (the property cannot be read or written). Reflection gives an event no `final` flag and a variable no flag but `static`, so the program never writes them. The import counts the `HIDDEN` lines and writes none of them.
 - **Parameters.** The mode is the names of the `Progress.Reflect.ParameterMode` values that are set, separated by commas (`Input`, `Output`, `InputOutput`, and `Append`, `Bind`, `ByReference` with them: `Input,Bind`). One direction only. The mode is empty for a `BUFFER` parameter, and for no other.
 - **Data types.** The `DataType` is the name of a `Progress.Reflect.DataType` value, in any case. The catalog writes it as an ABL word (`COMHandle` is `COM-HANDLE`, `DateTimeTZ` is `DATETIME-TZ`, `DataSetHandle` is `DATASET-HANDLE`, `AnyType` is `ANY`, `UnsignedInt64` is `UNSIGNED-INT64`, `Integer` is `INTEGER`). A data type that the import does not know is an error. `Object` has a class name, and no other data type has one. An extent is `0`, a positive number or `?`.
-- **Class names.** A class name is a name with optional type arguments (`Progress.Collections.IIterator<Progress.Lang.AppError>`, nesting to depth 8, at most 8 arguments), and it has no space, `:`, `;` or `"`. A .NET type (see ".NET types") is written as the runtime gives it, and a generic one without its argument list.
+- **Class names.** A class name is a name with optional type arguments (`Progress.Collections.IIterator<Progress.Lang.AppError>`, nesting to depth 8, at most 8 arguments), and it has no space, `:`, `;` or `"`. A .NET type (see ".NET types") is written as the runtime gives it, and a generic one without its argument list. A .NET array (`X[]`) is written as `X` with the extent `?`.
 - **End.** `END` gives the number of `TYPE` lines of the dump, with the closed runs. Nothing comes after it.
 
 ## The catalog
@@ -147,7 +157,7 @@ A type is documented when the dump asked for it by its documented name and the c
 
 Each type gets a flag `complete`. It is true when the type, and every type its surface reaches (its supertypes, transitive), loads, is documented, has no .NET supertype and lost no public or protected member to the filter. A type that does not load is never complete. So an absence finding can never come from a member that oxabl does not ship: a reader treats a type that is not `complete` as open. The counts of the filter go to stdout and name no member: the members dropped (each one that no page lists, and the private and package members) and the types that are not complete. The names of the dropped members never reach a file.
 
-Counts on OpenEdge 12.8.9 (1,259 types in the dump: 1,210 load, 49 do not):
+Counts of the base on OpenEdge 12.8.9 (1,259 types in its dump: 1,210 load, 49 do not). The merged catalog has 1,262 types, of which 23 do not load and 215 are not `complete`:
 
 | Fact | Count |
 | --- | --- |
@@ -158,7 +168,7 @@ Counts on OpenEdge 12.8.9 (1,259 types in the dump: 1,210 load, 49 do not):
 | Types that are not `complete`, of the 1,210 that load | 164 |
 | Types that are not `complete`, with the 49 that do not load | 213 |
 
-The flag of the filter is the first of two. The join sets `complete` of the blob with stricter rules (a supertype that is not complete, a documentation-only row, a generic ancestor): 247 types of the blob are not `complete` (`builtin-data-layout.md`, "The counts").
+The flag of the filter is the first of two. The join sets `complete` of the blob with stricter rules (a supertype that is not complete, a documentation-only row, a generic ancestor): 249 types of the blob are not `complete` (`builtin-data-layout.md`, "The counts").
 
 ### Form
 
