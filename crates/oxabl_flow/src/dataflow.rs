@@ -23,7 +23,8 @@
 //! reaches a fixed point. [`solve_within`] also bounds the work and reports
 //! when the bound is hit.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 
 use crate::model::{Cfg, Edge, NodeIx, NodeKind};
 
@@ -198,12 +199,62 @@ fn order(cfg: &Cfg) -> Vec<NodeIx> {
     post
 }
 
+/// The place of each node in `order`, by its index.
+fn positions(order: &[NodeIx]) -> Vec<u32> {
+    let mut position = vec![0; order.len()];
+    for (at, n) in order.iter().enumerate() {
+        position[n.index()] = at as u32;
+    }
+    position
+}
+
+/// The nodes a forward solve has still to visit, taken in sweeps over the
+/// reverse post-order. An edge that goes back waits for the next sweep, so a
+/// node with many predecessors is visited after them, not once for each one.
+struct Sweeps {
+    order: Vec<NodeIx>,
+    position: Vec<u32>,
+    queued: BitSet,
+    /// (sweep, position), the smallest first. `queued` keeps a node in it once.
+    heap: BinaryHeap<Reverse<(usize, u32)>>,
+    /// The sweep and position of the last node taken.
+    at: (usize, u32),
+}
+
+impl Sweeps {
+    /// Every node of `order`, in the first sweep.
+    fn new(order: Vec<NodeIx>) -> Self {
+        let n = order.len();
+        Self {
+            position: positions(&order),
+            queued: BitSet::new_full(n),
+            heap: (0..n as u32).map(|at| Reverse((0, at))).collect(),
+            at: (0, 0),
+            order,
+        }
+    }
+
+    fn pop(&mut self) -> Option<NodeIx> {
+        let Reverse(at) = self.heap.pop()?;
+        self.at = at;
+        let node = self.order[at.1 as usize];
+        self.queued.remove(node.index());
+        Some(node)
+    }
+
+    fn push(&mut self, node: NodeIx) {
+        if self.queued.insert(node.index()) {
+            let (sweep, from) = self.at;
+            let to = self.position[node.index()];
+            self.heap
+                .push(Reverse((sweep + usize::from(to <= from), to)));
+        }
+    }
+}
+
 /// The targets of the edges that go back in `order`: every cycle has one.
 fn heads(cfg: &Cfg, order: &[NodeIx], forward: bool) -> BitSet {
-    let mut position = vec![0; cfg.node_count()];
-    for (i, n) in order.iter().enumerate() {
-        position[n.index()] = i;
-    }
+    let position = positions(order);
     let mut out = BitSet::new_empty(cfg.node_count());
     for &n in order {
         for e in cfg.successors(n) {
@@ -265,16 +316,14 @@ pub fn solve_before<A: Analysis>(
         }
     };
     let mut before: Vec<A::Fact> = (0..n).map(|i| start(NodeIx(i as u32))).collect();
-    let mut queued = BitSet::new_full(n);
     let order = order(cfg);
     let heads = heads(cfg, &order, true);
-    let mut work: VecDeque<NodeIx> = order.into();
+    let mut work = Sweeps::new(order);
     // Scratch facts, so a fact that owns buffers reuses them through `clone_from`.
     let mut fact = initial.clone();
     let mut incoming = initial.clone();
-    while let Some(node) = work.pop_front() {
+    while let Some(node) = work.pop() {
         budget = budget.checked_sub(1).ok_or(Exhausted)?;
-        queued.remove(node.index());
         fact.clone_from(if node == cfg.entry() {
             &boundary
         } else {
@@ -301,9 +350,7 @@ pub fn solve_before<A: Analysis>(
         if fact != before[node.index()] {
             std::mem::swap(&mut before[node.index()], &mut fact);
             for e in cfg.successors(node) {
-                if queued.insert(e.to.index()) {
-                    work.push_back(e.to);
-                }
+                work.push(e.to);
             }
         }
     }
