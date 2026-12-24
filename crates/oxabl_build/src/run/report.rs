@@ -1,5 +1,6 @@
 //! What a build reports: per unit, in total, as text and as JSON.
 
+use crate::plan::Kept;
 use serde_json::{Value, json};
 
 use crate::cache::{NotStoredReason, Origin};
@@ -115,11 +116,11 @@ pub struct CacheReport {
     pub imaging_rounds: usize,
 }
 
-/// What the sample check of class signatures found.
+/// What the sample check of kept units found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SampleReport {
-    /// The units that did not compile although a class changed, because its
-    /// signature did not.
+    /// The units that did not compile although a class or the schema changed,
+    /// because their keys did not.
     pub candidates: usize,
     /// The ones of them that the check compiled and compared.
     pub compared: usize,
@@ -133,8 +134,8 @@ pub struct SampleReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     pub path: String,
-    /// The classes of its closure that changed.
-    pub classes: Vec<String>,
+    /// What changed behind its key.
+    pub kept: Kept,
     pub why: String,
 }
 
@@ -142,12 +143,29 @@ impl SampleReport {
     /// The error of a difference, which `oxabl build` prints.
     pub fn error(&self) -> Option<String> {
         let different = self.different.as_ref()?;
+        let classes = different.kept.classes.join(", ");
+        let signature = format!("the signature of {classes} did not change");
+        let part = "the part of the schema that its key holds did not change";
+        let (code, what, settings) = match (different.kept.schema, classes.is_empty()) {
+            (false, _) => (
+                "class-signature-mismatch",
+                signature,
+                "[build].class_key = \"source\"",
+            ),
+            (true, true) => (
+                "schema-key-mismatch",
+                part.to_string(),
+                "[build].schema_key = \"whole\"",
+            ),
+            (true, false) => (
+                "schema-key-mismatch",
+                format!("{part} and {signature}"),
+                "[build].schema_key = \"whole\" and class_key = \"source\"",
+            ),
+        };
         Some(format!(
-            "error[class-signature-mismatch]: {}: the compiler does not give its r-code, although the signature of {} did not change ({}). The build compiled every unit that it had kept this way ({}). This is a bug in oxabl: please report it, and set [build].class_key = \"source\" until it is fixed",
-            different.path,
-            different.classes.join(", "),
-            different.why,
-            self.candidates
+            "error[{code}]: {}: the compiler does not give its r-code, although {what} ({}). The build compiled every unit that it had kept this way ({}). This is a bug in oxabl: please report it, and set {settings} until it is fixed",
+            different.path, different.why, self.candidates
         ))
     }
 
@@ -176,7 +194,8 @@ impl SampleReport {
             "compared": self.compared,
             "different": self.different.as_ref().map(|different| json!({
                 "path": different.path,
-                "classes": different.classes,
+                "classes": different.kept.classes,
+                "schema": different.kept.schema,
                 "why": different.why,
             })),
             "not_comparable": self
@@ -236,7 +255,7 @@ pub struct BuildReport {
     pub schema_images: SchemaImages,
     /// Every up-to-date unit, sorted by path, for [`Listing::All`].
     pub up_to_date: Vec<String>,
-    /// The sample check, when a class signature kept a unit.
+    /// The sample check, when a class signature or a schema key kept a unit.
     pub sample: Option<SampleReport>,
     /// The log file of the build, `<state>/logs/<build id>/build.log`, when
     /// it was written.

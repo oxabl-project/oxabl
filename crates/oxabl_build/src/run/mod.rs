@@ -55,9 +55,9 @@ use crate::observe::{Observer, Places};
 use crate::output::{OutputLayout, in_place, prune, stage};
 use crate::paths::PathMap;
 use crate::paths::propath::{OUT, library_name};
-use crate::plan::Plan;
+use crate::plan::{Kept, Plan, PlanKeys};
 use crate::refresh::Outcome;
-use crate::store::StoredEnvironment;
+use crate::store::{KeptResult, ResultBatch, StoredEnvironment};
 use crate::verify::policy::Policy;
 use crate::verify::reads::{Reads, trim_slash};
 use crate::verify::rehash::Rehasher;
@@ -255,13 +255,13 @@ pub fn build(
         .collect();
     cache.keep_local(&declared);
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
-    // The sample check compiles some units that a signature kept, so they
-    // need what a compile needs, but no lookup, no first pass and, beside the
+    // The sample check compiles some units that a signature or a schema key
+    // kept, so they need what a compile needs, but no lookup, no first pass and, beside the
     // source, their r-code stays.
-    let candidates: Vec<(u32, &[String])> = plan
+    let candidates: Vec<(u32, &Kept)> = plan
         .kept
         .iter()
-        .map(|(path, classes)| (id_of[path.as_str()], classes.as_slice()))
+        .map(|(path, kept)| (id_of[path.as_str()], kept))
         .collect();
     let sampled = policy.sample.of(candidates.len());
     for path in plan.kept.keys().filter(|_| sampled > 0) {
@@ -372,7 +372,7 @@ pub fn build(
             .collect();
         let sample = sample::Sample {
             candidates: &clean,
-            count: policy.sample.of(clean.len()),
+            rate: policy.sample,
             salt: &spec.build_id,
             databases: &databases,
         };
@@ -406,13 +406,12 @@ pub fn build(
     // A kept unit that no check could reach is checked again by the next
     // build.
     if sampled == 0 || end == PassEnd::Complete {
-        state.recorder.batch().kept = plan
+        let held = plan
             .kept
-            .keys()
-            .map(|path| id_of[path.as_str()])
-            .filter(|unit| !unchecked.contains(unit) && !again.contains_key(unit))
-            .map(|unit| (unit, outcome.generation))
-            .collect();
+            .iter()
+            .map(|(path, kept)| (id_of[path.as_str()], path.as_str(), kept))
+            .filter(|(unit, ..)| !unchecked.contains(unit) && !again.contains_key(unit));
+        record_kept(state.recorder.batch(), held, outcome.generation, keys);
     }
 
     release::finish(&mut state, &mut pool, end);
@@ -537,6 +536,27 @@ fn emit_up_to_date(
             state.emit(&Event::Message { path, message });
         }
         state.emit(&Event::UnitUpToDate { path });
+    }
+}
+
+/// Records that the results of `held` hold for this build, so that the next
+/// one does not check them again.
+fn record_kept<'a>(
+    batch: &mut ResultBatch,
+    held: impl Iterator<Item = (u32, &'a str, &'a Kept)>,
+    generation: u64,
+    keys: &PlanKeys,
+) {
+    for (unit, path, kept) in held {
+        let components = match kept.schema {
+            true => keys.components_of(path),
+            false => None,
+        };
+        batch.kept.push(KeptResult {
+            unit,
+            generation,
+            components,
+        });
     }
 }
 

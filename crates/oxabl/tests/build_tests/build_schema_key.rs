@@ -26,6 +26,8 @@ struct Schema {
     /// Attributes of each field of a table that the worker reports and no
     /// `.df` file holds.
     reported: BTreeMap<&'static str, &'static str>,
+    /// Not empty: the r-code is binary and holds this text, which no key does.
+    salt: &'static str,
 }
 
 impl Schema {
@@ -105,7 +107,12 @@ impl Schema {
         workspace.write("schema/ledger.df", &self.df());
         let mut databases = vec![self.database()];
         databases.extend_from_slice(others);
-        workspace.set_environment(&json!({ "env": facts, "databases": databases }));
+        let mut environment = json!({ "env": facts, "databases": databases });
+        if !self.salt.is_empty() {
+            environment["rcode"] = json!("binary");
+            environment["rcode_salt"] = json!(self.salt);
+        }
+        workspace.set_environment(&environment);
     }
 }
 
@@ -542,4 +549,123 @@ fn a_user_of_a_class_of_an_external_package_holds_the_whole_schema() {
 
     assert_eq!(compiled, ["external.p"]);
     assert_eq!(reason, None);
+}
+
+/// Turns the sample check on, at the rate of `sample`.
+fn sampled(workspace: &Built, sample: &str) {
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        &format!("[build.cache]\nenabled = false\n\n[build.verify]\nsample = {sample}\n\n{DF}"),
+    );
+}
+
+/// The exit code, the report and the standard error of one build.
+fn report(workspace: &Built) -> (i32, Value, String) {
+    workspace.clear_log();
+    let run = workspace.build_with(&["--json"]);
+    let report = serde_json::from_str(&run.stdout)
+        .unwrap_or_else(|e| panic!("{e}:\n{}\n{}", run.stdout, run.stderr));
+    (run.code, report, run.stderr)
+}
+
+#[test]
+fn a_build_checks_a_sample_of_the_units_that_a_schema_change_kept_once() {
+    let workspace = workspace(DF, &UNITS);
+    sampled(&workspace, "1.0");
+    let mut schema = Schema::start();
+    schema.salt = "salt";
+    schema.apply(&workspace);
+    workspace.build().succeeded();
+
+    schema.field("history", "stamp");
+    schema.apply(&workspace);
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, ORDER)["action"], "up-to-date", "{plan}");
+    let all = workspace.build_with(&["--plan", "--probe", "--all"]);
+    for part in [
+        "same part of the schema",
+        "(3 with the same part of a changed schema)",
+    ] {
+        assert!(all.stdout.contains(part), "{}{}", all.stdout, all.stderr);
+    }
+
+    let (code, built, stderr) = report(&workspace);
+    assert_eq!(code, 0, "{built}{stderr}");
+    assert_eq!(
+        built["sample"],
+        json!({ "candidates": 3, "compared": 3, "different": null, "not_comparable": [] }),
+        "{built}{stderr}"
+    );
+
+    let (_, built, _) = report(&workspace);
+    assert_eq!(built["sample"], Value::Null, "{built}");
+    assert_eq!(workspace.compiled(), NOTHING);
+    // The result has the record of the new schema, so only the edit counts.
+    workspace.write(PLAIN, "MESSAGE \"edited\".\n");
+    let plan = workspace.plan();
+    assert_eq!(Built::reasons(&plan, PLAIN), ["source-changed"], "{plan}");
+}
+
+/// The salt stands for whatever a schema key could miss.
+#[test]
+fn a_difference_compiles_every_unit_that_a_schema_change_kept() {
+    let workspace = workspace(DF, &UNITS);
+    workspace.env("OXABL_CACHE_MODE", Some("ci"));
+    sampled(&workspace, "0.02");
+    let mut schema = Schema::start();
+    schema.salt = "first salt";
+    schema.apply(&workspace);
+    workspace.build().succeeded();
+
+    schema.salt = "second salt";
+    schema.field("history", "stamp");
+    schema.apply(&workspace);
+    let (code, built, stderr) = report(&workspace);
+
+    assert_eq!(code, 1, "a ci build fails: {built}{stderr}");
+    let sample = &built["sample"];
+    assert_eq!(sample["candidates"], 3, "{built}{stderr}");
+    assert_eq!(sample["different"]["schema"], true, "{built}{stderr}");
+    let path = sample["different"]["path"].as_str().unwrap_or_default();
+    let error = format!("error[schema-key-mismatch]: {path}: ");
+    assert!(stderr.contains(&error), "{stderr}");
+    assert!(
+        stderr.contains("[build].schema_key = \"whole\""),
+        "{stderr}"
+    );
+    for path in [PLAIN, CUSTOMER, ORDER] {
+        assert_eq!(unit(&built, path)["source"], "compiled", "{built}");
+    }
+    let (_, built, stderr) = report(&workspace);
+    assert_eq!(built["sample"], Value::Null, "{built}{stderr}");
+    assert_eq!(workspace.compiled(), NOTHING);
+}
+
+#[test]
+fn units_kept_by_a_signature_and_by_the_schema_each_get_a_sample() {
+    let class = |body: &str| {
+        format!(
+            "CLASS pkg.Foo:\n    METHOD PUBLIC VOID Say():\n        {body}\n    END METHOD.\nEND CLASS.\n"
+        )
+    };
+    let workspace = workspace(DF, &[]);
+    workspace.write("src/pkg/Foo.cls", &class("MESSAGE \"one\"."));
+    workspace.write(
+        "src/use.p",
+        "DEFINE VARIABLE hdl AS pkg.Foo NO-UNDO.\nhdl = NEW pkg.Foo().\n",
+    );
+    sampled(&workspace, "0.02");
+    let mut schema = Schema::start();
+    schema.salt = "salt";
+    schema.apply(&workspace);
+    workspace.build().succeeded();
+
+    workspace.write("src/pkg/Foo.cls", &class("MESSAGE \"two\"."));
+    schema.field("history", "stamp");
+    schema.apply(&workspace);
+    let (code, built, stderr) = report(&workspace);
+
+    assert_eq!(code, 0, "{built}{stderr}");
+    assert_eq!(built["sample"]["candidates"], 2, "{built}{stderr}");
+    assert_eq!(built["sample"]["compared"], 2, "{built}{stderr}");
 }

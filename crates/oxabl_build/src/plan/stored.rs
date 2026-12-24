@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
+use super::Kept;
 use super::reasons::Reason;
 use crate::graph::{Graph, Scratch};
+use crate::key::compile_key::ENVIRONMENT_SECTION;
 use crate::key::compute::UnitKey;
 use crate::key::tree::ReadsKind;
 use crate::output::{OutputLayout, OutputState, check};
@@ -84,18 +86,26 @@ impl Stored<'_> {
         verdict
     }
 
-    /// The classes that `key` holds by their signature and that changed since
-    /// the last compile of `unit`.
-    pub fn changed_behind_signature(&self, unit: u32, key: &UnitKey) -> Vec<String> {
+    /// What changed behind `key` since the last compile of `unit`, whose key
+    /// did not change.
+    pub fn kept(&self, unit: u32, key: &UnitKey) -> Kept {
         let Some(result) = self.results.by_unit.get(&unit) else {
-            return Vec::new();
+            return Kept::default();
         };
         let changed = key
             .by_signature
             .iter()
             .copied()
             .filter(|class| self.outcome.changed_gen_of(*class) > result.compiled_gen);
-        names(self.outcome, changed)
+        // The environment record holds the whole schema and the key does not.
+        let schema = result
+            .components
+            .zip(key.components)
+            .is_some_and(|(old, now)| old[ENVIRONMENT_SECTION] != now[ENVIRONMENT_SECTION]);
+        Kept {
+            classes: names(self.outcome, changed),
+            schema,
+        }
     }
 
     /// Whether the unit changed since `result`, and the files of its closure

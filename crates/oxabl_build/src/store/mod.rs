@@ -23,8 +23,8 @@ pub use error::StoreError;
 pub use load::{Loaded, Reading};
 pub use open::{Opened, Store};
 pub use results::{
-    COMPILED, Components, FAILED, LOCAL_CACHE, OutputRow, REMOTE_CACHE, ResultBatch, ResultRow,
-    Results, SECTIONS, SUCCESS, StoredEnvironment,
+    COMPILED, Components, FAILED, KeptResult, LOCAL_CACHE, OutputRow, REMOTE_CACHE, ResultBatch,
+    ResultRow, Results, SECTIONS, SUCCESS, StoredEnvironment,
 };
 pub use rows::{
     Analysis, BinaryRow, Edge, FileRow, ListingRow, Observation, ObservedClosure, StoredAnalysis,

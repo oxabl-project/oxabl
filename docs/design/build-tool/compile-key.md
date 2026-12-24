@@ -2048,7 +2048,7 @@ The record identity of the [environment](#environment-identity) still holds the 
 
 V1 does not change: it compares the bytes of every closure file, also of a class that the key holds by its signature, with the bytes that the refresh read.
 
-Implemented for the class signature. A unit that stays unchanged although a class of its closure changed, because the signature of the class did not, is a candidate of the sample check (`Plan.kept`, `same_signature` in the plan). `[build.verify].sample` (default `0.02`) is the part of the candidates that a build compiles, rounded up to whole units, so one body edit of a class with 5 users costs one unit. The build id picks the units, so builds over time pick every candidate. `0` turns the check off. A `ci` build may raise the sample and may not lower it (exit code 2).
+Implemented for the class signature and for the [schema key per unit](#a-schema-key-per-unit). A unit that stays unchanged although something behind its key changed is a candidate of the sample check (`Plan.kept`). A class of its closure changed and its signature did not (`same_signature` in the plan), or the schema changed and the part that the key holds did not (`same_schema_part`). The second case is a unit whose stored environment record, which holds the whole schema, is another one while its key is the same. `[build.verify].sample` (default `0.02`) is the part of the candidates that a build compiles, rounded up to whole units, so one body edit of a class with 5 users costs one unit. The units that a signature keeps and the units that only a schema key keeps are sampled apart, each with that rate, so a schema change of many units does not leave a class change without a check. The build id picks the units, so builds over time pick every candidate. `0` turns the check off. A `ci` build may raise the sample and may not lower it (exit code 2).
 
 The check runs after the compiles of the build:
 
@@ -2061,12 +2061,12 @@ The check runs after the compiles of the build:
 The result for each sampled unit is one of three.
 
 - **Equal.** The unit stays as it is.
-- **Different** (a unit that does not compile is different too). The signature missed something, so no candidate can be trusted: the build removes the r-code of every candidate, compiles each, installs the new r-code and prints `error[class-signature-mismatch]` with the unit, the classes and a request to report it. No set of these units reaches a cache, and none is taken from one. A `ci` build then exits 1; another build exits as its compiles say. The check ends at the first difference.
+- **Different** (a unit that does not compile is different too). The signature or the schema part missed something, so no candidate can be trusted: the build removes the r-code of every candidate, compiles each, installs the new r-code and prints `error[class-signature-mismatch]` with the unit, the classes and a request to report it. For a unit that a schema change kept it prints `error[schema-key-mismatch]` with the unit and names `[build].schema_key = "whole"`. No set of these units reaches a cache, and none is taken from one. A `ci` build then exits 1; another build exits as its compiles say. The check ends at the first difference.
 - **Not comparable** (the compiles differ outside the parts that always differ, the r-code has another format, a worker was lost, or step 5). The unit compiles, and the report says so (`warning: <unit>: the sample check cannot compare its r-code`). It is no pass and no failure.
 
-A build that is cancelled, or ends before the check, does not record the candidates as current, so the next build has them as candidates again. The report has one line (`sample check: 1 of 3 kept units compared, none differs`) and `sample` in the JSON (`candidates`, `compared`, `different`, `not_comparable`).
+A build that is cancelled, or ends before the check, does not record the candidates as current, so the next build has them as candidates again. A build that ends records them: the generation of each result, and for a unit that a schema change kept also the digests of its key, which name the new environment record. The report has one line (`sample check: 1 of 3 kept units compared, none differs`) and `sample` in the JSON (`candidates`, `compared`, `different`, `not_comparable`). `different` holds `path`, `classes`, `schema` and `why`.
 
-The check does not remove an entry that an earlier build stored in a cache under the key of a unit that differs.
+The check does not remove an entry that an earlier build stored in a cache under the key of a unit that differs. It also does not sample a unit that a cache supplies: the [cache checks](cache.md#verification) judge those.
 
 ### What no proof covers
 

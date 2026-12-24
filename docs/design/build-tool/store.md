@@ -242,7 +242,7 @@ CREATE TABLE environments (
 - `results.status`: `1` success, `2` failed. `key` is `NULL` for an unkeyable unit.
   `components` holds the component digests of the key
   ([compile-key.md](compile-key.md#component-digests)), which the planner compares to name a
-  reason. `origin`: `1` compiled, `2` local cache, `3` remote cache. `note` holds the
+  reason. A build that keeps a unit after a schema change writes the new digests. `origin`: `1` compiled, `2` local cache, `3` remote cache. `note` holds the
   file that check V3 found outside the closure, for the `unverified` reason. `messages`
   holds the compiler messages of the compile that made the outputs (for a fetched unit,
   those of its cache set), at most 500 (see [Blob encoding](#blob-encoding)). The report

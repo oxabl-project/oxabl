@@ -1,12 +1,16 @@
-//! The sample check of class signatures: compiles some of the units that a
-//! signature keeps, each twice in two AVM processes, and compares the kept
-//! r-code with what the compiler gives now. Nothing is installed here.
+//! The sample check of kept units: compiles some of the units that a class
+//! signature or a schema key keeps, each twice in two AVM processes, and
+//! compares the kept r-code with what the compiler gives now. Nothing is
+//! installed here.
 
 use std::sync::atomic::Ordering;
 use std::thread;
 
+use oxabl_workspace::SampleRate;
+
 use super::context::Ctx;
 use super::report::{Difference, SampleReport};
+use crate::plan::Kept;
 use crate::verify::oracle::Verdict;
 use crate::verify::sample::{choose, compare, same_generic_types};
 use crate::worker::{Definitions, Job, Pool, Restart, Worker, WorkerError};
@@ -34,10 +38,10 @@ pub enum End {
 
 /// What the check takes from the build.
 pub struct Sample<'a> {
-    /// The units that a signature kept, each with the classes that changed.
-    pub candidates: &'a [(u32, &'a [String])],
+    /// The units that did not compile, each with what changed behind its key.
+    pub candidates: &'a [(u32, &'a Kept)],
     /// How many of them to compile.
-    pub count: usize,
+    pub rate: SampleRate,
     /// Picks the units.
     pub salt: &'a str,
     pub databases: &'a [String],
@@ -52,15 +56,7 @@ pub fn check(ctx: &Ctx<'_>, pool: &mut Pool, sample: &Sample<'_>) -> End {
         .iter_mut()
         .filter(|worker| !worker.is_dead())
         .collect();
-    let paths: Vec<(u32, &str)> = sample
-        .candidates
-        .iter()
-        .map(|&(unit, _)| (unit, ctx.infos[&unit].path.as_str()))
-        .collect();
-    let chosen: Vec<u32> = choose(&paths, sample.salt, sample.count)
-        .into_iter()
-        .map(|(unit, _)| unit)
-        .collect();
+    let chosen = chosen(ctx, sample);
     let compiled = compile_twice(ctx, &mut workers, &restart, sample.databases, &chosen);
     let mut report = SampleReport {
         candidates: sample.candidates.len(),
@@ -101,19 +97,41 @@ pub fn check(ctx: &Ctx<'_>, pool: &mut Pool, sample: &Sample<'_>) -> End {
             }
             Verdict::Different(why) => {
                 report.compared += 1;
-                let classes = sample
+                let kept = sample
                     .candidates
                     .iter()
                     .find(|(candidate, _)| *candidate == unit)
-                    .map(|(_, classes)| classes.to_vec())
+                    .map(|&(_, kept)| kept.clone())
                     .unwrap_or_default();
-                report.different = Some(Difference { path, classes, why });
+                report.different = Some(Difference { path, kept, why });
                 let every = sample.candidates.iter().map(|&(unit, _)| unit).collect();
                 return End::Done(report, every);
             }
         }
     }
     End::Done(report, again)
+}
+
+/// The units to compile. The units that a signature keeps and the ones that
+/// only a schema key keeps are sampled apart, so that neither leaves the other
+/// without a check.
+fn chosen(ctx: &Ctx<'_>, sample: &Sample<'_>) -> Vec<u32> {
+    let mut chosen = Vec::new();
+    for by_signature in [true, false] {
+        let group: Vec<(u32, &str)> = sample
+            .candidates
+            .iter()
+            .filter(|(_, kept)| kept.classes.is_empty() != by_signature)
+            .map(|&(unit, _)| (unit, ctx.infos[&unit].path.as_str()))
+            .collect();
+        let count = sample.rate.of(group.len());
+        chosen.extend(
+            choose(&group, sample.salt, count)
+                .into_iter()
+                .map(|(unit, _)| unit),
+        );
+    }
+    chosen
 }
 
 /// Why the sample has no two compiles.

@@ -174,8 +174,13 @@ fn propaths(plan: &Plan) -> Vec<Value> {
 
 fn up_to_date(plan: &Plan, path: &str) -> Value {
     let mut unit = unit(plan, path, "up-to-date", Vec::new());
-    if let Some(classes) = plan.kept.get(path) {
-        unit["same_signature"] = json!(classes);
+    if let Some(kept) = plan.kept.get(path) {
+        if !kept.classes.is_empty() {
+            unit["same_signature"] = json!(kept.classes);
+        }
+        if kept.schema {
+            unit["same_schema_part"] = json!(true);
+        }
     }
     unit
 }
