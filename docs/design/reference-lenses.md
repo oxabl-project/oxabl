@@ -298,6 +298,22 @@ after each edit, and then the lenses that are in view start a new batch: one
 search for the file again. This per-edit cost is the reason the setting is
 off by default.
 
+### What one other file costs, and why the pass keeps no table of places
+
+A batch analyses each other file again: it expands, parses and resolves it, works out what each navigation site names and reads the calls of the file. One analysis of a file gives all of that once: the parse serves the semantic model, the calls and the outline of the routines, and the keys of one symbol are worked out once for all the sites that name it (`crates/oxabl_pipeline/tests/integration/navigation_cost.rs` counts both).
+
+On the workspace of `gen-workspace --preset erp`, with 24 threads, the eight lenses of a class that 905 files name take 0.9 s on a warm daemon and about 12.5 s of CPU, about 14 ms for each file. The workspace pass takes about 4 ms of CPU for each file.
+
+A batch could analyse no other file if the pass kept, for each file, a table of its sites. Three facts rule that out:
+
+- The table must answer every referent, so it must hold the keys of every site and not only of the sites that spell one name. To work the keys out is about a third of the instructions of a searched file, so the pass would take about twice as long, whoever asks for lenses later.
+- A searched file of the `medium` preset has about 13,000 sites. At 8 bytes for a site this is about 100 KB for a file and about 1 GB for the `erp` workspace, whose daemon holds about 650 MiB when it is idle. This is an estimate, not a measurement.
+- The table would be a second implementation of the search. The unresolved names, the calls through handles, the fields that several databases leave open and the text that oxabl does not model are all judged for one name. The answers of the two paths would have to be held equal by tests, where today there is one path.
+
+A table that the search keeps for the files it has analysed has the last two costs too, and it does not help the first batch of a class.
+
+What is left of a searched file is mostly analysis that the answer needs. One repeated part remains: each analysed file reads the declarations of the declaring files again, which is about 8% of the instructions.
+
 ## The client asks again
 
 A client asks again for the lenses of a file only when that file changes. A
@@ -376,4 +392,4 @@ synthetic workspace in memory (a class with 70 methods and 2,000 programs that
 name it): `references/search_every_lens_of_a_class` finds the files of each
 lens (`Referent::search`), and `references/sites_of_a_unit_for_every_lens`
 collects the places of each lens in one program with one `ReferenceMemo`
-(`Navigation::references_with`).
+(`Navigation::references_with`). `crates/oxabl_pipeline/tests/integration/navigation_cost.rs` counts the work of one searched unit: one parse of its expanded text, and no more work for the keys of a symbol when the unit names it more often.
