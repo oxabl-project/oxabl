@@ -8,6 +8,7 @@ use oxabl_workspace::{FileSystem, InMemoryFileSystem, PreprocessorConfig};
 
 mod completeness;
 mod determinism;
+mod doc_comments;
 mod include;
 mod procedures;
 mod schema;

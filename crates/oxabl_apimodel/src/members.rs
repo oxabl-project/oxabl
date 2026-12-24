@@ -6,8 +6,9 @@ use oxabl_ast::{
 };
 use oxabl_lexer::Kind;
 
+use crate::comment::{finish, pick};
 use crate::declaration::{Tree, access, extent_of};
-use crate::model::{Access, Accessor, Member, MemberKind};
+use crate::model::{Access, Accessor, Doc, Member, MemberKind};
 use crate::tables::Scope;
 
 /// The members that `body` declares, in declaration order. `class` is the
@@ -25,7 +26,9 @@ pub(crate) fn members(
             .iter()
             .find(|a| a.target.is_some_and(|t| t.id == stmt.id))
             .map_or(&[][..], |a| &a.annotations);
-        add(scope, stmt, annotations, class, &mut out);
+        let first = annotations.first().map(|a| a.name.span);
+        let above = tree.comments().declaration(first, stmt.span.start);
+        add(scope, stmt, (annotations, above), class, &mut out);
     }
     out
 }
@@ -34,7 +37,7 @@ pub(crate) fn members(
 fn add(
     scope: &mut Scope<'_>,
     stmt: &Statement,
-    annotations: &[&Annotation],
+    before: (&[&Annotation], Option<Doc>),
     class: &str,
     out: &mut Vec<Member>,
 ) {
@@ -42,18 +45,45 @@ fn add(
     match &stmt.kind {
         StatementKind::Block(inner) | StatementKind::VariableDeclarationList(inner) => {
             for child in tree.pools.stmt_iter(*inner) {
-                add(scope, child, annotations, class, out);
+                add(scope, child, before.clone(), class, out);
             }
         }
         _ => {
+            let (annotations, above) = before;
             let mut member = member(tree, stmt, class);
             scope.declare(stmt, member.as_mut());
             if let Some(mut member) = member {
                 member.annotations = tree.annotations(annotations);
+                member.doc = member_doc(tree, stmt, above, &member);
                 out.push(member);
             }
         }
     }
+}
+
+/// The doc of `member`, which `stmt` declares; `above` stands before it.
+fn member_doc(
+    tree: Tree<'_>,
+    stmt: &Statement,
+    above: Option<Doc>,
+    member: &Member,
+) -> Option<Box<Doc>> {
+    let other = match &stmt.kind {
+        StatementKind::Method { name, .. } => body_doc(tree, tree.header(stmt, name.span.end)),
+        StatementKind::Constructor { .. } => body_doc(tree, tree.header(stmt, stmt.span.start)),
+        StatementKind::Property(def) => tree.comments().trailing(def.name.span),
+        _ => None,
+    };
+    let is_void = member.kind == MemberKind::Method && member.ty.is_none();
+    let parameters = member.complete.then_some(member.parameters.as_slice());
+    finish(pick(above, other), &member.annotations, parameters, is_void)
+}
+
+/// The doc first in the body after `header`; a header that ends with `.` has
+/// no body.
+pub(crate) fn body_doc(tree: Tree<'_>, header: Span) -> Option<Doc> {
+    let has_body = tree.text(header).ends_with(':');
+    has_body.then(|| tree.comments().body(header.end))?
 }
 
 /// A member with the given name, kind and header, and nothing else. `at` is
@@ -84,6 +114,7 @@ fn blank(tree: Tree<'_>, kind: MemberKind, name: String, at: Span, header: Span)
         buffer_for: None,
         table: None,
         dataset: None,
+        doc: None,
         annotations: Vec::new(),
         place: tree.view.place(at),
         complete: reasons.is_empty(),

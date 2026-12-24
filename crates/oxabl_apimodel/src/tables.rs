@@ -10,6 +10,7 @@ use oxabl_lexer::{Kind, Token};
 use oxabl_schema::{EffectiveIndex, EffectiveTable, Schema, SchemaType, Table, fold_atom};
 use rustc_hash::FxHashMap;
 
+use crate::comment::pick;
 use crate::declaration::{Tree, extent_of_size};
 use crate::model::{
     Dataset, Extent, Field, Index, IndexField, Member, ParameterForm, ParentIdRelation, Reason,
@@ -294,6 +295,10 @@ impl<'a> Scope<'a> {
         out.like = like;
         out.from = None;
         out.place = Some(self.tree.view.place(at));
+        let comments = self.tree.comments();
+        let own = pick(comments.leading(field.span.start), comments.trailing(name));
+        // A field with no comment keeps that of its `LIKE` source.
+        out.doc = own.map(Box::new).or(out.doc);
         let options = Span {
             start: name.end,
             end: end.max(name.end),

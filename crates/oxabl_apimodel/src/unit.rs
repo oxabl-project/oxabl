@@ -16,6 +16,7 @@ use crate::Input;
 use crate::condition::{Conditions, Varying, conditions, has_conditional_parameter};
 use crate::declaration::Tree;
 use crate::include::include_item;
+use crate::links;
 use crate::model::{Include, ParseState, ProgramItem, Reason, TypeItem, TypeKind, Unit, UnitKind};
 use crate::paths::Paths;
 use crate::program::program;
@@ -95,11 +96,11 @@ pub(crate) fn read(path: &Path, input: &Input<'_>, paths: &Paths, index: &BatchI
     let (reasons, conditional) = unit_reasons(tree, &source, input, is_procedure);
     let unit_path = paths.relative(path);
     let mut types = types(tree, input.schema, &unit_path, &reasons);
-    let program = (is_procedure && types.is_empty()).then(|| {
+    let mut program = (is_procedure && types.is_empty()).then(|| {
         let mut scope = Scope::new(tree, input.schema, false);
         program(&mut scope, &unit_path, &reasons, &conditional.routines)
     });
-    resolve(&view, &mut types, index);
+    resolve(&view, &mut types, program.as_mut(), index);
     let kind = match types.first() {
         Some(first) => match first.kind {
             TypeKind::Class => UnitKind::Class,
@@ -319,15 +320,23 @@ fn procedure_bodies(tree: Tree<'_>, list: StmtList, out: &mut Vec<(String, Span)
 }
 
 /// Put the folded name that the index resolves each supertype to in
-/// `resolved`.
-fn resolve(view: &View, types: &mut [TypeItem], index: &BatchIndex<'_>) {
-    if types
+/// `resolved`, and name the types of the links.
+fn resolve(
+    view: &View,
+    types: &mut [TypeItem],
+    program: Option<&mut ProgramItem>,
+    index: &BatchIndex<'_>,
+) {
+    let has_supertypes = types
         .iter()
-        .all(|t| t.inherits.is_empty() && t.implements.is_empty())
-    {
+        .any(|t| !t.inherits.is_empty() || !t.implements.is_empty());
+    // A link has a `[` or a `{@link`, so most files need no import list.
+    let may_link = view.text.contains('[') || view.text.contains("{@link");
+    if !has_supertypes && !may_link {
         return;
     }
     let imports = ImportContext::from_statements(view.program.statements, &view.program.pools);
+    links::name_types(&imports, index, types, program);
     for item in types {
         for supertype in item.inherits.iter_mut().chain(&mut item.implements) {
             if let ClassResolution::Class(class) = imports.resolve_class(&supertype.name, index) {

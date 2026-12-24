@@ -177,6 +177,167 @@
         "scoped"
       ]
     },
+    "Deprecation": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Doc": {
+      "description": "A doc comment and its parsed parts, or a `@Deprecated` annotation.",
+      "type": "object",
+      "properties": {
+        "body": {
+          "description": "The text without its tags, as Markdown; the summary is its start.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Deprecation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Finding"
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DocLink"
+          }
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DocParam"
+          }
+        },
+        "raw": {
+          "description": "The comment as written, with its delimiters. Lines end with `\\n`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "returns": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "The first paragraph.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "Every other `@name` tag, in order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DocTag"
+          }
+        },
+        "throws": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DocThrows"
+          }
+        }
+      }
+    },
+    "DocLink": {
+      "description": "A link to another item. With neither `type` nor `member`, the model did not find the target.",
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "member": {
+          "description": "A member of `type`, or with no `type` a routine of the same program.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "What stands in the brackets, so that a reader of the Markdown finds it.",
+          "type": "string"
+        },
+        "type": {
+          "description": "The declared name of a type of the model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "DocParam": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "DocTag": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "DocThrows": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "description": "The error class, as written.",
+          "type": "string"
+        }
+      }
+    },
     "EnumValue": {
       "type": "object",
       "required": [
@@ -184,6 +345,16 @@
         "place"
       ],
       "properties": {
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "type": "string"
         },
@@ -240,6 +411,16 @@
         "name"
       ],
       "properties": {
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "extent": {
           "anyOf": [
             {
@@ -330,6 +511,54 @@
         }
       }
     },
+    "Finding": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/FindingKind"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "FindingKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "unresolved_link"
+          ]
+        },
+        {
+          "description": "A `@param` that names no parameter.",
+          "type": "string",
+          "enum": [
+            "unknown_param"
+          ]
+        },
+        {
+          "description": "A `@return` on a `VOID` method.",
+          "type": "string",
+          "enum": [
+            "return_on_void"
+          ]
+        },
+        {
+          "description": "The comment is longer than the model reads.",
+          "type": "string",
+          "enum": [
+            "too_long"
+          ]
+        }
+      ]
+    },
     "Include": {
       "description": "An include file as an item of its own.",
       "type": "object",
@@ -342,6 +571,16 @@
           "items": {
             "$ref": "#/definitions/Define"
           }
+        },
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "included_by": {
           "description": "The files that include this one.",
@@ -466,6 +705,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "extent": {
@@ -618,6 +867,16 @@
         },
         "by_value": {
           "type": "boolean"
+        },
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "extent": {
           "anyOf": [
@@ -775,6 +1034,16 @@
             "$ref": "#/definitions/Member"
           }
         },
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "incomplete": {
           "type": "array",
           "items": {
@@ -929,6 +1198,16 @@
             "null"
           ]
         },
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "extent": {
           "anyOf": [
             {
@@ -1063,6 +1342,16 @@
         },
         "complete": {
           "type": "boolean"
+        },
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "extent": {
           "anyOf": [
@@ -1219,6 +1508,16 @@
         },
         "complete": {
           "type": "boolean"
+        },
+        "doc": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "implements": {
           "type": "array",

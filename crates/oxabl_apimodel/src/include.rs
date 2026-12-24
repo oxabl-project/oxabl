@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oxabl_common::SourceMap;
 use oxabl_lexer::{Kind, Token, tokenize};
 
+use crate::comment::Comments;
 use crate::model::{Define, DefineScope, Include, NamedReference, Place};
 
 /// Names that the compiler defines, so that no includer passes them.
@@ -86,6 +87,7 @@ pub(crate) fn include_item(path: &str, text: &str) -> Include {
         .collect();
     Include {
         path: path.to_string(),
+        doc: Comments::alone(text, &tokens).include().map(Box::new),
         positional_arguments: positional.into_iter().collect(),
         named_references,
         defines,

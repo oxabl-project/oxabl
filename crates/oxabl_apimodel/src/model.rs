@@ -77,6 +77,8 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Include {
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     /// The `{1}`, `{2}`, ... the file reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positional_arguments: Vec<u32>,
@@ -128,6 +130,8 @@ pub struct TypeItem {
     pub name: String,
     pub unit: String,
     pub place: Place,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_abstract: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -167,6 +171,8 @@ pub struct EnumValue {
     /// The text after `=`, as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     pub place: Place,
 }
 
@@ -229,6 +235,8 @@ pub struct Member {
     pub table: Option<Box<TempTable>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dataset: Option<Box<Dataset>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
     pub place: Place,
@@ -298,6 +306,8 @@ pub struct Field {
     /// The table that the `LIKE` of the temp-table took the field from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     /// Absent for a field of a database table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
@@ -453,6 +463,8 @@ pub struct Parameter {
     pub bind: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub append: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
 }
 
 /// A procedure or window file: what `RUN` of it takes and what it declares
@@ -460,6 +472,8 @@ pub struct Parameter {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ProgramItem {
     pub unit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     /// The parameters of the program.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<Parameter>,
@@ -512,6 +526,8 @@ pub struct Routine {
     /// The name after `MAP TO`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maps_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
     pub place: Place,
@@ -568,6 +584,8 @@ pub struct Shared {
     /// The table of a buffer, as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffer_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Box<Doc>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
     pub place: Place,
@@ -592,4 +610,106 @@ pub struct Attribute {
     pub value: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quoted: bool,
+}
+
+/// A doc comment and its parsed parts, or a `@Deprecated` annotation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Doc {
+    /// The comment as written, with its delimiters. Lines end with `\n`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+    /// The first paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The text without its tags, as Markdown; the summary is its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<DocParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub throws: Vec<DocThrows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<Deprecation>,
+    /// Every other `@name` tag, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<DocTag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<DocLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+    /// `///` or `/**`: written for a tool, so a broken link is a finding.
+    #[serde(skip)]
+    pub(crate) marked: bool,
+    /// Marked, or with tags or headings: it wins over a plain comment.
+    #[serde(skip)]
+    pub(crate) strong: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DocParam {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DocThrows {
+    /// The error class, as written.
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Deprecation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DocTag {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+/// A link to another item. With neither `type` nor `member`, the model did not
+/// find the target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DocLink {
+    /// What stands in the brackets, so that a reader of the Markdown finds it.
+    pub text: String,
+    /// The declared name of a type of the model.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+    /// A member of `type`, or with no `type` a routine of the same program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    /// The folded name that the index gave for the type part.
+    #[serde(skip)]
+    pub(crate) class: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingKind {
+    /// A `@param` that names no parameter.
+    UnknownParam,
+    /// A `@return` on a `VOID` method.
+    ReturnOnVoid,
+    UnresolvedLink,
+    /// The comment is longer than the model reads.
+    TooLong,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Finding {
+    pub kind: FindingKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }

@@ -12,8 +12,9 @@ use oxabl_parser::{Parser, Program};
 use oxabl_preprocessor::{BranchState, ElidedKind, PreprocessedFile, Preprocessor, SpanNode};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::comment::Comments;
 use crate::condition::Varying;
-use crate::model::Place;
+use crate::model::{Doc, Place};
 use crate::paths::Paths;
 
 const ROOT_FILE: FileId = FileId::new(1);
@@ -82,6 +83,8 @@ pub(crate) struct View {
     pub includes: Vec<(PathBuf, PathBuf)>,
     /// The expansion failed as a whole, so the view is the text as written.
     pub not_expanded: bool,
+    /// Where the comment that documents the file starts, and its doc.
+    pub header: Option<(u32, Option<Doc>)>,
 }
 
 impl View {
@@ -92,6 +95,12 @@ impl View {
         includes: &IncludeContext<'_>,
         paths: &Paths,
     ) -> View {
+        let mut view = View::parse(path, source, includes, paths);
+        view.header = Comments::of(&view).header();
+        view
+    }
+
+    fn parse(path: &Path, source: &Arc<str>, includes: &IncludeContext<'_>, paths: &Paths) -> View {
         let tokens = tokenize(source);
         if !has_reference(&tokens, source) {
             return View::as_written(path, source, tokens, paths);
@@ -127,6 +136,7 @@ impl View {
             varying_includes: FxHashMap::default(),
             includes: Vec::new(),
             not_expanded: false,
+            header: None,
         }
     }
 
@@ -176,6 +186,7 @@ impl View {
             varying,
             varying_includes,
             not_expanded: false,
+            header: None,
         }
     }
 
@@ -189,6 +200,53 @@ impl View {
             Some(s) => (s.file, s.source_start + (offset - s.start).min(s.len)),
             None => (ROOT_FILE, 0),
         }
+    }
+
+    /// The file of the text at `offset`; of a `{&name}` value, the file of the
+    /// text before it.
+    fn file_of(&self, offset: u32) -> FileId {
+        let (file, _) = self.source_of(offset);
+        match self.files.contains_key(&file) {
+            true => file,
+            false => self.before_splice(offset).0,
+        }
+    }
+
+    /// Whether the text at `offset` is of the file that is read.
+    pub fn is_root(&self, offset: u32) -> bool {
+        self.file_of(offset) == ROOT_FILE
+    }
+
+    pub fn same_file(&self, first: u32, second: u32) -> bool {
+        self.file_of(first) == self.file_of(second)
+    }
+
+    /// Whether the file as written has a preprocessor directive between the
+    /// comment that ends at `said` and the declaration at `at`. The expanded
+    /// text no longer holds it.
+    pub fn directive_between(&self, said: u32, at: u32) -> bool {
+        if self.segments.is_empty() {
+            return false;
+        }
+        let (first, from) = self.source_of(said.saturating_sub(1));
+        let (second, to) = self.source_of(at);
+        let written = (first == second)
+            .then(|| self.files.get(&first))
+            .flatten()
+            .and_then(|file| file.text.get(from as usize + 1..to as usize));
+        written.is_some_and(|between| {
+            tokenize(between).iter().any(|t| {
+                matches!(
+                    t.kind,
+                    Kind::PreprocIf
+                        | Kind::PreprocElseif
+                        | Kind::PreprocElse
+                        | Kind::PreprocEndif
+                        | Kind::PreprocGlobalDefine
+                        | Kind::PreprocScopedDefine
+                )
+            })
+        })
     }
 
     pub fn place(&self, offset: u32) -> Place {

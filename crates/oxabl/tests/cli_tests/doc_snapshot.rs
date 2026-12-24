@@ -40,7 +40,8 @@ const FILES: [(&str, &str); 7] = [
     ),
 ];
 
-const STATE: &str = "&IF DEFINED(note) = 0 &THEN\n&SCOPED-DEFINE note none\n&ENDIF\n\
+const STATE: &str = "/** The state of a greeter. */\n\
+                     &IF DEFINED(note) = 0 &THEN\n&SCOPED-DEFINE note none\n&ENDIF\n\
                      DEFINE VARIABLE {1} AS CHARACTER NO-UNDO INITIAL \"{&note}\".\n";
 
 const INTERFACE: &str = "INTERFACE acme.IGreets:\n  \
@@ -49,13 +50,15 @@ const INTERFACE: &str = "INTERFACE acme.IGreets:\n  \
 const BASE: &str = "CLASS acme.Base ABSTRACT:\n  \
                     METHOD PUBLIC ABSTRACT VOID Run().\nEND CLASS.\n";
 
-const ENUM: &str = "ENUM acme.Color FLAGS:\n  DEFINE ENUM Red Green = 4 Blue.\nEND ENUM.\n";
+const ENUM: &str = "ENUM acme.Color FLAGS:\n  DEFINE ENUM\n    /** Like blood. */\n    \
+                    Red Green = 4 Blue.\nEND ENUM.\n";
 
-const CLASS: &str = r#"CLASS acme.Greeter INHERITS acme.Base IMPLEMENTS acme.IGreets FINAL SERIALIZABLE:
+const CLASS: &str = r#"/// Greets [who is there] with a [Color], by [Greeter:Greet].
+CLASS acme.Greeter INHERITS acme.Base IMPLEMENTS acme.IGreets FINAL SERIALIZABLE:
   {acme/state.i mName}
 
   DEFINE TEMP-TABLE ttCust NO-UNDO NAMESPACE-URI "urn:acme" SERIALIZE-NAME "customers"
-    FIELD num LIKE Customer.CustNum SERIALIZE-NAME "id"
+    FIELD num LIKE Customer.CustNum SERIALIZE-NAME "id" /** The key. */
     FIELD tags AS CHARACTER EXTENT 2 INITIAL ["a", "b"] SERIALIZE-HIDDEN
     FIELD note AS CHARACTER FORMAT "x(20)" LABEL "Note" XML-NODE-TYPE "ATTRIBUTE" XML-NODE-NAME "memo"
     INDEX byNum IS PRIMARY UNIQUE num DESCENDING.
@@ -71,7 +74,17 @@ const CLASS: &str = r#"CLASS acme.Greeter INHERITS acme.Base IMPLEMENTS acme.IGr
   CONSTRUCTOR PUBLIC Greeter(INPUT pName AS CHARACTER):
   END CONSTRUCTOR.
 
+  /**
+   * Says hello.
+   *
+   * @param who the name
+   * @param nobody there is no such parameter
+   * @return the greeting
+   * @throws Progress.Lang.AppError when it cannot
+   * @author somebody
+   */
   @openapi.openedge.export(type="REST", path="/greet").
+  @Deprecated(since="2.0", message="Use [Run].").
   METHOD PUBLIC CHARACTER Greet(INPUT who AS CHARACTER):
     RETURN who.
   END METHOD.
@@ -98,6 +111,10 @@ FUNCTION other RETURNS CHARACTER () IN SUPER.
 FUNCTION far RETURNS LOGICAL (INPUT x AS INTEGER) MAP TO near IN hProc.
 
 PROCEDURE save PRIVATE:
+  /*------------------------------------------------------------------------------
+    Purpose: Saves the name.
+    Parameters:  <none>
+  ------------------------------------------------------------------------------*/
   DEFINE INPUT PARAMETER pName AS CHARACTER NO-UNDO.
 END PROCEDURE.
 

@@ -8,11 +8,16 @@
           "place": {
             "column": 1,
             "file": "src/acme/state.i",
-            "line": 2
+            "line": 3
           },
           "scope": "scoped"
         }
       ],
+      "doc": {
+        "body": "The state of a greeter.",
+        "raw": "/** The state of a greeter. */",
+        "summary": "The state of a greeter."
+      },
       "included_by": [
         "src/acme/Greeter.cls"
       ],
@@ -158,6 +163,11 @@
         {
           "access": "private",
           "complete": true,
+          "doc": {
+            "body": "Saves the name.",
+            "raw": "/*------------------------------------------------------------------------------\n    Purpose: Saves the name.\n    Parameters:  <none>\n  ------------------------------------------------------------------------------*/",
+            "summary": "Saves the name."
+          },
           "kind": "procedure",
           "name": "save",
           "parameters": [
@@ -198,7 +208,7 @@
           "place": {
             "column": 11,
             "file": "src/run.p",
-            "line": 16
+            "line": 20
           }
         },
         {
@@ -219,7 +229,7 @@
           "place": {
             "column": 10,
             "file": "src/run.p",
-            "line": 20
+            "line": 24
           },
           "type": {
             "data_type": "DECIMAL"
@@ -310,34 +320,60 @@
       "unit": "src/acme/Color.cls",
       "values": [
         {
+          "doc": {
+            "body": "Like blood.",
+            "raw": "/** Like blood. */",
+            "summary": "Like blood."
+          },
           "name": "Red",
           "place": {
-            "column": 15,
+            "column": 5,
             "file": "src/acme/Color.cls",
-            "line": 2
+            "line": 4
           }
         },
         {
           "name": "Green",
           "place": {
-            "column": 19,
+            "column": 9,
             "file": "src/acme/Color.cls",
-            "line": 2
+            "line": 4
           },
           "value": "4"
         },
         {
           "name": "Blue",
           "place": {
-            "column": 29,
+            "column": 19,
             "file": "src/acme/Color.cls",
-            "line": 2
+            "line": 4
           }
         }
       ]
     },
     {
       "complete": true,
+      "doc": {
+        "body": "Greets [who is there] with a [Color], by [Greeter:Greet].",
+        "findings": [
+          {
+            "kind": "unresolved_link",
+            "name": "Color"
+          }
+        ],
+        "links": [
+          {
+            "text": "Color"
+          },
+          {
+            "member": "Greet",
+            "text": "Greeter:Greet",
+            "type": "acme.Greeter"
+          }
+        ],
+        "raw": "/// Greets [who is there] with a [Color], by [Greeter:Greet].",
+        "summary": "Greets [who is there] with a [Color], by [Greeter:Greet]."
+      },
       "implements": [
         {
           "name": "acme.IGreets",
@@ -362,7 +398,7 @@
           "place": {
             "column": 1,
             "file": "src/acme/state.i",
-            "line": 4
+            "line": 5
           },
           "type": {
             "data_type": "CHARACTER"
@@ -376,11 +412,16 @@
           "place": {
             "column": 21,
             "file": "src/acme/Greeter.cls",
-            "line": 4
+            "line": 5
           },
           "table": {
             "fields": [
               {
+                "doc": {
+                  "body": "The key.",
+                  "raw": "/** The key. */",
+                  "summary": "The key."
+                },
                 "format": ">>>>9",
                 "label": "Cust Num",
                 "like": "Customer.CustNum",
@@ -388,7 +429,7 @@
                 "place": {
                   "column": 11,
                   "file": "src/acme/Greeter.cls",
-                  "line": 5
+                  "line": 6
                 },
                 "serialize_name": "id",
                 "type": {
@@ -407,7 +448,7 @@
                 "place": {
                   "column": 11,
                   "file": "src/acme/Greeter.cls",
-                  "line": 6
+                  "line": 7
                 },
                 "serialize_hidden": true,
                 "type": {
@@ -421,7 +462,7 @@
                 "place": {
                   "column": 11,
                   "file": "src/acme/Greeter.cls",
-                  "line": 7
+                  "line": 8
                 },
                 "type": {
                   "data_type": "CHARACTER"
@@ -457,7 +498,7 @@
           "place": {
             "column": 21,
             "file": "src/acme/Greeter.cls",
-            "line": 9
+            "line": 10
           },
           "table": {
             "fields": [
@@ -482,7 +523,7 @@
                 "place": {
                   "column": 11,
                   "file": "src/acme/Greeter.cls",
-                  "line": 10
+                  "line": 11
                 },
                 "type": {
                   "data_type": "INTEGER"
@@ -537,7 +578,7 @@
           "place": {
             "column": 18,
             "file": "src/acme/Greeter.cls",
-            "line": 11
+            "line": 12
           }
         },
         {
@@ -549,7 +590,7 @@
           "place": {
             "column": 17,
             "file": "src/acme/Greeter.cls",
-            "line": 13
+            "line": 14
           }
         },
         {
@@ -570,7 +611,7 @@
           "place": {
             "column": 23,
             "file": "src/acme/Greeter.cls",
-            "line": 15
+            "line": 16
           }
         },
         {
@@ -585,7 +626,7 @@
           "place": {
             "column": 33,
             "file": "src/acme/Greeter.cls",
-            "line": 16
+            "line": 17
           },
           "set": {
             "access": "private"
@@ -612,7 +653,7 @@
           "place": {
             "column": 3,
             "file": "src/acme/Greeter.cls",
-            "line": 18
+            "line": 19
           }
         },
         {
@@ -632,9 +673,62 @@
                 }
               ],
               "name": "openapi.openedge.export"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "since",
+                  "quoted": true,
+                  "value": "2.0"
+                },
+                {
+                  "name": "message",
+                  "quoted": true,
+                  "value": "Use [Run]."
+                }
+              ],
+              "name": "Deprecated"
             }
           ],
           "complete": true,
+          "doc": {
+            "body": "Says hello.",
+            "deprecated": {
+              "message": "Use [Run].",
+              "since": "2.0"
+            },
+            "findings": [
+              {
+                "kind": "unknown_param",
+                "name": "nobody"
+              }
+            ],
+            "params": [
+              {
+                "name": "who",
+                "text": "the name"
+              },
+              {
+                "name": "nobody",
+                "text": "there is no such parameter"
+              }
+            ],
+            "raw": "/**\n   * Says hello.\n   *\n   * @param who the name\n   * @param nobody there is no such parameter\n   * @return the greeting\n   * @throws Progress.Lang.AppError when it cannot\n   * @author somebody\n   */",
+            "returns": "the greeting",
+            "summary": "Says hello.",
+            "tags": [
+              {
+                "name": "author",
+                "text": "somebody"
+              }
+            ],
+            "throws": [
+              {
+                "text": "when it cannot",
+                "type": "Progress.Lang.AppError"
+              }
+            ]
+          },
           "kind": "method",
           "name": "Greet",
           "parameters": [
@@ -650,7 +744,7 @@
           "place": {
             "column": 27,
             "file": "src/acme/Greeter.cls",
-            "line": 22
+            "line": 33
           },
           "type": {
             "data_type": "CHARACTER"
@@ -665,7 +759,7 @@
           "place": {
             "column": 31,
             "file": "src/acme/Greeter.cls",
-            "line": 26
+            "line": 37
           }
         },
         {
@@ -705,7 +799,7 @@
           "place": {
             "column": 25,
             "file": "src/acme/Greeter.cls",
-            "line": 29
+            "line": 40
           }
         }
       ],
@@ -713,7 +807,7 @@
       "place": {
         "column": 7,
         "file": "src/acme/Greeter.cls",
-        "line": 1
+        "line": 2
       },
       "unit": "src/acme/Greeter.cls"
     },

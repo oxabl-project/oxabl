@@ -15,9 +15,12 @@ use oxabl_index::BatchIndex;
 use oxabl_schema::Schema;
 use oxabl_workspace::{FileSystem, PreprocessorConfig};
 
+mod comment;
 mod condition;
 mod declaration;
+mod doc;
 mod include;
+mod links;
 mod members;
 mod model;
 mod paths;
@@ -28,8 +31,9 @@ mod unit;
 mod view;
 
 pub use model::{
-    Access, Accessor, Annotation, ApiModel, Attribute, Dataset, Define, DefineScope, EnumValue,
-    Extent, External, FORMAT_VERSION, Field, Include, Index, IndexField, Member, MemberKind, Mode,
+    Access, Accessor, Annotation, ApiModel, Attribute, Dataset, Define, DefineScope, Deprecation,
+    Doc, DocLink, DocParam, DocTag, DocThrows, EnumValue, Extent, External, FORMAT_VERSION, Field,
+    Finding, FindingKind, Include, Index, IndexField, Member, MemberKind, Mode, NamedReference,
     Parameter, ParameterForm, ParentIdRelation, ParseState, Place, ProgramItem, Reason, Relation,
     RelationField, Routine, RoutineKind, Serialization, Shared, SharedKind, SharedScope, SuperType,
     TempTable, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
@@ -140,6 +144,7 @@ fn merge(reads: Vec<Read>) -> ApiModel {
     types.sort_by_cached_key(|t| (t.name.to_lowercase(), t.unit.clone(), t.place.line));
     name_resolved(&mut types);
     programs.sort_by(|a, b| a.unit.cmp(&b.unit));
+    links::link(&mut types, &mut programs, &mut includes);
     ApiModel {
         format_version: FORMAT_VERSION,
         units,

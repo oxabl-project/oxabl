@@ -9,9 +9,10 @@ use oxabl_ast::{
 use oxabl_lexer::{Kind, Token};
 use oxabl_schema::Schema;
 
+use crate::comment::{finish, pick};
 use crate::declaration::Tree;
 use crate::members::members;
-use crate::model::{EnumValue, Reason, SuperType, TypeItem, TypeKind};
+use crate::model::{Doc, EnumValue, Reason, SuperType, TypeItem, TypeKind};
 use crate::tables::Scope;
 
 /// What every item of one file takes from the file.
@@ -40,6 +41,7 @@ fn blank(
         name,
         unit: file.path.to_string(),
         place: tree.view.place(at),
+        doc: None,
         is_abstract: false,
         is_final: false,
         is_serializable: false,
@@ -70,7 +72,19 @@ pub(crate) fn types(
     let mut out = Vec::new();
     class_items(tree, tree.view.program.statements, file, &mut out);
     enum_items(tree, file, &mut out);
+    // The comment of the file is about its type when the type has none.
+    if let Some(first) = out.first_mut() {
+        let header = tree.view.header.as_ref().and_then(|(_, doc)| doc.clone());
+        let own = first.doc.take().map(|d| *d);
+        first.doc = finish(pick(own, header), &first.annotations, Some(&[]), false);
+    }
     out
+}
+
+/// The doc before the type that starts at `at`, after `annotations`.
+fn type_doc(tree: Tree<'_>, annotations: &[&Annotation], at: u32) -> Option<Doc> {
+    tree.comments()
+        .declaration(annotations.first().map(|a| a.name.span), at)
 }
 
 /// Recursion is bounded by the nesting limit of the parser.
@@ -138,6 +152,8 @@ fn class_item(
         _ => {}
     }
     item.annotations = tree.annotations(annotations);
+    let above = type_doc(tree, annotations, stmt.span.start);
+    item.doc = finish(above, &item.annotations, Some(&[]), false);
     let mut scope = Scope::new(tree, file.schema, !item.inherits.is_empty());
     item.members = members(tree, body, &declared, &mut scope);
     Some(item)
@@ -200,7 +216,10 @@ fn enum_item(tree: Tree<'_>, tokens: &[&Token], file: File<'_>) -> Option<TypeIt
     let mut item = blank(tree, TypeKind::Enum, declared, (name.start, header), file);
     let words = &tokens[(1 + name_tokens).min(colon)..colon];
     item.is_flags = words.iter().any(|t| tree.is_word(t, "flags"));
-    item.annotations = tree.annotations(&annotations_before(tree, first.start));
+    let annotations = annotations_before(tree, first.start);
+    item.annotations = tree.annotations(&annotations);
+    let above = type_doc(tree, &annotations, first.start);
+    item.doc = finish(above, &item.annotations, Some(&[]), false);
     item.values = enum_values(tree, &tokens[colon + 1..]);
     Some(item)
 }
@@ -239,6 +258,20 @@ fn enum_values(tree: Tree<'_>, tokens: &[&Token]) -> Vec<EnumValue> {
                 }
                 i = to;
             }
+            let span = Span {
+                start: name.start,
+                end: name.end,
+            };
+            // With another value on the line, a comment at its end is not this one's.
+            let alone = tokens.get(i).is_none_or(|next| {
+                let between = Span {
+                    start: name.end,
+                    end: next.start,
+                };
+                next.kind == Kind::Period || tree.text(between).contains('\n')
+            });
+            let trailing = alone.then(|| tree.comments().trailing(span)).flatten();
+            let doc = pick(tree.comments().leading(name.start), trailing);
             values.push(EnumValue {
                 name: tree
                     .text(Span {
@@ -247,6 +280,7 @@ fn enum_values(tree: Tree<'_>, tokens: &[&Token]) -> Vec<EnumValue> {
                     })
                     .to_string(),
                 value,
+                doc: finish(doc, &[], None, false),
                 place: tree.view.place(name.start),
             });
         }

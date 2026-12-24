@@ -9,11 +9,12 @@ use oxabl_ast::{
 use oxabl_lexer::{Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::comment::{finish, pick};
 use crate::declaration::Tree;
-use crate::members::data_member;
+use crate::members::{body_doc, data_member};
 use crate::model::{
-    Access, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared, SharedKind,
-    SharedScope, TypeRef,
+    Access, Doc, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared,
+    SharedKind, SharedScope, TypeRef,
 };
 use crate::tables::Scope;
 
@@ -36,6 +37,7 @@ pub(crate) fn program(
         .collect();
     let mut item = ProgramItem {
         unit: unit.to_string(),
+        doc: None,
         parameters: Vec::new(),
         routines: Vec::new(),
         shared: Vec::new(),
@@ -55,15 +57,21 @@ pub(crate) fn program(
         .then(|| data_member(tree, stmt))
         .flatten();
         scope.declare(stmt, data.as_mut());
+        let first = here.first().map(|a| a.name.span);
+        let above = || tree.comments().declaration(first, stmt.span.start);
         if let Some(mut data) = data {
             data.annotations = tree.annotations(here);
+            data.doc = finish(above(), &data.annotations, Some(&[]), false);
             item.data.push(data);
         }
         if let Some(mut routine) = routine(tree, stmt, conditional) {
             routine.annotations = tree.annotations(here);
+            let body = routine_body(tree, stmt);
+            routine.doc = pick(above(), body).map(Box::new);
             add_routine(&mut item.routines, routine);
         } else if let Some(mut shared) = shared(tree, stmt) {
             shared.annotations = tree.annotations(here);
+            shared.doc = finish(above(), &shared.annotations, Some(&[]), false);
             item.shared.push(shared);
         } else {
             if let Some(parameter) = tree.parameter(stmt) {
@@ -82,7 +90,31 @@ pub(crate) fn program(
     }
     item.complete = reasons.is_empty();
     item.incomplete = reasons.into_iter().collect();
+    finish_docs(tree, &mut item);
     item
+}
+
+/// The doc first in the body of the procedure or function `stmt`.
+fn routine_body(tree: Tree<'_>, stmt: &Statement) -> Option<Doc> {
+    match &stmt.kind {
+        StatementKind::Procedure { name, .. } | StatementKind::Function { name, .. } => {
+            body_doc(tree, tree.header(stmt, name.span.end))
+        }
+        _ => None,
+    }
+}
+
+/// The doc of the file, and what each routine says about its doc, once a
+/// `FORWARD` declaration and its definition are one.
+fn finish_docs(tree: Tree<'_>, item: &mut ProgramItem) {
+    let header = tree.view.header.as_ref().and_then(|(_, doc)| doc.clone());
+    let parameters = item.complete.then_some(item.parameters.as_slice());
+    item.doc = finish(header, &item.annotations, parameters, false);
+    for routine in &mut item.routines {
+        let doc = routine.doc.take().map(|d| *d);
+        let parameters = routine.complete.then_some(routine.parameters.as_slice());
+        routine.doc = finish(doc, &routine.annotations, parameters, false);
+    }
 }
 
 /// Every statement of the main block, in order, those in blocks included.
@@ -141,6 +173,7 @@ fn add_routine(routines: &mut Vec<Routine>, mut routine: Routine) {
         routine.parameters = first.parameters;
     }
     routine.extent = routine.extent.or(first.extent);
+    routine.doc = pick(first.doc.map(|d| *d), routine.doc.map(|d| *d)).map(Box::new);
     if first.access == Access::Private {
         routine.access = Access::Private;
     }
@@ -197,6 +230,7 @@ fn blank(tree: Tree<'_>, kind: RoutineKind, name: oxabl_ast::Identifier, header:
         external: None,
         declared_in: None,
         maps_to: None,
+        doc: None,
         annotations: Vec::new(),
         place: tree.view.place(at),
         complete: reasons.is_empty(),
@@ -388,6 +422,7 @@ fn shared(tree: Tree<'_>, stmt: &Statement) -> Option<Shared> {
         ty: None,
         extent: None,
         buffer_for: None,
+        doc: None,
         annotations: Vec::new(),
         place: tree.view.place(at.start),
         complete: reasons.is_empty(),

@@ -36,6 +36,50 @@ A routine of a program is an internal procedure or a function (`kind`), with `na
 
 The `annotations` of a program are those of its main block that are on no routine and no shared definition. ABL has no annotation of a whole procedure: tools write it before the first statement.
 
+## Doc comments
+
+A type, a member, an enum value, a field of a temp-table, a parameter, a routine, a shared definition, a program and an include can have `doc`.
+
+| Field | Holds |
+| --- | --- |
+| `raw` | The comment with its delimiters, or the run of comments. Lines end with `\n`. |
+| `summary` | The first paragraph of `body`. |
+| `body` | The text without delimiters, frame, common indentation and tags, as Markdown (CommonMark). |
+| `params`, `returns`, `throws` | `@param`, `@return` (or `@returns`) and `@throws` (or `@exception`). A mode word, a parameter kind (`TABLE`, `BUFFER`, `DATASET` and their like), `[in]` or `{type}` before the name of a `@param` is dropped. |
+| `deprecated` | `since` and `message`, from the `@Deprecated` annotation or the `@deprecated` tag. The annotation wins; an annotation with no comment gives a `doc` with only this. |
+| `tags` | Every other tag, in order. A line in a code block is no tag. |
+| `links` | `[name]` with no URL, and `{@link name label}`: `text`, and `type` and `member` when the model finds the target. |
+| `findings` | `kind` and `name`, see below. |
+
+The model keeps text only. It makes no HTML, and a consumer that renders `body` must treat it as text that anyone could have written.
+
+### Which comment
+
+Comments on following lines are one comment: `///` lines, or block comments such as a stack of banner lines. A `/** */` comment is not part of a run. In a run, a comment that only draws or divides is a paragraph break.
+
+- The comment before the declaration, above or below its annotations. A `///` run or a `/** */` block, and a comment with tags or headings, can have blank lines after it. Any other block comment counts only with no blank line after it. A `//` comment that is not `///` does not count there.
+- The comment at the end of the line of a temp-table field, a parameter, a property or an enum value. It can be `//`.
+- The first comment in the body of a method, constructor, procedure or function, before its first statement. A declaration that ends with `.` has no body.
+- With a comment before and one in the body (or at the end of the line), the one that is written as a doc wins (`///`, `/**`, tags or headings), else the one before.
+- The first comment of a file is its header when a blank line, `USING`, `BLOCK-LEVEL`, `ROUTINE-LEVEL` or the end of the file follows it, or when it has a `File:` or `Syntax:` heading. The header documents the program of a procedure file, or the type of a class file that has no doc of its own. The first comment of an include file is the doc of the include.
+- A comment documents only a declaration of the same file, and none when a preprocessor directive stands between them.
+- A field that `LIKE` copies keeps the doc of its source; its own comment replaces it.
+
+A line that is a divider (`/* **** Definitions **** */`), a `_UIB` mark, an empty template, or a plain comment with no word in it (a change mark, as `/* 112233 */`) gives no doc. A block with a `Purpose:`, `Description:` or `File:` heading is read as the header of the OpenEdge tools: the purpose and then the description are the start of `body`, the text before the first heading and of other headings follows as paragraphs, `Author` and `Syntax` become `tags`, and an empty heading or `<none>` is left out.
+
+### Links and findings
+
+A link names a type (`[Order]`, `[acme.Order]`), a member of its own type or of a supertype (`[Save]`), or a member of another type (`[Order:Save]`, `[Order#Save]`). In a program, `[name]` can also name a routine or a definition of the program. The type part is resolved as `resolved` of a supertype is.
+
+| Finding | When |
+| --- | --- |
+| `unknown_param` | A `@param` names no parameter of the item. Not on an item that is not complete. |
+| `return_on_void` | A `@return` on a `VOID` method. |
+| `unresolved_link` | A link in a `///` or `/**` comment has no target and the model knows that there is none. In a type, that needs every supertype in the model and complete; an enum is never known so. |
+| `too_long` | The comment has more than 64 KiB. It is not read, and `doc` has only the finding. |
+
+`[in]`, `[out]`, `[returns]` and their like are no links. A comment with `///` or `/**` keeps each link, with or without a target. Another comment keeps only the links that have one, because `[x]` in an old comment is mostly no link. A doc keeps at most 256 links.
+
 ## Temp-tables and datasets
 
 A member of the kind `temp_table` has `table`, and one of the kind `dataset` has `dataset`.
@@ -67,7 +111,8 @@ A `place` is `file`, `line` and `column`, from 1. The column counts characters. 
 | Temp-table and dataset options | The tree, and for the options of a field its tokens. The tree does not keep `FORMAT`, `LABEL` and the serialization names of a field. |
 | `LIKE` sources | `oxabl_schema::Schema` of the workspace and `EffectiveTable`, and the declarations before. |
 | `SERIALIZABLE`, `FLAGS`, enum values, `GET`/`SET` access, `BY-REFERENCE`, the access, extent, `IN` and `MAP TO` of a routine, `EXTERNAL` options, the `SHARED` words of a stream, query or frame | The tokens of the declaration. The tree does not hold them. |
-| `resolved` | `ImportContext::resolve_class` over `oxabl_index::BatchIndex`. |
+| `resolved` and the type of a link | `ImportContext::resolve_class` over `oxabl_index::BatchIndex`. |
+| Doc comments | The comment tokens of the lexer around a declaration; `pulldown-cmark` for paragraphs and links. |
 
 A file with no preprocessor reference is read from its text as written. Any other file is read from its expanded text, and each place maps back to the file and line that hold it.
 

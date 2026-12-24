@@ -9,6 +9,7 @@ use oxabl_ast::{
 };
 use oxabl_lexer::Kind;
 
+use crate::comment::Comments;
 use crate::model::{
     Access, Annotation, Attribute, Extent, Mode, Parameter, ParameterForm, Reason, TypeRef,
 };
@@ -26,6 +27,10 @@ impl<'a> Tree<'a> {
             view,
             pools: &view.program.pools,
         }
+    }
+
+    pub fn comments(&self) -> Comments<'a> {
+        Comments::of(self.view)
     }
 
     pub fn name(&self, id: oxabl_ast::Identifier) -> String {
@@ -187,7 +192,15 @@ impl<'a> Tree<'a> {
             by_value: handle && word("by-value"),
             bind: handle && word("bind"),
             append: handle && word("append"),
+            doc: None,
         };
+        let name = match param_type {
+            ParameterType::Variable { name, .. }
+            | ParameterType::Handle { name, .. }
+            | ParameterType::Buffer { name, .. } => name.span,
+        };
+        let doc = self.comments().parameter(stmt.span.start, name);
+        parameter.doc = doc.map(Box::new);
         match param_type {
             ParameterType::Variable {
                 name,
