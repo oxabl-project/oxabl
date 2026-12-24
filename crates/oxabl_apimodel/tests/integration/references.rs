@@ -191,15 +191,17 @@ fn an_include_over_the_expansion_limit_is_not_read() {
 
 #[test]
 fn a_value_that_gives_one_modifier_leaves_the_name_certain() {
-    let model = model(&[(
-        "a.p",
-        "&IF OPSYS = \"UNIX\" &THEN\n&GLOBAL-DEFINE scope SHARED\n\
-         &ELSE\n&GLOBAL-DEFINE scope NEW SHARED\n&ENDIF\n\
-         DEFINE {&scope} VARIABLE x AS INTEGER.\n",
-    )]);
-    let item = program(&model, "a.p");
-    assert_eq!(item.incomplete, []);
-    assert_eq!(item.shared[0].incomplete, []);
+    for after in [" ", "/* glued */ "] {
+        let text = format!(
+            "&IF OPSYS = \"UNIX\" &THEN\n&GLOBAL-DEFINE scope SHARED\n\
+             &ELSE\n&GLOBAL-DEFINE scope NEW SHARED\n&ENDIF\n\
+             DEFINE {{&scope}}{after}VARIABLE x AS INTEGER.\n"
+        );
+        let model = model(&[("a.p", &text)]);
+        let item = program(&model, "a.p");
+        assert_eq!(item.incomplete, [], "{after}");
+        assert_eq!(item.shared[0].incomplete, [], "{after}");
+    }
 }
 
 #[test]
