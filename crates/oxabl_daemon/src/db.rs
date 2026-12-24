@@ -2331,17 +2331,27 @@ pub fn with_navigation<T>(
     answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
 ) -> Option<Result<T, String>> {
     let outlines = SearchOutlines::default();
-    with_shared_navigation(snapshot, schema, root, overlay, &outlines, answer)
+    let unit = SearchedRoot {
+        root,
+        outlines: &outlines,
+    };
+    with_shared_navigation(snapshot, schema, overlay, unit, answer)
 }
 
-/// [`with_navigation`] for one unit of a search, which shares `outlines` with
-/// the other units.
+/// One unit of a search: its root file, and the outlines that the search's
+/// units share.
+#[derive(Clone, Copy)]
+pub(crate) struct SearchedRoot<'a> {
+    pub root: &'a Path,
+    pub outlines: &'a SearchOutlines,
+}
+
+/// [`with_navigation`] for one unit of a search.
 pub(crate) fn with_shared_navigation<T>(
     snapshot: &AnalysisDatabase,
     schema: SchemaHandle,
-    root: &Path,
     overlay: HashMap<PathBuf, Arc<str>>,
-    outlines: &SearchOutlines,
+    SearchedRoot { root, outlines }: SearchedRoot<'_>,
     answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
 ) -> Option<Result<T, String>> {
     let _held = HeldSnapshot::mark();

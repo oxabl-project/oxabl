@@ -31,7 +31,7 @@ use oxabl_pipeline::{
     dedupe_spans, fold_gaps, includers_of,
 };
 
-use crate::db::{NavigationUnit, with_shared_navigation};
+use crate::db::{NavigationUnit, SearchedRoot, with_shared_navigation};
 use crate::methods::{ReferenceGraph, reference_graph};
 use crate::{SessionHost, canonical_path};
 
@@ -1838,5 +1838,6 @@ fn analyse_sharing<T>(
     let Some((snapshot, schema, overlay)) = taken else {
         return Some(Err("no session".to_string()));
     };
-    with_shared_navigation(&snapshot, schema, root, overlay, outlines, answer)
+    let unit = SearchedRoot { root, outlines };
+    with_shared_navigation(&snapshot, schema, overlay, unit, answer)
 }
