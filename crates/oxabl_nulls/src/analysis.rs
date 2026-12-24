@@ -414,6 +414,13 @@ pub(crate) fn analyze(
         if sites.buffer.is_empty() {
             continue;
         }
+        for (&buffer, of_buffer) in &sites.of_buffer {
+            let mut mask = BitSet::new_empty(sites.buffer.len());
+            for &s in of_buffer {
+                mask.insert(s as usize);
+            }
+            sites.masks.insert(buffer, mask);
+        }
         // Past the work budget the unit is Unknown: no finding.
         let ahead = TestAhead { ivs, facts: &facts };
         let Ok(tests) = solve_within(cfg, &ahead, default_budget(cfg)) else {
@@ -974,6 +981,9 @@ struct Sites {
     /// The index of each site in the file's finds.
     index: Vec<u32>,
     of_buffer: FxHashMap<BufferId, SmallVec<[u32; 2]>>,
+    /// The sites of [`of_buffer`](Self::of_buffer) as sets, to forget all of
+    /// a buffer's at once: a long block can hold many finds of one buffer.
+    masks: FxHashMap<BufferId, BitSet>,
     /// Per site, the pairs it sets: the buffers whose fields its criteria
     /// read (G9).
     deps: Vec<SmallVec<[u32; 2]>>,
@@ -1096,11 +1106,9 @@ impl Problem<'_> {
 
     /// The failed finds of `b` are known not to have failed.
     fn clear(&self, fact: &mut Fact, b: BufferId) {
-        if let Some(ss) = self.sites.of_buffer.get(&b) {
-            for &s in ss {
-                fact.maybe.remove(s as usize);
-                fact.error_status.insert(s as usize);
-            }
+        if let Some(mask) = self.sites.masks.get(&b) {
+            fact.maybe.subtract(mask);
+            fact.error_status.union_with(mask);
         }
     }
 

@@ -489,6 +489,13 @@ impl BitSet {
         changed
     }
 
+    /// Remove every member of `other`.
+    pub fn subtract(&mut self, other: &BitSet) {
+        for (a, b) in self.words.iter_mut().zip(&other.words) {
+            *a &= !b;
+        }
+    }
+
     /// Intersection in place; `true` if `self` changed.
     pub fn intersect_with(&mut self, other: &BitSet) -> bool {
         let mut changed = false;
