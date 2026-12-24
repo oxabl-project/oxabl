@@ -250,6 +250,12 @@ impl Built {
         self.write_config();
     }
 
+    /// Replaces the further lines of `[workspace.preprocessor]`.
+    pub fn preprocessor(&self, lines: &str) {
+        *self.preprocessor.borrow_mut() = lines.to_string();
+        self.write_config();
+    }
+
     /// Gives each worker an environment file of its own, `env-<n>.json`.
     pub fn per_worker_environments(&self, environments: &[Value]) {
         self.per_worker.set(true);
