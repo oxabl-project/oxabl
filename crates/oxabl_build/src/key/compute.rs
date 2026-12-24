@@ -16,6 +16,7 @@ use super::layout::{Layout, Placed, lay_out, search};
 use super::options::CompileSettings;
 use super::own_directory::check_references;
 use super::resolution::{ClassResolution, InPlace, ResolutionSummary, Resolver, Units};
+use super::schema_key;
 use super::startup;
 use super::tree::{self, ReadSet, ReadsKind, Verifier};
 use crate::config::{BuildWorkspace, Excludes};
@@ -27,7 +28,7 @@ use crate::paths::{Declared, PathMap};
 use crate::refresh::{Content, Observed, Outcome, parallel};
 use crate::store::Components;
 use crate::worker::{Pool, PoolError, program};
-use oxabl_workspace::ClassKey;
+use oxabl_workspace::{ClassKey, SchemaKey};
 
 /// The key of one unit, or why it has none.
 #[derive(Debug, Clone, Default)]
@@ -87,7 +88,12 @@ pub struct ClassPart {
 /// compile, from the closure the compiler reported.
 #[derive(Debug, Clone)]
 pub struct KeyBase {
+    /// [`Environment::session_identity`], which the keys hold.
     pub environment: blake3::Hash,
+    /// [`Environment::identity`], which names the stored record.
+    pub record: blake3::Hash,
+    /// The schema section of a key that holds the whole schema.
+    pub whole_schema: Vec<u8>,
     pub settings: CompileSettings,
     pub worker: blake3::Hash,
     /// Each distinct unit PROPATH, each entry with its digest.
@@ -104,15 +110,17 @@ impl KeyBase {
         source: ClosureSource<'_>,
         propath: usize,
     ) -> ([u8; 32], Components) {
-        self.key_in(unit, CompileMode::Propath, (closure, source), propath)
+        let closure = (closure, source, None);
+        self.key_in(unit, CompileMode::Propath, closure, propath)
     }
 
-    /// [`KeyBase::key`] for a unit compiled in `mode`.
+    /// [`KeyBase::key`] for a unit compiled in `mode`, with its own schema
+    /// section; `None` for the whole schema.
     pub fn key_in(
         &self,
         unit: (&str, &str, [u8; 32]),
         mode: CompileMode,
-        (closure, source): (&[ClosureFile<'_>], ClosureSource<'_>),
+        (closure, source, schema): (&[ClosureFile<'_>], ClosureSource<'_>, Option<&[u8]>),
         propath: usize,
     ) -> ([u8; 32], Components) {
         let (unit_path, compile_name, unit_content) = unit;
@@ -125,6 +133,8 @@ impl KeyBase {
             source,
             propath: &self.propaths[propath],
             environment: self.environment,
+            record: self.record,
+            schema: schema.unwrap_or(&self.whole_schema),
             settings: &self.settings,
             worker: self.worker,
         };
@@ -147,6 +157,8 @@ pub struct Keyed {
     /// Why no key holds a class by its signature, when the project asks for
     /// signatures and the environment is not proven.
     pub class_key_reason: Option<String>,
+    /// Why no key holds a part of the schema, when the project asks for one.
+    pub schema_key_reason: Option<String>,
     /// The SHA-256 of each `$DLC/...` closure file as the workers hashed it.
     pub dlc: FxHashMap<String, [u8; 32]>,
     pub base: Option<KeyBase>,
@@ -549,8 +561,27 @@ pub fn compute(
                 .collect()
         })
         .collect();
+    let mut schema_key_reason = match build.schema_key {
+        SchemaKey::Whole => None,
+        SchemaKey::Unit => schema_key::whole_reason(build.schema_key, &environment.facts)
+            .or_else(|| schema_key::schema_file_reason(workspace, &environment.facts)),
+    };
+    let parts = match (build.schema_key, &schema_key_reason) {
+        (SchemaKey::Unit, None) => {
+            match schema_key::Parts::new(outcome, &class_sources, environment) {
+                Ok(parts) => Some(parts),
+                Err(why) => {
+                    schema_key_reason = Some(why);
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     let base = KeyBase {
-        environment: startup.fold(environment.identity()),
+        environment: startup.fold(environment.session_identity()),
+        record: startup.fold(environment.identity()),
+        whole_schema: schema_key::whole_section(environment),
         settings: CompileSettings::lower(build),
         worker: program::compile_digest(),
         propaths: propath_digests,
@@ -649,13 +680,21 @@ pub fn compute(
         } else {
             return Err(Vec::new());
         };
+        // A class that the compiler reads as r-code, and a file that no list
+        // names, can name any table.
+        let schema = match (&parts, &source) {
+            (Some(parts), ClosureSource::Parsed) if verdict.accepted.is_empty() => {
+                parts.section(unit, &by_signature)
+            }
+            _ => None,
+        };
         let unit = (outcome.name(unit), name.as_str(), unit_content);
         let made = match source {
             ClosureSource::Observed => Made::Observed,
             _ => Made::Parsed,
         };
         Ok((
-            base.key_in(unit, *mode, (&files, source), propath),
+            base.key_in(unit, *mode, (&files, source, schema.as_deref()), propath),
             made,
             ids,
             by_signature,
@@ -752,10 +791,11 @@ pub fn compute(
     Ok(Keyed {
         units,
         propaths,
-        environment: Some(base.environment),
+        environment: Some(base.record),
         environment_record: Some(super::record::record(environment, &startup.record_fields())),
         warnings,
         class_key_reason,
+        schema_key_reason,
         dlc: dlc_sha,
         base: Some(base),
         classes: class_parts,

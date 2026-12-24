@@ -27,7 +27,7 @@ const ENVIRONMENT_IDENTITY: &str = "environment_identity";
 const ENVIRONMENT_AT: &str = "environment_at";
 
 /// The number of sections of a compile key.
-pub const SECTIONS: usize = 7;
+pub const SECTIONS: usize = 8;
 /// Where the environment identity sits among the sections.
 const ENVIRONMENT_SECTION: usize = crate::key::compile_key::ENVIRONMENT_SECTION;
 

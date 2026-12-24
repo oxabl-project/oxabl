@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::digest::FileDigest;
-use super::encode::{ENVIRONMENT_CONTEXT, Encoder, derive};
+use super::encode::{ENVIRONMENT_CONTEXT, Encoder, RECORD_CONTEXT, derive};
 use super::parameters::Parameter;
 use super::schema_image::SchemaImage;
 
@@ -283,8 +283,19 @@ impl Environment {
         }
     }
 
-    /// The hash of everything the compile reads from the session.
+    /// The identity of the record of the environment: everything the compile
+    /// reads from the session, the schema of each database included.
     pub fn identity(&self) -> blake3::Hash {
+        derive(RECORD_CONTEXT, &self.encoded(true))
+    }
+
+    /// What every key holds of the environment: all but the schema, of which
+    /// each key holds its own section.
+    pub fn session_identity(&self) -> blake3::Hash {
+        derive(ENVIRONMENT_CONTEXT, &self.encoded(false))
+    }
+
+    fn encoded(&self, schemas: bool) -> Vec<u8> {
         let facts = &self.facts;
         let mut e = Encoder::new();
         e.section("openedge")
@@ -320,7 +331,9 @@ impl Environment {
             for alias in &aliases {
                 e.str(alias);
             }
-            e.hash(&database.schema.identity());
+            if schemas {
+                e.hash(&database.schema.identity());
+            }
         }
         // A section only a project with a startup program has, so that the
         // identity of every other project stays as it was.
@@ -329,6 +342,6 @@ impl Environment {
                 .str(&startup.path)
                 .str(startup.digest.word());
         }
-        derive(ENVIRONMENT_CONTEXT, &e.finish())
+        e.finish()
     }
 }

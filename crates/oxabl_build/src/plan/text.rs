@@ -115,12 +115,11 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
     if let Some(stored) = &plan.stored_environment {
         out.push_str(&format!(", environment from build at {}", stored.at));
     }
-    if let Some(reason) = plan
-        .keys
-        .as_ref()
-        .and_then(|keys| keys.keyed.class_key_reason.as_deref())
-    {
-        out.push_str(&format!(", {reason}"));
+    if let Some(keys) = &plan.keys {
+        let reasons = [&keys.keyed.class_key_reason, &keys.keyed.schema_key_reason];
+        for reason in reasons.into_iter().flatten() {
+            out.push_str(&format!(", {reason}"));
+        }
     }
     if !committed {
         out.push_str(" (not committed)");

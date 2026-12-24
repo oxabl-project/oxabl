@@ -305,7 +305,7 @@ fn keys(workspace: &Built) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The keys of this project in `directory` mode under the `v2` contexts. A
+/// The keys of this project in `directory` mode under the `v3` contexts. A
 /// change that is meant for r-code beside the source moves none of them, so
 /// the cache entries made with them stay valid.
 #[test]
@@ -318,19 +318,19 @@ fn keys_of_directory_mode_do_not_move() {
     let pinned: BTreeMap<String, String> = [
         (
             "src/greet.p",
-            "c98c250671769af9e7bc8e8351995bc2c8e1b0d6072119e089b283fc7cb93caa",
+            "b497d9e1b308a94ae0140b3f63daa0cbe3d32b50e295e8c52bee1af164aa768a",
         ),
         (
             "src/hello.p",
-            "ea6cdad53575caf693329ca5a63fca02ea9311d774dc79d80a5f0d98b60ad72e",
+            "f637d792e482ef3258cf45d48cf3a9ec81d25668aa78ecc42d0b5552b2326ab6",
         ),
         (
             "src/pkg/Greet.cls",
-            "e0a0c551a2033053afbfcef88045ff303c10a7e618a7132e23d7660d7ff7db83",
+            "a0706503e19a9ef5347d56c71873f7187f45ff576822e3353b18b543a04681ed",
         ),
         (
             "src/withinc.p",
-            "a66b4468cc1ca191b671a77ef5b0a4d82bfbf3b59d891b32ce1b9966feb265b3",
+            "43eea8d509fee6f23a8e4d6fd8ae25453f13f2e2cd601fbcfcf273a56d7517dc",
         ),
     ]
     .into_iter()

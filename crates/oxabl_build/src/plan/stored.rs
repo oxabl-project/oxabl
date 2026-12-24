@@ -8,7 +8,7 @@ use crate::key::compute::UnitKey;
 use crate::key::tree::ReadsKind;
 use crate::output::{OutputLayout, OutputState, check};
 use crate::refresh::Outcome;
-use crate::store::{OutputRow, ResultRow, Results, SUCCESS};
+use crate::store::{OutputRow, ResultRow, Results, SECTIONS, SUCCESS};
 
 /// What the planner knows from the store.
 pub struct Stored<'a> {
@@ -145,6 +145,36 @@ impl Stored<'_> {
         }
     }
 
+    fn environment_reasons(
+        &self,
+        old: [[u8; 32]; SECTIONS],
+        parts: [[u8; 32]; SECTIONS],
+        verdict: &mut Verdict,
+    ) {
+        let schema = old[6] != parts[6];
+        if old[3] != parts[3] {
+            let before = self.results.environments.get(&old[3]);
+            let mut fields = match (before, self.environment) {
+                (Some(before), Some(now)) => crate::key::record::differences(before, now),
+                _ => vec!["environment".to_string()],
+            };
+            // A schema change that leaves the part of this unit alone did not
+            // cause the compile.
+            if !schema {
+                fields.retain(|field| !field.starts_with("schema: "));
+            }
+            if !fields.is_empty() {
+                verdict.reasons.push(Reason::EnvironmentChanged(fields));
+            }
+        }
+        // No schema and no file changed: the key holds another part.
+        if schema && old[3] == parts[3] && old[0] == parts[0] && old[1] == parts[1] {
+            verdict.reasons.push(Reason::KeyChanged(
+                "the part of the schema that the key holds is another one",
+            ));
+        }
+    }
+
     fn compare_keys(
         &self,
         unit: u32,
@@ -198,14 +228,7 @@ impl Stored<'_> {
         if old[2] != parts[2] {
             verdict.reasons.push(Reason::PropathChanged);
         }
-        if old[3] != parts[3] {
-            let before = self.results.environments.get(&old[3]);
-            let fields = match (before, self.environment) {
-                (Some(before), Some(now)) => crate::key::record::differences(before, now),
-                _ => vec!["environment".to_string()],
-            };
-            verdict.reasons.push(Reason::EnvironmentChanged(fields));
-        }
+        self.environment_reasons(old, parts, verdict);
         let mut options = Vec::new();
         if old[4] != parts[4] {
             options.push("options".to_string());
@@ -216,7 +239,7 @@ impl Stored<'_> {
         if !options.is_empty() {
             verdict.reasons.push(Reason::OptionsChanged(options));
         }
-        if old[6] != parts[6] {
+        if old[7] != parts[7] {
             verdict.reasons.push(Reason::WorkerChanged);
         }
     }

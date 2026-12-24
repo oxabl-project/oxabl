@@ -57,7 +57,7 @@ const FORMATS: &[Format] = &[
     Format {
         format: 10,
         tables: "76438060e781e94fafa6ea2be2c67952c1011f37f9c2798f7e3bca82df6371ae",
-        encodings: "e8036fd82cb20825313d3787f6d40bfcf3f59d76f826672db521459d8f1bb372",
+        encodings: "e6b27a9b2d259b78fd60822430be0d698e357cda82c5ee2df55fb9de3b85c571",
     },
 ];
 

@@ -14,7 +14,7 @@ use crate::common;
 use std::fs;
 
 use common::key_spec::{
-    derive, environment_identity, hex, key_with_worker, material_without_worker, unhex,
+    derive, hex, key_with_worker, material_without_worker, record_identity, unhex,
 };
 use common::keyed::Keyed;
 use serde_json::Value;
@@ -57,7 +57,7 @@ fn schema_identity(records: &Value) -> String {
 
 fn material_of(vector: &Value) -> Vec<u8> {
     let expected = &vector["expected"];
-    let environment = environment_identity(expected, schema_identity);
+    let environment = record_identity(expected, &schema_identity);
     assert_eq!(
         hex(&environment),
         vector["environment_identity"].as_str().unwrap(),
@@ -75,7 +75,7 @@ fn material_of(vector: &Value) -> Vec<u8> {
         "compile_name": vector["compile_name"],
         "content": vector["unit_content"],
     });
-    material_without_worker(expected, &unit, &environment)
+    material_without_worker(expected, &unit, &schema_identity)
 }
 
 fn workspace_of(vector: &Value) -> Keyed {
@@ -213,7 +213,7 @@ fn the_key_is_the_derive_key_hash_of_the_material() {
     full.extend_from_slice(b"worker");
     full.extend_from_slice(&worker_program_hash());
     let plain = blake3::hash(&full);
-    let keyed = derive("oxabl 2026-12 compile key v2", &full);
+    let keyed = derive("oxabl 2026-12 compile key v3", &full);
     assert_ne!(plain.as_bytes(), &keyed, "a plain hash is not the key");
     assert_eq!(
         hex(&keyed),

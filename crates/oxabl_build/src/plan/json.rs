@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::decide::Plan;
 use super::reasons::Reason;
 use super::time::now_rfc3339;
-use crate::key::compute::UnitKey;
+use crate::key::compute::{Keyed, UnitKey};
 use crate::key::resolution::ClassResolution;
 use crate::key::tree::ReadsKind;
 use crate::paths::propath::CompileMode;
@@ -125,6 +125,18 @@ fn class_resolution(resolution: &ClassResolution) -> Value {
     json!({ "uniform": resolution.uniform, "differing": differing })
 }
 
+/// Why keys hold more than the project asks them to.
+fn whole_reasons(document: &mut Value, keyed: &Keyed) {
+    for (field, reason) in [
+        ("class_key_reason", &keyed.class_key_reason),
+        ("schema_key_reason", &keyed.schema_key_reason),
+    ] {
+        if let Some(reason) = reason {
+            document[field] = json!(reason);
+        }
+    }
+}
+
 fn environment(plan: &Plan) -> Value {
     match plan.keys.as_ref().and_then(|keys| keys.keyed.environment) {
         Some(identity) => json!({
@@ -226,9 +238,7 @@ pub fn render_json(plan: &Plan, committed: bool, all: bool) -> String {
         },
     });
     if let Some(keys) = &plan.keys {
-        if let Some(reason) = &keys.keyed.class_key_reason {
-            document["class_key_reason"] = json!(reason);
-        }
+        whole_reasons(&mut document, &keys.keyed);
         document["propaths"] = Value::Array(propaths(plan));
         if let Some(summary) = &keys.keyed.class_resolution {
             document["class_resolution"] = json!({

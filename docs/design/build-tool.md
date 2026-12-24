@@ -270,7 +270,7 @@ details:
 | `dependency-changed` | The files in its closure that changed since its result (by generation, see [store.md](build-tool/store.md#generations)). |
 | `closure-changed` | The closure gained or lost a file, or a name now resolves to a different file. It always names a file. |
 | `key-changed` | The closure part of the key differs and no file or closure change can be named; the detail says why. A `propath-tree` key holds files that are in no closure, so the detail is `a file below the root or a $DLC directory of the PROPATH changed (propath-tree key)`. |
-| `environment-changed` | The environment fields that differ: for example `schema: ledger`, `proversion`. |
+| `environment-changed` | The environment fields that differ: for example `schema: ledger`, `proversion`. A schema is listed only when the [part of it that the key holds](build-tool/compile-key.md#the-schema-section) differs. |
 | `options-changed` | The compile options or the requested outputs differ. |
 | `propath-changed` | The unit PROPATH differs (an entry, its order, or a library digest). The PROPATH is its own key section. |
 | `worker-changed` | The worker program changed (a new oxabl release that changes it). |
