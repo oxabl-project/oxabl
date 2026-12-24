@@ -151,6 +151,11 @@ fn parse(arguments: &[String], root: &Path) -> Result<Option<Options>, String> {
 
 fn compare_all(root: &Path, options: &Options) -> Result<bool, String> {
     claim_out(&options.out)?;
+    // Two runs in one directory would compare each other's files.
+    let lock = fs::File::create(options.out.join(".lock"))
+        .map_err(|error| format!("cannot create the lock file: {error}"))?;
+    lock.try_lock()
+        .map_err(|error| format!("another run uses {}: {error}", options.out.display()))?;
     let mut all = cases::all(root, &options.out)?;
     if let Some(only) = &options.only {
         all.retain(|case| case.name.contains(only.as_str()));
@@ -189,7 +194,13 @@ fn compare_all(root: &Path, options: &Options) -> Result<bool, String> {
 /// Run every case with both binaries and describe each case that differs or did not run.
 fn compare(a: &Path, b: &Path, cases: &[Case], out: &Path) -> Result<Vec<String>, String> {
     let mut failures = Vec::new();
-    for case in cases {
+    for (index, case) in cases.iter().enumerate() {
+        println!(
+            "compare-binaries: {}/{}: {}",
+            index + 1,
+            cases.len(),
+            case.name
+        );
         let first = observe(a, case, out)?;
         let second = observe(b, case, out)?;
         let ran = |observation: &Observation| {
