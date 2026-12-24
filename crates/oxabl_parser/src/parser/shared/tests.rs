@@ -1,7 +1,8 @@
 use std::hash::BuildHasher;
 use std::ops::Range;
+use std::sync::Arc;
 
-use oxabl_lexer::tokenize;
+use oxabl_lexer::{Kind, tokenize};
 use rustc_hash::FxBuildHasher;
 
 use super::{Parser, StatementCache, StatementCacheLimits};
@@ -132,7 +133,10 @@ fn a_region_that_ends_inside_the_next_keyword() {
 #[test]
 fn a_run_keeps_what_the_parse_dropped() {
     let region = "a = 1.\nDO PRESELECT EACH t WHERE t.f > 0:\n  b = 1.\nEND.\nc = 1.\nd = 2.\n";
-    assert_third_pastes(region, [("", ""); 3]);
+    assert_third_pastes(
+        region,
+        [("", ""), ("x = y.\n", ""), ("z = 1.\nx = y.\n", "")],
+    );
 }
 
 #[test]
@@ -140,7 +144,12 @@ fn a_run_keeps_its_case_ends() {
     // The text ends in a block, which is no error only when each `END` of the
     // text closes a `CASE`: the copy must count the one it did not parse.
     let region = "a = 1.\nCASE a:\n WHEN 1 THEN b = 1.\nEND CASE.\nc = 1.\nd = 2.\n";
-    assert_third_pastes(region, [("", "DO:\n e = 1.\n"); 3]);
+    let after = "DO:\n e = 1.\n";
+    assert_third_pastes(region, [("", after); 3]);
+    // The `CASE` before the recorded run is not one of the run.
+    let case = "CASE x:\n WHEN 1 THEN y = 1.\nEND CASE.\n";
+    let closed = "DO:\n e = 1.\nEND.\nDO:\n e = 2.\n";
+    assert_third_pastes(region, [("", after), (case, after), ("", closed)]);
 }
 
 #[test]
@@ -155,6 +164,42 @@ fn two_regions_of_one_hash_are_told_apart() {
     runs.held.insert(FxBuildHasher.hash_one(other), entry);
     drop(runs);
     assert!(!pasted(&cache, "", other, ""));
+}
+
+#[test]
+fn a_run_with_other_tokens_is_not_pasted() {
+    let region = "a = 1.\nb = 2.\nc = 3.\n";
+    let changes: [fn(&mut super::Run); 3] = [
+        |run| run.kinds_hash ^= 1,
+        |run| run.end += 1,
+        |run| run.start += 1,
+    ];
+    for change in changes {
+        let cache = cache();
+        pasted(&cache, "", region, "");
+        pasted(&cache, "", region, "");
+        let mut runs = cache.write();
+        let entry = runs.held.values_mut().next().expect("a run");
+        change(Arc::get_mut(&mut entry.run).expect("the only owner"));
+        drop(runs);
+        assert!(!pasted(&cache, "", region, ""));
+    }
+}
+
+#[test]
+fn the_hash_of_the_kinds_tells_their_order_and_each_kind() {
+    let hash = |text: &str| super::hash_kinds(&tokenize(text));
+    assert_eq!(hash("a = b + 1."), hash("c = d + 2."));
+    let others = [
+        "a = 1 + b.",
+        "a + b = 1.",
+        "1 = b + a.",
+        "a = b - 1.",
+        "a = b + 1:",
+    ];
+    for other in others {
+        assert_ne!(hash("a = b + 1."), hash(other), "{other}");
+    }
 }
 
 #[test]
@@ -253,6 +298,46 @@ fn a_region_in_a_region() {
     assert_eq!(parse("x = 1.\n"), 1);
     assert_eq!(parse("y = 1.\n"), 1);
     assert_eq!(parse("y = 1.\n"), 1);
+}
+
+#[test]
+fn a_run_keeps_the_method_words_asked_around_a_region_in_it() {
+    let inner = "a = 1.\nb = 2.\nc = 3.\n";
+    let outer = format!("  Display().\n{inner}  Display().\n  x = 1.\n  y = 2.\n");
+    let cache = cache();
+    let parse = |(before, after): (&str, &str)| {
+        let source = format!("{before}{outer}{after}");
+        let start = len(before);
+        let inner_start = start + len("  Display().\n");
+        let regions = [
+            start..start + len(&outer),
+            inner_start..inner_start + len(inner),
+        ];
+        check(&cache, &source, &regions, false);
+    };
+    let declares = (
+        "CLASS c:\n METHOD PUBLIC VOID Display():\n END METHOD.\n METHOD PUBLIC VOID R():\n",
+        " END METHOD.\nEND CLASS.\n",
+    );
+    // The second parse records the outer region and meets the inner one again.
+    parse(declares);
+    parse(declares);
+    let pastes = cache.pastes();
+    parse(declares);
+    assert!(cache.pastes() > pastes);
+    parse(("PROCEDURE p:\n", "END PROCEDURE.\n"));
+}
+
+#[test]
+fn only_a_declaration_names_a_method() {
+    let declares = |source: &str, kind| {
+        let tokens = tokenize(source);
+        Parser::new(&tokens, source).declares_method_named(kind)
+    };
+    let source = "METHOD PUBLIC VOID Display(): END METHOD. MESSAGE (1).";
+    assert!(declares(source, Kind::Display));
+    assert!(!declares(source, Kind::Message));
+    assert!(!declares("o:METHOD(1).", Kind::Method));
 }
 
 #[test]
@@ -404,9 +489,47 @@ fn a_full_cache_drops_runs_to_keep_its_limit() {
         for _ in 0..3 {
             pasted(&cache, "", &region, "");
             assert!(cache.held_bytes() <= limits.held_bytes_max);
+            let runs = cache.read();
+            let costs = runs.held.values().map(|entry| entry.run.cost_bytes());
+            assert_eq!(costs.sum::<usize>(), cache.held_bytes());
         }
     }
     assert_eq!(cache.pastes(), 64);
+    assert!(cache.read().held.len() > 2);
+}
+
+#[test]
+fn regions_met_in_turn_are_each_recorded() {
+    let cache = cache();
+    let other = "x = 7.\ny = 8.\nz = 9.\n";
+    for _ in 0..2 {
+        pasted(&cache, "", THREE, "");
+        pasted(&cache, "", other, "");
+    }
+    assert!(pasted(&cache, "", THREE, ""));
+    assert!(pasted(&cache, "", other, ""));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_parse_with_a_paste_is_checked() {
+    let cache = cache();
+    pasted(&cache, "", THREE, "");
+    pasted(&cache, "", THREE, "");
+    let tokens = tokenize(THREE);
+    let range = 0..len(THREE);
+    let mut parser = Parser::new(&tokens, THREE).with_shared_regions(&cache, [range]);
+    parser.read_program(|| {});
+    assert!(parser.has_pasted());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "the pasted runs give another tree")]
+fn the_check_of_a_paste_stops_at_another_tree() {
+    let program = |source: &str| Parser::new(&tokenize(source), source).parse_program();
+    let source = "a = 1.";
+    Parser::new(&tokenize(source), source).assert_full_parse(&program("a = 2."));
 }
 
 #[test]
