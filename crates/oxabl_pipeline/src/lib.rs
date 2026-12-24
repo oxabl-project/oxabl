@@ -123,6 +123,7 @@ mod outline_includes;
 mod parity;
 mod pf;
 pub mod position;
+pub mod refactor;
 mod references;
 pub mod relations;
 mod rename;

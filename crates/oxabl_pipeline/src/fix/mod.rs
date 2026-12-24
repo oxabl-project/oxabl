@@ -160,6 +160,19 @@ fn guard_passes(text: &str, fix: &Fix) -> bool {
     edits_keep_tokens(&text[from..to], &edits)
 }
 
+/// `new_text` with its keywords in the project's case, for an edit of the
+/// statement `statement` of `text`.
+pub(crate) fn cased(
+    text: &str,
+    keyword_case: KeywordCase,
+    statement: std::ops::Range<usize>,
+    new_text: &str,
+) -> String {
+    let mut root = Root { text, tokens: None };
+    let case = root.case(keyword_case, statement.start, statement.end);
+    render(new_text, case, "\n")
+}
+
 /// Places fixes in one file: writes the keywords of each edit in the project's
 /// case and the line breaks of the file, fills a deferred `USING` fix, and
 /// keeps a fix only when it passes the token guard. The text of the file is
