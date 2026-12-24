@@ -861,7 +861,7 @@ fn defined_table(
     table: Identifier,
     out: &mut Collected,
 ) {
-    let Some(unit) = crate::locate(inp.flow, table.span.start).map(|(u, _)| u) else {
+    let Some(unit) = inp.flow.place_of(table.span.start).map(|(u, _)| u) else {
         return;
     };
     let Some(&buffer) = defined.get(&name.span.start) else {

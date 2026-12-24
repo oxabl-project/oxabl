@@ -79,7 +79,10 @@ mod model;
 mod query;
 mod tokens;
 
+mod innermost;
+
 pub use build::{FlowOptions, UnitBuilder, build_file, build_file_tokens, build_file_with};
+pub use innermost::Innermost;
 pub use input::FileInput;
 pub use model::{
     Action, Block, BlockId, BlockKind, Cfg, Condition, Edge, EdgeKind, ErrorDirective, ExitKind,
@@ -87,13 +90,32 @@ pub use model::{
     ReturnKind, Unit, UnitId, UnitKind,
 };
 
+use std::sync::OnceLock;
+
 use oxabl_ast::NodeId;
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 /// The CFGs of one file.
 #[derive(Debug, Clone)]
 pub struct FileFlow {
     units: Vec<Cfg>,
     directive: Option<ErrorDirective>,
+    // Each index is built at the first question for it. A search of every
+    // unit for each question is quadratic in a file with many routines.
+    defined: OnceLock<FxHashMap<NodeId, SmallVec<[UnitId; 2]>>>,
+    held: OnceLock<FxHashMap<NodeId, UnitId>>,
+    places: OnceLock<Places>,
+}
+
+/// Which unit and block the text at an offset is in.
+#[derive(Debug, Clone)]
+struct Places {
+    units: Innermost<UnitId>,
+    /// The blocks of each unit.
+    blocks: Vec<Innermost<BlockId>>,
+    /// The unit of an offset that no unit holds.
+    outside: Option<UnitId>,
 }
 
 impl FileFlow {
@@ -115,15 +137,55 @@ impl FileFlow {
     /// The units a statement defines (two for a property with both
     /// accessors).
     pub fn units_defined_by(&self, stmt: NodeId) -> impl Iterator<Item = &Cfg> {
-        self.units.iter().filter(move |c| c.unit().stmt == stmt)
+        let defined = self.defined.get_or_init(|| {
+            let mut defined: FxHashMap<NodeId, SmallVec<[UnitId; 2]>> = FxHashMap::default();
+            for c in &self.units {
+                defined.entry(c.unit().stmt).or_default().push(c.id());
+            }
+            defined
+        });
+        defined
+            .get(&stmt)
+            .into_iter()
+            .flatten()
+            .map(|&id| self.unit(id))
     }
 
     /// The unit whose CFG has nodes for `stmt`, with those nodes.
     pub fn find_stmt(&self, stmt: NodeId) -> Option<(&Cfg, &[NodeIx])> {
-        self.units.iter().find_map(|c| {
-            let nodes = c.nodes_of(stmt);
-            (!nodes.is_empty()).then_some((c, nodes))
-        })
+        let held = self.held.get_or_init(|| {
+            let mut held = FxHashMap::default();
+            for c in &self.units {
+                for &stmt in c.stmt_nodes.keys() {
+                    held.entry(stmt).or_insert(c.id());
+                }
+            }
+            held
+        });
+        let c = self.unit(*held.get(&stmt)?);
+        Some((c, c.nodes_of(stmt)))
+    }
+
+    /// The innermost unit and block whose text holds the offset `at`. An
+    /// offset that no unit holds is in the unit with no parent.
+    pub fn place_of(&self, at: u32) -> Option<(UnitId, BlockId)> {
+        let places = self.places.get_or_init(|| Places {
+            units: Innermost::new(self.units.iter().map(|c| (c.unit().span, c.id()))),
+            blocks: self
+                .units
+                .iter()
+                .map(|c| Innermost::new(c.blocks().map(|(id, b)| (b.span, id))))
+                .collect(),
+            outside: self
+                .units
+                .iter()
+                .filter(|c| c.unit().parent.is_none())
+                .max_by_key(|c| c.unit().span.start)
+                .map(Cfg::id),
+        });
+        let unit = places.units.at(at).or(places.outside)?;
+        let block = places.blocks[unit.index()].at(at);
+        Some((unit, block.unwrap_or(BlockId::ROUTINE)))
     }
 
     /// A stable text rendering of every CFG, for snapshot tests and debugging.

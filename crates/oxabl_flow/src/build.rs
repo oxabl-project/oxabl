@@ -69,7 +69,13 @@ pub fn build_file_tokens(
         .enumerate()
         .map(|(i, spec)| Builder::new(src, pools, directive, UnitId(i as u32), spec).build(spec))
         .collect();
-    FileFlow { units, directive }
+    FileFlow {
+        units,
+        directive,
+        defined: Default::default(),
+        held: Default::default(),
+        places: Default::default(),
+    }
 }
 
 /// Builds the units of a parsed file one at a time.
