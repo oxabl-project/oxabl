@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files, resolve_from_config_deferred};
@@ -136,7 +137,8 @@ pub fn run(
         .filter(|id| !unit_set.contains(id) && !old_rows.contains_key(id))
         .collect();
 
-    let snapshot = SnapshotFs::new(pipeline.decoding, TokenKey::new(&identity));
+    let words = StoredWords::read(reading, identity_changed, request.need_keys)?;
+    let snapshot = SnapshotFs::new(pipeline.decoding, TokenKey::new(&identity), words.hashes);
     let others: Vec<(u32, PathBuf)> = old_rows
         .keys()
         .chain(&untracked)
@@ -271,7 +273,45 @@ pub fn run(
         need_generations: request.need_graph,
     });
     outcome.warnings = warnings;
+    let made = fs.inner().inner().take_words();
+    if request.need_keys {
+        outcome.file_words = words.encoded;
+        outcome.file_words.extend(made.iter().cloned());
+    }
+    outcome.changes.words = made;
     Ok(outcome)
+}
+
+/// The words of file contents that the store holds.
+#[derive(Default)]
+struct StoredWords {
+    hashes: HashSet<[u8; 32]>,
+    /// Only for a refresh that keys the units.
+    encoded: FxHashMap<[u8; 32], Vec<u8>>,
+}
+
+impl StoredWords {
+    /// Another analysis identity decodes texts another way: nothing holds.
+    fn read(
+        reading: Option<&Reading<'_>>,
+        identity_changed: bool,
+        need_keys: bool,
+    ) -> Result<StoredWords, StoreError> {
+        let Some(reading) = reading.filter(|_| !identity_changed) else {
+            return Ok(StoredWords::default());
+        };
+        if !need_keys {
+            return Ok(StoredWords {
+                hashes: reading.word_hashes()?.into_iter().collect(),
+                encoded: FxHashMap::default(),
+            });
+        }
+        let encoded: FxHashMap<_, _> = reading.file_words()?.into_iter().collect();
+        Ok(StoredWords {
+            hashes: encoded.keys().copied().collect(),
+            encoded,
+        })
+    }
 }
 
 /// Every analysis of the store, decoded.

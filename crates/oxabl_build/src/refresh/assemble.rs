@@ -223,6 +223,7 @@ pub fn assemble(parts: Parts) -> Outcome {
         analyses,
         content,
         changed_gen,
+        file_words: FxHashMap::default(),
         observed,
         warnings: Vec::new(),
         changes,

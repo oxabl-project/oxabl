@@ -5,11 +5,14 @@
 //! LEB128. Edges and observations are sorted by `(kind, path id)`, and each
 //! path id is stored as the difference to the previous one of its kind.
 
+use std::collections::BTreeSet;
+
 use super::StoreError;
 use super::rows::{
     Analysis, Edge, Observation, ObservedClosure, StoredAnalysis, UnmodelledPlace, Unresolved,
 };
 use crate::kinds::{EdgeKind, ObservationKind};
+use crate::schema_use::{FileWords, ValueEnds, WholeSchema, file_words};
 use crate::signature::{ClassSignature, NoSignature};
 use crate::worker::compile::CompilerMessage;
 
@@ -323,6 +326,81 @@ pub fn decode_observed(bytes: &[u8]) -> Result<ObservedClosure, StoreError> {
     Ok(closure)
 }
 
+fn put_set(out: &mut Vec<u8>, set: &BTreeSet<String>) {
+    put_varint(out, set.len() as u64);
+    for text in set {
+        put_text(out, text);
+    }
+}
+
+fn read_set(reader: &mut Reader<'_>) -> Result<BTreeSet<String>, StoreError> {
+    let count = reader.varint()?;
+    let mut set = BTreeSet::new();
+    for _ in 0..count {
+        set.insert(reader.text()?);
+    }
+    Ok(set)
+}
+
+fn read_flag(reader: &mut Reader<'_>) -> Result<bool, StoreError> {
+    match reader.byte()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(corrupt("flag of the words of a file")),
+    }
+}
+
+/// What a file shows about schema names: its words behind a 0, or the code of
+/// why they cannot be read.
+pub fn encode_words(words: &Result<FileWords, WholeSchema>) -> Vec<u8> {
+    let found = match words {
+        Ok(found) => found,
+        Err(why) => return vec![VERSION, why.code()],
+    };
+    let mut out = vec![VERSION, 0];
+    put_set(&mut out, &found.words);
+    put_set(&mut out, &found.parts);
+    out.push(u8::from(found.value_ends.is_some()));
+    if let Some(ends) = &found.value_ends {
+        put_set(&mut out, &ends.names);
+        out.push(u8::from(ends.from_a_reference));
+    }
+    out.push(u8::from(found.references));
+    out
+}
+
+pub fn decode_words(bytes: &[u8]) -> Result<Result<FileWords, WholeSchema>, StoreError> {
+    let mut reader = Reader::new(bytes)?;
+    let code = reader.byte()?;
+    if code != 0 {
+        reader.finish()?;
+        let why = WholeSchema::from_code(code).ok_or_else(|| corrupt("words of a file"))?;
+        return Ok(Err(why));
+    }
+    let words = read_set(&mut reader)?;
+    let parts = read_set(&mut reader)?;
+    let value_ends = match read_flag(&mut reader)? {
+        true => Some(ValueEnds {
+            names: read_set(&mut reader)?,
+            from_a_reference: read_flag(&mut reader)?,
+        }),
+        false => None,
+    };
+    let references = read_flag(&mut reader)?;
+    reader.finish()?;
+    Ok(Ok(FileWords {
+        words,
+        parts,
+        value_ends,
+        references,
+    }))
+}
+
+/// The encoded words of `text`: the bytes of a file, or a class signature.
+pub(crate) fn words_of(text: &[u8]) -> Vec<u8> {
+    encode_words(&file_words(text))
+}
+
 /// A digest behind a 0, or the code of why there is none.
 fn encode_signature(signature: ClassSignature) -> Vec<u8> {
     match signature {
@@ -351,6 +429,7 @@ impl Analysis {
             unresolved: encode_unresolved(&self.unresolved),
             observations: encode_observations(&self.observations),
             signature: self.signature.map(encode_signature),
+            signature_words: self.signature_words.clone(),
         }
     }
 }
@@ -370,6 +449,7 @@ impl StoredAnalysis {
                 .as_deref()
                 .map(decode_signature)
                 .transpose()?,
+            signature_words: self.signature_words.clone(),
         })
     }
 }

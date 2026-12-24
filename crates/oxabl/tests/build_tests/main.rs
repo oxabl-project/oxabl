@@ -73,6 +73,7 @@ mod build_schema_reuse;
 mod build_startup;
 mod build_store;
 mod build_store_identity;
+mod build_store_words;
 mod build_view_cli;
 mod build_wrapper;
 mod build_yield;

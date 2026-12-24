@@ -7,6 +7,7 @@
 //! row of `STORE_FORMAT` must be the fingerprint of the current code.
 
 use oxabl_build::kinds::{EdgeKind, ObservationKind, degraded_reason, unresolved_reason};
+use oxabl_build::schema_use::{FileWords, ValueEnds, WholeSchema};
 use oxabl_build::signature::NoSignature;
 use oxabl_build::store::{
     self, Analysis, BinaryRow, Edge, Observation, ObservedClosure, STORE_FORMAT, Store,
@@ -52,6 +53,11 @@ const FORMATS: &[Format] = &[
         format: 9,
         tables: "d9e6612ff0f0c06813240a0b0bb34a1cb249359297c41ab1029d88653d64c1e2",
         encodings: "2a0da20c3eb06aa11fb32795ac9c08db6ea930012242d28c94c43665bc3a557d",
+    },
+    Format {
+        format: 10,
+        tables: "76438060e781e94fafa6ea2be2c67952c1011f37f9c2798f7e3bca82df6371ae",
+        encodings: "e8036fd82cb20825313d3787f6d40bfcf3f59d76f826672db521459d8f1bb372",
     },
 ];
 
@@ -151,6 +157,7 @@ fn current_encodings() -> String {
         .collect(),
         observations,
         signature: Some(Ok([9; 32])),
+        signature_words: Some(vec![1, 2]),
     };
     let refused: Vec<u8> = (0..=u8::MAX)
         .filter_map(NoSignature::from_code)
@@ -160,6 +167,25 @@ fn current_encodings() -> String {
                 ..analysis.clone()
             };
             without.encode().signature.unwrap()
+        })
+        .collect();
+    let found = FileWords {
+        words: ["order".to_string(), "cust".to_string()].into(),
+        parts: ["num".to_string()].into(),
+        value_ends: Some(ValueEnds {
+            names: ["name".to_string()].into(),
+            from_a_reference: true,
+        }),
+        references: true,
+    };
+    let words: Vec<u8> = (0..=u8::MAX)
+        .filter_map(WholeSchema::from_code)
+        .map(Err)
+        .chain([Ok(FileWords::default()), Ok(found)])
+        .flat_map(|words| {
+            let encoded = store::encode_words(&words);
+            assert_eq!(store::decode_words(&encoded).unwrap(), words);
+            encoded
         })
         .collect();
     let analysis = analysis.encode();
@@ -204,6 +230,8 @@ fn current_encodings() -> String {
         &analysis.observations,
         analysis.signature.as_deref().unwrap(),
         &refused,
+        analysis.signature_words.as_deref().unwrap(),
+        &words,
         &closure,
         &binary,
         &messages,

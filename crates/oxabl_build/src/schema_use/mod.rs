@@ -56,6 +56,28 @@ pub enum WholeSchema {
     BuiltIn,
 }
 
+impl WholeSchema {
+    const ALL: [WholeSchema; 6] = [
+        WholeSchema::NotText,
+        WholeSchema::JoinedName,
+        WholeSchema::NotAscii,
+        WholeSchema::Expression,
+        WholeSchema::Escape,
+        WholeSchema::BuiltIn,
+    ];
+
+    /// The code that the store holds; 0 stands for the words of a file.
+    pub fn code(self) -> u8 {
+        self as u8 + 1
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        WholeSchema::ALL
+            .get(usize::from(code.checked_sub(1)?))
+            .copied()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Namespace {
     Table,

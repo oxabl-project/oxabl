@@ -1,8 +1,11 @@
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::meta::{self, ANALYSIS_IDENTITY, BINARY_HASH, GENERATION};
 use super::rows::{BinaryRow, FileRow, ListingRow, StoredAnalysis};
 use super::{Store, StoreError};
+
+/// The encoded words of one file content, with its hash.
+pub type ContentWords = ([u8; 32], Vec<u8>);
 
 /// Everything one refresh writes. It is applied in one transaction.
 #[derive(Default)]
@@ -16,6 +19,9 @@ pub struct Changes {
     pub listings_deleted: Vec<u32>,
     pub analyses: Vec<(u32, StoredAnalysis)>,
     pub analyses_deleted: Vec<u32>,
+    /// The encoded words of file contents that the store does not hold, by
+    /// content hash.
+    pub words: Vec<ContentWords>,
     /// Units whose observed closure the store forgets: they are no longer units.
     pub observed_deleted: Vec<u32>,
     pub generation: Option<u64>,
@@ -34,6 +40,7 @@ impl Changes {
             && self.listings_deleted.is_empty()
             && self.analyses.is_empty()
             && self.analyses_deleted.is_empty()
+            && self.words.is_empty()
             && self.observed_deleted.is_empty()
             && self.generation.is_none()
             && self.identity.is_none()
@@ -125,8 +132,9 @@ impl Store {
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT OR REPLACE INTO analyses (path_id, analysed_gen, content_hash,
-                    completeness, unmodelled, edges, unresolved, observations, signature)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    completeness, unmodelled, edges, unresolved, observations, signature,
+                    signature_words)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             for (id, analysis) in &changes.analyses {
                 upsert.execute(params![
@@ -139,6 +147,7 @@ impl Store {
                     analysis.unresolved,
                     analysis.observations,
                     analysis.signature,
+                    analysis.signature_words,
                 ])?;
             }
             let mut delete = tx.prepare_cached("DELETE FROM analyses WHERE path_id = ?1")?;
@@ -146,6 +155,7 @@ impl Store {
                 delete.execute([id])?;
             }
         }
+        commit_words(&tx, changes)?;
         {
             let mut delete = tx.prepare_cached("DELETE FROM observed WHERE unit_id = ?1")?;
             for id in &changes.observed_deleted {
@@ -164,4 +174,25 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// A new analysis identity decodes texts another way, so no stored words hold.
+/// Else the words of a content go with its last file.
+fn commit_words(tx: &Connection, changes: &Changes) -> Result<(), StoreError> {
+    if changes.identity.is_some() {
+        tx.execute("DELETE FROM file_words", [])?;
+    }
+    let mut upsert =
+        tx.prepare_cached("INSERT OR REPLACE INTO file_words (hash, words) VALUES (?1, ?2)")?;
+    for (hash, words) in &changes.words {
+        upsert.execute(params![hash.as_slice(), words])?;
+    }
+    if !changes.files.is_empty() || !changes.files_deleted.is_empty() {
+        tx.execute(
+            "DELETE FROM file_words
+             WHERE hash NOT IN (SELECT hash FROM files WHERE hash IS NOT NULL)",
+            [],
+        )?;
+    }
+    Ok(())
 }
