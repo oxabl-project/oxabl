@@ -1187,8 +1187,13 @@ impl<'a> Walker<'a> {
                 let oxabl_ast::TriggerProcedureDef {
                     target,
                     referencing,
+                    new_value,
+                    old_value_param,
                     ..
                 } = &**def;
+                for param in new_value.iter().chain(old_value_param) {
+                    self.declare_trigger_value(stmt, scope, param);
+                }
                 // Opens an implicit trigger-procedure scope for the file
                 // body that follows. Currently just records the scope
                 // without lifting the subsequent statements into it —
@@ -1224,6 +1229,37 @@ impl<'a> Walker<'a> {
     // ------------------------------------------------------------------
     // Declaration helpers
     // ------------------------------------------------------------------
+
+    fn declare_trigger_value(
+        &mut self,
+        stmt: &Statement,
+        scope: ScopeId,
+        param: &oxabl_ast::TriggerAssignParam,
+    ) {
+        let data_type = match &param.type_source {
+            TypeSource::Explicit(dt) => {
+                if dt.class_name().is_some() {
+                    self.symbols.mark_has_class_typed_decl();
+                }
+                Some(ResolvedType::from_data_type(dt))
+            }
+            TypeSource::Like { .. } => None,
+        };
+        let flags = SymbolFlags::PARAM_INPUT
+            | SymbolFlags::TRIGGER_VALUE
+            | flag_if(param.no_undo, SymbolFlags::NO_UNDO);
+        let routine = self.tree.var_binding_scope(scope);
+        self.declare(
+            stmt,
+            routine,
+            &param.name,
+            NamespaceId::Values,
+            SymbolKind::Parameter,
+            data_type,
+            flags,
+            None,
+        );
+    }
 
     /// `NEW BUFFER n` and `OLD BUFFER n` are buffers of the target table. A target
     /// that does not resolve declares neither, so a use of one still reports the
@@ -5142,6 +5178,17 @@ impl<'a> ResolveWalker<'a> {
                 }
                 // The record stays in scope to the end of the file.
                 self.in_unread_record |= !self.ctx.schema_loaded;
+                for param in def.new_value.iter().chain(&def.old_value_param) {
+                    match &param.type_source {
+                        TypeSource::Explicit(dt) => self.note_data_type_at(
+                            dt,
+                            scope,
+                            identifier_span(&param.name),
+                            search_after(param.name.span, stmt.span, self.ctx.source.len()),
+                        ),
+                        TypeSource::Like { source } => self.note_like_source(source, scope, false),
+                    }
+                }
             }
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);

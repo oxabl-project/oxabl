@@ -996,7 +996,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         }
         StatementKind::TriggerProcedure(def) => {
             for parameter in [&def.new_value, &def.old_value_param].into_iter().flatten() {
-                walk_data_type(v, p, &parameter.data_type);
+                walk_type_source(v, p, &parameter.type_source);
             }
         }
         StatementKind::DefineBuffer { .. }

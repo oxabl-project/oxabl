@@ -10172,12 +10172,23 @@ impl Parser<'_> {
         ))))
     }
 
-    /// Parse a TRIGGER PROCEDURE ASSIGN parameter: name AS type.
+    /// One value of `TRIGGER PROCEDURE FOR ASSIGN`: it is written as a variable
+    /// parameter, with `AS` or `LIKE` and the same options.
     fn parse_trigger_assign_param(&mut self) -> ParseResult<TriggerAssignParam> {
-        let name = self.parse_identifier()?;
-        self.expect_kind(Kind::KwAs, "Expected AS after parameter name")?;
-        let data_type = self.parse_data_type()?;
-        Ok(TriggerAssignParam { name, data_type })
+        let ParameterType::Variable {
+            name,
+            type_source,
+            no_undo,
+            ..
+        } = self.parse_define_variable_parameter()?
+        else {
+            unreachable!("a variable parameter parses as one");
+        };
+        Ok(TriggerAssignParam {
+            name,
+            type_source,
+            no_undo,
+        })
     }
 }
 

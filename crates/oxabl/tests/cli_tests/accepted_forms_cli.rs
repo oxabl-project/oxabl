@@ -882,3 +882,36 @@ fn a_reserved_name_is_not_judged_where_the_text_is_not_certain() {
         assert!(refused_names(file, source).is_empty(), "{source}");
     }
 }
+
+/// With a schema loaded, the two values of `TRIGGER PROCEDURE FOR ASSIGN` are
+/// definitions. The header requires them, so never reading one is no finding.
+#[test]
+fn an_assign_trigger_defines_its_values() {
+    let project: &[(&str, &str)] = &[
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"t\"\n[workspace.schema]\nfiles = [\"a.df\"]\n",
+        ),
+        (
+            "a.df",
+            "ADD TABLE \"tab\"\n  DUMP-NAME \"tab\"\n\nADD FIELD \"f1\" OF \"tab\" AS character\n  FORMAT \"x(8)\"\n",
+        ),
+    ];
+    for source in [
+        "trigger procedure for assign new value n as character.\nmessage n.\n",
+        "trigger procedure for assign new n as character old o as character.\nmessage n.\n",
+        "trigger procedure for assign new value n as character format \"x(8)\" label \"a\" initial \"c\"\n\
+         \x20 old value o as character no-undo.\nmessage n o.\n",
+        "trigger procedure for assign new n like tab.f1 old o like tab.f1.\n",
+    ] {
+        let found = findings_in(project, "t.p", source);
+        assert!(found.is_empty(), "{source}\n{found:#?}");
+    }
+
+    let found = findings_in(
+        project,
+        "t.p",
+        "trigger procedure for assign new n as character.\nmessage n m.\n",
+    );
+    assert_eq!(found, ["2 LINT0001 undefined symbol `m`"]);
+}

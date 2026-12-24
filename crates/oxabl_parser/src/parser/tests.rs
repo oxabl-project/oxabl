@@ -12000,7 +12000,7 @@ fn parse_trigger_procedure_assign_new_value() {
             assert_eq!(event, DbTriggerEvent::Assign);
             let nv = new_value.unwrap();
             assert_eq!(parser.name(nv.name.name), "newVal");
-            assert_eq!(nv.data_type, DataType::Character);
+            assert_eq!(nv.type_source, TypeSource::Explicit(DataType::Character));
             assert!(old_value_param.is_none());
         }
         _ => panic!("Expected TriggerProcedure statement"),
@@ -12023,10 +12023,10 @@ fn parse_trigger_procedure_assign_new_old_value() {
             } = *def;
             let nv = new_value.unwrap();
             assert_eq!(parser.name(nv.name.name), "newVal");
-            assert_eq!(nv.data_type, DataType::Character);
+            assert_eq!(nv.type_source, TypeSource::Explicit(DataType::Character));
             let ov = old_value_param.unwrap();
             assert_eq!(parser.name(ov.name.name), "oldVal");
-            assert_eq!(ov.data_type, DataType::Character);
+            assert_eq!(ov.type_source, TypeSource::Explicit(DataType::Character));
         }
         _ => panic!("Expected TriggerProcedure statement"),
     }

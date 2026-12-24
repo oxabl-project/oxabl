@@ -2061,7 +2061,8 @@ pub enum WidgetQualifier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerAssignParam {
     pub name: Identifier,
-    pub data_type: DataType,
+    pub type_source: TypeSource,
+    pub no_undo: bool,
 }
 
 #[cfg(test)]

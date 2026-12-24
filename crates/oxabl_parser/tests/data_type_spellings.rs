@@ -168,7 +168,7 @@ fn data_types(pools: &AstPools, statements: StmtList, out: &mut Vec<DataType>) {
                     ..
                 } = &**def;
                 for param in new_value.iter().chain(old_value_param) {
-                    out.push(param.data_type.clone());
+                    explicit(&param.type_source, out);
                 }
             }
             StatementKind::Class { body, .. } => data_types(pools, *body, out),

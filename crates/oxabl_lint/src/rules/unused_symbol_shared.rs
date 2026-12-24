@@ -74,8 +74,12 @@ pub fn is_skipped(sid: SymbolId, sym: &Symbol, tree: &ScopeTree, symbols: &Symbo
     {
         return true;
     }
-    // The name `CATCH` requires is not a stray declaration.
-    if sym.flags.contains(SymbolFlags::CATCH_VARIABLE) {
+    // The names that `CATCH` and `TRIGGER PROCEDURE FOR ASSIGN` require are
+    // not stray declarations.
+    if sym
+        .flags
+        .intersects(SymbolFlags::CATCH_VARIABLE | SymbolFlags::TRIGGER_VALUE)
+    {
         return true;
     }
     // A method with no body, and the signature of an event, can use no
