@@ -19,7 +19,7 @@ use super::snapshot::SnapshotFs;
 use super::walk::walk_units;
 use crate::config::BuildWorkspace;
 use crate::paths::PathMap;
-use crate::store::{Analysis, FileRow, Loaded, Reading, tracked};
+use crate::store::{Analysis, FileRow, Loaded, Reading, StoreError, tracked};
 use oxabl_pipeline::tokens::TokenKey;
 
 /// What a caller needs from a refresh besides the store changes.
@@ -165,7 +165,18 @@ pub fn run(
         }))
         .collect();
     let mut files = Files::new(observed_ns, generation);
-    files.probe_all(jobs, &mut old_rows, &snapshot);
+    // A request for the graph or the keys reads every analysis, so they are
+    // read while the files are probed.
+    let early = std::thread::scope(|scope| {
+        let probing = oxabl_common::stack::builder()
+            .spawn_scoped(scope, || files.probe_all(jobs, &mut old_rows, &snapshot))
+            .expect("the probe thread starts");
+        let early = (request.need_graph || request.need_keys).then(|| read_analyses(reading));
+        if let Err(panic) = probing.join() {
+            std::panic::resume_unwind(panic);
+        }
+        early
+    });
     let orphan_rows: Vec<u32> = old_rows.keys().copied().collect();
 
     let mut listings = Listings::check(
@@ -189,12 +200,7 @@ pub fn run(
     let fs = ObservingFileSystem::new(CachedFileSystem::new(snapshot));
     let mut analyses = Analyses::default();
     if !skipped {
-        let mut old: FxHashMap<u32, Analysis> = FxHashMap::default();
-        if let Some(reading) = reading {
-            for (id, stored) in reading.analyses()? {
-                old.insert(id, stored.decode()?);
-            }
-        }
+        let old = early.unwrap_or_else(|| read_analyses(reading))?;
         let cutoff = Cutoff::new(&files, &interner, &pipeline.preprocessor);
         let affected: FxHashSet<u32> = files
             .changed
@@ -272,4 +278,15 @@ pub fn run(
     });
     outcome.warnings = warnings;
     Ok(outcome)
+}
+
+/// Every analysis of the store, decoded.
+fn read_analyses(reading: Option<&Reading<'_>>) -> Result<FxHashMap<u32, Analysis>, StoreError> {
+    let mut old = FxHashMap::default();
+    if let Some(reading) = reading {
+        for (id, stored) in reading.analyses()? {
+            old.insert(id, stored.decode()?);
+        }
+    }
+    Ok(old)
 }
