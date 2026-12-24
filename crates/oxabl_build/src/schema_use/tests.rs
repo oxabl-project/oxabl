@@ -335,3 +335,35 @@ fn a_reference_that_digraphs_spell_touches_a_name() {
         assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source}");
     }
 }
+
+/// 0 is a unit with the include 1 and the class 2. Class 2 has the include 3
+/// and names class 4, which names class 5 with its include 6.
+const EDGES: [&[u32]; 7] = [&[1, 2], &[], &[3, 4], &[], &[5], &[6], &[]];
+
+fn found(by_signature: &[u32], edges: &'static [&'static [u32]]) -> (Vec<u32>, Vec<u32>) {
+    let classes = [2, 4, 5].into_iter().collect();
+    let found = sources(0, by_signature, &classes, |node| edges[node as usize]);
+    (
+        found.texts.into_iter().collect(),
+        found.signatures.into_iter().collect(),
+    )
+}
+
+#[test]
+fn a_class_that_the_key_holds_by_signature_gives_its_signature_and_no_include() {
+    assert_eq!(found(&[2, 4], &EDGES), (vec![0, 1, 5, 6], vec![2, 4]));
+    // The classes below a class that the key holds by its bytes still count by
+    // their own entry.
+    assert_eq!(found(&[4], &EDGES), (vec![0, 1, 2, 3, 5, 6], vec![4]));
+}
+
+#[test]
+fn a_key_that_holds_no_signature_reads_every_file() {
+    assert_eq!(found(&[], &EDGES), ((0..7).collect(), vec![]));
+}
+
+#[test]
+fn an_include_of_a_signed_class_counts_when_the_unit_reaches_it_too() {
+    const SHARED: [&[u32]; 7] = [&[2, 3], &[], &[3], &[], &[], &[], &[]];
+    assert_eq!(found(&[2], &SHARED), (vec![0, 3], vec![2]));
+}

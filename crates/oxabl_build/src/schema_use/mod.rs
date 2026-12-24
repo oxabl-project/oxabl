@@ -8,6 +8,7 @@
 
 mod comments;
 mod escapes;
+mod sources;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use comments::without_comments;
+pub use sources::{Sources, sources};
 
 /// The names of one connected database.
 #[derive(Debug, Default, Clone)]

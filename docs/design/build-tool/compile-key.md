@@ -1846,7 +1846,7 @@ Every compile key holds the whole schema identity, so any change of the schema r
 
 ### The schema that a unit uses
 
-`oxabl_build::schema_use::schema_use` reads the source files of the closure of a unit, as they are on disk, and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
+`oxabl_build::schema_use::schema_use` reads the sources of a unit, as they are on disk or as [a class signature](#classes-that-the-key-holds-by-their-signature), and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
 
 A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, strings, both branches of an `&IF`, include arguments and each [comment](#comments) that a compile may read. The rules are what OpenEdge 12.8.9 showed:
 
@@ -1869,6 +1869,14 @@ A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first lette
 A key that uses the answer must also hold the `db` and `system` entries of the schema image (r-code holds the CRC of a metaschema table that the unit reads) and the ambiguous words. It must hold the whole identity for a unit whose closure is not complete or that is degraded.
 
 Limit: the value of a built-in preprocessor name (`{&OPSYS}`, `{&FILE-NAME}`) is in no file. A table that such a value spells is not found.
+
+#### Classes that the key holds by their signature
+
+A method body of a class names tables that a user of the class does not read. So `schema_use::sources` gives, for one unit, the files whose text counts and the classes whose [signature](#the-signature-extractor) counts in place of their files.
+
+It takes the list of the classes that the compile key of the unit holds by their signature ([The class entry](#the-class-entry)), the same list and no other rule. Such a class gives its signature text. The signature is expanded text, so the walk goes from the class only to the classes that it reaches: its include files give no words unless the unit reaches them another way. Every other file gives its whole text, also a class that the key holds by its bytes, and each of its includes. With `[build].class_key = "source"`, or in an environment that is not proven, the list is empty.
+
+A schema change can stop a method body from compiling while the signature of the class stays. The class is a unit too and reads its own text, so it compiles again and the build fails. The users of the class do not compile again, as after a body edit with the same effect.
 
 #### Comments
 
