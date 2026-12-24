@@ -3707,8 +3707,28 @@ impl Parser<'_> {
         }
     }
 
+    /// `USING [FRAME name] field [AND [FRAME name] field]...`: the values of the
+    /// index fields come from the screen. No pass reads the fields.
+    fn skip_using_phrase(&mut self) -> ParseResult<()> {
+        let start = self.current;
+        self.advance(); // USING
+        loop {
+            if self.check(Kind::Frame) {
+                self.advance();
+                self.parse_identifier()?;
+            }
+            self.parse_qualified_identifier()?;
+            if !self.check(Kind::And) {
+                break;
+            }
+            self.advance();
+        }
+        self.note_dropped(start);
+        Ok(())
+    }
+
     /// The record phrase options that stand in any order: the lock, `USE-INDEX <name>`,
-    /// `NO-PREFETCH` and `TABLE-SCAN`. A second lock is an error. Returns whether it read
+    /// `USING`, `NO-PREFETCH` and `TABLE-SCAN`. A second lock is an error. Returns whether it read
     /// a `USE-INDEX`.
     fn parse_record_options(
         &mut self,
@@ -3728,6 +3748,7 @@ impl Parser<'_> {
                     use_index = true;
                     self.skip_use_index_clauses();
                 }
+                Kind::Using => self.skip_using_phrase()?,
                 // Not a keyword of the lexer, as `OUTER-JOIN` is not.
                 _ if *scan == TableScan::Open
                     && self.peek_text_eq_ignore_ascii_case("TABLE-SCAN") =>
@@ -3951,7 +3972,7 @@ impl Parser<'_> {
         }
 
         // Optional OF clause: FIND customer OF order — shorthand for related-record find
-        let of = self.parse_of_phrase()?;
+        let mut of = self.parse_of_phrase()?;
 
         // parse optional key-value (FIND customer <key> syntax,
         // equivalent to find customer where customer.primary-index field eq 1)
@@ -3965,8 +3986,7 @@ impl Parser<'_> {
         // In ABL, lock type may appear before or after the WHERE clause.
         // Parse an optional leading lock type, then WHERE, then trailing lock type.
         let mut lock = None;
-        let mut scan = TableScan::Closed;
-        self.parse_record_options(&mut lock, &mut scan)?;
+        self.parse_find_options(&mut lock, &mut of)?;
 
         // parse optional where clause
         let where_clause = if self.check(Kind::KwWhere) {
@@ -3976,8 +3996,8 @@ impl Parser<'_> {
             None
         };
 
-        // the lock, USE-INDEX and NO-PREFETCH may also follow WHERE
-        self.parse_record_options(&mut lock, &mut scan)?;
+        // the options may also follow WHERE
+        self.parse_find_options(&mut lock, &mut of)?;
         let lock_type = lock.unwrap_or(LockType::ShareLock);
 
         // parse optional NO-WAIT (can appear before or after NO-ERROR)
@@ -4002,6 +4022,21 @@ impl Parser<'_> {
             lock_type,
             no_error,
         }))
+    }
+
+    /// The record options of `FIND`, among which `OF table` may also stand.
+    fn parse_find_options(
+        &mut self,
+        lock: &mut Option<LockType>,
+        of: &mut Option<Identifier>,
+    ) -> ParseResult<()> {
+        let mut scan = TableScan::Closed;
+        self.parse_record_options(lock, &mut scan)?;
+        if of.is_none() && self.check(Kind::Of) {
+            *of = self.parse_of_phrase()?;
+            self.parse_record_options(lock, &mut scan)?;
+        }
+        Ok(())
     }
 
     /// Optional `FIRST | LAST | NEXT | PREV | CURRENT` modifier of `FIND`.
@@ -7127,6 +7162,7 @@ impl Parser<'_> {
                 | Kind::NoWait
                 | Kind::UseIndex
                 | Kind::NoPrefetch
+                | Kind::Using
                 | Kind::Period
         )
     }

@@ -543,3 +543,29 @@ fn a_variable_takes_the_options_of_its_widget() {
         assert!(!found.is_empty(), "{options}");
     }
 }
+
+/// `FIND` takes `USING` among its record options, and `OF` may follow them.
+#[test]
+fn find_takes_using_and_a_late_of() {
+    let head = "define temp-table tt no-undo field a as integer field b as integer \
+                index i is unique primary a b.\ndefine temp-table cc no-undo field a as integer.\n\
+                prompt-for tt.a tt.b with frame f.\n";
+    for statement in [
+        "find tt using a and b.",
+        "find tt using tt.a and tt.b no-lock no-error.",
+        "find first tt using a no-error.",
+        "find tt using frame f a and frame f b.",
+        "find tt where tt.a = 1 using b.",
+        "find tt using a use-index i.",
+        "find tt no-lock using a.",
+        "for each tt using a no-lock: end.",
+        "find tt no-lock of cc no-error.",
+        "find tt where tt.a = 1 of cc.",
+    ] {
+        no_findings(&format!("{head}{statement}\n"));
+    }
+    for statement in ["find tt using a, b.", "find tt using a and."] {
+        let found = findings(&format!("{head}{statement}\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}
