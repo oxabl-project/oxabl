@@ -6,6 +6,7 @@ use oxabl_apimodel::{ApiModel, Input, Member, ProgramItem, Routine, TypeItem, bu
 use oxabl_schema::{Schema, SchemaLoader};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem, PreprocessorConfig};
 
+mod comment_places;
 mod completeness;
 mod determinism;
 mod doc_comments;
