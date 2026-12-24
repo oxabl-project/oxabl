@@ -3158,6 +3158,7 @@ dependencies = [
 name = "oxabl_index"
 version = "11.0.0"
 dependencies = [
+ "memchr",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_dotnet",
