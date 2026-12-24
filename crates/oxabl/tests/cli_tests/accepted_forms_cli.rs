@@ -1018,3 +1018,155 @@ fn an_include_reference_that_expands_to_nothing_reads_nothing() {
         ["PREPROC007"]
     );
 }
+
+/// The constants and handles that take no argument list are operands.
+#[test]
+fn a_constant_keyword_is_a_value() {
+    for value in [
+        "READ-AVAILABLE",
+        "READ-EXACT-NUM",
+        "FIND-NEXT-OCCURRENCE + FIND-WRAP-AROUND",
+        "SEARCH-TARGET",
+        "PROCEDURE-CALL-TYPE",
+        "SAX-RUNNING",
+    ] {
+        no_findings(&format!(
+            "define variable iMode as integer no-undo.\niMode = {value}.\nmessage iMode.\n"
+        ));
+    }
+}
+
+/// A statement keyword with an argument list is a call only in a file that
+/// declares a method of that name.
+#[test]
+fn a_method_named_like_a_statement_is_called_without_a_receiver() {
+    let class = |method: &str| {
+        format!(
+            "class Shape:\n\
+             \x20 constructor public Shape():\n\
+             \x20   Release(1, \"b\").\n\
+             \x20 end constructor.\n\
+             \x20 method public void {method}(input iCount as integer, input cText as character):\n\
+             \x20   message iCount cText.\n\
+             \x20 end method.\n\
+             end class.\n"
+        )
+    };
+    let called = findings_of("Shape.cls", &class("Release"));
+    assert!(called.is_empty(), "{called:#?}");
+    let statement = findings_of("Shape.cls", &class("Discard"));
+    assert!(
+        statement.iter().any(|f| f.starts_with("3 PARSE001 ")),
+        "{statement:#?}"
+    );
+}
+
+/// `END METHOD` declares nothing. A fragment of a class body starts with the
+/// word `method`.
+#[test]
+fn the_end_of_a_method_declares_no_name() {
+    let found = findings_of(
+        "Shape.cls",
+        "class Shape:\n\
+         \x20 method public void Draw():\n\
+         \x20 end method.\n\
+         end class.\n\
+         Release(1, \"b\").\n",
+    );
+    assert!(
+        found.iter().any(|f| f.starts_with("5 PARSE001 ")),
+        "{found:#?}"
+    );
+    let found = findings_of(
+        "body.i",
+        "method public void Release(input iCount as integer, input cText as character):\n\
+         \x20 message iCount cText.\n\
+         end method.\n\
+         method public void Draw():\n\
+         \x20 Release(1, \"b\").\n\
+         end method.\n",
+    );
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+const TABLE: &[(&str, &str)] = &[
+    (
+        "oxabl.toml",
+        "[workspace]\nname = \"t\"\n[workspace.schema]\nfiles = [\"a.df\"]\n[workspace.lint]\nenable = [\"strict\"]\n",
+    ),
+    (
+        "a.df",
+        "ADD TABLE \"tab\"\n  DUMP-NAME \"tab\"\n\nADD FIELD \"f1\" OF \"tab\" AS character\n  FORMAT \"x(8)\"\n",
+    ),
+];
+
+/// The error that a statement throws is read: a field that is not there and a
+/// value that is `?`.
+#[test]
+fn the_operand_of_throw_is_read() {
+    let found = findings_in(
+        TABLE,
+        "t.p",
+        "undo, throw new Progress.Lang.AppError(tab.f2, 1).\n",
+    );
+    assert!(
+        found.iter().any(|f| f.starts_with("1 LINT0003 ")),
+        "{found:#?}"
+    );
+}
+
+/// An item of `DISPLAY` and an option of its phrase use a value that can be `?`.
+#[test]
+fn a_display_uses_the_values_of_its_items() {
+    let found = findings_in(
+        TABLE,
+        "t.p",
+        "define variable dtDue as date no-undo.\n\
+         display dtDue + 1.\n",
+    );
+    assert!(found.iter().any(|f| f.starts_with("2 NL")), "{found:#?}");
+}
+
+/// A `RUN` that reads a variable of a block is a read whose path is known.
+#[test]
+fn run_reads_the_variable_of_a_block() {
+    let source = |guard: &str| {
+        format!(
+            "define input parameter lValid as logical no-undo.\n\
+             if not lValid then do:\n\
+             \x20 {guard}\n\
+             end.\n\
+             else do:\n\
+             \x20 define variable cName as character no-undo.\n\
+             \x20 cName = \"a\".\n\
+             end.\n\
+             run show (input cName).\n\
+             procedure show:\n\
+             \x20 define input parameter ipName as character no-undo.\n\
+             \x20 message ipName.\n\
+             end procedure.\n"
+        )
+    };
+    no_findings(&source("return."));
+    let found = findings(&source("message 1."));
+    assert!(found.iter().any(|f| f.contains(" LINT0005 ")), "{found:#?}");
+}
+
+/// Text that is gone from one definition leaves the later ones certain.
+#[test]
+fn a_reserved_name_after_text_that_is_gone_is_judged() {
+    let source = "define variable {&prefix}iCount as integer no-undo.\n\
+                  define variable create as integer no-undo.\n";
+    assert_eq!(refused_names("t.p", source), ["2 create"]);
+}
+
+/// A temp-table that a parameter names has its definition elsewhere, and a
+/// table word there is judged once.
+#[test]
+fn a_table_parameter_defines_no_name() {
+    let source = "define temp-table first field k as integer.\n\
+                  procedure p:\n\
+                  \x20 define input parameter table for first.\n\
+                  end procedure.\n";
+    assert_eq!(refused_names("t.p", source), ["1 first"]);
+}
