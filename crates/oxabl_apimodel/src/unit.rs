@@ -214,8 +214,44 @@ fn written_conditions(source: &str, is_procedure: bool) -> Conditions {
     conditions(&parse(&tokens, source), is_procedure)
 }
 
+/// Whether an `&IF` of a fragment could be around a declaration: a word that
+/// declares, or a reference, between `&IF` and `&ENDIF`, or an `&ENDIF` whose
+/// `&IF` is in another file.
+fn condition_can_declare(tokens: &[Token], source: &str) -> bool {
+    let mut depth = 0_u32;
+    let mut in_expression = false;
+    for token in tokens {
+        match token.kind {
+            Kind::PreprocIf => {
+                depth += 1;
+                in_expression = true;
+            }
+            Kind::PreprocElseif => in_expression = true,
+            Kind::PreprocThen => in_expression = false,
+            Kind::PreprocEndif if depth == 0 => return true,
+            Kind::PreprocEndif => depth -= 1,
+            _ if depth == 0 || in_expression => {}
+            Kind::Define
+            | Kind::Variable
+            | Kind::Procedure
+            | Kind::Function
+            | Kind::Method
+            | Kind::Constructor
+            | Kind::Destructor
+            | Kind::Field
+            | Kind::Index
+            | Kind::Class
+            | Kind::Interface => return true,
+            _ if token.slice(source).starts_with('{') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// [`written_conditions`] of each include. One outside every body counts for
-/// the file, and so does one that does not parse alone and has an `&IF`. One
+/// the file, and so does one that does not parse alone and whose `&IF` could
+/// be around a declaration. One
 /// in the body of an internal procedure counts for that procedure, when an
 /// `&IF` is around a parameter of it.
 fn included_conditions(
@@ -244,7 +280,7 @@ fn included_conditions(
                 return (Conditions::default(), false);
             }
             let program = parse(&tokens, &source);
-            let broken = !program.errors.is_empty();
+            let broken = !program.errors.is_empty() && condition_can_declare(&tokens, &source);
             let mut found = conditions(&program, is_procedure);
             found.unit |= broken;
             (found, broken || has_conditional_parameter(&program))

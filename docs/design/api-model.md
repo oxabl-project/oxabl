@@ -77,9 +77,9 @@ An item that the model cannot see whole has `complete: false` and `incomplete`, 
 | --- | --- |
 | `parse_errors` | The unit, or its expanded text, has a parse error. |
 | `include_not_read` | The expansion could not read an include: not found, unreadable, encrypted, cycle, or a limit. |
-| `conditional_member` | An `&IF` is around a member declaration, in the file or in an include outside every body. Another compile may declare other members. In a procedure file, a variable or buffer that is not shared does not count. |
-| `preprocessor_reference` | The name, type or parameters of a member, or the header of a type, come from a `{...}` reference. The model shows the value of this compile. |
-| `undefined_reference` | A `{&name}` or `{N}` outside every body has no definition and expanded to nothing. |
+| `conditional_member` | An `&IF` is around a member declaration, in the file or in an include outside every body. Another compile may declare other members. An include that does not parse alone counts when an `&IF` of it is around a word that declares or a reference. In a procedure file, a variable or buffer that is not shared does not count. |
+| `preprocessor_reference` | The name, type or parameters of a member, or the header of a type, come from a `{...}` reference. The model shows the value of this compile. A reference that gives only modifier words (`NEW`, `SHARED`, an access word, `TEMP-TABLE`) does not count. |
+| `undefined_reference` | A `{&name}` or `{N}` outside every body has no definition, expanded to nothing, and could have held a declaration: it stands after a `.` or `:`, and a `.`, the end of the file, `DEFINE` or a word on a later line follows it. A member, parameter or definition whose header has a `{&name}` with no definition, other than as a modifier word, has it too. |
 | `unread_clause` | The parser skipped a part of a dataset, or the `LIKE` of a temp-table. |
 | `unresolved_like` | The source of a table or field `LIKE` is not found, or the model does not see all of it. |
 

@@ -200,8 +200,56 @@ impl View {
                 && s.start <= span.start
                 && s.end >= span.end
                 && (s.start, s.end) != (span.start, span.end);
-            overlaps && !holds
+            overlaps && !holds && !self.only_modifiers(s.start, s.end)
         })
+    }
+
+    /// The last token that starts before `at` and the first that does not,
+    /// comments left out.
+    fn around(&self, at: u32) -> (Option<&Token>, Option<&Token>) {
+        let next = self.tokens.partition_point(|t| t.start < at);
+        let code = |t: &&Token| t.kind != Kind::Comment;
+        (
+            self.tokens[..next].iter().rev().find(code),
+            self.tokens[next..].iter().find(code),
+        )
+    }
+
+    /// Whether the tokens that start in `start..end` are modifier words and at
+    /// least one: the text gives no name, type or parameter. A value that is
+    /// glued to the text before it starts no token.
+    fn only_modifiers(&self, start: u32, end: u32) -> bool {
+        let from = self.tokens.partition_point(|t| t.start < start);
+        let mut inside = self.tokens[from..]
+            .iter()
+            .take_while(|t| t.start < end && t.kind != Kind::Eof)
+            .peekable();
+        inside.peek().is_some() && inside.all(|t| is_modifier(t.kind))
+    }
+
+    /// Whether the reference that stood at `at` was before a modifier word, on
+    /// its own: it could only give more of them.
+    fn in_modifier_position(&self, at: u32) -> bool {
+        let (before, after) = self.around(at);
+        before.is_none_or(|t| t.end <= at)
+            && after.is_some_and(|t| t.start > at && is_modifier(t.kind))
+    }
+
+    /// Whether the text that stood at `at` could be a whole declaration: a
+    /// statement can start there, and what follows is not part of it.
+    fn can_hold_declaration(&self, at: u32) -> bool {
+        let (before, after) = self.around(at);
+        if before.is_some_and(|t| t.end > at || !matches!(t.kind, Kind::Period | Kind::Colon)) {
+            return false;
+        }
+        match after {
+            None => true,
+            Some(t) if matches!(t.kind, Kind::Period | Kind::Eof | Kind::Define) => true,
+            Some(t) => {
+                let between = self.text.get(at as usize..t.start as usize);
+                t.kind != Kind::StringLiteral && between.is_some_and(|text| text.contains('\n'))
+            }
+        }
     }
 
     /// The include files whose text is in the view, with where each starts.
@@ -216,7 +264,10 @@ impl View {
     pub fn elided_in(&self, span: Span) -> (bool, bool, bool) {
         let mut found = (false, false, false);
         for e in &self.elided {
-            if e.at.is_some_and(|at| at > span.start && at < span.end) {
+            let inside = e.at.is_some_and(|at| {
+                at > span.start && at < span.end && (e.is_include || !self.in_modifier_position(at))
+            });
+            if inside {
                 found.0 |= e.is_include;
                 found.1 |= !e.is_include && e.is_defined;
                 found.2 |= !e.is_include && !e.is_defined;
@@ -226,8 +277,8 @@ impl View {
     }
 
     /// Whether a `{...}` outside every range of `bodies` expanded to nothing:
-    /// (an include, a name with no definition). One with no known position
-    /// counts, since it may be anywhere.
+    /// (an include, a name with no definition that could be a declaration).
+    /// One with no known position counts, since it may be anywhere.
     pub fn elided_outside(&self, bodies: &[Span]) -> (bool, bool) {
         let mut found = (false, false);
         for e in &self.elided {
@@ -235,7 +286,9 @@ impl View {
                 e.at.is_some_and(|at| bodies.iter().any(|b| at > b.start && at < b.end));
             if !inside {
                 found.0 |= e.is_include;
-                found.1 |= !e.is_include && !e.is_defined;
+                found.1 |= !e.is_include
+                    && !e.is_defined
+                    && e.at.is_none_or(|at| self.can_hold_declaration(at));
             }
         }
         found
@@ -267,6 +320,37 @@ impl View {
             .take_while(move |t| t.start < span.end && t.kind != Kind::Eof)
             .filter(|t| t.kind != Kind::Comment)
     }
+}
+
+/// A word of a definition that is no name, type or parameter of it: a modifier,
+/// or the kind of the object.
+fn is_modifier(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Define
+            | Kind::Variable
+            | Kind::New
+            | Kind::Global
+            | Kind::Shared
+            | Kind::Public
+            | Kind::Private
+            | Kind::Protected
+            | Kind::PackagePrivate
+            | Kind::PackageProtected
+            | Kind::KwStatic
+            | Kind::Serializable
+            | Kind::NonSerializable
+            | Kind::Abstract
+            | Kind::Override
+            | Kind::Final
+            | Kind::TempTable
+            | Kind::WorkTable
+            | Kind::Buffer
+            | Kind::Dataset
+            | Kind::DataSource
+            | Kind::Stream
+            | Kind::Query
+    )
 }
 
 fn source_file(name: String, text: &Arc<str>) -> SourceFile {
