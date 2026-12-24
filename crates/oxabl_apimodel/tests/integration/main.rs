@@ -17,6 +17,7 @@ mod include;
 mod interfaces_and_enums;
 mod procedures;
 mod program_parts;
+mod references;
 mod robustness;
 mod routes;
 mod scaling;
