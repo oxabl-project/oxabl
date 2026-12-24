@@ -11,7 +11,8 @@ cargo run -p oxabl_codegen -- kind     # Writes kind.rs (enum, `Kind::ALL` + key
 cargo run -p oxabl_codegen -- atoms    # Writes build.rs (complete file)
 cargo run -p oxabl_codegen -- callable # Writes callable.rs (is_callable_kind)
 cargo run -p oxabl_codegen -- builtins # Writes builtins.rs (built-in function registry)
-cargo run -p oxabl_codegen -- reserved # Writes reserved.rs (official reserved words a schema name cannot use)
+cargo run -p oxabl_codegen -- reserved # Writes reserved.rs (the words the compiler refuses as a name)
+DLC=/path/to/dlc scripts/gen-reserved-names.sh # Rewrites resources/abl_compiler_names.txt with an OpenEdge compiler; then run `reserved`
 cargo run -p oxabl_codegen -- grammar  # Writes the VS Code extension's TextMate grammars: abl.tmLanguage.json and df.tmLanguage.json
 cargo run -p oxabl_codegen -- keyword-docs # Writes keyword_docs.rs (hover's statement and function docs)
 cargo run -p oxabl_codegen -- snippets # Writes completion/snippets.rs (the server's snippets, from clients/vscode/snippets/abl.json)

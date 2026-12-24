@@ -11,13 +11,13 @@
 
   &ENDIF                                                                      
 
-  &GLOBAL DEFINE                    &GLOB
+  &GLOBAL-DEFINE                    &GLOB
 
   &IF                                                                         
 
   &MESSAGE                                                                    
 
-  &SCOPED DEFINE                    &SCOP
+  &SCOPED-DEFINE                    &SCOP
 
   &THEN                                                                       
 
@@ -53,9 +53,9 @@ ACCUM
 
 ACCUMULATE                      ACCUM
 
-ACTIVE FORM                     
+ACTIVE-FORM                     
 
-ACTIVE WINDOW                   
+ACTIVE-WINDOW                   
 
 ADD                             
 
@@ -85,21 +85,21 @@ ASYNCHRONOUS
 
 AT                             
 
-ATTR SPACE                      ATTR
+ATTR-SPACE                      ATTR
 
-AUDIT CONTROL                 
+AUDIT-CONTROL                 
 
-AUDIT POLICY                  
+AUDIT-POLICY                  
 
 AUTHORIZATION                 
 
-AUTO RETURN                     AUTO RET
+AUTO-RETURN                     AUTO-RET
 
 AVAILABLE                      AVAIL
 
 BACKGROUND                     BACK
 
-BEFORE HIDE                     BEFORE H
+BEFORE-HIDE                     BEFORE-H
 
 BEGINS                           
 
@@ -107,7 +107,7 @@ BELL
 
 BETWEEN                         
 
-BIG ENDIAN                      
+BIG-ENDIAN                      
 
 BLANK                           
 
@@ -117,13 +117,13 @@ BY
 
 CALL                          
 
-CAN DO                        
+CAN-DO                        
 
-CAN FIND                      
+CAN-FIND                      
 
 CASE                          
 
-CASE SENSITIVE                  CASE SEN
+CASE-SENSITIVE                  CASE-SEN
 
 CAST                         
 
@@ -137,13 +137,13 @@ CLEAR
 
 CLIPBOARD                    
 
-CODEBASE LOCATOR             
+CODEBASE-LOCATOR             
 
 COLON                    
 
 COLOR                    
 
-COLUMN LABEL                   COLUMN LAB
+COLUMN-LABEL                   COLUMN-LAB
 
 COLUMNS                  
 
@@ -153,35 +153,35 @@ CONNECTED
 
 CONTROL                          
 
-COPY LOB                         
+COPY-LOB                         
 
-COUNT OF                         
+COUNT-OF                         
 
 CREATE                           
 
 CURRENT                          
 
-CURRENT DATE                     
+CURRENT-DATE                     
 
-CURRENT CHANGED                  
+CURRENT-CHANGED                  
 
-CURRENT LANGUAGE               CURRENT LANG
+CURRENT-LANGUAGE               CURRENT-LANG
 
-CURRENT WINDOW                   
+CURRENT-WINDOW                   
 
 CURSOR                         CURS
 
 DATABASE                         
 
-DATA RELATION                  DATA REL
+DATA-RELATION                  DATA-REL
 
 DATASERVERS                      
 
 DATASET                          
 
-DATASET HANDLE                   
+DATASET-HANDLE                   
 
-DATA SOURCE                      
+DATA-SOURCE                      
 
 DBCODEPAGE                    
 
@@ -205,7 +205,7 @@ DEBLANK
 
 DEBUGGER                       
 
-DEBUG LIST                     
+DEBUG-LIST                     
 
 DECIMALS                       
 
@@ -213,11 +213,11 @@ DECLARE
 
 DEFAULT                        
 
-DEFAULT WINDOW                     
+DEFAULT-WINDOW                     
 
 DEFINE                         DEF
 
-DELETE                         DEL
+DELETE                            
 
 DELIMITER                          
 
@@ -227,7 +227,7 @@ DICTIONARY                     DICT
 
 DISABLE                            
 
-DISABLE AUTO ZAP                   
+DISABLE-AUTO-ZAP                   
 
 DISCONNECT                     DISCON
 
@@ -245,11 +245,11 @@ DOWN
 
 DROP                        
 
-DYNAMIC ENUM                
+DYNAMIC-ENUM                
 
-DYNAMIC FUNCTION            
+DYNAMIC-FUNCTION            
 
-DYNAMIC INVOKE              
+DYNAMIC-INVOKE              
 
 EACH                        
 
@@ -265,17 +265,17 @@ END
 
 ENTRY                              
 
-ERROR STATUS                   ERROR STAT
+ERROR-STATUS                   ERROR-STAT
 
 ESCAPE                           
 
 ETIME                            
 
-EVENT PROCEDURE                  
+EVENT-PROCEDURE                  
 
 EXCEPT                           
 
-EXCLUSIVE LOCK                 EXCLUSIVE
+EXCLUSIVE-LOCK                 EXCLUSIVE
 
 EXISTS                           
 
@@ -289,27 +289,27 @@ FIELD
 
 FIELDS                         FIELD
 
-FILE INFO                     
+FILE-INFO                     
 
 FILL                          
 
 FIND                          
 
-FIND CASE SENSITIVE           
+FIND-CASE-SENSITIVE           
 
-FIND GLOBAL                   
+FIND-GLOBAL                   
 
-FIND NEXT OCCURRENCE          
+FIND-NEXT-OCCURRENCE          
 
-FIND PREV OCCURRENCE          
+FIND-PREV-OCCURRENCE          
 
-FIND SELECT                   
+FIND-SELECT                   
 
-FIND WRAP AROUND              
+FIND-WRAP-AROUND              
 
 FIRST                         
 
-FIRST OF                      
+FIRST-OF                      
 
 FOCUS                         
 
@@ -323,69 +323,69 @@ FORMAT                         FORM
 
 FRAME                          FRAM
 
-FRAME COL                     
+FRAME-COL                     
 
-FRAME DB                     
+FRAME-DB                     
 
-FRAME DOWN                   
+FRAME-DOWN                   
 
-FRAME FIELD                  
+FRAME-FIELD                  
 
-FRAME FILE                   
+FRAME-FILE                   
 
-FRAME INDEX                   FRAME INDE
+FRAME-INDEX                   FRAME-INDE
 
-FRAME LINE                   
+FRAME-LINE                   
 
-FRAME NAME                   
+FRAME-NAME                   
 
-FRAME ROW                    
+FRAME-ROW                    
 
-FRAME VALUE                   FRAME VAL
+FRAME-VALUE                   FRAME-VAL
 
 FROM                         
 
-FROM CHARS                    FROM C
+FROM-CHARS                    FROM-C
 
-FROM PIXELS                   FROM P
+FROM-PIXELS                   FROM-P
 
-FUNCTION CALL TYPE           
+FUNCTION-CALL-TYPE           
 
 GATEWAYS                      GATEWAY
 
-GET ATTR CALL TYPE           
+GET-ATTR-CALL-TYPE           
 
-GET BUFFER HANDLE                    
+GET-BUFFER-HANDLE                    
 
 GETBYTE                              
 
-GET BYTE                             
+GET-BYTE                             
 
-GET CODEPAGE                         
+GET-CODEPAGE                         
 
-GET CODEPAGES                        
+GET-CODEPAGES                        
 
-GET COLLATIONS                       
+GET-COLLATIONS                       
 
-GET ERROR COLUMN                     
+GET-ERROR-COLUMN                     
 
-GET ERROR ROW                        
+GET-ERROR-ROW                        
 
-GET FILE NAME                        
+GET-FILE-NAME                        
 
-GET FILE OFFSET               GET FILE OFFSE
+GET-FILE-OFFSET               GET-FILE-OFFSE
 
-GET KEY VALUE                 GET KEY VAL
+GET-KEY-VALUE                 GET-KEY-VAL
 
 GLOBAL                           
 
-GO ON                            
+GO-ON                            
 
-GO PENDING                    GO PEND
+GO-PENDING                    GO-PEND
 
 GRANT                            
 
-GRAPHIC EDGE                  GRAPHIC E
+GRAPHIC-EDGE                  GRAPHIC-E
 
 GROUP                            
 
@@ -397,7 +397,7 @@ HELP
 
 HIDE                             
 
-HOST BYTE ORDER                  
+HOST-BYTE-ORDER                  
 
 IF                              
 
@@ -421,7 +421,7 @@ IS
 
 IS-ATTR-SPACE                  IS-ATTR
 
-IS-LEAD-BYTE                   IS-ATTR
+IS-LEAD-BYTE                          
 
 JOIN                          
 
@@ -497,7 +497,7 @@ NEXT-PROMPT
 
 NO                              
 
-NO-ATTR-LIST                 NO-ATTR
+NO-ATTR-LIST                        
 
 NO-ATTR-SPACE                NO-ATTR
 
@@ -725,7 +725,7 @@ SEARCH
 
 SEARCH-SELF                     
 
-SEARCH-TARGER                   
+SEARCH-TARGET                   
 
 SECURITY-POLICY                 
 

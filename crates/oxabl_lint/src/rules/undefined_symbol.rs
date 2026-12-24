@@ -1092,7 +1092,6 @@ mod tests {
             "dbvers",
             "gateway",
             "is-attr",
-            "is-lead",
             "keyfunc",
             "line-count",
             "num-ali",

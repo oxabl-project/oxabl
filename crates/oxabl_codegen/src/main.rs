@@ -40,15 +40,50 @@ pub(crate) const UNRESERVED_FUNCTION_ABBREVS: &[(&str, &str)] = &[
     ("truncate", "trunc"),
     ("widget-handle", "widget-h"),
     ("userid", "user"),
+    ("record-length", "record-len"),
+    ("get-collations", "get-coll"),
 ];
 
 /// Functions that real code calls but the function index does not list: the
 /// settable MEMPTR and codepage forms (`SET-SIZE(m) = 16`) and the case
 /// conversions. OS-DIR is the `INPUT FROM OS-DIR(path)` source; the byte-order
 /// names are the constants `SET-BYTE-ORDER(m) = BIG-ENDIAN` takes. LAST-KEY is
-/// the hyphenated spelling of the LASTKEY function.
+/// the hyphenated spelling of the LASTKEY function. The option constants of a
+/// method (`SEARCH-SELF`, `FIND-SELECT`, `SAX-COMPLETE`), `CURSOR` and `TRANS`
+/// are values with no argument list; the compiler takes each.
 pub(crate) const UNINDEXED_FUNCTIONS: &[&str] = &[
     "big-endian",
+    "curs",
+    "curso",
+    "cursor",
+    "find-case-sensitive",
+    "find-global",
+    "find-next-occurrence",
+    "find-prev-occurrence",
+    "find-select",
+    "find-wrap-around",
+    "function-call-type",
+    "get-attr-call-type",
+    "procedure-call-type",
+    "read-available",
+    "read-exact-num",
+    "sax-comple",
+    "sax-complet",
+    "sax-complete",
+    "sax-parser-error",
+    "sax-running",
+    "sax-uninitialized",
+    "sax-write-begin",
+    "sax-write-complete",
+    "sax-write-content",
+    "sax-write-element",
+    "sax-write-error",
+    "sax-write-idle",
+    "sax-write-tag",
+    "search-self",
+    "search-target",
+    "set-attr-call-type",
+    "trans",
     "fix-codepage",
     "host-byte-order",
     "last-key",
@@ -480,39 +515,6 @@ pub fn enrich_keywords(
         .collect()
 }
 
-/// Find alternate forms (space ↔ hyphen) for keywords by checking if JSON has the other form
-/// Returns a map from keyword name (uppercase) to its alternate form (if exists in JSON)
-pub fn find_alternate_forms(
-    keywords: &[Keyword],
-    json_info: &HashMap<String, (KeywordType, String)>,
-) -> HashMap<String, String> {
-    let mut alternates = HashMap::new();
-
-    // Build a set of all JSON keyword names for quick lookup
-    let json_names: HashSet<String> = json_info.keys().cloned().collect();
-
-    for kw in keywords {
-        let name_upper = kw.name.to_uppercase();
-
-        // Check if this keyword has a space that could be a hyphen in JSON
-        if name_upper.contains(' ') {
-            let hyphenated = name_upper.replace(' ', "-");
-            if json_names.contains(&hyphenated) {
-                alternates.insert(name_upper.clone(), hyphenated);
-            }
-        }
-        // Check if this keyword has a hyphen that could be a space in JSON
-        else if name_upper.contains('-') {
-            let spaced = name_upper.replace('-', " ");
-            if json_names.contains(&spaced) {
-                alternates.insert(name_upper.clone(), spaced);
-            }
-        }
-    }
-
-    alternates
-}
-
 /// Load overrides from TOML file
 pub fn load_overrides(path: &Path) -> Option<OverrideFile> {
     if !path.exists() {
@@ -843,12 +845,7 @@ pub fn generate_build_rs(keywords: &[Keyword]) -> String {
 }
 
 /// Generate the table of keyword spellings that the lexer's matcher hashes.
-/// The `alternates` map contains keywords that have both space and hyphen forms
-/// (e.g., "ACTIVE WINDOW" -> "ACTIVE-WINDOW" if both exist in sources)
-pub fn generate_keyword_match(
-    keywords: &[Keyword],
-    alternates: &HashMap<String, String>,
-) -> String {
+pub fn generate_keyword_match(keywords: &[Keyword]) -> String {
     let mut output = String::new();
 
     // Track all string -> Kind mappings, detecting collisions
@@ -874,8 +871,6 @@ pub fn generate_keyword_match(
 
         let variant = kw.to_variant_name();
         let lower = kw.name.to_lowercase();
-        let name_upper = kw.name.to_uppercase();
-
         // Determine the minimum length for prefix matching
         let min_len = if let Some(ref abbrev) = kw.min_abbreviation {
             abbrev.len()
@@ -889,21 +884,6 @@ pub fn generate_keyword_match(
             let prefix = &lower[..len];
             add_match(prefix.to_string(), &variant);
         }
-
-        // If this keyword has an alternate form (space ↔ hyphen), generate those prefixes too
-        if let Some(alternate_upper) = alternates.get(&name_upper) {
-            let alternate_lower = alternate_upper.to_lowercase();
-
-            // Use the same min_len logic for the alternate form
-            // The abbreviation applies to both forms
-            for len in min_len..=alternate_lower.len() {
-                // Make sure we don't go past the string length
-                if len <= alternate_lower.len() {
-                    let prefix = &alternate_lower[..len];
-                    add_match(prefix.to_string(), &variant);
-                }
-            }
-        }
     }
 
     // Report collisions to stderr during codegen
@@ -914,9 +894,18 @@ pub fn generate_keyword_match(
         );
     }
 
+    for (spelling, variant) in SAME_KIND {
+        match_to_kind.insert((*spelling).to_string(), (*variant).to_string());
+    }
+
     output.push_str(&spelling_table(&match_to_kind));
     output
 }
+
+/// Keywords of their own that mean what another keyword means, and are no
+/// prefix range of it: `DO TRANS:` compiles, `DO TRANSA:` does not. `PROMPT`
+/// compiles as the statement and `PROMPT-` is still a free name.
+const SAME_KIND: &[(&str, &str)] = &[("prompt", "PromptFor"), ("trans", "Transaction")];
 
 /// The table of keyword spellings that `oxabl_lexer`'s `keywords.rs` builds
 /// its hash table from at compile time: each spelling in lower case with its
@@ -984,16 +973,20 @@ pub fn generate_callable_rs(keywords: &[Keyword]) -> String {
     output.push_str("/// ```\n");
     output.push_str("#[inline]\n");
     output.push_str("pub const fn is_callable_kind(kind: Kind) -> bool {\n");
-    output.push_str("    matches!(\n");
-    output.push_str("        kind,\n");
-    output.push_str("        Kind::Identifier\n");
-
-    for variant in &function_variants {
-        output.push_str(&format!("            | Kind::{}\n", variant));
-    }
-
-    output.push_str("    )\n");
+    output.push_str("    CALLABLE[kind as usize]\n");
     output.push_str("}\n\n");
+
+    // A table, because a `matches!` over every function is past the line limit.
+    output.push_str("const CALLABLE: [bool; Kind::COUNT] = {\n");
+    output.push_str("    let mut table = [false; Kind::COUNT];\n");
+    output.push_str("    table[Kind::Identifier as usize] = true;\n");
+    output.push_str("    let mut index = 0;\n");
+    output.push_str("    while index < CALLABLE_FUNCTION_KINDS.len() {\n");
+    output.push_str("        table[CALLABLE_FUNCTION_KINDS[index] as usize] = true;\n");
+    output.push_str("        index += 1;\n");
+    output.push_str("    }\n");
+    output.push_str("    table\n");
+    output.push_str("};\n\n");
 
     // Also generate a list of callable kinds for reference/debugging
     output.push_str("/// List of all callable Kind variants (excluding Identifier).\n");
@@ -1113,39 +1106,31 @@ pub fn generate_builtins_rs(function_names: &[String], keywords: &[Keyword]) -> 
     output
 }
 
-/// Generate the `reserved.rs` file with every official reserved ABL keyword
-/// spelling a schema name cannot use.
+/// Generate the `reserved.rs` file with every word the compiler refuses as a
+/// name.
 ///
-/// The source is the official reserved list before the TOML overrides: those
-/// overrides also mark words reserved for the lexer's own needs, but a user
-/// table or field may still have such a name. Multi-word keywords, operators
-/// and preprocessor directives are not names. A documented minimum
-/// abbreviation adds every legal prefix of its keyword.
-pub fn generate_reserved_rs(keywords: &[Keyword]) -> String {
-    let mut names: Vec<String> = Vec::new();
-    for keyword in keywords {
-        if !is_name_word(&keyword.name) {
-            continue;
-        }
-        let full = keyword.name.to_ascii_lowercase();
-        if let Some(abbreviation) = keyword.min_abbreviation.as_deref()
-            && abbreviation.len() <= full.len()
-            && full[..abbreviation.len()].eq_ignore_ascii_case(abbreviation)
-        {
-            for length in abbreviation.len()..full.len() {
-                names.push(full[..length].to_string());
-            }
-        }
-        names.push(full);
-    }
+/// The source is `resources/abl_compiler_names.txt`, a compiler run, and not
+/// the documented reserved keyword list: the compiler accepts some documented
+/// words as names and refuses some that the list does not hold.
+pub fn generate_reserved_rs(compiler_names: &str) -> String {
+    let mut names: Vec<String> = compiler_names
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let (name, verdict) = line.trim_end().split_once(' ')?;
+            (verdict != "ok").then(|| name.to_ascii_lowercase())
+        })
+        .collect();
+    assert!(!names.is_empty(), "no refused name in the compiler run");
     names.sort();
     names.dedup();
 
     let mut output = String::new();
     output.push_str("// Generated by oxabl_codegen - DO NOT EDIT\n\n");
-    output.push_str("//! Official reserved ABL keywords that cannot be a schema name.\n\n");
+    output.push_str("//! The words the OpenEdge compiler refuses as the name of a variable.\n");
+    output.push_str("//! They come from `resources/abl_compiler_names.txt`.\n\n");
     output.push_str(&format!(
-        "/// Sorted, ASCII-lowercased reserved keyword spellings ({} entries).\n",
+        "/// Sorted, ASCII-lowercased reserved words and abbreviations ({} entries).\n",
         names.len()
     ));
     output.push_str("pub static RESERVED_KEYWORDS: &[&str] = &[\n");
@@ -1154,8 +1139,8 @@ pub fn generate_reserved_rs(keywords: &[Keyword]) -> String {
     }
     output.push_str("];\n\n");
     output.push_str(
-        "/// Returns `true` if `word` is an official reserved ABL keyword or a legal\n\
-         /// abbreviation of one, in any ASCII case.\n\
+        "/// Returns `true` if `word` is a reserved ABL word or abbreviation, in any\n\
+         /// ASCII case.\n\
          pub fn is_reserved_keyword(word: &str) -> bool {\n\
          \x20   const MAX_KEYWORD_LEN: usize = 64;\n\
          \x20   let bytes = word.as_bytes();\n\
@@ -1172,18 +1157,6 @@ pub fn generate_reserved_rs(keywords: &[Keyword]) -> String {
          }\n",
     );
     output
-}
-
-/// Whether an official keyword spelling is one ABL name: an ASCII letter first,
-/// then the characters a schema name may contain. Multi-word keywords, `&`
-/// directives and operators are not names.
-fn is_name_word(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic()
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"#$%&-_".contains(&byte))
 }
 
 /// One documented statement, built-in function or system handle.
@@ -1349,7 +1322,7 @@ fn generate_keyword_docs_rs(
 }
 
 /// Generate the complete kind.rs file (enum + keyword spelling table)
-pub fn generate_kind_rs(keywords: &[Keyword], alternates: &HashMap<String, String>) -> String {
+pub fn generate_kind_rs(keywords: &[Keyword]) -> String {
     let mut output = String::new();
 
     // File header
@@ -1360,7 +1333,7 @@ pub fn generate_kind_rs(keywords: &[Keyword], alternates: &HashMap<String, Strin
 
     // Keyword spelling table
     output.push('\n');
-    output.push_str(&generate_keyword_match(keywords, alternates));
+    output.push_str(&generate_keyword_match(keywords));
 
     output
 }
@@ -1585,9 +1558,8 @@ fn main() {
         reserved_path.display()
     );
     let reserved_keywords = parse_reserved_keywords(&reserved_path);
-    // Generate before the TOML overrides: those also mark words reserved for
-    // the lexer, which a user routine or schema name may still use.
-    let reserved_rs = generate_reserved_rs(&reserved_keywords);
+    let reserved_rs =
+        generate_reserved_rs(include_str!("../../../resources/abl_compiler_names.txt"));
     // What the language reserves, for the docs. The overrides mark keywords
     // reserved for the lexer, which a user routine may still be named.
     let official_reserved: HashSet<String> = reserved_keywords
@@ -1606,13 +1578,6 @@ fn main() {
 
     // Enrich reserved keywords with type info from JSON where available
     let mut keywords = enrich_keywords(reserved_keywords, &json_info);
-
-    // Find alternate forms (space ↔ hyphen) by checking if JSON has the other form
-    let alternates = find_alternate_forms(&keywords, &json_info);
-    eprintln!(
-        "Found {} keywords with alternate forms (space/hyphen variants)",
-        alternates.len()
-    );
 
     // Load and apply TOML overrides (operators, punctuation, etc.)
     if let Some(overrides) = load_overrides(&overrides_path) {
@@ -1653,7 +1618,7 @@ fn main() {
             println!("Functions (callable): {}", function_count);
         }
         "kind" => {
-            let content = generate_kind_rs(&keywords, &alternates);
+            let content = generate_kind_rs(&keywords);
             write_generated_file(KIND_RS_PATH, &content).expect("Failed to write kind.rs");
         }
         "atoms" => {
@@ -1721,7 +1686,7 @@ fn main() {
         }
         "all" | "" => {
             // Default: write all generated files
-            let kind_content = generate_kind_rs(&keywords, &alternates);
+            let kind_content = generate_kind_rs(&keywords);
             write_generated_file(KIND_RS_PATH, &kind_content).expect("Failed to write kind.rs");
 
             let atoms_content = generate_build_rs(&keywords);

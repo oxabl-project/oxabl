@@ -23,12 +23,15 @@ use crate::{
 
 pub use oxabl_common::SYSTEM_HANDLES;
 
+/// Root names a program can declare before the copy of the seeded map grows.
+const ROOT_BINDINGS_HEADROOM: usize = 32;
+
 /// Precomputed seed state: the built-in `Symbol` records (arena order =
 /// `SYSTEM_HANDLES` order, so ids are `0..len`), the folded-name table that
 /// starts with those names (so the folded id of `SYSTEM_HANDLES[i]` is `i`),
 /// and the root `Values` binding map pointing at those ids.
 ///
-/// `seed` runs on every declare pass; interning 49 atoms (string_cache
+/// `seed` runs on every declare pass; interning the atoms (string_cache
 /// dynamic-set insert + hash) and re-driving the `BindingMap` small→large
 /// spill per call was a measurable fixed tax on every analysis. Doing it
 /// once and cloning (atom clones are refcount bumps) keeps the hot path
@@ -65,6 +68,7 @@ static SEED: LazyLock<SeedData> = LazyLock::new(|| {
         });
         bindings.insert(folded, SymbolId::new(idx as u32));
     }
+    bindings.reserve(ROOT_BINDINGS_HEADROOM);
     SeedData {
         symbols: seeded,
         names,

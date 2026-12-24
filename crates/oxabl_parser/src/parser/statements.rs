@@ -21,7 +21,7 @@ use oxabl_ast::{
     TypeArguments, TypeSource, UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef,
     WidgetTrigger, XmlSerializeOptions,
 };
-use oxabl_lexer::{Kind, is_callable_kind};
+use oxabl_lexer::{Kind, Token, is_callable_kind};
 use smallvec::SmallVec;
 
 use super::{ParamIds, ParseError, ParseResult, Parser, Program, tok_span};
@@ -1107,11 +1107,6 @@ impl Parser<'_> {
                 self.expect_period("Expected '.' after END ENUM")?;
                 break;
             }
-            if self.check(Kind::EndEnum) {
-                self.advance();
-                self.expect_period("Expected '.' after END ENUM")?;
-                break;
-            }
             self.advance();
         }
         Ok(self.stmt(StatementKind::Empty))
@@ -1978,8 +1973,8 @@ impl Parser<'_> {
             Kind::DatasetHandle => {
                 self.parse_define_handle_parameter(HandleParamKind::DatasetHandle, false)?
             }
-            // BUFFER buf FOR table
-            Kind::Buffer => {
+            // BUFFER buf FOR table. `buffer AS INTEGER` names a parameter.
+            Kind::Buffer if !matches!(self.peek_at(1).kind, Kind::KwAs | Kind::Like) => {
                 self.advance();
                 let name = self.parse_identifier()?;
                 self.expect_kind(Kind::KwFor, "Expected FOR after buffer name")?;
@@ -3778,9 +3773,38 @@ impl Parser<'_> {
         if lock.is_some() {
             return Err(self.second_lock_error());
         }
+        let token = &self.tokens[self.current];
+        self.check_lock_spelling(token);
         self.advance();
         *lock = Some(read);
         Ok(true)
+    }
+
+    /// The lexer also makes a lock out of two words (`NO LOCK`), which the
+    /// compiler refuses (error 247).
+    #[inline]
+    fn check_lock_spelling(&mut self, token: &Token) {
+        // Where the second word of the two would start.
+        let separator = match token.kind {
+            Kind::NoLock => "no".len(),
+            Kind::ShareLock => "share".len(),
+            _ => "exclusive".len(),
+        };
+        let length = (token.end - token.start) as usize;
+        let bytes = self.source.as_bytes();
+        if length > separator && matches!(bytes[token.start as usize + separator], b' ' | b'\t') {
+            self.report_lock_spelling(token);
+        }
+    }
+
+    #[cold]
+    fn report_lock_spelling(&mut self, token: &Token) {
+        let words: Vec<&str> = token.slice(self.source).split_ascii_whitespace().collect();
+        let error = ParseError {
+            message: format!("Write the lock as one keyword: {}", words.join("-")),
+            span: tok_span(token),
+        };
+        self.errors.push(error);
     }
 
     pub(crate) fn second_lock_error(&self) -> ParseError {
@@ -3794,10 +3818,11 @@ impl Parser<'_> {
     /// Read the tokens of an `OPEN QUERY`, modelled or not, and refuse a second lock in
     /// a record phrase. A phrase ends at a comma outside
     /// parentheses; the phrases of a `CAN-FIND` in a `WHERE` sit inside them.
-    fn check_open_query_locks(&self, (lo, hi): (usize, usize)) -> ParseResult<()> {
+    fn check_open_query_locks(&mut self, (lo, hi): (usize, usize)) -> ParseResult<()> {
         let mut depth = 0u32;
         let mut locked = false;
-        for (at, token) in self.tokens[lo..hi].iter().enumerate() {
+        let tokens = self.tokens;
+        for token in &tokens[lo..hi] {
             match token.kind {
                 Kind::LeftParen => depth += 1,
                 Kind::RightParen => depth = depth.saturating_sub(1),
@@ -3806,10 +3831,11 @@ impl Parser<'_> {
                     if locked {
                         return Err(ParseError {
                             message: self.second_lock_error().message,
-                            span: tok_span(&self.tokens[lo + at]),
+                            span: tok_span(token),
                         });
                     }
                     locked = true;
+                    self.check_lock_spelling(token);
                 }
                 _ => {}
             }
@@ -5347,12 +5373,7 @@ impl Parser<'_> {
             let (_, hi) = self.skip_to_statement_end();
             return Ok(self.skipped_stmt(hi));
         };
-        let usage = |p: &Self| {
-            let word = p.peek();
-            word.kind == Kind::Display
-                || (word.kind == Kind::Identifier
-                    && word.slice(p.source).eq_ignore_ascii_case("prompt"))
-        };
+        let usage = |p: &Self| matches!(p.peek().kind, Kind::Display | Kind::PromptFor);
         if !usage(self) {
             let (_, hi) = self.skip_to_statement_end();
             return Ok(self.skipped_stmt(hi));
@@ -5547,9 +5568,7 @@ impl Parser<'_> {
                 return self.parse_clear_statement();
             }
             Kind::Color => {
-                let prompt = next.kind == Kind::Identifier
-                    && next.slice(self.source).eq_ignore_ascii_case("prompt");
-                if matches!(next.kind, Kind::Display | Kind::Stream) || prompt {
+                if matches!(next.kind, Kind::Display | Kind::PromptFor | Kind::Stream) {
                     return self.parse_color_statement();
                 }
             }
@@ -8354,11 +8373,11 @@ impl Parser<'_> {
 
     fn match_create_target_kind(&self) -> Option<CreateTargetKind> {
         let kind = match self.peek().kind {
-            Kind::Dataset => return Some(CreateTargetKind::Dataset),
-            Kind::DataSource => return Some(CreateTargetKind::DataSource),
-            Kind::TempTable => return Some(CreateTargetKind::TempTable),
-            Kind::Buffer => return Some(CreateTargetKind::Buffer),
-            Kind::Query => return Some(CreateTargetKind::Query),
+            Kind::Dataset => CreateTargetKind::Dataset,
+            Kind::DataSource => CreateTargetKind::DataSource,
+            Kind::TempTable => CreateTargetKind::TempTable,
+            Kind::Buffer => CreateTargetKind::Buffer,
+            Kind::Query => CreateTargetKind::Query,
             Kind::Call => CreateTargetKind::Call,
             Kind::XDocument => CreateTargetKind::XDocument,
             Kind::XNoderef => CreateTargetKind::XNodeRef,

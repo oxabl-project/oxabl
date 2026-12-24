@@ -278,12 +278,19 @@ impl Parser<'_> {
         self.parse_multiplicative_from(first)
     }
 
+    /// `MOD` or `MODULO`. `MODU` and `MODUL` are not the operator: the
+    /// compiler takes them as names.
+    fn at_modulo_operator(&self) -> bool {
+        let token = self.peek();
+        token.kind == Kind::Modulo && matches!(token.end - token.start, 3 | 6)
+    }
+
     /// [`parse_multiplicative`](Self::parse_multiplicative) with its first
     /// operand parsed.
     fn parse_multiplicative_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
         let mut expr = first;
-        while self.check(Kind::Star) || self.check(Kind::Slash) || self.check(Kind::Modulo) {
+        while self.check(Kind::Star) || self.check(Kind::Slash) || self.at_modulo_operator() {
             self.link(&mut links)?;
             let lo = self.exprs.get(expr).span.start;
             let op_kind = self.peek().kind;
@@ -534,8 +541,19 @@ impl Parser<'_> {
             self.skip_widget_name();
             if self.is_name_part() {
                 let field = self.peek();
-                // A reserved word there goes on with the expression.
-                if !oxabl_lexer::is_reserved_keyword(field.slice(self.source)) {
+                // A reserved word or a comparison there goes on with the expression.
+                let compares = matches!(
+                    field.kind,
+                    Kind::Eq
+                        | Kind::Ne
+                        | Kind::Gt
+                        | Kind::Ge
+                        | Kind::Lt
+                        | Kind::Le
+                        | Kind::Matches
+                        | Kind::Contains
+                );
+                if !compares && !oxabl_lexer::is_reserved_keyword(field.slice(self.source)) {
                     // Only here: a rewind reads the word again as a name.
                     self.note_dropped(name);
                     return;

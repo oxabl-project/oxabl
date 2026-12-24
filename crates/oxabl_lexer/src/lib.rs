@@ -1316,7 +1316,6 @@ mod tests {
             ("dbvers", "dbversion"),
             ("gateway", "gateways"),
             ("is-attr", "is-attr-space"),
-            ("is-lead", "is-lead-byte"),
             ("keyfunc", "keyfunction"),
             ("line-count", "line-counter"),
             ("num-ali", "num-aliases"),
@@ -1341,8 +1340,8 @@ mod tests {
                 "full name `{full}` should be a built-in"
             );
         }
-        // Note: `is-attr` (IS-ATTR-SPACE) and `is-lead` (IS-LEAD-BYTE) are
-        // distinct shortest forms, not a shared prefix — both must resolve.
+        // IS-LEAD-BYTE has no abbreviation: the compiler refuses `IS-LEAD(c)`.
+        assert!(!is_builtin_function("is-lead"));
 
         // Unreserved function abbreviations (not on the reserved-keyword list,
         // so expansion comes from the curated UNRESERVED_FUNCTION_ABBREVS table).
@@ -1353,6 +1352,8 @@ mod tests {
             ("substr", "substring"),
             ("os-drive", "os-drives"),
             ("return-val", "return-value"),
+            ("record-len", "record-length"),
+            ("get-coll", "get-collations"),
             ("subst", "substitute"),
             ("trunc", "truncate"),
         ];

@@ -127,6 +127,13 @@ impl Default for BindingMap {
 }
 
 impl BindingMap {
+    /// Make room for `additional` names in a map that has spilled.
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        if let BindingMap::Large(map) = self {
+            map.reserve(additional);
+        }
+    }
+
     /// Case-insensitive name lookup. Names are already case-folded in the
     /// table that issued the id, so this is a raw id equality scan.
     pub fn get(&self, name: FoldedNameId) -> Option<SymbolId> {

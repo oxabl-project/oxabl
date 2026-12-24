@@ -1,4 +1,4 @@
-use oxabl_lexer::{RESERVED_KEYWORDS, is_reserved_keyword};
+use oxabl_lexer::{Kind, RESERVED_KEYWORDS, is_reserved_keyword, tokenize};
 
 #[test]
 fn official_reserved_words_are_reserved_in_any_ascii_case() {
@@ -28,7 +28,7 @@ fn only_ascii_words_up_to_the_keyword_buffer_are_checked() {
     assert!(!is_reserved_keyword(""));
     assert!(!is_reserved_keyword("größe"));
     assert!(!is_reserved_keyword(&"f".repeat(100)));
-    assert_eq!(RESERVED_KEYWORDS.len(), 541);
+    assert_eq!(RESERVED_KEYWORDS.len(), 687);
 }
 
 #[test]
@@ -40,5 +40,103 @@ fn the_table_is_sorted_lowercase_and_has_no_duplicates() {
     for word in RESERVED_KEYWORDS {
         assert!(word.is_ascii());
         assert_eq!(*word, word.to_ascii_lowercase());
+    }
+}
+
+/// The keyword list: a name and, for some, its shortest abbreviation per line.
+const KEYWORD_LIST: &str = include_str!("../../../resources/abl_reserved_keywords.txt");
+
+fn is_one_keyword(word: &str) -> bool {
+    let tokens = tokenize(word);
+    tokens.len() == 2 && tokens[1].kind == Kind::Eof && tokens[0].kind != Kind::Identifier
+}
+
+#[test]
+fn every_listed_keyword_and_abbreviation_is_one_keyword_to_the_lexer() {
+    let mut wrong = Vec::new();
+    for line in KEYWORD_LIST.lines().skip(1) {
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        // Punctuation and preprocessor directives are not words.
+        let Some(name) = fields
+            .first()
+            .filter(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
+        else {
+            continue;
+        };
+        let shortest = match fields[1..] {
+            [] => *name,
+            [shortest] if name.starts_with(shortest) => shortest,
+            _ => {
+                wrong.push(format!("`{line}` is not a name and one of its prefixes"));
+                continue;
+            }
+        };
+        for length in shortest.len()..=name.len() {
+            if !is_one_keyword(&name[..length]) {
+                wrong.push(format!("`{}` of {name} is no keyword", &name[..length]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Reserved words that have no `Kind`: functions, system handles, method names
+/// and the like, which the lexer reads as names.
+const READ_AS_NAMES: &[&str] = &[
+    "com-self",
+    "cpstream",
+    "db-remote-host",
+    "dslog-manager",
+    "dynamic-cast",
+    "dynamic-property",
+    "get-coll",
+    "get-colla",
+    "get-collat",
+    "get-collati",
+    "get-collatio",
+    "get-collation",
+    "get-column",
+    "get-message-type",
+    "get-row",
+    "os-drive",
+    "os-drives",
+    "os-error",
+    "record-len",
+    "record-leng",
+    "record-lengt",
+    "record-length",
+    "return-val",
+    "return-valu",
+    "return-value",
+    "source-procedure",
+    "stop-after",
+    "super",
+    "target-procedure",
+    "today",
+    "user",
+    "web-con",
+    "web-cont",
+    "web-conte",
+    "web-contex",
+    "web-context",
+    "xcode-session-key",
+    "xor",
+];
+
+#[test]
+fn every_reserved_word_is_one_keyword_or_a_listed_name_to_the_lexer() {
+    let names: Vec<&str> = RESERVED_KEYWORDS
+        .iter()
+        .copied()
+        .filter(|word| !is_one_keyword(word))
+        .collect();
+    assert_eq!(names, READ_AS_NAMES);
+    for name in names {
+        let tokens = tokenize(name);
+        assert_eq!(
+            (tokens.len(), tokens[0].kind),
+            (2, Kind::Identifier),
+            "{name}"
+        );
     }
 }

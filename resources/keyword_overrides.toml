@@ -155,27 +155,16 @@ keyword_type = "Statement"
 [[add]]
 name = "procedure"
 keyword_type = "Statement"
+min_abbreviation = "proce"
 
 # =============================================================================
 # Lock Types
 # no-lock, share-lock, exclusive-lock
 # =============================================================================
 
-# The keyword file defines no lock, exclusive lock, and share lock very poorly.
-# Remove the space-separated forms. Bare NO stays a keyword (Kind::No) so it
-# can serve as the boolean literal (`ttRec.Flag = no.`); the lexer's
-# space-separated lock lookahead runs *before* keyword matching, so `NO LOCK`
-# still lexes as Kind::NoLock.
-# Override hyphenated forms to have no abbreviations - they must be exact matches.
-# Space-separated forms will be handled by lexer lookahead.
-[[remove]]
-name = "share lock"
-keyword_type = "Statement"
-
-[[remove]]
-name = "exclusive lock"
-keyword_type = "Statement"
-
+# Bare NO stays a keyword (Kind::No) so it can serve as the boolean literal
+# (`ttRec.Flag = no.`). The lexer also reads `NO LOCK`, `SHARE LOCK` and
+# `EXCLUSIVE LOCK` as one token; the parser refuses that spelling.
 # NO-LOCK has no abbreviation. SHARE-LOCK abbreviates to SHARE, as the
 # reserved-keyword index says; SHARED is a keyword of its own.
 [[override]]
@@ -186,13 +175,6 @@ min_abbreviation = "share"
 name = "no-lock"
 min_abbreviation = "no-lock"
 
-# exclusive-lock doesn't exist (only "exclusive lock" space form), so add it.
-# min_abbreviation = "EXCLUSIVE" allows `exclusive` alone as abbreviation (ABL-standard).
-[[add]]
-name = "exclusive-lock"
-keyword_type = "Statement"
-min_abbreviation = "EXCLUSIVE"
-
 # =============================================================================
 # PREPROCESSOR
 # Unmatched preprocessor variable references like {&variable}
@@ -201,34 +183,6 @@ min_abbreviation = "EXCLUSIVE"
 [[add]]
 name = "preprop"
 keyword_type = "Preprocessor"
-
-# =============================================================================
-# LOCK TYPE ALTERNATE FORMS
-# ABL allows both space and hyphen forms for lock types
-# =============================================================================
-
-# EXCLUSIVE-LOCK is in reserved keywords as "EXCLUSIVE LOCK" (space)
-# Add the hyphenated form
-# [[add]]
-# name = "EXCLUSIVE-LOCK"
-# reserved = true
-# keyword_type = "Option"
-# min_abbreviation = "EXCLUSIVE-"
-
-# # NO-LOCK is in reserved keywords as "NO-LOCK" (hyphen)
-# # Add the space-separated form
-# [[add]]
-# name = "NO LOCK"
-# reserved = true
-# keyword_type = "Option"
-
-# # SHARE-LOCK is in reserved keywords as "SHARE-LOCK" (hyphen)
-# # Add the space-separated form
-# [[add]]
-# name = "SHARE LOCK"
-# reserved = true
-# keyword_type = "Option"
-# min_abbreviation = "SHARE"
 
 # =============================================================================
 # TEMP-TABLE / BUFFER KEYWORDS
@@ -277,6 +231,7 @@ keyword_type = "Option"
 [[add]]
 name = "PRESELECT"
 keyword_type = "Option"
+min_abbreviation = "PRESEL"
 
 # =============================================================================
 # DATA TYPE KEYWORDS
@@ -504,6 +459,7 @@ keyword_type = "Statement"
 [[add]]
 name = "BUFFER-COMPARE"
 keyword_type = "Statement"
+min_abbreviation = "BUFFER-COMP"
 
 # =============================================================================
 # STREAM / FRAME KEYWORDS
@@ -720,6 +676,7 @@ keyword_type = "Option"
 [[add]]
 name = "BLOCK-LEVEL"
 keyword_type = "Statement"
+min_abbreviation = "BLOCK-LEV"
 
 # ROUTINE-LEVEL is used in "ROUTINE-LEVEL ON ERROR UNDO, THROW." statements
 [[add]]
@@ -771,11 +728,13 @@ min_abbreviation = "COL"
 name = "BGCOLOR"
 reserved = false
 keyword_type = "Option"
+min_abbreviation = "BGC"
 
 [[add]]
 name = "FGCOLOR"
 reserved = false
 keyword_type = "Option"
+min_abbreviation = "FGC"
 
 [[add]]
 name = "NO-TAB-STOP"
@@ -807,9 +766,13 @@ keyword_type = "Statement"
 # parse ("Expected ')' after function arguments"). #65 round 4.
 # =============================================================================
 
-# Primary reserved-keyword name uses a space; hyphen form is the alternate.
+# 12.8.9 takes these spellings and the documented list does not give them.
 [[override]]
-name = "DYNAMIC FUNCTION"
+name = "TRANSACTION"
+min_abbreviation = "TRANSACT"
+
+[[override]]
+name = "DYNAMIC-FUNCTION"
 min_abbreviation = "DYNAMIC-FUNC"
 
 # =============================================================================
@@ -833,11 +796,6 @@ keyword_type = "Statement"
 
 [[add]]
 name = "ENUM"
-reserved = true
-keyword_type = "Statement"
-
-[[add]]
-name = "END ENUM"
 reserved = true
 keyword_type = "Statement"
 
@@ -918,37 +876,19 @@ name = "TYPE-OF"
 keyword_type = "Function"
 
 # =============================================================================
-# BYTE-ORDER CONSTANTS
-# The reserved-keyword file lists BIG-ENDIAN and HOST-BYTE-ORDER with spaces,
-# so the hyphenated spelling real code uses never matched. Replace them with
-# the hyphenated forms (LITTLE-ENDIAN is already correct).
+# KEYWORD TYPES THE JSON INDEX DOES NOT GIVE
 # =============================================================================
 
-[[remove]]
-name = "big endian"
-
-[[remove]]
-name = "host byte order"
-
-[[add]]
+[[override]]
 name = "BIG-ENDIAN"
-reserved = true
 keyword_type = "System"
 
-[[add]]
+[[override]]
 name = "HOST-BYTE-ORDER"
-reserved = true
 keyword_type = "System"
 
-# BEFORE-HIDE is listed with a space in the reserved index ("BEFORE HIDE"), which
-# the lexer never sees. PAUSE ... BEFORE-HIDE dispatches on the hyphenated form.
-[[remove]]
-name = "before hide"
-
-[[add]]
+[[override]]
 name = "BEFORE-HIDE"
-reserved = true
-min_abbreviation = "BEFORE-H"
 keyword_type = "Option"
 
 # UPDATE / SET / ENABLE / DISABLE UNLESS-HIDDEN: the head parse of UPDATE and

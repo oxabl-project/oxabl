@@ -664,3 +664,82 @@ fn a_definition_after_a_global_shared_variable_is_ignored() {
         );
     }
 }
+
+/// Spellings that OpenEdge takes and the documented keyword list does not give.
+#[test]
+fn a_keyword_has_the_abbreviations_the_compiler_takes() {
+    no_findings(
+        "block-lev on error undo, throw.\n\
+         define temp-table tt no-undo field k as integer.\n\
+         define buffer bt for tt.\n\
+         define variable v as character no-undo.\n\
+         define query q for tt.\n\
+         form v bgc 1 fgcol 2 with frame f.\n\
+         do transact: end.\n\
+         do presel each tt: end.\n\
+         open query q presel each tt.\n\
+         run p1.\n\
+         prompt v with frame f.\n\
+         buffer-comp tt to bt save result in v no-error.\n\
+         find first tt no-error.\n\
+         message record-len(tt) get-collat(session:charset) web-con:type transaction.\n\
+         proce p1:\n  message v.\nend proce.\n",
+    );
+}
+
+#[test]
+fn trans_and_the_abbreviations_in_a_dataset_are_keywords() {
+    no_findings(
+        "define temp-table a no-undo field k as integer.\n\
+         define temp-table b no-undo field k as integer.\n\
+         define dataset ds for a, b data-rel r for a, b relation-fields(k, k).\n\
+         do trans: end.\n\
+         message current-lang go-pend frame-val.\n",
+    );
+    for block in ["do tran: end.\n", "do transa: end.\n"] {
+        let found = findings(block);
+        assert!(
+            found.iter().any(|f| f.contains("PARSE001")),
+            "{block}{found:#?}"
+        );
+    }
+}
+
+/// Words of the documented keyword list that OpenEdge takes as names, and the
+/// spellings between a keyword and its abbreviation.
+#[test]
+fn a_word_the_compiler_takes_as_a_name_is_a_name() {
+    let names = [
+        "table-number",
+        "thread-safe",
+        "no-focus",
+        "no-attr-list",
+        "skip-deleted-record",
+        "value-changed",
+        "disable-auto-zap",
+        "del",
+        "modul",
+        "bgc",
+        "proce",
+        "prompt-",
+    ];
+    let mut source = String::new();
+    for name in names {
+        source.push_str(&format!(
+            "define variable {name} as integer no-undo.\n{name} = 1.\nmessage {name}.\n"
+        ));
+    }
+    no_findings(&source);
+}
+
+#[test]
+fn a_lock_mode_of_two_words_is_reported() {
+    let table = "define temp-table tt no-undo field k as integer.\n";
+    for lock in ["exclusive lock", "share lock", "no lock"] {
+        let found = findings(&format!("{table}find first tt {lock} no-error.\n"));
+        assert!(
+            found.iter().any(|f| f.contains("PARSE001")),
+            "{lock}\n{found:#?}"
+        );
+    }
+}

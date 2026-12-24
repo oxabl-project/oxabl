@@ -961,9 +961,9 @@ impl Accumulator {
         }
     }
 
-    /// Files of `resources/` feed the code generator, the parser tests and the grammar tests.
+    /// Files of `resources/` feed the code generator and the lexer, parser and grammar tests.
     fn resource_path(&mut self, workspace: &Workspace) {
-        for name in [GRAMMAR_CRATE, "oxabl_parser", "oxabl_bench"] {
+        for name in [GRAMMAR_CRATE, "oxabl_lexer", "oxabl_parser", "oxabl_bench"] {
             self.krate(workspace, name);
         }
         self.job("grammar-drift");
