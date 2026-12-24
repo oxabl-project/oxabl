@@ -1,10 +1,12 @@
 //! [`CachedFileSystem`]: a [`FileSystem`] that remembers what another one
 //! answered, for a run over files that do not change while it lasts.
 
+use std::ffi::OsStr;
 use std::hash::{BuildHasher, Hash};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
@@ -13,29 +15,45 @@ use crate::file_system::FileSystem;
 
 const SHARDS: usize = 32;
 
+/// The longest text of one file that a [`CachedFileSystem`] keeps. An include
+/// that a run reads thousands of times is small; a large one is read again
+/// rather than take the room of hundreds of small ones.
+const KEPT_FILE_BYTES: usize = 64 << 10;
+
+/// The most text that one [`CachedFileSystem`] keeps. The shared includes that
+/// make nearly all the reads of a run are a few hundred small files, asked for
+/// early. More room saves few further reads, and each mebibyte of it adds to the
+/// peak memory of a run, which on one thread is about 150 MB over ten thousand
+/// files.
+const KEPT_TOTAL_BYTES: usize = 2 << 20;
+
 /// A [`FileSystem`] that answers each question once and remembers the answer.
 ///
 /// A walk that analyses every compile root of a tree reads each shared include
 /// once per root that includes it, and resolves its name on the search path
 /// again each time. When names resolve ignoring case, a miss in one directory
 /// lists that directory. Wrapped in this, the walk reads, decodes and resolves
-/// each include once.
+/// each include once, also when many threads ask for it at the same time.
 ///
-/// A file's text is kept from its third read on, so a file a walk reads once
-/// or twice, such as a compile root, costs no memory. Name resolutions,
-/// existence checks and reads that fail for a reason the file itself gives
-/// (it is missing, a directory, or its bytes do not decode) are kept at once.
-/// Other failed reads, such as a denied or interrupted one, are not kept: the
-/// next read asks again, as it would without the cache. A name resolution or
-/// existence answer is kept even when a transient failure caused it: the
-/// filesystem answers those with no error to tell them apart.
+/// The text of a file is kept from its first read, up to 64 KiB for one file
+/// and 2 MiB for all of them. Nothing is kept of a
+/// program (`.p`, `.w`, `.cls`) by its path: a run reads it for its own
+/// analysis and not often again, the programs of a tree are far larger than
+/// the bound, and a path for each of them costs memory for no read saved.
+/// Name resolutions, existence checks and reads of an include
+/// that fail for a reason the file itself gives (it is missing, a directory,
+/// or its bytes do not decode) are kept too. Other failed reads, such as a
+/// denied or interrupted one, are not kept: the next read asks again, as it
+/// would without the cache. A name resolution or existence answer is kept even
+/// when a transient failure caused it: the filesystem answers those with no
+/// error to tell them apart.
 ///
 /// Every answer is kept for the life of the value, so build one per run and
-/// drop it when the run ends. Do not hold one across edits, or in a client
-/// that lives across them, such as a language server or a daemon: it answers
-/// with the files as they were. It is `Sync`, so the threads of a run share
-/// one. [`with_decoding`](FileSystem::with_decoding) returns the wrapped
-/// filesystem with the other decoding, uncached.
+/// drop it, or [`clear`](Self::clear) it, when the run ends. A client that
+/// lives across edits, such as a language server or a daemon, makes one for
+/// each pass: it answers with the files as they were. It is `Sync`, so the
+/// threads of a run share one. [`with_decoding`](FileSystem::with_decoding)
+/// returns the wrapped filesystem with the other decoding, uncached.
 ///
 /// It owns what it wraps. `F` may be unsized, so a boxed
 /// `CachedFileSystem<SomeFs>` coerces to `Box<CachedFileSystem<dyn FileSystem>>`.
@@ -43,13 +61,18 @@ const SHARDS: usize = 32;
 /// `&dyn FileSystem`, wrap a local type that forwards each method to it.
 pub struct CachedFileSystem<F: ?Sized> {
     shards: Box<[RwLock<Shard>]>,
+    /// The bytes of the texts kept, at most [`KEPT_TOTAL_BYTES`].
+    kept_bytes: AtomicUsize,
     inner: F,
 }
 
 #[derive(Default)]
 struct Shard {
-    reads: FxHashMap<PathBuf, Read>,
-    exists: FxHashMap<PathBuf, bool>,
+    /// Keyed, as `exists` is, by the exact spelling: `x.i/` compares equal to
+    /// `x.i` as a [`Path`] and does not read as it, and the hash of the bytes
+    /// of a long path costs less than that of its components.
+    reads: FxHashMap<Box<OsStr>, Arc<Read>>,
+    exists: FxHashMap<Box<OsStr>, bool>,
     /// Keyed by a hash of the search path and the name; the entries compare
     /// both, so a hash collision costs a search and never a wrong answer.
     resolved: FxHashMap<u64, Vec<Resolved>>,
@@ -60,13 +83,31 @@ struct Shard {
     resolved_in: FxHashMap<(PathBuf, PathBuf), Option<PathBuf>>,
 }
 
-/// Reads before a file's text is kept.
-const READS_BEFORE_KEPT: u8 = 2;
+/// What the cache knows of the reads of one path.
+#[derive(Default)]
+struct Read {
+    answer: OnceLock<Answer>,
+    /// Held over a read while there is no answer, so the threads that ask at
+    /// the same time wait for one read of this file.
+    first: Mutex<()>,
+}
 
-enum Read {
-    Seen(u8),
+enum Answer {
     Text(Arc<str>),
     Failed(Failure),
+    /// The text does not fit in the bound: each read asks again.
+    NotKept,
+}
+
+impl Answer {
+    /// The answer of a kept read, or `None` when the file must be read again.
+    fn give(&self) -> Option<Result<Arc<str>, io::Error>> {
+        match self {
+            Answer::Text(text) => Some(Ok(Arc::clone(text))),
+            Answer::Failed(failure) => Some(Err(failure.error())),
+            Answer::NotKept => None,
+        }
+    }
 }
 
 /// A kept failed read, rebuilt as an equal [`io::Error`] on each answer.
@@ -105,21 +146,13 @@ impl Failure {
     }
 }
 
-impl Read {
-    /// The entry after a read answered `read`, given the entry now kept;
-    /// `None` keeps it as it is. Decided under the write lock, so a slower
-    /// read never replaces a later one's text or failure with its count.
-    fn next(kept: Option<&Read>, read: &Result<Arc<str>, io::Error>) -> Option<Read> {
-        match (kept, read) {
-            (Some(Read::Text(_)), _) => None,
-            (Some(Read::Seen(count)), Ok(text)) if *count >= READS_BEFORE_KEPT => {
-                Some(Read::Text(Arc::clone(text)))
-            }
-            (Some(Read::Seen(count)), Ok(_)) => Some(Read::Seen(count + 1)),
-            (Some(Read::Failed(_)) | None, Ok(_)) => Some(Read::Seen(1)),
-            (_, Err(error)) => Failure::kept(error).map(Read::Failed),
-        }
-    }
+/// Whether `path` names a program, of which no read or lookup is kept.
+fn is_program(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["p", "w", "cls"]
+            .iter()
+            .any(|program| extension.eq_ignore_ascii_case(program))
+    })
 }
 
 /// What one case-insensitive lookup found and listed.
@@ -139,6 +172,7 @@ impl<F: FileSystem> CachedFileSystem<F> {
     pub fn new(inner: F) -> Self {
         CachedFileSystem {
             shards: (0..SHARDS).map(|_| RwLock::default()).collect(),
+            kept_bytes: AtomicUsize::new(0),
             inner,
         }
     }
@@ -148,6 +182,38 @@ impl<F: FileSystem + ?Sized> CachedFileSystem<F> {
     /// The wrapped filesystem.
     pub fn inner(&self) -> &F {
         &self.inner
+    }
+
+    /// Forget every answer, so the next question reads the files as they are
+    /// now. A read that is under way on another thread is not waited for, so
+    /// call it between the steps of a run.
+    pub fn clear(&self) {
+        for shard in &self.shards {
+            *write_lock(shard) = Shard::default();
+        }
+        self.kept_bytes.store(0, Ordering::Relaxed);
+    }
+
+    /// The entry of the reads of `path`.
+    fn read_of(&self, path: &Path) -> Arc<Read> {
+        let key = path.as_os_str();
+        let shard = self.shard_of(key);
+        if let Some(known) = read_lock(shard).reads.get(key) {
+            return Arc::clone(known);
+        }
+        Arc::clone(write_lock(shard).reads.entry(key.into()).or_default())
+    }
+
+    /// Take room for a text of `bytes`, or `false` when it is past a bound.
+    fn reserve(&self, bytes: usize) -> bool {
+        bytes <= KEPT_FILE_BYTES
+            && self
+                .kept_bytes
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |kept| {
+                    kept.checked_add(bytes)
+                        .filter(|kept| *kept <= KEPT_TOTAL_BYTES)
+                })
+                .is_ok()
     }
 
     fn shard(&self, hash: u64) -> &RwLock<Shard> {
@@ -192,27 +258,44 @@ fn write_lock(shard: &RwLock<Shard>) -> std::sync::RwLockWriteGuard<'_, Shard> {
 
 impl<F: FileSystem + ?Sized> FileSystem for CachedFileSystem<F> {
     fn read(&self, path: &Path) -> Result<Arc<str>, io::Error> {
-        let shard = self.shard_of(path);
-        match read_lock(shard).reads.get(path) {
-            Some(Read::Text(text)) => return Ok(Arc::clone(text)),
-            Some(Read::Failed(failure)) => return Err(failure.error()),
-            Some(Read::Seen(_)) | None => {}
+        if is_program(path) {
+            return self.inner.read(path);
+        }
+        let known = self.read_of(path);
+        if let Some(answer) = known.answer.get() {
+            return answer.give().unwrap_or_else(|| self.inner.read(path));
+        }
+        let first = known.first.lock().unwrap_or_else(|e| e.into_inner());
+        // Another thread may have read the file while this one waited.
+        if let Some(answer) = known.answer.get() {
+            drop(first);
+            return answer.give().unwrap_or_else(|| self.inner.read(path));
         }
         let read = self.inner.read(path);
-        let mut shard = write_lock(shard);
-        if let Some(entry) = Read::next(shard.reads.get(path), &read) {
-            shard.reads.insert(path.to_path_buf(), entry);
+        let answer = match &read {
+            Ok(text) if self.reserve(text.len()) => Some(Answer::Text(Arc::clone(text))),
+            Ok(_) => Some(Answer::NotKept),
+            Err(error) => Failure::kept(error).map(Answer::Failed),
+        };
+        if let Some(answer) = answer {
+            // Only the holder of `first` sets the answer, so this one is stored.
+            known.answer.get_or_init(|| answer);
         }
         read
     }
 
     fn exists(&self, path: &Path) -> bool {
-        let shard = self.shard_of(path);
-        if let Some(known) = read_lock(shard).exists.get(path) {
+        // A run looks for a program once, and a tree holds many of them.
+        if is_program(path) {
+            return self.inner.exists(path);
+        }
+        let key = path.as_os_str();
+        let shard = self.shard_of(key);
+        if let Some(known) = read_lock(shard).exists.get(key) {
             return *known;
         }
         let exists = self.inner.exists(path);
-        write_lock(shard).exists.insert(path.to_path_buf(), exists);
+        write_lock(shard).exists.insert(key.into(), exists);
         exists
     }
 
@@ -346,12 +429,92 @@ mod tests {
     }
 
     #[test]
-    fn a_text_is_kept_from_its_third_read() {
+    fn a_text_is_kept_from_its_first_read() {
         let fs = fs();
         for _ in 0..5 {
             assert_eq!(&*fs.read(Path::new("/a/x.i")).unwrap(), "/* a */");
         }
-        assert_eq!(fs.inner().calls("read"), 3);
+        assert_eq!(fs.inner().calls("read"), 1);
+    }
+
+    #[test]
+    fn nothing_is_kept_of_a_program() {
+        for name in ["/a/x.p", "/a/x.W", "/a/x.cls"] {
+            let mut inner = InMemoryFileSystem::new();
+            inner.insert(PathBuf::from(name), "/* program */");
+            let fs = CachedFileSystem::new(Counting {
+                inner,
+                calls: Mutex::default(),
+            });
+            for _ in 0..3 {
+                assert_eq!(&*fs.read(Path::new(name)).unwrap(), "/* program */");
+                assert!(fs.exists(Path::new(name)));
+            }
+            assert_eq!(fs.inner().calls("read"), 3, "{name}");
+            assert_eq!(fs.inner().calls("exists"), 3, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_long_file_and_the_files_past_the_total_are_read_again() {
+        let mut inner = InMemoryFileSystem::new();
+        let long = "x".repeat(KEPT_FILE_BYTES + 1);
+        inner.insert(PathBuf::from("/long.i"), long.as_str());
+        let full = "x".repeat(KEPT_FILE_BYTES);
+        let fit = KEPT_TOTAL_BYTES / KEPT_FILE_BYTES;
+        let name = |n: usize| PathBuf::from(format!("/{n}.i"));
+        for n in 0..=fit {
+            inner.insert(name(n), full.as_str());
+        }
+        let fs = CachedFileSystem::new(Counting {
+            inner,
+            calls: Mutex::default(),
+        });
+        for _ in 0..2 {
+            assert_eq!(fs.read(Path::new("/long.i")).unwrap().len(), long.len());
+        }
+        assert_eq!(fs.inner().calls("read"), 2, "a long file is not kept");
+        for _ in 0..2 {
+            for n in 0..=fit {
+                assert_eq!(fs.read(&name(n)).unwrap().len(), full.len());
+            }
+        }
+        // Each file once, and the one past the total a second time.
+        assert_eq!(fs.inner().calls("read"), 2 + fit + 2);
+        assert_eq!(fs.kept_bytes.load(Ordering::Relaxed), KEPT_TOTAL_BYTES);
+    }
+
+    /// `x.i/` is the same [`Path`] as `x.i` and names no file.
+    #[test]
+    fn each_spelling_has_its_own_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.i");
+        std::fs::write(&path, "/* a */").unwrap();
+        let mut slashed = path.clone().into_os_string();
+        slashed.push("/");
+        let slashed = PathBuf::from(slashed);
+        let fs = CachedFileSystem::new(crate::RealFileSystem);
+        assert!(fs.exists(&path));
+        assert!(fs.read(&path).is_ok());
+        assert_eq!(fs.exists(&slashed), crate::RealFileSystem.exists(&slashed));
+        assert_eq!(
+            fs.read(&slashed).map_err(|e| e.kind()),
+            crate::RealFileSystem.read(&slashed).map_err(|e| e.kind())
+        );
+    }
+
+    #[test]
+    fn a_cleared_cache_reads_the_file_as_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.i");
+        std::fs::write(&path, "/* before */").unwrap();
+        let fs = CachedFileSystem::new(crate::RealFileSystem);
+        assert_eq!(&*fs.read(&path).unwrap(), "/* before */");
+        std::fs::write(&path, "/* after */").unwrap();
+        assert_eq!(&*fs.read(&path).unwrap(), "/* before */", "one text a run");
+        fs.clear();
+        assert_eq!(&*fs.read(&path).unwrap(), "/* after */");
+        assert_eq!(fs.kept_bytes.load(Ordering::Relaxed), "/* after */".len());
     }
 
     #[test]
@@ -422,22 +585,6 @@ mod tests {
     }
 
     #[test]
-    fn a_slower_read_never_replaces_a_later_answer() {
-        let text: Arc<str> = Arc::from("x");
-        let kept = Read::Text(Arc::clone(&text));
-        let missing = || Err(io::ErrorKind::NotFound.into());
-        assert!(Read::next(Some(&kept), &Ok(Arc::clone(&text))).is_none());
-        assert!(Read::next(Some(&kept), &missing()).is_none());
-        let failed = Read::next(None, &missing()).expect("kept");
-        assert!(matches!(
-            Read::next(Some(&failed), &Ok(Arc::clone(&text))),
-            Some(Read::Seen(1))
-        ));
-        let denied = Err(io::ErrorKind::PermissionDenied.into());
-        assert!(Read::next(Some(&Read::Seen(1)), &denied).is_none());
-    }
-
-    #[test]
     fn threads_sharing_one_cache_agree_and_keep_one_entry_per_question() {
         let fs = fs();
         let ab = [PathBuf::from("/a"), PathBuf::from("/b")];
@@ -459,6 +606,7 @@ mod tests {
             }
         });
         let reads = fs.inner().calls("read");
+        assert_eq!(reads, 2, "one read of each path for all the threads");
         assert_eq!(&*fs.read(Path::new("/a/x.i")).unwrap(), "/* a */");
         assert!(fs.read(Path::new("/nope.i")).is_err());
         assert_eq!(fs.inner().calls("read"), reads, "both answers are kept");
