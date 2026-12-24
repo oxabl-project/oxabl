@@ -10,19 +10,22 @@ use oxabl_lexer::{Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::declaration::Tree;
+use crate::members::data_member;
 use crate::model::{
     Access, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared, SharedKind,
     SharedScope, TypeRef,
 };
+use crate::tables::Scope;
 
 /// The item of the file `unit`. `unit_reasons` hold for the whole file, and
 /// `conditional` names the procedures with a parameter in an `&IF`.
 pub(crate) fn program(
-    tree: Tree<'_>,
+    scope: &mut Scope<'_>,
     unit: &str,
     unit_reasons: &BTreeSet<Reason>,
     conditional: &FxHashSet<String>,
 ) -> ProgramItem {
+    let tree = scope.tree;
     let list = tree.view.program.statements;
     let mut main = Vec::new();
     main_block(tree, list, &mut main);
@@ -36,6 +39,7 @@ pub(crate) fn program(
         parameters: Vec::new(),
         routines: Vec::new(),
         shared: Vec::new(),
+        data: Vec::new(),
         annotations: Vec::new(),
         complete: false,
         incomplete: Vec::new(),
@@ -44,6 +48,17 @@ pub(crate) fn program(
     let mut taken = FxHashSet::default();
     for stmt in main {
         let here = annotations.get(&stmt.span.start).copied().unwrap_or(&[]);
+        let mut data = matches!(
+            stmt.kind,
+            StatementKind::DefineTempTable(_) | StatementKind::DefineDataset(_)
+        )
+        .then(|| data_member(tree, stmt))
+        .flatten();
+        scope.declare(stmt, data.as_mut());
+        if let Some(mut data) = data {
+            data.annotations = tree.annotations(here);
+            item.data.push(data);
+        }
         if let Some(mut routine) = routine(tree, stmt, conditional) {
             routine.annotations = tree.annotations(here);
             add_routine(&mut item.routines, routine);

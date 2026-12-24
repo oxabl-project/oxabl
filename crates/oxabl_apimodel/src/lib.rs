@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxabl_common::catch_panic;
 use oxabl_index::BatchIndex;
+use oxabl_schema::Schema;
 use oxabl_workspace::{FileSystem, PreprocessorConfig};
 
 mod condition;
@@ -21,15 +22,17 @@ mod members;
 mod model;
 mod paths;
 mod program;
+mod tables;
 mod types;
 mod unit;
 mod view;
 
 pub use model::{
-    Access, Accessor, Annotation, ApiModel, Attribute, Define, DefineScope, EnumValue, Extent,
-    External, FORMAT_VERSION, Include, Member, MemberKind, Mode, Parameter, ParameterForm,
-    ParseState, Place, ProgramItem, Reason, Routine, RoutineKind, Shared, SharedKind, SharedScope,
-    SuperType, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
+    Access, Accessor, Annotation, ApiModel, Attribute, Dataset, Define, DefineScope, EnumValue,
+    Extent, External, FORMAT_VERSION, Field, Include, Index, IndexField, Member, MemberKind, Mode,
+    Parameter, ParameterForm, ParentIdRelation, ParseState, Place, ProgramItem, Reason, Relation,
+    RelationField, Routine, RoutineKind, Serialization, Shared, SharedKind, SharedScope, SuperType,
+    TempTable, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
 };
 
 use paths::Paths;
@@ -50,6 +53,9 @@ pub struct Input<'a> {
     pub root_relative_paths: &'a [PathBuf],
     /// The values of the predefined preprocessor names.
     pub predefined: &'a PreprocessorConfig,
+    /// The database schema, where `LIKE` finds its tables. An empty one when
+    /// the workspace names none.
+    pub schema: &'a Schema,
     /// Search the workspace for class names without their case.
     pub case_insensitive_lookup: bool,
     /// Threads that read the files; 0 counts as 1.

@@ -105,6 +105,52 @@
         }
       }
     },
+    "Dataset": {
+      "type": "object",
+      "required": [
+        "buffers"
+      ],
+      "properties": {
+        "buffers": {
+          "description": "The buffers, as written.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "is_non_serializable": {
+          "type": "boolean"
+        },
+        "is_serializable": {
+          "type": "boolean"
+        },
+        "parent_id_relations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ParentIdRelation"
+          }
+        },
+        "reference_only": {
+          "type": "boolean"
+        },
+        "relations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Relation"
+          }
+        },
+        "serialization": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Serialization"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "Define": {
       "type": "object",
       "required": [
@@ -187,6 +233,103 @@
         }
       }
     },
+    "Field": {
+      "description": "A field of a temp-table. A string value is given without its quotes.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "extent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Extent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "The table that the `LIKE` of the temp-table took the field from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "initial": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "like": {
+          "description": "The source of the `LIKE` of the field, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "place": {
+          "description": "Absent for a field of a database table.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Place"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "serialize_hidden": {
+          "type": "boolean"
+        },
+        "serialize_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "Absent when the `LIKE` of the field is not resolved.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TypeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "xml_node_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "xml_node_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "Include": {
       "description": "An include file as an item of its own.",
       "type": "object",
@@ -228,6 +371,57 @@
         }
       }
     },
+    "Index": {
+      "type": "object",
+      "required": [
+        "fields",
+        "name"
+      ],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IndexField"
+          }
+        },
+        "from": {
+          "description": "The table that the index comes from, through `LIKE`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inactive": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "word": {
+          "type": "boolean"
+        }
+      }
+    },
+    "IndexField": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "descending": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
     "Member": {
       "type": "object",
       "required": [
@@ -256,6 +450,16 @@
         },
         "complete": {
           "type": "boolean"
+        },
+        "dataset": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Dataset"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "delegate": {
           "description": "The delegate type of an event declared with `DELEGATE`.",
@@ -321,6 +525,17 @@
           "anyOf": [
             {
               "$ref": "#/definitions/Accessor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "table": {
+          "description": "What a temp-table holds.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TempTable"
             },
             {
               "type": "null"
@@ -432,6 +647,44 @@
         "buffer"
       ]
     },
+    "ParentIdRelation": {
+      "description": "A `PARENT-ID-RELATION`.",
+      "type": "object",
+      "required": [
+        "child",
+        "id_field",
+        "parent"
+      ],
+      "properties": {
+        "child": {
+          "type": "string"
+        },
+        "fields_after": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fields_before": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id_field": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "type": "string"
+        }
+      }
+    },
     "ParseState": {
       "oneOf": [
         {
@@ -500,6 +753,13 @@
         "complete": {
           "type": "boolean"
         },
+        "data": {
+          "description": "The temp-tables and datasets of the main block, shared ones included.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Member"
+          }
+        },
         "incomplete": {
           "type": "array",
           "items": {
@@ -534,14 +794,90 @@
     },
     "Reason": {
       "description": "Why an item is not whole.",
-      "type": "string",
-      "enum": [
-        "conditional_member",
-        "include_not_read",
-        "parse_errors",
-        "preprocessor_reference",
-        "undefined_reference"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "conditional_member",
+            "include_not_read",
+            "parse_errors",
+            "preprocessor_reference",
+            "undefined_reference"
+          ]
+        },
+        {
+          "description": "A clause of the declaration that oxabl does not read.",
+          "type": "string",
+          "enum": [
+            "unread_clause"
+          ]
+        },
+        {
+          "description": "A `LIKE` with a source that the model does not find, or does not see whole.",
+          "type": "string",
+          "enum": [
+            "unresolved_like"
+          ]
+        }
       ]
+    },
+    "Relation": {
+      "description": "A `DATA-RELATION`.",
+      "type": "object",
+      "required": [
+        "child",
+        "parent"
+      ],
+      "properties": {
+        "child": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RelationField"
+          }
+        },
+        "foreign_key_hidden": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nested": {
+          "type": "boolean"
+        },
+        "not_active": {
+          "type": "boolean"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "recursive": {
+          "type": "boolean"
+        },
+        "reposition": {
+          "type": "boolean"
+        }
+      }
+    },
+    "RelationField": {
+      "type": "object",
+      "required": [
+        "child",
+        "parent"
+      ],
+      "properties": {
+        "child": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        }
+      }
     },
     "Routine": {
       "description": "An internal procedure, a user-defined function or a declaration of one that is elsewhere.",
@@ -646,6 +982,45 @@
         "procedure",
         "function"
       ]
+    },
+    "Serialization": {
+      "description": "The XML and JSON names of a temp-table or a dataset.",
+      "type": "object",
+      "properties": {
+        "namespace_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "namespace_uri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "serialize_hidden": {
+          "type": "boolean"
+        },
+        "serialize_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "xml_node_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "xml_node_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "Shared": {
       "description": "A definition that other programs see.",
@@ -771,6 +1146,41 @@
           "type": [
             "string",
             "null"
+          ]
+        }
+      }
+    },
+    "TempTable": {
+      "description": "The fields and indexes of a temp-table, those of its `LIKE` source included.",
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Field"
+          }
+        },
+        "indexes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Index"
+          }
+        },
+        "like": {
+          "description": "The source of `LIKE`, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "serialization": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Serialization"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       }

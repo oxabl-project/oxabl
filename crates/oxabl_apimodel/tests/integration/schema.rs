@@ -42,7 +42,10 @@ fn a_model_is_valid_against_the_schema() {
             "src/acme/run.p",
             "DEFINE INPUT PARAMETER pId AS INTEGER.\nDEFINE NEW SHARED VARIABLE g AS DATE.\n\
              PROCEDURE ext EXTERNAL \"a.dll\" ORDINAL 2:\nEND.\n\
-             FUNCTION f RETURNS INTEGER EXTENT 2 () IN SUPER.\n",
+             FUNCTION f RETURNS INTEGER EXTENT 2 () IN SUPER.\n\
+             DEFINE TEMP-TABLE ttA SERIALIZE-NAME \"a\" FIELD n AS INTEGER INITIAL 1 INDEX i n.\n\
+             DEFINE TEMP-TABLE ttB LIKE ttA FIELD m LIKE ttA.n.\n\
+             DEFINE DATASET ds FOR ttA, ttB DATA-RELATION FOR ttA, ttB RELATION-FIELDS (n, n).\n",
         ),
     ]);
     assert_eq!((model.types.len(), model.includes.len()), (2, 1));

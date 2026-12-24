@@ -257,6 +257,11 @@ pub(crate) fn extent_of(extent: &ParameterExtent) -> Extent {
     }
 }
 
+/// The extent of `size` elements; 0 is no array.
+pub(crate) fn extent_of_size(size: u32) -> Option<Extent> {
+    (size > 0).then_some(Extent { size: Some(size) })
+}
+
 pub(crate) fn access(modifier: AccessModifier) -> Access {
     match modifier {
         AccessModifier::Public => Access::Public,

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_apimodel::{ApiModel, Input, Member, ProgramItem, Routine, TypeItem, build};
+use oxabl_schema::{Schema, SchemaLoader};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem, PreprocessorConfig};
 
 mod completeness;
@@ -11,6 +12,7 @@ mod include;
 mod procedures;
 mod schema;
 mod surface;
+mod tables;
 
 const ROOT: &str = if cfg!(windows) { "C:\\w" } else { "/w" };
 
@@ -32,6 +34,23 @@ fn model_of(files: &[(&str, &str)], threads: usize) -> ApiModel {
 }
 
 fn model_from(fs: &dyn FileSystem, files: &[PathBuf], threads: usize) -> ApiModel {
+    read_with(fs, files, &Schema::empty(), threads)
+}
+
+/// [`model`] of a workspace whose database schema is `df`.
+fn model_with_schema(files: &[(&str, &str)], df: &str) -> ApiModel {
+    let mut fs = InMemoryFileSystem::new();
+    for (path, text) in files {
+        fs.insert(root_path(path), *text);
+    }
+    fs.insert(root_path("db.df"), df);
+    let (schema, problems) = SchemaLoader::load_files(&[root_path("db.df")], &fs);
+    assert!(problems.is_empty(), "{problems:?}");
+    let paths: Vec<PathBuf> = files.iter().map(|(path, _)| root_path(path)).collect();
+    read_with(&fs, &paths, &schema, 2)
+}
+
+fn read_with(fs: &dyn FileSystem, files: &[PathBuf], schema: &Schema, threads: usize) -> ApiModel {
     let include_paths = [root_path("src")];
     build(&Input {
         root: Path::new(ROOT),
@@ -40,6 +59,7 @@ fn model_from(fs: &dyn FileSystem, files: &[PathBuf], threads: usize) -> ApiMode
         include_paths: &include_paths,
         root_relative_paths: &[],
         predefined: &PreprocessorConfig::default(),
+        schema,
         case_insensitive_lookup: false,
         threads,
     })

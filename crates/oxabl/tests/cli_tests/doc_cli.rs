@@ -131,3 +131,26 @@ fn json_is_required() {
     assert_eq!(exit, Some(2), "{stderr}");
     assert!(stderr.contains("--json"), "{stderr}");
 }
+
+#[test]
+fn like_takes_the_fields_of_the_schema_that_the_configuration_names() {
+    let dir = TempDir::new().unwrap();
+    write(
+        &dir.path().join("oxabl.toml"),
+        "[workspace]\nname = \"doc\"\n[workspace.schema]\nfiles = [\"db.df\"]\n",
+    );
+    write(
+        &dir.path().join("db.df"),
+        "ADD TABLE \"Customer\"\nADD FIELD \"CustNum\" OF \"Customer\" AS integer\n",
+    );
+    write(
+        &dir.path().join("a.p"),
+        "DEFINE TEMP-TABLE ttCust LIKE Customer.\n",
+    );
+    let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+    assert_eq!(exit, Some(0), "{stderr}");
+    let model: Value = serde_json::from_str(&stdout).unwrap();
+    let item = &model["programs"][0]["data"][0];
+    assert_eq!(item["table"]["fields"][0]["name"], "CustNum", "{stdout}");
+    assert_eq!(item["complete"], true);
+}

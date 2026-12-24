@@ -58,6 +58,11 @@ pub enum Reason {
     ParseErrors,
     PreprocessorReference,
     UndefinedReference,
+    /// A clause of the declaration that oxabl does not read.
+    UnreadClause,
+    /// A `LIKE` with a source that the model does not find, or does not see
+    /// whole.
+    UnresolvedLike,
 }
 
 /// A line and column of a file, both from 1; the column counts characters.
@@ -210,12 +215,166 @@ pub struct Member {
     /// The table of a buffer, as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffer_for: Option<String>,
+    /// What a temp-table holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<Box<TempTable>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<Box<Dataset>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
     pub place: Place,
     pub complete: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub incomplete: Vec<Reason>,
+}
+
+/// The fields and indexes of a temp-table, those of its `LIKE` source
+/// included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TempTable {
+    /// The source of `LIKE`, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub like: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serialization: Option<Serialization>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<Index>,
+}
+
+/// The XML and JSON names of a temp-table or a dataset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Serialization {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml_node_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml_node_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serialize_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serialize_hidden: bool,
+}
+
+/// A field of a temp-table. A string value is given without its quotes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Field {
+    pub name: String,
+    /// Absent when the `LIKE` of the field is not resolved.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub ty: Option<TypeRef>,
+    /// The source of the `LIKE` of the field, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub like: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<Extent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serialize_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serialize_hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml_node_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml_node_name: Option<String>,
+    /// The table that the `LIKE` of the temp-table took the field from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Absent for a field of a database table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Index {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unique: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub word: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inactive: bool,
+    pub fields: Vec<IndexField>,
+    /// The table that the index comes from, through `LIKE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct IndexField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub descending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Dataset {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_serializable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_non_serializable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serialization: Option<Serialization>,
+    /// The buffers, as written.
+    pub buffers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<Relation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parent_id_relations: Vec<ParentIdRelation>,
+}
+
+/// A `DATA-RELATION`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Relation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub parent: String,
+    pub child: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<RelationField>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foreign_key_hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reposition: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recursive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RelationField {
+    pub parent: String,
+    pub child: String,
+}
+
+/// A `PARENT-ID-RELATION`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ParentIdRelation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub parent: String,
+    pub child: String,
+    pub id_field: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields_before: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields_after: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -301,6 +460,9 @@ pub struct ProgramItem {
     /// `NEW SHARED`, `NEW GLOBAL SHARED` and `SHARED` definitions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<Shared>,
+    /// The temp-tables and datasets of the main block, shared ones included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data: Vec<Member>,
     /// Annotations of the main block that are on no routine and no shared
     /// definition: those of the program itself are here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

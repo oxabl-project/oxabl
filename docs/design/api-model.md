@@ -16,7 +16,7 @@ A field is absent when it has nothing to say: `false`, an empty list and an abse
 | `units` | Each file: `path`, `kind` (`class`, `interface`, `enum`, `procedure`, `window`, `include`), `parse` (`parsed`, `errors`, `unreadable`, `encrypted`, `failed`). |
 | `includes` | Each `.i` file as an item: the positional arguments it reads, the `{&name}` references it reads, the names it defines, the files that include it. |
 | `types` | Classes, interfaces and enums with their members. |
-| `programs` | Each procedure and window file that declares no class: `unit`, `parameters`, `routines`, `shared`, `annotations`. |
+| `programs` | Each procedure and window file that declares no class: `unit`, `parameters`, `routines`, `shared`, `data`, `annotations`. |
 
 `parse` is `failed` when oxabl itself stopped on the file (a panic). The other files are still in the model.
 
@@ -30,7 +30,25 @@ A routine of a program is an internal procedure or a function (`kind`), with `na
 
 `shared` holds each `NEW SHARED`, `NEW GLOBAL SHARED` and `SHARED` definition of the main block: `kind` (`variable`, `buffer`, `temp_table`, `work_table`, `dataset`, `data_source`, `stream`, `query`, `browse`, `frame`), `name`, `scope` (`new`, `new_global`, `shared`), `type`, `extent`, `buffer_for`.
 
+`data` of a program holds the temp-tables and datasets of its main block, shared ones included, each in the form of a member.
+
 The `annotations` of a program are those of its main block that are on no routine and no shared definition. ABL has no annotation of a whole procedure: tools write it before the first statement.
+
+## Temp-tables and datasets
+
+A member of the kind `temp_table` has `table`, and one of the kind `dataset` has `dataset`.
+
+`table` has `like` (as written), `serialization`, `fields` and `indexes`. `serialization` holds `namespace_uri`, `namespace_prefix`, `xml_node_name`, `xml_node_type`, `serialize_name` and `serialize_hidden`. A field has `name`, `type`, `extent`, `format`, `label`, `initial` (a list, one value for each element that is written), `serialize_name`, `serialize_hidden`, `xml_node_type`, `xml_node_name`, `like`, `from` and `place`. A string value is given without its quotes. An index has `name`, `primary`, `unique`, `word`, `inactive`, `fields` (`name`, `descending`) and `from`.
+
+`dataset` has `is_serializable`, `is_non_serializable`, `reference_only`, `serialization`, `buffers`, `relations` and `parent_id_relations`. A relation has `name`, `parent`, `child`, `fields` (pairs of `parent` and `child`), `nested`, `foreign_key_hidden`, `reposition`, `recursive` and `not_active`. A parent-id relation has `name`, `parent`, `child`, `id_field`, `fields_before` and `fields_after`. The names are as written.
+
+### `LIKE`
+
+The source of a table `LIKE` is, in this order, a temp-table declared before it in the same class or main block, the temp-table behind such a buffer, or a table of the workspace's database schema. With two or more databases, only an exact name that one of them has (or that names its database) is a source. In a class with a parent, an abbreviated table name is not a source, because the parent can declare a temp-table of that name.
+
+The fields of the source come first, each with `from` set to the name of the source, then the declared fields. A field of a database table has no `place`, and its fields are in the order of their `ORDER`. The indexes follow the rules of `oxabl_schema::EffectiveTable` (`USE-INDEX`, own `INDEX`, which one is primary); an inherited index has `from`. With a source that is not found, the table has only what it declares.
+
+The source of a field `LIKE` is a `table.field` of such a source, or a variable or value parameter declared before it in the same class or main block. The field takes the type, extent, format, label, initial value and serialization names of its source, and its own options replace them.
 
 An annotation is raw: `name`, `qualifier`, and `attributes` in order. Annotations are on the statement that follows them.
 
@@ -44,6 +62,8 @@ A `place` is `file`, `line` and `column`, from 1. The column counts characters. 
 | --- | --- |
 | Declarations, spellings, modifiers | The tree of `oxabl_parser`. |
 | Include expansion, `&IF` branches, references | `oxabl_preprocessor::Preprocessor` with the workspace's include paths and predefined names. |
+| Temp-table and dataset options | The tree, and for the options of a field its tokens. The tree does not keep `FORMAT`, `LABEL` and the serialization names of a field. |
+| `LIKE` sources | `oxabl_schema::Schema` of the workspace and `EffectiveTable`, and the declarations before. |
 | `SERIALIZABLE`, `FLAGS`, enum values, `GET`/`SET` access, `BY-REFERENCE`, the access, extent, `IN` and `MAP TO` of a routine, `EXTERNAL` options, the `SHARED` words of a stream, query or frame | The tokens of the declaration. The tree does not hold them. |
 | `resolved` | `ImportContext::resolve_class` over `oxabl_index::BatchIndex`. |
 
@@ -60,6 +80,8 @@ An item that the model cannot see whole has `complete: false` and `incomplete`, 
 | `conditional_member` | An `&IF` is around a member declaration, in the file or in an include outside every body. Another compile may declare other members. In a procedure file, a variable or buffer that is not shared does not count. |
 | `preprocessor_reference` | The name, type or parameters of a member, or the header of a type, come from a `{...}` reference. The model shows the value of this compile. |
 | `undefined_reference` | A `{&name}` or `{N}` outside every body has no definition and expanded to nothing. |
+| `unread_clause` | The parser skipped a part of a dataset, or the `LIKE` of a temp-table. |
+| `unresolved_like` | The source of a table or field `LIKE` is not found, or the model does not see all of it. |
 
 A program takes the same reasons as a type, and `preprocessor_reference` when a parameter of it comes from a reference. An internal procedure holds its parameters in its body, so it is also marked for `include_not_read` when its body has an include that was not read, and for `conditional_member` when an `&IF` of its body is around a parameter.
 

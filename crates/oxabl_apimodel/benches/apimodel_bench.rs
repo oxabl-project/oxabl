@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use oxabl_apimodel::{Input, build};
+use oxabl_schema::Schema;
 use oxabl_workspace::{InMemoryFileSystem, PreprocessorConfig};
 
 const CLASS_COUNT: usize = 100;
@@ -52,6 +53,7 @@ fn workspace(c: &mut Criterion) {
     }
     let include_paths = [root.join("src")];
     let predefined = PreprocessorConfig::default();
+    let schema = Schema::empty();
     let input = Input {
         root,
         files: &files,
@@ -59,6 +61,7 @@ fn workspace(c: &mut Criterion) {
         include_paths: &include_paths,
         root_relative_paths: &[],
         predefined: &predefined,
+        schema: &schema,
         case_insensitive_lookup: false,
         threads: 1,
     };

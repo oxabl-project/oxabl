@@ -19,6 +19,7 @@ use crate::include::include_item;
 use crate::model::{Include, ParseState, ProgramItem, Reason, TypeItem, TypeKind, Unit, UnitKind};
 use crate::paths::Paths;
 use crate::program::program;
+use crate::tables::Scope;
 use crate::types::types;
 use crate::view::View;
 
@@ -93,9 +94,11 @@ pub(crate) fn read(path: &Path, input: &Input<'_>, paths: &Paths, index: &BatchI
     );
     let (reasons, conditional) = unit_reasons(tree, &source, input, is_procedure);
     let unit_path = paths.relative(path);
-    let mut types = types(tree, &unit_path, &reasons);
-    let program = (is_procedure && types.is_empty())
-        .then(|| program(tree, &unit_path, &reasons, &conditional.routines));
+    let mut types = types(tree, input.schema, &unit_path, &reasons);
+    let program = (is_procedure && types.is_empty()).then(|| {
+        let mut scope = Scope::new(tree, input.schema, false);
+        program(&mut scope, &unit_path, &reasons, &conditional.routines)
+    });
     resolve(&view, &mut types, index);
     let kind = match types.first() {
         Some(first) => match first.kind {

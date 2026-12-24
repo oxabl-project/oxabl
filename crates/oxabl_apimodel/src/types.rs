@@ -7,15 +7,18 @@ use oxabl_ast::{
     Annotation, Identifier, Span, Statement, StatementKind, StmtList, associate_annotations,
 };
 use oxabl_lexer::{Kind, Token};
+use oxabl_schema::Schema;
 
 use crate::declaration::Tree;
 use crate::members::members;
 use crate::model::{EnumValue, Reason, SuperType, TypeItem, TypeKind};
+use crate::tables::Scope;
 
 /// What every item of one file takes from the file.
 #[derive(Clone, Copy)]
 struct File<'a> {
     path: &'a str,
+    schema: &'a Schema,
     /// The reasons that hold for every item of the file.
     reasons: &'a BTreeSet<Reason>,
 }
@@ -53,9 +56,15 @@ fn blank(
 
 /// The classes, interfaces and enums of the view. `unit_reasons` are the
 /// reasons that hold for every item of the file.
-pub(crate) fn types(tree: Tree<'_>, unit: &str, unit_reasons: &BTreeSet<Reason>) -> Vec<TypeItem> {
+pub(crate) fn types(
+    tree: Tree<'_>,
+    schema: &Schema,
+    unit: &str,
+    unit_reasons: &BTreeSet<Reason>,
+) -> Vec<TypeItem> {
     let file = File {
         path: unit,
+        schema,
         reasons: unit_reasons,
     };
     let mut out = Vec::new();
@@ -129,7 +138,8 @@ fn class_item(
         _ => {}
     }
     item.annotations = tree.annotations(annotations);
-    item.members = members(tree, body, &declared);
+    let mut scope = Scope::new(tree, file.schema, !item.inherits.is_empty());
+    item.members = members(tree, body, &declared, &mut scope);
     Some(item)
 }
 

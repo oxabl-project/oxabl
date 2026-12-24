@@ -8,10 +8,16 @@ use oxabl_lexer::Kind;
 
 use crate::declaration::{Tree, access, extent_of};
 use crate::model::{Access, Accessor, Member, MemberKind};
+use crate::tables::Scope;
 
 /// The members that `body` declares, in declaration order. `class` is the
 /// name that the constructors take.
-pub(crate) fn members(tree: Tree<'_>, body: StmtList, class: &str) -> Vec<Member> {
+pub(crate) fn members(
+    tree: Tree<'_>,
+    body: StmtList,
+    class: &str,
+    scope: &mut Scope<'_>,
+) -> Vec<Member> {
     let annotated = associate_annotations(&tree.pools.stmts, body);
     let mut out = Vec::new();
     for stmt in tree.pools.stmt_iter(body) {
@@ -19,27 +25,30 @@ pub(crate) fn members(tree: Tree<'_>, body: StmtList, class: &str) -> Vec<Member
             .iter()
             .find(|a| a.target.is_some_and(|t| t.id == stmt.id))
             .map_or(&[][..], |a| &a.annotations);
-        add(tree, stmt, annotations, class, &mut out);
+        add(scope, stmt, annotations, class, &mut out);
     }
     out
 }
 
 /// Recursion is bounded by the nesting limit of the parser.
 fn add(
-    tree: Tree<'_>,
+    scope: &mut Scope<'_>,
     stmt: &Statement,
     annotations: &[&Annotation],
     class: &str,
     out: &mut Vec<Member>,
 ) {
+    let tree = scope.tree;
     match &stmt.kind {
         StatementKind::Block(inner) | StatementKind::VariableDeclarationList(inner) => {
             for child in tree.pools.stmt_iter(*inner) {
-                add(tree, child, annotations, class, out);
+                add(scope, child, annotations, class, out);
             }
         }
         _ => {
-            if let Some(mut member) = member(tree, stmt, class) {
+            let mut member = member(tree, stmt, class);
+            scope.declare(stmt, member.as_mut());
+            if let Some(mut member) = member {
                 member.annotations = tree.annotations(annotations);
                 out.push(member);
             }
@@ -73,6 +82,8 @@ fn blank(tree: Tree<'_>, kind: MemberKind, name: String, at: Span, header: Span)
         set: None,
         delegate: None,
         buffer_for: None,
+        table: None,
+        dataset: None,
         annotations: Vec::new(),
         place: tree.view.place(at),
         complete: reasons.is_empty(),
@@ -230,7 +241,7 @@ fn event(tree: Tree<'_>, stmt: &Statement) -> Option<Member> {
 }
 
 /// A variable, buffer, temp-table or dataset of the class.
-fn data_member(tree: Tree<'_>, stmt: &Statement) -> Option<Member> {
+pub(crate) fn data_member(tree: Tree<'_>, stmt: &Statement) -> Option<Member> {
     let new = |kind, name: oxabl_ast::Identifier, modifier, is_static| {
         let mut m = blank(tree, kind, tree.name(name), name.span, stmt.span);
         m.access = declared_access(modifier);

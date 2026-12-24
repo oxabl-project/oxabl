@@ -27,7 +27,9 @@ fn files() -> Vec<(String, String)> {
             format!("src/acme/run{n}.p"),
             format!(
                 "DEFINE INPUT PARAMETER p AS INTEGER.\n{{acme/inner.i {n}}}\n\
-                 PROCEDURE a:\nEND.\nFUNCTION b RETURNS INTEGER () IN SUPER.\n"
+                 PROCEDURE a:\nEND.\nFUNCTION b RETURNS INTEGER () IN SUPER.\n\
+                 DEFINE TEMP-TABLE ttA FIELD f AS DATE FIELD g AS DATE INDEX i f INDEX j g.\n\
+                 DEFINE TEMP-TABLE ttB LIKE ttA.\nDEFINE DATASET ds FOR ttA, ttB.\n"
             ),
         ));
     }

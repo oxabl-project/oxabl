@@ -76,6 +76,7 @@ fn model(args: &DocArgs) -> Result<ApiModel, String> {
         include_paths: &config.include_paths,
         root_relative_paths: &config.root_relative_include_paths,
         predefined: &config.preprocessor,
+        schema: &config.schema,
         case_insensitive_lookup: config.case_insensitive_lookup,
         threads: crate::job_count(args.jobs),
     }))
