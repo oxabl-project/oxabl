@@ -4,20 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use oxabl_index::BatchIndex;
-use oxabl_workspace::{HttpMethod, read_bytes};
+use oxabl_workspace::{HttpMethod, RouteConvention, read_bytes};
 
 use crate::model::{
     Operation, Place, Route, RouteProblem, RouteProblemKind, RouteReason, RouteSource, SourceKind,
-    TypeItem,
 };
-use crate::paths::Paths;
 
+mod convention;
 mod discover;
 mod dispatch;
 mod handlers;
 mod properties;
 mod uri;
 
+pub(crate) use convention::Workspace;
 pub use discover::{RouteSearch, route_files};
 use dispatch::{Dispatch, Lookup};
 
@@ -27,6 +27,9 @@ const FILE_BYTES_MAX: u64 = 1 << 20;
 const ENTRIES_MAX: usize = 4096;
 /// The longest class name, in bytes.
 const CLASS_BYTES_MAX: usize = 512;
+
+/// The chain of each class that was read, by the name it was read with.
+type Dispatches = BTreeMap<String, Dispatch>;
 
 /// The kind of a file that lists routes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,18 +153,19 @@ fn read_file(file: &RouteFile) -> Found {
     found
 }
 
-/// The routes of `files`, and what was not read of them, both sorted.
+/// The routes of `files` and of `conventions`, and what was not read of the files, both sorted.
 pub(crate) fn routes(
     files: &[RouteFile],
+    conventions: &[RouteConvention],
     index: &BatchIndex<'_>,
-    paths: &Paths,
-    types: &[TypeItem],
+    workspace: &Workspace<'_>,
 ) -> (Vec<Route>, Vec<RouteProblem>) {
     let mut ordered: Vec<&RouteFile> = files.iter().collect();
     ordered.sort_by(|a, b| (&a.path, a.kind).cmp(&(&b.path, b.kind)));
     ordered.dedup_by(|a, b| a.path == b.path && a.kind == b.kind);
-    let lookup = Lookup::new(index, paths, types);
-    let mut dispatches: BTreeMap<String, Dispatch> = BTreeMap::new();
+    let paths = workspace.paths;
+    let lookup = Lookup::new(index, paths, workspace.types);
+    let mut dispatches = Dispatches::new();
     let mut routes = Vec::new();
     let mut problems = Vec::new();
     for file in ordered {
@@ -192,7 +196,15 @@ pub(crate) fn routes(
             routes.push(route(declared, dispatch.as_deref(), source));
         }
     }
+    convention::routes(
+        conventions,
+        workspace,
+        &lookup,
+        &mut dispatches,
+        &mut routes,
+    );
     routes.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
+    routes.dedup();
     problems.sort_by(|a, b| {
         (&a.place.file, a.place.line, a.place.column, a.kind).cmp(&(
             &b.place.file,
@@ -208,6 +220,7 @@ type OrderKey<'a> = (
     &'a Option<String>,
     &'a Option<String>,
     &'a Option<String>,
+    &'a Option<String>,
     SourceKind,
     &'a str,
     u32,
@@ -220,6 +233,7 @@ fn order_key(route: &Route) -> OrderKey<'_> {
         &route.path,
         &route.uri,
         &route.class,
+        &route.program,
         route.source.kind,
         &place.file,
         place.line,
@@ -227,7 +241,20 @@ fn order_key(route: &Route) -> OrderKey<'_> {
     )
 }
 
-fn route(declared: Declared, dispatch: Option<&Dispatch>, source: RouteSource) -> Route {
+fn route(mut declared: Declared, dispatch: Option<&Dispatch>, source: RouteSource) -> Route {
+    let mut operations = Vec::new();
+    if let Some(dispatch) = dispatch {
+        declared.reasons.extend(&dispatch.reasons);
+        if let Some(found) = &dispatch.class {
+            declared.class.clone_from(found);
+        }
+        operations = self::operations(declared.methods.as_deref(), dispatch);
+    }
+    route_of(declared, operations, source)
+}
+
+/// The route of what `declared` says, with the path of its URI.
+fn route_of(declared: Declared, operations: Vec<Operation>, source: RouteSource) -> Route {
     let mut reasons = declared.reasons;
     let template = declared.uri.as_deref().and_then(uri::template);
     if declared.uri.is_some() && template.is_none() {
@@ -237,21 +264,12 @@ fn route(declared: Declared, dispatch: Option<&Dispatch>, source: RouteSource) -
         let service = declared.service.as_ref().map(|s| format!("/{s}"));
         format!("/web{}{}", service.unwrap_or_default(), template.path)
     });
-    let mut operations = Vec::new();
-    let mut class = declared.class;
-    if let Some(dispatch) = dispatch {
-        reasons.extend(&dispatch.reasons);
-        if let Some(found) = &dispatch.class {
-            class.clone_from(found);
-        }
-        operations = self::operations(declared.methods.as_deref(), dispatch);
-    }
     Route {
         path,
         uri: declared.uri,
         is_default: declared.is_default,
         parameters: template.map(|t| t.parameters).unwrap_or_default(),
-        class: Some(class),
+        class: Some(declared.class),
         program: None,
         operations,
         web_app: declared.web_app,
@@ -262,6 +280,19 @@ fn route(declared: Declared, dispatch: Option<&Dispatch>, source: RouteSource) -
         complete: reasons.is_empty(),
         incomplete: reasons.into_iter().collect(),
     }
+}
+
+/// Whether a part of the chain is not known, so the class can be a WebHandler.
+fn is_broken(dispatch: &Dispatch) -> bool {
+    dispatch.reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            RouteReason::ClassNotFound
+                | RouteReason::ClassUnreadable
+                | RouteReason::SuperclassNotFound
+                | RouteReason::ClassIncomplete
+        )
+    })
 }
 
 /// The operations of the methods that the source lists, or else of those that the class

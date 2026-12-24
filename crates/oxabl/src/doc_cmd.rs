@@ -112,6 +112,7 @@ fn model(args: &DocArgs) -> Result<ApiModel, String> {
         case_insensitive_lookup: config.case_insensitive_lookup,
         threads: crate::job_count(args.jobs),
         route_files: &route_files,
+        route_conventions: &config.routes.convention,
     }))
 }
 

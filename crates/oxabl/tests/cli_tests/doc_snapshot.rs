@@ -13,7 +13,9 @@ use tempfile::TempDir;
 
 const CONFIG: &str = "[workspace]\nname = \"doc\"\n[workspace.sources]\n\
                       include_paths = [\"src\"]\n[workspace.schema]\nfiles = [\"db.df\"]\n\
-                      [routes]\nhandlers = [\"web\"]\nproperties = [\"conf/openedge.properties\"]\n";
+                      [routes]\nhandlers = [\"web\"]\nproperties = [\"conf/openedge.properties\"]\n\
+                      [[routes.convention]]\nprogram = \"{name}.p\"\nuri = \"/run/{name}\"\n\
+                      methods = [\"GET\"]\n";
 
 const SCHEMA: &str = r#"ADD TABLE "Customer"
 ADD FIELD "CustNum" OF "Customer" AS integer

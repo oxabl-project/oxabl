@@ -26,6 +26,8 @@ const HANDLE_REQUEST: &str = "handlerequest";
 pub(super) struct Dispatch {
     /// The declared name of the class, when it is found.
     pub class: Option<String>,
+    /// The chain reaches `OpenEdge.Web.WebHandler`.
+    pub is_web_handler: bool,
     /// The class and member that override each verb, the nearest of the chain.
     pub verbs: BTreeMap<HttpMethod, (String, String)>,
     pub reasons: BTreeSet<RouteReason>,
@@ -70,6 +72,7 @@ impl<'a, 'i> Lookup<'a, 'i> {
                     let name = class.name.as_str().to_lowercase();
                     if name == WEB_HANDLER {
                         dispatch.class.get_or_insert_with(|| written.to_string());
+                        dispatch.is_web_handler = true;
                         return dispatch;
                     }
                     if !seen.insert(name) {
@@ -160,6 +163,7 @@ fn builtin_chain(first: BuiltinTypeId, mut dispatch: Dispatch) -> Dispatch {
         let name = class.name();
         dispatch.class.get_or_insert_with(|| name.to_string());
         if name.eq_ignore_ascii_case(WEB_HANDLER) {
+            dispatch.is_web_handler = true;
             return dispatch;
         }
         for member in class.own_members() {

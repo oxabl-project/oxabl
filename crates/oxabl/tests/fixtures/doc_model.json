@@ -332,6 +332,25 @@
       "web_app": "store"
     },
     {
+      "complete": true,
+      "operations": [
+        {
+          "method": "GET"
+        }
+      ],
+      "path": "/web/run/run",
+      "program": "src/run.p",
+      "source": {
+        "kind": "convention",
+        "place": {
+          "column": 1,
+          "file": "src/run.p",
+          "line": 1
+        }
+      },
+      "uri": "/run/run"
+    },
+    {
       "class": "acme.Gone",
       "complete": false,
       "incomplete": [

@@ -380,6 +380,7 @@ fn bench_api_model(c: &mut Criterion) {
         case_insensitive_lookup: false,
         threads: 1,
         route_files: &[],
+        route_conventions: &[],
     };
     let model = build(&input);
     assert_eq!(model.units.len(), files.len());

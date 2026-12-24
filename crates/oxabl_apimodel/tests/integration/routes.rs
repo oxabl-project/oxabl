@@ -5,7 +5,7 @@ use oxabl_apimodel::{
     SourceKind, build,
 };
 use oxabl_schema::Schema;
-use oxabl_workspace::{InMemoryFileSystem, PreprocessorConfig};
+use oxabl_workspace::{InMemoryFileSystem, PreprocessorConfig, WorkspaceConfig};
 
 use super::{ROOT, root_path};
 
@@ -32,6 +32,14 @@ const CLASSES: [(&str, &str); 2] = [
 ];
 
 fn model(classes: &[(&str, &str)], routes: &[(&str, &str)]) -> ApiModel {
+    model_with(classes, routes, "")
+}
+
+/// [`model`] with the `[[routes.convention]]` tables of `conventions`.
+fn model_with(classes: &[(&str, &str)], routes: &[(&str, &str)], conventions: &str) -> ApiModel {
+    let toml = format!("[workspace]\nname = \"w\"\n{conventions}");
+    let config = WorkspaceConfig::from_toml(&toml).unwrap_or_else(|error| panic!("{error}"));
+    let conventions = config.routes.convention;
     let mut fs = InMemoryFileSystem::new();
     for (path, text) in classes {
         fs.insert(root_path(path), *text);
@@ -60,6 +68,7 @@ fn model(classes: &[(&str, &str)], routes: &[(&str, &str)]) -> ApiModel {
         case_insensitive_lookup: false,
         threads: 2,
         route_files: &route_files,
+        route_conventions: &conventions,
     })
 }
 
@@ -403,5 +412,128 @@ fn the_order_of_the_route_files_does_not_change_the_model() {
     assert_eq!(
         model(&CLASSES, &files).to_json().unwrap(),
         model(&CLASSES, &reversed).to_json().unwrap()
+    );
+}
+
+const GREETER: &str = "class app.api.GreetingHandler:
+end class.
+";
+
+/// Each route of a convention as `path target [VERB ...] reasons`.
+fn matched(model: &ApiModel) -> Vec<String> {
+    model
+        .routes
+        .iter()
+        .map(|r| {
+            assert_eq!(r.source.kind, SourceKind::Convention);
+            let target = r.class.as_deref().or(r.program.as_deref());
+            let target = target.unwrap_or_else(|| panic!("no target: {r:?}"));
+            let path = r.path.as_deref().unwrap_or("-");
+            format!("{path} {target} {:?} {:?}", served(r), r.incomplete)
+        })
+        .collect()
+}
+
+#[test]
+fn a_class_convention_gives_a_route_for_each_class_that_matches() {
+    let abstract_class = "class app.api.BaseHandler abstract:\nend class.\n";
+    let classes = [
+        ("src/app/api/GreetingHandler.cls", GREETER),
+        ("src/app/api/BaseHandler.cls", abstract_class),
+        (
+            "src/app/api/sub/DeepHandler.cls",
+            "class app.api.sub.DeepHandler:\nend class.\n",
+        ),
+        ("src/app/OrderHandler.cls", ORDERS),
+        ("src/app/BaseHandler.cls", BASE),
+    ];
+    let conventions = "[[routes.convention]]
+class = \"APP.API.{name}handler\"
+uri = \"/api/{name}/{id}\"
+methods = [\"POST\"]
+[[routes.convention]]
+class = \"app.{name}Handler\"
+uri = \"/direct/{name}\"
+";
+    let model = model_with(&classes, &[], conventions);
+    assert_eq!(
+        matched(&model),
+        [
+            r#"/web/api/Greeting/{id} app.api.GreetingHandler ["POST -"] []"#,
+            r#"/web/direct/Base app.BaseHandler ["DELETE app.BaseHandler.handleDelete"] []"#,
+            r#"/web/direct/Order app.OrderHandler ["DELETE app.BaseHandler.handleDelete", "GET app.OrderHandler.HandleGet", "POST app.OrderHandler.HandlePost"] []"#,
+        ]
+    );
+    let place = &model.routes[0].source.place;
+    assert_eq!(place.file, "src/app/api/GreetingHandler.cls");
+}
+
+#[test]
+fn a_class_with_no_methods_to_go_by_says_so() {
+    let lost = "class app.api.LostHandler inherits app.Gone:\nend class.\n";
+    let classes = [
+        ("src/app/api/GreetingHandler.cls", GREETER),
+        ("src/app/api/LostHandler.cls", lost),
+    ];
+    let convention = "[[routes.convention]]
+class = \"app.api.{name}Handler\"
+uri = \"/{name}\"
+";
+    assert_eq!(
+        matched(&model_with(&classes, &[], convention)),
+        [
+            r#"/web/Greeting app.api.GreetingHandler [] [MethodsUnknown]"#,
+            r#"/web/Lost app.api.LostHandler [] [MethodsUnknown, SuperclassNotFound]"#,
+        ]
+    );
+}
+
+#[test]
+fn a_program_convention_matches_the_names_that_run_finds() {
+    let classes = [
+        ("src/web/orders/list.p", "message 1.\n"),
+        ("src/web/ping.w", "message 1.\n"),
+        ("src/web/ping.p", "message 1.\n"),
+        ("src/other/skip.p", "message 1.\n"),
+        ("src/web/part.i", "message 1.\n"),
+    ];
+    let conventions = "[[routes.convention]]
+program = \"web/{path}.p\"
+uri = \"/cgi/{path}\"
+methods = [\"POST\", \"GET\", \"POST\"]
+[[routes.convention]]
+program = \"web/{path}.w\"
+uri = \"/win/{path}\"
+";
+    assert_eq!(
+        matched(&model_with(&classes, &[], conventions)),
+        [
+            r#"/web/cgi/orders/list src/web/orders/list.p ["GET -", "POST -"] []"#,
+            r#"/web/cgi/ping src/web/ping.p ["GET -", "POST -"] []"#,
+            r#"/web/win/ping src/web/ping.w [] [MethodsUnknown]"#,
+        ]
+    );
+}
+
+#[test]
+fn a_route_that_a_file_lists_and_a_convention_matches_is_there_twice() {
+    let text = handlers(r#"{"uri": "/direct/Order", "class": "app.OrderHandler"}"#);
+    let convention = "[[routes.convention]]
+class = \"app.{name}Handler\"
+uri = \"/shop/direct/{name}\"
+";
+    let model = model_with(&CLASSES, &[("shop.handlers", &text)], convention);
+    let kinds: Vec<_> = model
+        .routes
+        .iter()
+        .filter(|r| r.class.as_deref() == Some("app.OrderHandler"))
+        .map(|r| (r.path.as_deref().unwrap(), r.source.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("/web/shop/direct/Order", SourceKind::Handlers),
+            ("/web/shop/direct/Order", SourceKind::Convention),
+        ]
     );
 }

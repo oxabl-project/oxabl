@@ -40,7 +40,7 @@ pub use model::{
     RouteReason, RouteSource, Routine, RoutineKind, Serialization, Shared, SharedKind, SharedScope,
     SourceKind, SuperType, TempTable, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
 };
-pub use oxabl_workspace::HttpMethod;
+pub use oxabl_workspace::{HttpMethod, RouteConvention};
 pub use routes::{RouteFile, RouteFileKind, RouteSearch, route_files};
 
 use paths::Paths;
@@ -70,6 +70,8 @@ pub struct Input<'a> {
     pub threads: usize,
     /// The files that list HTTP routes.
     pub route_files: &'a [RouteFile],
+    /// The `[[routes.convention]]` tables.
+    pub route_conventions: &'a [RouteConvention],
 }
 
 /// Read the files of `input` into a model.
@@ -125,8 +127,18 @@ pub fn build(input: &Input<'_>) -> ApiModel {
     });
     assert_eq!(reads.len(), input.files.len());
     let mut model = merge(reads);
-    (model.routes, model.route_problems) =
-        routes::routes(input.route_files, &index, &paths, &model.types);
+    let workspace = routes::Workspace {
+        paths: &paths,
+        files: input.files,
+        types: &model.types,
+        programs: &model.programs,
+    };
+    (model.routes, model.route_problems) = routes::routes(
+        input.route_files,
+        input.route_conventions,
+        &index,
+        &workspace,
+    );
     model
 }
 

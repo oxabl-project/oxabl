@@ -19,6 +19,20 @@ impl Paths {
             .unwrap_or(path);
         slashed(below)
     }
+
+    /// The position of the first include path that holds `path` and the name of `path` below
+    /// it. A file that no include path holds comes last, with its name below the root.
+    pub fn on_propath(&self, path: &Path) -> (usize, String) {
+        let held = self
+            .include_paths
+            .iter()
+            .enumerate()
+            .find_map(|(at, base)| Some((at, path.strip_prefix(base).ok()?)));
+        match held {
+            Some((at, below)) => (at, slashed(below)),
+            None => (self.include_paths.len(), self.relative(path)),
+        }
+    }
 }
 
 fn slashed(path: &Path) -> String {

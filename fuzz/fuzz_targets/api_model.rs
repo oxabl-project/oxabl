@@ -55,6 +55,7 @@ fn model(files: &[(&str, &str)]) -> ApiModel {
         case_insensitive_lookup: false,
         threads: 1,
         route_files: &[],
+        route_conventions: &[],
     })
 }
 

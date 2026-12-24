@@ -95,6 +95,7 @@ fn read_in(
         case_insensitive_lookup: false,
         threads,
         route_files: &[],
+        route_conventions: &[],
     })
 }
 
