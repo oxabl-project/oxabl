@@ -4,7 +4,7 @@
 //! resolved, so a construct that oxabl does not understand cannot hide a table.
 //! A word names a table, a field or a sequence by the rules that OpenEdge
 //! 12.8.9 showed; `docs/design/build-tool/compile-key.md`, "The schema that a
-//! unit uses", lists them. No compile key reads this yet.
+//! unit uses", lists them. `key/schema_key.rs` puts the answer in the compile key.
 
 mod comments;
 mod escapes;

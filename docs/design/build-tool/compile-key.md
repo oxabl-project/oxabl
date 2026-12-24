@@ -1845,7 +1845,7 @@ Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
 
 Seeds 2 and 3, 500 edits that keep the signature each: no counterexample.
 
-The corpus later got `pkg/Words.cls`, whose bodies use member words as names behind a `.` or a `:` ([the body guard](#when-there-is-no-signature)). Seeds 1 and 2 on this corpus, 500 edits that keep the signature each: no counterexample.
+The corpus later got `pkg/Words.cls`, whose bodies use member words as names behind a `.` or a `:` ([the body guard](#the-signature-extractor)). Seeds 1 and 2 on this corpus, 500 edits that keep the signature each: no counterexample.
 
 The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type, member words as names and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
 
