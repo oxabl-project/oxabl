@@ -474,13 +474,7 @@ impl Parser<'_> {
         if !whole {
             return None;
         }
-        let first = self.advance();
-        let name = Identifier {
-            span: tok_span(&first),
-            name: self.intern_ident(first.start, first.end),
-        };
-        let mut operand =
-            self.spanned_expr(first.start, first.end, ExpressionKind::Identifier(name));
+        let mut operand = self.parse_keyword_type_name();
         while self.check(Kind::Period) && self.word_touches_period() {
             operand = self.parse_field_access(operand).ok()?;
         }
@@ -674,6 +668,31 @@ impl Parser<'_> {
         Ok(self.spanned_expr(lo, hi, ExpressionKind::ArrayAccess { array, index }))
     }
 
+    /// Whether the cursor is at a class named like a keyword before a static
+    /// member: `Map:Of()`. A literal stays a literal.
+    fn is_static_access_ahead(&self) -> bool {
+        let (word, colon, member) = (self.peek(), self.peek_at(1), self.peek_at(2));
+        colon.kind == Kind::Colon
+            && colon.start == word.end
+            && member.start == colon.end
+            && !matches!(
+                word.kind,
+                Kind::Identifier | Kind::KwTrue | Kind::KwFalse | Kind::Yes | Kind::No
+            )
+            && self.is_class_word(word)
+            && self.is_class_word(member)
+    }
+
+    /// The keyword at the cursor, consumed as the name of a class.
+    fn parse_keyword_type_name(&mut self) -> ExprId {
+        let first = self.advance();
+        let name = Identifier {
+            span: tok_span(&first),
+            name: self.intern_ident(first.start, first.end),
+        };
+        self.spanned_expr(first.start, first.end, ExpressionKind::Identifier(name))
+    }
+
     /// Check if we're looking at field access, rather than a statement terminator.
     pub fn is_field_access_ahead(&mut self) -> bool {
         // skip if it's not a period
@@ -760,6 +779,9 @@ impl Parser<'_> {
             Kind::Identifier => return self.parse_identifier_or_call_primary(),
             Kind::IntegerLiteral | Kind::StringLiteral => return self.parse_literal_primary(),
             _ => {}
+        }
+        if self.is_static_access_ahead() {
+            return Ok(self.parse_keyword_type_name());
         }
         self.parse_primary_dispatch()
     }

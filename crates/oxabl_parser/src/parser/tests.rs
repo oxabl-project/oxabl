@@ -14050,6 +14050,24 @@ fn a_keyword_names_a_class_without_a_using_import() {
 }
 
 #[test]
+fn a_keyword_names_a_class_outside_a_declaration_with_options() {
+    for source in [
+        "VAR Method[] m.",
+        "VAR Do[2] m.",
+        "VAR CLASS Add m.",
+        "DEFINE VARIABLE x AS add.",
+        "DEFINE VARIABLE x AS true.leaf NO-UNDO.",
+        "DEFINE VARIABLE x AS class.leaf NO-UNDO.",
+        "DO:\n  CATCH e AS pkg.end:\n  END CATCH.\nEND.",
+        "MESSAGE Map:Of() Do:Num End:Num NO-UNDO:Num.",
+        "x = Map:a.",
+        "Map:Of().",
+    ] {
+        parse_clean(source);
+    }
+}
+
+#[test]
 fn using_import_keyword_class_in_var_statement() {
     let stmts = parse_clean("USING Progress.Reflect.Method.\nVAR Method oMethod.");
     assert!(matches!(

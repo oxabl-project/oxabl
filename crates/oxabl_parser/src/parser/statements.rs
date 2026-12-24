@@ -1127,8 +1127,9 @@ impl Parser<'_> {
             || self.check_at(at, Kind::Like)
             || self.peek_at(at).kind == Kind::Identifier
             || (self.check_at(at, Kind::Progress) && self.check_at(at + 1, Kind::Period))
-            || (self.check_at(at, Kind::Class) && Self::is_word_kind(self.peek_at(at + 1).kind))
-            // A keyword class name: `VAR Method m.`
+            || (self.check_at(at, Kind::Class) && self.is_class_word(self.peek_at(at + 1)))
+            // A keyword class name: `VAR Method m.`, `VAR Method[] m.`
+            || (self.is_class_word(self.peek_at(at)) && self.check_at(at + 1, Kind::LeftBracket))
             || (self.is_class_word(self.peek_at(at))
                 && Self::can_be_identifier(self.peek_at(at + 1).kind)
                 && matches!(
@@ -6997,9 +6998,7 @@ impl Parser<'_> {
         self.advance(); // consume first part
         while self.check(Kind::Period) {
             // Check if next is an identifier (part of class name) vs statement terminator
-            if Self::can_be_identifier(self.peek_at(1).kind)
-                || (self.word_touches_period() && self.peek_at(1).kind != Kind::End)
-            {
+            if Self::can_be_identifier(self.peek_at(1).kind) || self.word_touches_period() {
                 self.advance(); // consume dot
                 self.advance(); // consume next part
             } else {

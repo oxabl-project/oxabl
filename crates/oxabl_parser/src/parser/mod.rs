@@ -3643,6 +3643,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether the word at the cursor, its `.` and the next word are one name.
+    fn dot_joins_the_next_word(&self) -> bool {
+        let (word, dot, next) = (self.peek(), self.peek_at(1), self.peek_at(2));
+        dot.kind == Kind::Period
+            && dot.start == word.end
+            && next.start == dot.end
+            && self.is_class_word(next)
+    }
+
     /// The compiler refuses `void` as the class after `NEW` or `CLASS`.
     fn refuse_void_class(&mut self, span: Span) {
         if self
@@ -3693,7 +3702,8 @@ impl<'a> Parser<'a> {
                     span: self.current_span(),
                 }),
             },
-            Kind::Class => {
+            // `class.leaf` is a name, not the word before one.
+            Kind::Class if !self.dot_joins_the_next_word() => {
                 // consume CLASS
                 self.advance();
                 self.parse_class_or_generic_type()
@@ -3715,7 +3725,7 @@ impl<'a> Parser<'a> {
             }
             // Any other word: a class of that name. A word before a period
             // is one even when it could start an option.
-            _ if (Self::is_word_kind(token.kind) && self.peek_at(1).kind == Kind::Period)
+            _ if (self.is_class_word(token) && self.peek_at(1).kind == Kind::Period)
                 || self.keyword_names_class(place) =>
             {
                 self.parse_class_or_generic_type()
