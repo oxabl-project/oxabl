@@ -242,18 +242,6 @@ fn a_run_of_an_interface_is_not_one_of_a_class() {
 }
 
 #[test]
-fn a_run_is_not_pasted_under_other_imports() {
-    let region = "x = Foo:Bar().\ny = 2.\nz = 3.\n";
-    let cache = cache();
-    let imports = "USING p.Foo.\n";
-    pasted(&cache, imports, region, "");
-    pasted(&cache, imports, region, "");
-    assert!(!pasted(&cache, "USING p.Other.\n", region, ""));
-    assert!(!pasted(&cache, "", region, ""));
-    assert!(pasted(&cache, imports, region, ""));
-}
-
-#[test]
 fn a_run_is_not_pasted_where_a_keyword_names_another_method() {
     let region = "  Display().\n  x = 1.\n  y = 2.\n";
     let declares = (

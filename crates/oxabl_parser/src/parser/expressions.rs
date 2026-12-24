@@ -449,19 +449,63 @@ impl Parser<'_> {
         Ok(self.spanned_expr(lo, hi, ExpressionKind::MemberAccess { object, member }))
     }
 
+    /// Which argument of the call whose `(` is at the cursor names a type.
+    fn type_argument_position(&self) -> Option<usize> {
+        let callee = self.token_at(self.current.checked_sub(1)?);
+        match callee.kind {
+            Kind::Cast | Kind::TypeOf => Some(1),
+            Kind::Identifier if callee.slice(self.source).eq_ignore_ascii_case("get-class") => {
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+
+    /// A class named like a keyword where a call takes a type, which the
+    /// expression grammar cannot read: `CAST(o, Do)`, `CAST(o, Do.Widget)`.
+    fn parse_keyword_type_operand(&mut self, names_type: bool) -> Option<ExprId> {
+        let token = self.peek();
+        if !names_type || token.kind == Kind::Identifier || !self.is_class_word(token) {
+            return None;
+        }
+        let next = self.peek_at(1);
+        let whole =
+            next.kind == Kind::RightParen || (next.kind == Kind::Period && next.start == token.end);
+        if !whole {
+            return None;
+        }
+        let first = self.advance();
+        let name = Identifier {
+            span: tok_span(&first),
+            name: self.intern_ident(first.start, first.end),
+        };
+        let mut operand =
+            self.spanned_expr(first.start, first.end, ExpressionKind::Identifier(name));
+        while self.check(Kind::Period) && self.word_touches_period() {
+            operand = self.parse_field_access(operand).ok()?;
+        }
+        Some(operand)
+    }
+
     /// Parse a parenthesized argument list for a method or function call.
     fn parse_call_arguments(
         &mut self,
         allow_bare_direction_sep: bool,
         close_error: &str,
     ) -> ParseResult<ExprList> {
+        let type_argument = self.type_argument_position();
         self.advance(); // consume '('
         let mut arguments: SmallVec<[ExprId; 8]> = SmallVec::new();
         // Empty argument list
         if !self.check(Kind::RightParen) {
             // parse first argument
             // consume and store all arguments
-            arguments.push(self.parse_call_argument()?);
+            arguments.push(
+                match self.parse_keyword_type_operand(type_argument == Some(0)) {
+                    Some(operand) => operand,
+                    None => self.parse_call_argument()?,
+                },
+            );
             // parse remaining — separated by ',' or, when a Preprop reference like {&args}
             // expands to comma-separated arguments at compile time, by a bare direction
             // qualifier (INPUT/OUTPUT/INPUT-OUTPUT) with no preceding comma.
@@ -476,7 +520,12 @@ impl Parser<'_> {
                     // consume ',' only when present
                     self.advance();
                 }
-                arguments.push(self.parse_optional_call_argument()?);
+                let operand =
+                    self.parse_keyword_type_operand(type_argument == Some(arguments.len()));
+                arguments.push(match operand {
+                    Some(operand) => operand,
+                    None => self.parse_optional_call_argument()?,
+                });
             }
         }
         // if after parsing all arguments we don't find the
@@ -1054,7 +1103,7 @@ impl Parser<'_> {
     fn parse_new_class_name(&mut self) -> ParseResult<(u32, u32, NameId)> {
         // Parse dotted class name (e.g., "app.Widget", "api.text", "Progress.Lang.Error").
         // Use is_word_kind() so keyword-named namespaces/types (e.g. api.text) are accepted.
-        if !Self::is_word_kind(self.peek().kind) {
+        if !self.is_class_word(self.peek()) {
             return Err(ParseError {
                 message: "Expected class name after NEW".to_string(),
                 span: self.current_span(),
@@ -1070,7 +1119,7 @@ impl Parser<'_> {
             && self
                 .tokens
                 .get(self.current + 1)
-                .is_some_and(|t| Self::is_word_kind(t.kind) && t.start == self.peek().end)
+                .is_some_and(|t| self.is_class_word(t) && t.start == self.peek().end)
         {
             // consume '.'
             self.advance();
@@ -1079,6 +1128,7 @@ impl Parser<'_> {
         }
         let end = self.token_at(self.current - 1).end;
         let class_name = self.intern(self.slice(start, end));
+        self.refuse_void_class(Span { start, end });
         Ok((start, end, class_name))
     }
 
