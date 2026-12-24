@@ -1901,6 +1901,8 @@ No part bounds the name in these cases, and the unit needs the whole schema:
 - Two references touch (`{&a}{&b}`).
 - A `~` or a `\` stands between a part and a reference, also with a line break. The escape can take a letter of the part, or join it to the value. A line break with no escape joins nothing: CR, LF and CRLF.
 
+**Follow-up, not done: a `~` between a part and a reference.** It could count the part like any other part, not as the whole schema. Measured on a large real-world codebase kept outside the repository, it would take the units that need the whole schema for this reason from 686 of 2,329 to 4, and the median change of one table would keep 60% of the units instead of 53%. One source of the case is `{&x}~` at the end of a line in an include. It needs compiler probes of what an escape before and after a reference does to the word, and a new run of [the schema campaign](#the-schema-campaign) with those cases.
+
 A value can also end in an escape, which then changes what follows its reference: with `car~~` as the value of `t`, `{&t}` and then `rier` on the next line give `carrier`. It ends there only when white space, a quote, `{`, `}`, `/` or the end of the file follows the escape: `car~~x` and `car~~.` go on. The places are two escapes in a row, a `~` before an empty line or at the end of a file, and one or two octal digits after a `~`. When a file of the closure has a reference, the name right before such a place is a part too, so `car` brings `carrier`. A comment between the name and the escape does not count: `car/* c */~~` is the same value. The unit needs the whole schema when:
 
 - a reference stands before the escape (`{&a}~~`), or a comment end with no start;
