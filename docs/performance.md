@@ -869,6 +869,10 @@ The bench `load_files_cached:sp2k` of `crates/oxabl_schema` (in memory) is the
 decode of an entry: 134 µs, against 353 µs for `load_files:sp2k`, which parses.
 `parse_df:sp2k` went from 373 µs to 296 µs.
 
+A loaded schema lives for the whole run, so its vectors have no spare capacity: the merge grows the fields and the indexes of a table once for all records of the table that follow, and shrinks `extras` and the fields of an index. For 1,000 tables of 20 fields with the attributes of a full dump, this took the retained heap of a load from 13.7 MB to 8.8 MB, its peak from 25.7 MB to 23.1 MB and its instructions down by 0.25%. A test in `crates/oxabl_schema/tests/schema_api.rs` asserts that the capacity is the length.
+
+Not taken: a box for the description, the validation and the column label of a field. By the struct sizes it saves 8% to 19% of the rest, less than the 25% that it had to save, because a full dump sets `FORMAT`, `LABEL`, `INITIAL` and `HELP` on almost each field, and those stay in `Field`.
+
 The test `crates/oxabl/tests/cli_tests/schema_cache.rs` is the guard: a test build counts
 the schema files that a run parses, and the second run of a command must parse
 none.

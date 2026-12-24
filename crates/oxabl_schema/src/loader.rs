@@ -690,8 +690,8 @@ impl Fold<'_> {
 struct Items {
     tables: Peekable<std::vec::IntoIter<Table>>,
     sequences: Peekable<std::vec::IntoIter<Sequence>>,
-    fields: Peekable<std::vec::IntoIter<PendingField>>,
-    indexes: Peekable<std::vec::IntoIter<PendingIndex>>,
+    fields: std::vec::IntoIter<PendingField>,
+    indexes: std::vec::IntoIter<PendingIndex>,
 }
 
 impl Items {
@@ -707,11 +707,17 @@ impl Items {
         while let Some(sequence) = self.sequences.next_if(|s| in_run(s.source)) {
             merge_sequence(fold, schema, sequence);
         }
-        while let Some(pending) = self.fields.next_if(|p| in_run(p.field.source)) {
-            merge_field(fold, schema, pending);
+        while let Some(first) = self.fields.as_slice().first()
+            && in_run(first.field.source)
+            && let Some(pending) = self.fields.next()
+        {
+            merge_field(fold, schema, pending, self.fields.as_slice());
         }
-        while let Some(pending) = self.indexes.next_if(|p| in_run(p.index.source)) {
-            merge_index(fold, schema, pending);
+        while let Some(first) = self.indexes.as_slice().first()
+            && in_run(first.index.source)
+            && let Some(pending) = self.indexes.next()
+        {
+            merge_index(fold, schema, pending, self.indexes.as_slice());
         }
     }
 }
@@ -772,8 +778,8 @@ fn fold_outcome(
     let mut items = Items {
         tables: outcome.tables.into_iter().peekable(),
         sequences: outcome.sequences.into_iter().peekable(),
-        fields: outcome.fields.into_iter().peekable(),
-        indexes: outcome.indexes.into_iter().peekable(),
+        fields: outcome.fields.into_iter(),
+        indexes: outcome.indexes.into_iter(),
     };
     for change in outcome.changes {
         items.merge_before(&mut fold, schema, change.source.span.start);
@@ -783,10 +789,10 @@ fn fold_outcome(
 
     fold.declared_here = None;
     for pending in std::mem::take(&mut fold.deferred_fields) {
-        merge_field(&mut fold, schema, pending);
+        merge_field(&mut fold, schema, pending, &[]);
     }
     for pending in std::mem::take(&mut fold.deferred_indexes) {
-        merge_index(&mut fold, schema, pending);
+        merge_index(&mut fold, schema, pending, &[]);
     }
     schema.compact();
     Ingested {
@@ -866,11 +872,17 @@ fn merge_sequence(fold: &mut Fold<'_>, schema: &mut Schema, sequence: Sequence) 
     }
 }
 
-fn merge_field(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingField) {
+/// `following` are the records that the file gives after `pending`.
+fn merge_field(
+    fold: &mut Fold<'_>,
+    schema: &mut Schema,
+    pending: PendingField,
+    following: &[PendingField],
+) {
     let PendingField {
         table,
         table_display,
-        field,
+        mut field,
     } = pending;
     if fold.defers(&table) {
         fold.deferred_fields.push(PendingField {
@@ -893,6 +905,7 @@ fn merge_field(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingField) 
         return;
     };
     fold.touch(&table, field.source, false);
+    field.extras.shrink_to_fit();
 
     let t = schema.table_mut(table_id);
     if t.fields.len() >= LOAD_FIELD_CAP {
@@ -947,15 +960,26 @@ fn merge_field(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingField) 
             t.fields[existing_idx] = field;
         }
     } else {
+        // A schema lives for the whole run, so the vector grows once for the
+        // fields of the table that follow, with no spare capacity.
+        if t.fields.len() == t.fields.capacity() {
+            let run = following.iter().take_while(|next| next.table == table);
+            t.fields.reserve_exact(1 + run.count());
+        }
         t.fields.push(field);
     }
 }
 
-fn merge_index(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingIndex) {
+fn merge_index(
+    fold: &mut Fold<'_>,
+    schema: &mut Schema,
+    pending: PendingIndex,
+    following: &[PendingIndex],
+) {
     let PendingIndex {
         table,
         table_display,
-        index,
+        mut index,
     } = pending;
     if fold.defers(&table) {
         fold.deferred_indexes.push(PendingIndex {
@@ -978,6 +1002,7 @@ fn merge_index(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingIndex) 
         return;
     };
     fold.touch(&table, index.source, false);
+    index.fields.shrink_to_fit();
     let t = schema.table_mut(table_id);
     if let Some(existing_idx) = t.indexes.iter().position(|i| i.name == index.name) {
         let previous = t.indexes[existing_idx].source;
@@ -997,6 +1022,10 @@ fn merge_index(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingIndex) 
         t.indexes[existing_idx] = index;
         t.settle_added_index(existing_idx);
     } else {
+        if t.indexes.len() == t.indexes.capacity() {
+            let run = following.iter().take_while(|next| next.table == table);
+            t.indexes.reserve_exact(1 + run.count());
+        }
         t.indexes.push(index);
         t.settle_added_index(t.indexes.len() - 1);
     }
