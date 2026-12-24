@@ -419,3 +419,36 @@ fn the_empty_string_moves_a_record_behind_the_cursor_and_is_silent() {
     assert_eq!(found(&body("\"9\"")), [2]);
     assert_eq!(found(&body("?")), [2]);
 }
+
+#[test]
+fn a_constant_in_front_of_a_text_field_is_silent() {
+    // OpenEdge 12.8.9: `"0-" + s` ran 3 passes and `"z" + s` past 50, so a
+    // constant in front of a text field says nothing about the order. `s +
+    // "x"` and `10 + b` moved ahead.
+    for body in [
+        "FOR EACH tt USE-INDEX isx:\n  tt.s = \"0-\" + tt.s.\nEND.",
+        "FOR EACH tt USE-INDEX isx:\n  tt.s = \"z\" + tt.s.\nEND.",
+    ] {
+        assert!(found(body).is_empty(), "{body}");
+    }
+    for body in [
+        "FOR EACH tt USE-INDEX isx:\n  tt.s = tt.s + \"x\".\nEND.",
+        "FOR EACH tt USE-INDEX ib:\n  tt.b = 10 + tt.b.\nEND.",
+    ] {
+        assert_eq!(found(body), [2], "{body}");
+    }
+}
+
+#[test]
+fn a_comment_between_the_target_and_the_value_does_not_hide_the_operator() {
+    for body in [
+        "FOR EACH tt USE-INDEX ib:\n  tt.b = /* x */ tt.b + 10.\nEND.",
+        "FOR EACH tt USE-INDEX ib:\n  tt.b = /* a /* nested */ b */ tt.b + 10.\nEND.",
+        "FOR EACH tt USE-INDEX ib:\n  tt.b = // x\n    tt.b + 10.\nEND.",
+        "FOR EACH tt USE-INDEX ib:\n  tt.b /* x */ += 10.\nEND.",
+    ] {
+        assert_eq!(found(body).len(), 1, "{body}");
+    }
+    // `-=` with a comment is still no step ahead.
+    assert!(found("FOR EACH tt USE-INDEX ib:\n  tt.b -= /* x */ 10.\nEND.").is_empty());
+}

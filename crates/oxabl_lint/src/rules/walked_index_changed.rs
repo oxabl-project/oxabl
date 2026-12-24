@@ -96,7 +96,10 @@
 //!   `(g, s)` read each of four records once, one of them unknown; `tt.s = ?`
 //!   read three of them twice);
 //! - a value that the rule cannot tell moves ahead: another expression, a
-//!   subtraction (`-=` too), a product, an unknown value;
+//!   subtraction (`-=` too), a product, an unknown value, and a constant in front
+//!   of a text field (`"0-" + tt.s` ran 3 passes, `"z" + tt.s` past 50: a prefix
+//!   can sort on either side). The text form that moves ahead is `tt.s + "x"`;
+//!   the number form is `10 + tt.b`;
 //! - a loop that leaves on every path after the assignment, a `LEAVE` or a
 //!   `RETURN` after it;
 //! - an assignment of a field the walked index does not hold (`tt.a` while the
@@ -410,6 +413,14 @@ fn positive(pools: &AstPools, id: ExprId) -> bool {
     }
 }
 
+/// Whether `id` is a string literal.
+fn is_text_literal(pools: &AstPools, id: ExprId) -> bool {
+    matches!(
+        pools.expr(id).kind,
+        ExpressionKind::Literal(Literal::String(_))
+    )
+}
+
 /// Read the value of an assignment to `field`.
 fn value_of(pools: &AstPools, value: ExprId, field: &str) -> Option<Value> {
     let named = |id: ExprId| field_name(pools, id).is_some_and(|n| n == field);
@@ -422,8 +433,13 @@ fn value_of(pools: &AstPools, value: ExprId, field: &str) -> Option<Value> {
         ExpressionKind::Negate(inner) if integer(pools, inner).is_some() => {
             Some(Value::Constant(integer(pools, value)))
         }
+        // `f + n` and `n + f` move the record ahead for a number or a date. Text
+        // moves ahead only behind the field (`s + "x"`): `"0-" + s` sorts
+        // before `s` and `"z" + s` after it, so the form with the constant
+        // first is not read for text, which only a string constant shows.
         ExpressionKind::Add(l, r)
-            if (named(l) && positive(pools, r)) || (named(r) && positive(pools, l)) =>
+            if (named(l) && positive(pools, r))
+                || (named(r) && positive(pools, l) && !is_text_literal(pools, l)) =>
         {
             Some(Value::Ahead)
         }
@@ -503,7 +519,7 @@ fn compound_of(ctx: &AnalysisContext, assign: &Assignment) -> Compound {
         .source
         .get(target.span.end as usize..value.span.start as usize)
         .unwrap_or("");
-    let operator: String = between
+    let operator: String = without_comments(between)
         .chars()
         .filter(|c| matches!(c, '+' | '-' | '*' | '/' | '='))
         .collect();
@@ -512,6 +528,36 @@ fn compound_of(ctx: &AnalysisContext, assign: &Assignment) -> Compound {
         "+=" => Compound::Add,
         _ => Compound::Other,
     }
+}
+
+/// `text` without its block comments (which nest) and its line comments, so
+/// that the `*` of `/* x */` is no operator.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0u32;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('/', Some('*')) => {
+                chars.next();
+                depth += 1;
+            }
+            ('*', Some('/')) if depth > 0 => {
+                chars.next();
+                depth -= 1;
+            }
+            ('/', Some('/')) if depth == 0 => {
+                for rest in chars.by_ref() {
+                    if rest == '\n' {
+                        break;
+                    }
+                }
+            }
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A literal, or a minus sign in front of one.
