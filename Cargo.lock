@@ -3313,6 +3313,7 @@ version = "11.0.0"
 dependencies = [
  "bitflags 2.13.2",
  "codspeed-criterion-compat",
+ "memchr",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_dotnet",

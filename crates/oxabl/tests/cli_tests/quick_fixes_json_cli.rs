@@ -81,10 +81,15 @@ impl Project {
     }
 
     fn run_raw(&self, args: &[&str]) -> Run {
+        self.run_with(args, &[])
+    }
+
+    fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
             .current_dir(self.root())
             .arg("check")
             .args(args)
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         Run {
@@ -496,6 +501,30 @@ fn j14_not_offered_for_a_p_file_another_checked_file_includes() {
     assert!(row.get("fixes").is_none(), "{row}");
 }
 
+#[test]
+fn j14_no_row_of_an_included_file_keeps_its_fix() {
+    let project = Project::new(CONF_TX_INCLUDE);
+    project.write(
+        "shared.p",
+        "DEFINE VARIABLE iOne AS INTEGER.\nDEFINE VARIABLE iTwo AS INTEGER.\nDISPLAY iOne iTwo.\n",
+    );
+    project.write("main.p", "{shared.p}\n");
+    let report = project.check_json(&["."]);
+    let rows: Vec<_> = tx006(&report)
+        .into_iter()
+        .filter(|row| {
+            row["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("shared.p"))
+        })
+        .collect();
+    assert_eq!(rows.len(), 2, "{report}");
+    assert!(
+        rows.iter().all(|row| row.get("fixes").is_none()),
+        "{rows:?}"
+    );
+}
+
 // J17: a root checked before the included file has two rows, the first with a
 // fix. The run must still give each file its own rows.
 #[test]
@@ -527,6 +556,33 @@ fn j17_not_offered_when_an_earlier_file_has_more_rows_after_its_fix() {
         run.stderr
     );
     assert_eq!(project.read("shared.p"), shared, "{}", run.stderr);
+}
+
+// Most roots of a workspace read the same includes, so a path is resolved once
+// for the run and not once for each root that reads it.
+#[test]
+fn an_include_that_many_roots_read_is_resolved_once() {
+    let project = Project::new(CONF_TX_INCLUDE);
+    project.write("defs.i", "MESSAGE \"defs\".\n");
+    project.write(
+        "shared.p",
+        "DEFINE VARIABLE iShared AS INTEGER.\nDISPLAY iShared.\n",
+    );
+    for i in 0..10 {
+        project.write(&format!("root{i}.p"), "{defs.i}\n{shared.p}\n");
+    }
+    let run = project.run_with(
+        &["--no-format", "--json", "."],
+        &[("OXABL_TEST_TALLY", "1")],
+    );
+    let resolved: usize = run
+        .stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("oxabl-test: tally check.included_root_resolved "))
+        .map(|rest| rest.split(' ').next().unwrap().parse::<usize>().unwrap())
+        .sum();
+    // `shared.p` for its rows, and the two files that the roots read.
+    assert_eq!(resolved, 3, "stderr:\n{}", run.stderr);
 }
 
 // J15

@@ -190,6 +190,8 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
         runs: Vec<(Span, Callee)>,
     }
     impl Visitor for Runs<'_> {
+        const EXPRESSIONS: bool = false;
+
         fn statement(&mut self, stmt: &Statement) -> bool {
             let StatementKind::Run {
                 target,
@@ -247,6 +249,8 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
 fn internal_procedures(program: StmtList, pools: &AstPools) -> Vec<String> {
     struct Procs<'a>(&'a AstPools, Vec<String>);
     impl Visitor for Procs<'_> {
+        const EXPRESSIONS: bool = false;
+
         fn statement(&mut self, stmt: &Statement) -> bool {
             if let StatementKind::Procedure {
                 name,

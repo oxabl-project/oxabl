@@ -8,8 +8,19 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 /// A set of conditions.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(super) struct Required(SmallVec<[u64; 4]>);
+
+impl Clone for Required {
+    fn clone(&self) -> Self {
+        Self(SmallVec::from_slice(&self.0))
+    }
+    /// Reuses the buffer: a fact is copied at every edge of the solve.
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clear();
+        self.0.extend_from_slice(&source.0);
+    }
+}
 
 impl PartialEq for Required {
     fn eq(&self, other: &Self) -> bool {
@@ -339,7 +350,7 @@ impl Fact {
     pub fn fill(&mut self, value: u8) {
         self.values.fill(value);
         self.requires.clear();
-        self.held = Required::new();
+        self.held.0.clear();
         if value & QUESTION != 0 {
             self.add_sources();
         }
@@ -550,7 +561,26 @@ impl Fact {
 
 #[cfg(test)]
 mod tests {
-    use super::Fact;
+    use super::{Fact, KNOWN};
+
+    #[test]
+    fn a_copy_and_a_fill_keep_the_buffer_of_the_held_conditions() {
+        let limit = 400;
+        let mut source = Fact::new(vec![KNOWN; limit], limit);
+        source.assume(Fact::fresh(limit, 0));
+        let mut fact = source.clone();
+        assert!(fact.held.words() > 4, "the conditions are on the heap");
+        let buffer = fact.held.0.as_ptr();
+
+        fact.clone_from(&source);
+        assert_eq!(fact.held.0.as_ptr(), buffer);
+        assert_eq!(fact, source);
+
+        fact.fill(KNOWN);
+        fact.clone_from(&source);
+        assert_eq!(fact.held.0.as_ptr(), buffer);
+        assert_eq!(fact, source);
+    }
 
     #[test]
     fn every_atom_pairs_with_its_opposite() {

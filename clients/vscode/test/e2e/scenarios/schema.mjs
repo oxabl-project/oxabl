@@ -301,11 +301,16 @@ export async function schema(ctx) {
     // A click on the reader opens main.p on the DISPLAY line.
     let openedMain = false;
     if (fieldFrame) {
-      const reader = fieldFrame.locator("a", { hasText: "main — main.p:3" }).first();
-      await reader.click();
+      // A page that VS Code has just shown can take a click before it has the
+      // handler of its links, so a click that opened nothing is made again.
+      let polls = 0;
       openedMain = await until("main.p open at the reader", async () => {
         const active = await tabs(page, ".editor-group-container.active .tab.active");
-        return active.some((t) => t.includes("main.p")) && (await cursor(page))?.line === 3;
+        if (active.some((t) => t.includes("main.p"))) return (await cursor(page))?.line === 3;
+        if (polls++ % 15 !== 0) return false;
+        const shown = await usageFrame(page, "Customer.Phone");
+        await shown?.locator("a", { hasText: "main — main.p:3" }).first().click({ timeout: 5000 });
+        return false;
       });
     }
     check(`${name}: a click on the reader opens main.p at its line`, openedMain, `cursor: ${JSON.stringify(await cursor(page))}`);

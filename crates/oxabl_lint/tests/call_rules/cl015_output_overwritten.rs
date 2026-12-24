@@ -35,6 +35,25 @@ fn silent(body: &str) {
 }
 
 #[test]
+fn only_a_token_of_a_variables_length_is_copied_to_be_compared() {
+    let filler = "        DISPLAY n.\n".repeat(50);
+    let src = program(&format!(
+        "        DEFINE VARIABLE priceWasAccepted AS LOGICAL NO-UNDO.\n{filler}        RUN price.p (OUTPUT priceWasAccepted).\n        PriceWasAccepted = TRUE.\n        DISPLAY priceWasAccepted."
+    ));
+    let label = || "cl015 name copies".to_string();
+    let diags = oxabl_common::test_tally::within(label, || check(&src));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let counts = oxabl_common::test_tally::counts().expect("a test build");
+    let copies: usize = counts
+        .iter()
+        .filter(|(l, event, _)| *l == label() && *event == "output_overwritten.name_copied")
+        .map(|(_, _, n)| n)
+        .sum();
+    // The declaration, the argument, the assignment and the read.
+    assert_eq!(copies, 4);
+}
+
+#[test]
 fn an_output_parameter_that_is_set_again_is_reported() {
     let src = program("        RUN price.p (INPUT n, OUTPUT ok).\n        ok = TRUE.");
     let diags = check(&src);

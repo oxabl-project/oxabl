@@ -15,4 +15,5 @@
 # The number below also holds a table, a buffer and a record name read with the databases of the schema (410 KB).
 # The number below also holds the renames, the stored index and the operands of the key-value and stream statements (101 KB).
 # The number below also holds the rules DB011 to DB017, HD006 and PF001 to PF010 and the index facts that they read (295 KB).
-10487546
+# The number below also holds the block scan of the lexer and the faster solvers (29 KB).
+10563656

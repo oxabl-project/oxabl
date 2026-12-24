@@ -370,7 +370,7 @@ dropped at once. It is routed (`RuleMeta::use_site_in_includer`, set for the fiv
   is relative to the working directory when it lies below it) and
   `oxabl_lint::fragment::USE_SITE_NOTE` at the end of the help. The finding is not autofixable. Its
   baseline key is the includer's path, as for any other finding of the root.
-- The run of one include is made once per run handle, however many roots include it.
+- The run of one include is made once per run, however many roots include it. The worker threads of a check share it (`oxabl_pipeline::IncludeRuns`), and a thread that asks while another one computes waits for that run.
 - An include whose own configuration has no context-free rule on is never run alone, and its findings
   are dropped with it. This follows the per-directory overrides: a rule that the user turned off for the
   include is not shown at the use site.

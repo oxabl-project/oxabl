@@ -22,6 +22,11 @@ use oxabl_semantic::AnalysisContext;
 
 /// Hooks called once per node, parents before children.
 pub(super) trait Visitor {
+    /// Whether the walk goes into expressions. A visitor without
+    /// [`expression`](Self::expression) says `false`: an expression holds no
+    /// statement, so nothing in one reaches it.
+    const EXPRESSIONS: bool = true;
+
     /// Called for every statement. Return `false` to skip the statement's
     /// children; its own expressions are then not visited either.
     fn statement(&mut self, _stmt: &Statement) -> bool {
@@ -29,7 +34,12 @@ pub(super) trait Visitor {
     }
 
     /// Called for every expression, including nested operands and arguments.
-    fn expression(&mut self, _expr: &Expression) {}
+    fn expression(&mut self, _expr: &Expression) {
+        debug_assert!(
+            !Self::EXPRESSIONS,
+            "a visitor without an expression hook says EXPRESSIONS = false"
+        );
+    }
 }
 
 /// Walk `stmts` and everything beneath them.
@@ -452,7 +462,11 @@ fn walk_preproc_if<V: Visitor, T>(
     }
 }
 
-pub(super) fn walk_expression(v: &mut impl Visitor, p: &AstPools, id: ExprId) {
+pub(super) fn walk_expression<V: Visitor>(v: &mut V, p: &AstPools, id: ExprId) {
+    if !V::EXPRESSIONS {
+        return;
+    }
+    oxabl_common::test_tally::count("lint.expression_walked");
     let expr = p.expr(id);
     v.expression(expr);
     match &expr.kind {

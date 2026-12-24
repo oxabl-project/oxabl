@@ -120,6 +120,8 @@ struct Walker<'a> {
 }
 
 impl Visitor for Walker<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::Do { body, .. } => self.within(Frame {

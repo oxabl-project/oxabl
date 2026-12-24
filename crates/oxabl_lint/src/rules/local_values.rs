@@ -198,6 +198,8 @@ impl Walk<'_, '_> {
 }
 
 impl Visitor for Walk<'_, '_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.ctx.pools;
         let name = |id| pools.name(id).to_ascii_lowercase();

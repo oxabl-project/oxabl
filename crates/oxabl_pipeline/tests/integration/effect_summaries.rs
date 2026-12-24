@@ -410,3 +410,87 @@ fn the_field_lines_stop_at_ten_names() {
     assert_eq!(line.matches("wide.f").count(), 10, "{line}");
     assert!(line.ends_with(", +3 more"), "{line}");
 }
+
+/// Programs that run each other, and two that nothing runs. The text of `a.p`
+/// does not say which program it runs.
+const RUN_WORKSPACE: [(&str, &str); 7] = [
+    (
+        "main.p",
+        "DO TRANSACTION:\nRUN a.p.\nRUN writes.p.\nEND.\nRUN lib.p PERSISTENT.",
+    ),
+    ("a.p", "&SCOPED-DEFINE next b.p\nRUN {&next}."),
+    ("b.p", "FIND FIRST Customer NO-LOCK."),
+    ("writes.p", "CREATE Customer."),
+    (
+        "lib.p",
+        "PROCEDURE peek:\nFIND FIRST Customer NO-LOCK.\nEND PROCEDURE.",
+    ),
+    (
+        "top.p",
+        "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN lib.p PERSISTENT SET h.\nDO TRANSACTION:\nRUN peek IN h.\nRUN a.p.\nRUN writes.p.\nRUN VALUE(\"b.p\").\nEND.",
+    ),
+    ("quiet.p", "CREATE Customer."),
+];
+
+fn run_workspace() -> (InMemoryFileSystem, Vec<PathBuf>) {
+    let mut fs = InMemoryFileSystem::new();
+    let known = RUN_WORKSPACE.map(|(name, text)| {
+        let path = Path::new("/src").join(name);
+        fs.insert(path.clone(), text);
+        path
+    });
+    (fs, known.into())
+}
+
+/// The summaries of a lint run read a file that nothing runs for its calls
+/// alone. They give each file the findings that summaries of every effect
+/// give.
+#[test]
+fn a_file_that_nothing_runs_keeps_the_answers_of_its_calls() {
+    let (fs, known) = run_workspace();
+    let config = config();
+    let run = LintPipeline::new(&config, &fs);
+    let findings = |summaries: WorkspaceEffects| {
+        let summaries = std::sync::Arc::new(summaries);
+        RUN_WORKSPACE.map(|(name, text)| {
+            let handle = run.with_file(Path::new("/src").join(name));
+            let result = handle
+                .with_effect_summaries(std::sync::Arc::clone(&summaries))
+                .run(text);
+            result
+                .all()
+                .filter(|d| d.diagnostic.code.0 == "TX004")
+                .map(|d| d.diagnostic.span.span.start)
+                .collect::<Vec<_>>()
+        })
+    };
+    let every = findings(run.build_workspace_effect_summaries(&known));
+    assert_eq!(findings(run.build_run_effect_summaries(&known, 1)), every);
+    assert_eq!(findings(run.build_run_effect_summaries(&known, 4)), every);
+    // `writes.p` in `main.p`, then `writes.p` and `RUN VALUE` in `top.p`.
+    assert_eq!(
+        every.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 0, 0, 0, 0, 2, 0]
+    );
+}
+
+#[test]
+fn a_lint_run_analyses_the_effects_of_the_run_programs_alone() {
+    use oxabl_common::test_tally;
+    let (fs, known) = run_workspace();
+    let config = config();
+    let run = LintPipeline::new(&config, &fs);
+    test_tally::within(
+        || "summaries of a lint run".to_string(),
+        || drop(run.build_run_effect_summaries(&known, 1)),
+    );
+    let counts = test_tally::counts().expect("a test build counts");
+    let analysed = counts
+        .iter()
+        .find(|(label, event, _)| {
+            label == "summaries of a lint run" && *event == test_tally::SUMMARY_EFFECTS
+        })
+        .map(|(_, _, count)| *count);
+    // `a.p`, `b.p`, `writes.p` and `lib.p`: not `main.p`, `top.p` or `quiet.p`.
+    assert_eq!(analysed, Some(4));
+}

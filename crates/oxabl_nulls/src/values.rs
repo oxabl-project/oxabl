@@ -8,7 +8,7 @@ use oxabl_ast::{
     StatementKind as S, StmtList, TypeSource,
 };
 use oxabl_flow::dataflow::{
-    Analysis, BitSet, Direction, Limits, Solution, default_budget, solve_bounded,
+    Analysis, BitSet, Direction, Entries, Limits, default_budget, solve_before,
 };
 use oxabl_flow::{Cfg, Edge, EdgeKind, FileFlow, FileInput, NodeIx, NodeKind, UnitId};
 use oxabl_scope::{BufferId, ReadKind, UpdateKind};
@@ -136,6 +136,9 @@ struct Variable {
 struct Problem<'a> {
     pools: &'a AstPools,
     statements: FxHashMap<NodeId, &'a Statement>,
+    /// The statements that cannot change which record a buffer holds, see
+    /// [`keeps_buffers`]. A solve asks on each visit of a node.
+    keeping_buffers: FxHashSet<NodeId>,
     variables: Vec<Variable>,
     /// The index of each local, by the folded id of its name in `table`.
     names: FxHashMap<FoldedNameId, usize>,
@@ -528,6 +531,7 @@ fn tested_names<'a>(
 
 /// A statement that cannot change which record a buffer holds.
 fn keeps_buffers(pools: &AstPools, s: &Statement) -> bool {
+    oxabl_common::test_tally::count("nulls.keeps_buffers");
     matches!(
         s.kind,
         S::Assignment { .. }
@@ -1405,7 +1409,7 @@ impl Problem<'_> {
         if f.dead() {
             return;
         }
-        if !keeps_buffers(self.pools, s) {
+        if !self.keeping_buffers.contains(&s.id) {
             self.forget_buffers(f);
         }
         if let Some(c) = self.condition(s) {
@@ -1690,6 +1694,11 @@ impl Analysis for Problem<'_> {
     fn fact_cost(&self, f: &Fact) -> usize {
         f.cost()
     }
+    /// Any live fact is Unknown in every local after a raise, with no source
+    /// and no condition: see [`Problem::edge_step`].
+    fn discards(&self, e: &Edge, f: &Fact) -> bool {
+        matches!(e.kind, EdgeKind::Raise(_)) && !f.dead()
+    }
     fn transfer(&self, c: &Cfg, n: NodeIx, f: &mut Fact) {
         if !matches!(c.node(n).kind, NodeKind::Stmt | NodeKind::Head) {
             return;
@@ -1898,7 +1907,7 @@ impl Problem<'_> {
     fn add_sources(
         &self,
         cfg: &Cfg,
-        solution: &Solution<Fact>,
+        solution: &Entries<Fact>,
         reachable: &BitSet,
         uses: &mut [ValueUse],
         nodes: &[NodeIx],
@@ -2222,7 +2231,7 @@ impl Problem<'_> {
             return out;
         }
         let mut f = before.clone();
-        if !keeps_buffers(self.pools, s) {
+        if !self.keeping_buffers.contains(&s.id) {
             self.forget_buffers(&mut f);
         }
         for (k, (target, value)) in pairs.into_iter().enumerate() {
@@ -2372,7 +2381,7 @@ impl Write {
 /// What the source walks over one unit share.
 struct Walk<'s> {
     cfg: &'s Cfg,
-    solution: &'s Solution<Fact>,
+    solution: &'s Entries<Fact>,
     reachable: &'s BitSet,
     /// The values after each edge, by its index, computed once.
     after: Vec<Option<Vec<u8>>>,
@@ -2516,7 +2525,7 @@ fn analyze_inspect(
     flow: &FileFlow,
     elided: &[u32],
     run: Run<'_>,
-    inspect: &mut dyn FnMut(&Cfg, &Problem<'_>, &Solution<Fact>),
+    inspect: &mut dyn FnMut(&Cfg, &Problem<'_>, &Entries<Fact>),
 ) -> (Vec<ValueUse>, Vec<UnitValues>) {
     let FileInput {
         statements: program,
@@ -2710,6 +2719,7 @@ fn analyze_inspect(
         let mut p = Problem {
             pools,
             statements,
+            keeping_buffers: FxHashSet::default(),
             variables: Vec::new(),
             names: FxHashMap::default(),
             table: &table,
@@ -2870,7 +2880,10 @@ fn analyze_inspect(
                 .collect();
         }
         let mut buffers = FxHashMap::default();
-        for s in p.statements.values() {
+        for (&id, s) in &p.statements {
+            if keeps_buffers(pools, s) {
+                p.keeping_buffers.insert(id);
+            }
             for e in expressions(pools, s) {
                 walk(pools, e, &mut |e| {
                     if let Some(b) = available_key(pools, e, &available) {
@@ -2898,7 +2911,7 @@ fn analyze_inspect(
                 .map(|(_, &i)| i)
                 .collect();
         }
-        let Ok(solution) = solve_bounded(
+        let Ok(solution) = solve_before(
             cfg,
             &p,
             Limits {
@@ -3013,6 +3026,7 @@ mod tests {
             let p = Problem {
                 pools: &program.pools,
                 statements: FxHashMap::default(),
+                keeping_buffers: FxHashSet::default(),
                 variables: vec![
                     Variable {
                         name: "a".into(),
@@ -3094,6 +3108,96 @@ mod tests {
                 "program {k} spent its budget:\n{source}"
             );
         }
+    }
+
+    /// The problem of one unit, counting the raise edges that the solver takes.
+    struct Raises<'a, 'p> {
+        problem: &'a Problem<'p>,
+        taken: std::cell::Cell<usize>,
+        visits: std::cell::Cell<usize>,
+    }
+
+    impl Analysis for Raises<'_, '_> {
+        type Fact = Fact;
+        fn direction(&self) -> Direction {
+            self.problem.direction()
+        }
+        fn initial(&self, c: &Cfg) -> Fact {
+            self.problem.initial(c)
+        }
+        fn boundary(&self, c: &Cfg) -> Fact {
+            self.problem.boundary(c)
+        }
+        fn join(&self, a: &mut Fact, b: &Fact) {
+            self.problem.join(a, b);
+        }
+        fn discards(&self, e: &Edge, f: &Fact) -> bool {
+            self.problem.discards(e, f)
+        }
+        fn transfer(&self, c: &Cfg, n: NodeIx, f: &mut Fact) {
+            self.problem.transfer(c, n, f);
+        }
+        fn transfer_edge(&self, c: &Cfg, n: NodeIx, e: &Edge, f: &mut Fact) {
+            if matches!(e.kind, EdgeKind::Raise(_)) {
+                self.taken.set(self.taken.get() + 1);
+            }
+            self.problem.transfer_edge(c, n, e, f);
+        }
+        fn fact_cost(&self, f: &Fact) -> usize {
+            self.visits.set(self.visits.get() + 1);
+            self.problem.fact_cost(f)
+        }
+    }
+
+    #[test]
+    fn a_visit_takes_one_raise_edge_however_many_lead_to_it() {
+        let source = format!(
+            "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nREPEAT:\n{}END.\nMESSAGE x.\n",
+            "    x = INTEGER(\"1\").\n".repeat(20),
+        );
+        let (tokens, program, flow) = parse(&source);
+        let input = FileInput::new(program.statements, &program.pools, &source, &tokens);
+        let mut taken = Vec::new();
+        analyze_inspect(input, &flow, &[], Run::Locals(None), &mut |cfg, p, _| {
+            let counted = Raises {
+                problem: p,
+                taken: std::cell::Cell::new(0),
+                visits: std::cell::Cell::new(0),
+            };
+            let limits = Limits {
+                visits: default_budget(cfg),
+                work: WORK_LIMIT,
+            };
+            solve_before(cfg, &counted, limits).expect("within the limits");
+            let edges = cfg.edges().iter();
+            let raise = edges.filter(|e| matches!(e.kind, EdgeKind::Raise(_)));
+            assert!(raise.count() > 20, "a raise edge for each statement");
+            taken.push((counted.taken.get(), counted.visits.get()));
+        });
+        assert_eq!(taken.len(), 1);
+        let (raises, visits) = taken[0];
+        assert!(raises <= visits, "{raises} raise edges in {visits} visits");
+    }
+
+    #[test]
+    fn a_statement_is_asked_once_whether_it_keeps_the_buffers() {
+        let source = "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nREPEAT:\n    x = INTEGER(\"1\").\n    IF x = 1 THEN x = ?.\nEND.\nMESSAGE x.\n";
+        let (tokens, program, flow) = parse(source);
+        let input = FileInput::new(program.statements, &program.pools, source, &tokens);
+        let label = || "nulls buffers asked".to_string();
+        let mut statements = 0;
+        oxabl_common::test_tally::within(label, || {
+            analyze_inspect(input, &flow, &[], Run::Locals(None), &mut |_, p, _| {
+                statements += p.statements.len();
+            });
+        });
+        let counts = oxabl_common::test_tally::counts().expect("a test build");
+        let asked: usize = counts
+            .iter()
+            .filter(|(l, event, _)| *l == label() && *event == "nulls.keeps_buffers")
+            .map(|(_, _, n)| n)
+            .sum();
+        assert_eq!(asked, statements);
     }
 
     #[test]

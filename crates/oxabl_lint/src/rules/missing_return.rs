@@ -149,6 +149,8 @@ struct Candidates<'a> {
 }
 
 impl Visitor for Candidates<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::Method {
@@ -219,6 +221,8 @@ struct BareReturns<'a> {
 }
 
 impl Visitor for BareReturns<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::Return(None) if is_plain_return(self.tokens, stmt.span) => {

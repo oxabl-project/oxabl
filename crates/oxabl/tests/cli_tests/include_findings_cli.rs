@@ -261,3 +261,38 @@ fn include_paths_are_relative_like_every_other_path() {
     );
     assert!(out.contains("reached through sub/prog.p:1:1"), "{out}");
 }
+
+/// A finding that the include's own run reports needs that run at each root.
+#[test]
+fn the_threads_of_a_check_run_an_include_alone_once_between_them() {
+    let names: Vec<String> = (0..48).map(|n| format!("p{n}.p")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "{lock.i}\n")).collect();
+    files.push(("lock.i", "FIND FIRST item.\nMESSAGE item.qty.\n"));
+    files.push((
+        "app.df",
+        "ADD TABLE \"item\"\n\nADD FIELD \"qty\" OF \"item\" AS integer\n",
+    ));
+    let dir = tree(&files);
+    write(
+        &dir.path().join("oxabl.toml"),
+        &format!(
+            "{CONFIG}[workspace.schema]\nfiles = [\"app.df\"]\n\
+             [workspace.lint]\nenable = [\"strict\"]\n"
+        ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(dir.path())
+        .env("OXABL_TEST_TALLY", "1")
+        .args(["check", "--no-format", "-j", "8", "."])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("warning[LK001]"), "{stdout}{stderr}");
+    let runs: usize = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("oxabl-test: tally lint.include_alone "))
+        .map(|line| line.split(' ').next().unwrap().parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(runs, 1, "{stderr}");
+}

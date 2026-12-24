@@ -9,7 +9,7 @@
 
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::dataflow::{
-    Analysis, BitSet, Direction, Limits, default_budget, solve_bounded, solve_within,
+    Analysis, BitSet, Direction, Limits, default_budget, solve_before, solve_within,
 };
 use oxabl_flow::{Cfg, EdgeKind, FileFlow, NodeIx, NodeKind, OpaqueReason, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Token};
@@ -436,7 +436,7 @@ pub(crate) fn analyze(
             visits: default_budget(cfg),
             work: WORK_LIMIT,
         };
-        let Ok(solution) = solve_bounded(cfg, &problem, limits) else {
+        let Ok(solution) = solve_before(cfg, &problem, limits) else {
             exhausted.push(unit);
             continue;
         };

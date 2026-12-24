@@ -79,6 +79,8 @@ struct Walker<'a> {
 }
 
 impl Visitor for Walker<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if matches!(stmt.kind, StatementKind::Run { .. })
             && let Some(at) = self.surplus(stmt.span)

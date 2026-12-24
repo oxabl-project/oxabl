@@ -9,6 +9,14 @@
 /// pass of a unit with its sites recorded.
 pub const NAVIGATION_MODEL: &str = "navigation.model";
 
+/// The event of one lex and parse of a text that `oxabl_pipeline` runs for a
+/// navigation analysis or an outline.
+pub const NAVIGATION_PARSE: &str = "navigation.parse";
+
+/// The event of one time `oxabl_pipeline` works out what another file can
+/// name a symbol by.
+pub const SYMBOL_KEYS: &str = "navigation.symbol_keys";
+
 /// The event of one span that a lookup in a span index of `oxabl_pipeline`
 /// examines.
 pub const SPAN_SCAN: &str = "navigation.span_scan";
@@ -46,6 +54,10 @@ pub const UNSETTLED_WALK: &str = "references.unsettled";
 /// the path of each schema file.
 pub const DOCUMENT_DATABASES: &str = "schema.document-databases";
 
+/// The event of one byte of skipped `&IF` text that `oxabl_analyze` reads to ask
+/// whether it holds a word.
+pub const SKIPPED_TEXT_BYTE: &str = "analyze.skipped_text_byte";
+
 /// The event of one file that the walk of a workspace pass of the daemon
 /// lists. A pass counts its events on the thread that asks for it.
 pub const PASS_WALKED: &str = "pass.walked";
@@ -66,6 +78,14 @@ pub const PASS_CHECKED: &str = "pass.checked";
 /// The event of one byte that `oxabl build` reads to find the output line of a
 /// link of an XML XREF.
 pub const XREF_LINK_BYTE: &str = "build.xref_link_byte";
+
+/// The event of one analysis of the effects of a file in the summary pass of
+/// `oxabl_pipeline`.
+pub const SUMMARY_EFFECTS: &str = "effects.summary_analysis";
+
+/// The event of one path that `oxabl check` resolves on disk to find the files
+/// with fixes that another root includes.
+pub const INCLUDED_ROOT_RESOLVED: &str = "check.included_root_resolved";
 
 #[cfg(feature = "test-panics")]
 mod armed {

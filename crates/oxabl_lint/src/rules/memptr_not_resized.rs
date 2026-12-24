@@ -269,6 +269,8 @@ fn set_size_target(
 }
 
 impl Visitor for Declared<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.ctx.pools;
         match &stmt.kind {

@@ -531,10 +531,17 @@ impl PreprocessedFile {
     /// This is the *only* place a `String` is materialized — called once per
     /// file per preprocessing run. The key benefit of the tree is position
     /// resolution without re-scanning.
-    pub fn to_text(&self) -> Arc<str> {
-        let mut buf = String::new();
+    pub fn to_text(&self) -> String {
+        // Sized once: a buffer that grows copies a large text several times.
+        let length = self
+            .tree
+            .iter()
+            .map(|node| node.logical_len() as usize)
+            .sum();
+        let mut buf = String::with_capacity(length);
         self.append_text(&self.tree, &mut buf);
-        Arc::from(buf)
+        debug_assert!(buf.len() <= length);
+        buf
     }
 
     fn append_text(&self, nodes: &[SpanNode], buf: &mut String) {

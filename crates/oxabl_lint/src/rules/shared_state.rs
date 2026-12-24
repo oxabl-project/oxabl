@@ -187,6 +187,8 @@ impl SharedDefinitions<'_> {
 }
 
 impl Visitor for SharedDefinitions<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::VariableDeclaration {

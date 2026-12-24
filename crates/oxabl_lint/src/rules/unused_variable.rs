@@ -220,6 +220,8 @@ struct Finder<'a> {
 }
 
 impl Visitor for Finder<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::VariableDeclarationList(list) => {

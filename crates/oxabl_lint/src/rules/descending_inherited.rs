@@ -104,6 +104,8 @@ struct Definitions<'a> {
 }
 
 impl Visitor for Definitions<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let StatementKind::DefineTempTable(def) = &stmt.kind else {
             return true;

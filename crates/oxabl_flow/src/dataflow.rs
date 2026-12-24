@@ -62,6 +62,15 @@ pub trait Analysis {
         self.transfer(cfg, node, fact);
     }
 
+    /// Whether [`transfer_edge`](Self::transfer_edge) over `edge` discards
+    /// `fact`: it gives one result for every such edge and fact, whatever
+    /// node the edge leaves. A forward solve then takes one such edge in a
+    /// visit of its target, however many lead there. Defaults to no.
+    fn discards(&self, edge: &Edge, fact: &Self::Fact) -> bool {
+        let _ = (edge, fact);
+        false
+    }
+
     /// The work of one visit of a node whose joined fact is `fact`, charged
     /// against [`Limits::work`]. A visit clones, joins and compares facts, so a
     /// fact that grows with the unit should return its size here. Defaults to
@@ -90,6 +99,17 @@ impl<F> Solution<F> {
     /// backward one it is the join over the successors.
     pub fn after(&self, n: NodeIx) -> &F {
         &self.after[n.index()]
+    }
+}
+
+/// The facts of a forward solve just before each node.
+#[derive(Debug, Clone)]
+pub struct Entries<F>(Vec<F>);
+
+impl<F> Entries<F> {
+    /// The fact at the point just before `n` executes.
+    pub fn before(&self, n: NodeIx) -> &F {
+        &self.0[n.index()]
     }
 }
 
@@ -154,14 +174,13 @@ fn order(cfg: &Cfg) -> Vec<NodeIx> {
     let n = cfg.node_count();
     let mut seen = BitSet::new_empty(n);
     let mut post = Vec::with_capacity(n);
-    let mut stack: Vec<(NodeIx, usize)> = vec![(cfg.entry(), 0)];
+    // Each node keeps its place among its successors, so each edge is read once.
+    let mut stack = vec![(cfg.entry(), cfg.successors(cfg.entry()))];
     seen.insert(cfg.entry().index());
-    while let Some((node, i)) = stack.last_mut() {
+    while let Some((node, successors)) = stack.last_mut() {
         let node = *node;
-        let succ = cfg.successors(node).nth(*i).map(|e| e.to);
-        *i += 1;
-        match succ {
-            Some(s) if seen.insert(s.index()) => stack.push((s, 0)),
+        match successors.next().map(|e| e.to) {
+            Some(s) if seen.insert(s.index()) => stack.push((s, cfg.successors(s))),
             Some(_) => {}
             None => {
                 post.push(node);
@@ -178,12 +197,68 @@ fn order(cfg: &Cfg) -> Vec<NodeIx> {
     post
 }
 
+/// The place of each node in `order`, by its index.
+fn positions(order: &[NodeIx]) -> Vec<u32> {
+    let mut position = vec![0; order.len()];
+    for (at, n) in (0..).zip(order) {
+        position[n.index()] = at;
+    }
+    position
+}
+
+/// The nodes a forward solve has still to visit, taken in sweeps over the
+/// reverse post-order. An edge that goes back waits for the next sweep, so a
+/// node with many predecessors is visited after them, not once for each one.
+struct Sweeps {
+    order: Vec<NodeIx>,
+    position: Vec<u32>,
+    /// The positions left in this sweep. None of them comes before `at`.
+    now: BitSet,
+    /// The positions that wait for the next sweep.
+    next: BitSet,
+    /// The position of the last node taken.
+    at: usize,
+}
+
+impl Sweeps {
+    /// Every node of `order`, in the first sweep.
+    fn new(order: Vec<NodeIx>) -> Self {
+        let n = order.len();
+        Self {
+            position: positions(&order),
+            now: BitSet::new_full(n),
+            next: BitSet::new_empty(n),
+            at: 0,
+            order,
+        }
+    }
+
+    fn pop(&mut self) -> Option<NodeIx> {
+        let at = match self.now.first_from(self.at) {
+            Some(at) => at,
+            None => {
+                std::mem::swap(&mut self.now, &mut self.next);
+                self.now.first_from(0)?
+            }
+        };
+        self.now.remove(at);
+        self.at = at;
+        Some(self.order[at])
+    }
+
+    fn push(&mut self, node: NodeIx) {
+        let to = self.position[node.index()] as usize;
+        if to > self.at {
+            self.now.insert(to);
+        } else {
+            self.next.insert(to);
+        }
+    }
+}
+
 /// The targets of the edges that go back in `order`: every cycle has one.
 fn heads(cfg: &Cfg, order: &[NodeIx], forward: bool) -> BitSet {
-    let mut position = vec![0; cfg.node_count()];
-    for (i, n) in order.iter().enumerate() {
-        position[n.index()] = i;
-    }
+    let position = positions(order);
     let mut out = BitSet::new_empty(cfg.node_count());
     for &n in order {
         for e in cfg.successors(n) {
@@ -205,6 +280,31 @@ fn solve_forward<A: Analysis>(
     a: &A,
     limits: Limits,
 ) -> Result<Solution<A::Fact>, Exhausted> {
+    let Entries(before) = solve_before(cfg, a, limits)?;
+    let after = before
+        .iter()
+        .enumerate()
+        .map(|(i, fact)| {
+            let mut fact = fact.clone();
+            a.transfer(cfg, NodeIx(i as u32), &mut fact);
+            fact
+        })
+        .collect();
+    Ok(Solution { before, after })
+}
+
+/// [`solve_bounded`] for a forward analysis whose caller reads only the facts
+/// before each node. It computes no fact after a node, which costs a copy and
+/// a transfer for each one.
+pub fn solve_before<A: Analysis>(
+    cfg: &Cfg,
+    a: &A,
+    limits: Limits,
+) -> Result<Entries<A::Fact>, Exhausted> {
+    assert!(
+        a.direction() == Direction::Forward,
+        "a backward solve reads the facts after"
+    );
     let Limits {
         visits: mut budget,
         work: mut work_left,
@@ -220,23 +320,30 @@ fn solve_forward<A: Analysis>(
         }
     };
     let mut before: Vec<A::Fact> = (0..n).map(|i| start(NodeIx(i as u32))).collect();
-    let mut queued = BitSet::new_full(n);
     let order = order(cfg);
     let heads = heads(cfg, &order, true);
-    let mut work: VecDeque<NodeIx> = order.into();
+    let mut work = Sweeps::new(order);
     // Scratch facts, so a fact that owns buffers reuses them through `clone_from`.
     let mut fact = initial.clone();
     let mut incoming = initial.clone();
-    while let Some(node) = work.pop_front() {
+    while let Some(node) = work.pop() {
         budget = budget.checked_sub(1).ok_or(Exhausted)?;
-        queued.remove(node.index());
         fact.clone_from(if node == cfg.entry() {
             &boundary
         } else {
             &initial
         });
+        // A join is idempotent: the edges that give one fact count once.
+        let mut discarded = false;
         for e in cfg.predecessors(node) {
-            incoming.clone_from(&before[e.from.index()]);
+            let source = &before[e.from.index()];
+            if a.discards(e, source) {
+                if discarded {
+                    continue;
+                }
+                discarded = true;
+            }
+            incoming.clone_from(source);
             a.transfer_edge(cfg, e.from, e, &mut incoming);
             a.join(&mut fact, &incoming);
         }
@@ -247,20 +354,11 @@ fn solve_forward<A: Analysis>(
         if fact != before[node.index()] {
             std::mem::swap(&mut before[node.index()], &mut fact);
             for e in cfg.successors(node) {
-                if queued.insert(e.to.index()) {
-                    work.push_back(e.to);
-                }
+                work.push(e.to);
             }
         }
     }
-    let after = (0..n)
-        .map(|i| {
-            let mut f = before[i].clone();
-            a.transfer(cfg, NodeIx(i as u32), &mut f);
-            f
-        })
-        .collect();
-    Ok(Solution { before, after })
+    Ok(Entries(before))
 }
 
 fn solve_backward<A: Analysis>(
@@ -402,6 +500,18 @@ impl BitSet {
         changed
     }
 
+    /// The smallest member that is `from` or more.
+    fn first_from(&self, from: usize) -> Option<usize> {
+        let mut mask = u64::MAX << (from % 64);
+        for (w, &word) in self.words.iter().enumerate().skip(from / 64) {
+            if word & mask != 0 {
+                return Some(w * 64 + (word & mask).trailing_zeros() as usize);
+            }
+            mask = u64::MAX;
+        }
+        None
+    }
+
     pub fn is_empty(&self) -> bool {
         self.words.iter().all(|&w| w == 0)
     }
@@ -422,5 +532,28 @@ impl BitSet {
                 })
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BitSet;
+
+    #[test]
+    fn the_first_member_from_a_place_is_never_one_before_it() {
+        let mut set = BitSet::new_empty(200);
+        for member in [3, 70, 130] {
+            set.insert(member);
+        }
+        for (from, first) in [
+            (0, Some(3)),
+            (3, Some(3)),
+            (4, Some(70)),
+            (70, Some(70)),
+            (71, Some(130)),
+            (131, None),
+        ] {
+            assert_eq!(set.first_from(from), first, "from {from}");
+        }
     }
 }

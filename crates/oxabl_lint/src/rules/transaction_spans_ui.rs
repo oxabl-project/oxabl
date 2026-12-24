@@ -153,6 +153,8 @@ impl Candidate {
 fn candidates(program: StmtList, pools: &AstPools) -> Vec<(Span, Candidate)> {
     struct Candidates(Vec<(Span, Candidate)>);
     impl Visitor for Candidates {
+        const EXPRESSIONS: bool = false;
+
         fn statement(&mut self, stmt: &Statement) -> bool {
             let candidate = match &stmt.kind {
                 StatementKind::Skipped { .. }

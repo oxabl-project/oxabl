@@ -90,6 +90,7 @@ use oxabl_analyze::{
     expand_source_with,
 };
 
+use crate::once_per_path::OncePerPath;
 use crate::unit::{ExpandedUnit, LazyRawUnit};
 
 /// The unit that a collection may read instead of a lex and a parse of its
@@ -703,7 +704,7 @@ pub struct LintPipeline<'a> {
     /// handles of one run (see [`report_include_findings`]).
     ///
     /// [`report_include_findings`]: LintPipeline::report_include_findings
-    include_runs: Arc<Mutex<HashMap<PathBuf, Option<Arc<IncludeAlone>>>>>,
+    include_runs: IncludeRuns,
     summaries: Arc<Mutex<Option<Arc<crate::WorkspaceEffects>>>>,
     known_files: &'a [PathBuf],
     /// The analyses of conditional include targets, kept across the files of a
@@ -797,7 +798,7 @@ impl<'a> SharedRun<'a> {
             index: RunIndex::Shared(&self.index),
             file: None,
             conditional_closure: false,
-            include_runs: Arc::default(),
+            include_runs: IncludeRuns::default(),
             summaries: Arc::default(),
             known_files: self.known_files,
             closures: Some(&self.closures),
@@ -1002,7 +1003,7 @@ impl<'a> LintPipeline<'a> {
             index: RunIndex::Owned(Box::new(batch_index(config, fs))),
             file: None,
             conditional_closure: false,
-            include_runs: Arc::default(),
+            include_runs: IncludeRuns::default(),
             summaries: Arc::default(),
             known_files: &[],
             closures: None,
@@ -1301,7 +1302,7 @@ impl<'a> LintPipeline<'a> {
             },
             file: Some(path.into()),
             conditional_closure: self.conditional_closure,
-            include_runs: Arc::clone(&self.include_runs),
+            include_runs: self.include_runs.clone(),
             summaries: Arc::clone(&self.summaries),
             known_files: self.known_files,
             closures: self.closures,
@@ -1309,6 +1310,13 @@ impl<'a> LintPipeline<'a> {
             defer_class_listing: self.defer_class_listing,
             usage: self.usage,
         }
+    }
+
+    /// Share the include runs of `runs`. A run answers for every handle that
+    /// shares it, so those handles must be configured alike.
+    pub fn with_include_runs(mut self, runs: &IncludeRuns) -> Self {
+        self.include_runs = runs.clone();
+        self
     }
 
     /// Supply an incremental client's cached summaries.
@@ -2552,6 +2560,11 @@ fn resolve_class(index: &dyn WorkspaceIndex, imports: &[String], raw: &str) -> O
     None
 }
 
+/// What include files show when each is run alone. Handles that share one, with
+/// [`LintPipeline::with_include_runs`], run each include once between them.
+#[derive(Clone, Default)]
+pub struct IncludeRuns(Arc<OncePerPath<Option<Arc<IncludeAlone>>>>);
+
 /// An include file's text, and the `(rule, anchor start, anchor end)` of the
 /// findings its own run produces.
 struct IncludeAlone {
@@ -2564,11 +2577,17 @@ impl LintPipeline<'_> {
     /// its own configuration has no context-free rule on. Run once per include
     /// for all handles of one run.
     fn run_include_alone(&self, path: &Path) -> Option<Arc<IncludeAlone>> {
-        if let Some(known) = self.include_runs.lock().ok()?.get(path) {
-            return known.clone();
-        }
+        let run = || self.include_alone(path);
+        self.include_runs.0.get_or_compute(path, run).flatten()
+    }
+
+    fn include_alone(&self, path: &Path) -> Option<Arc<IncludeAlone>> {
+        oxabl_common::test_tally::within(
+            || path.display().to_string(),
+            || oxabl_common::test_tally::count("lint.include_alone"),
+        );
         let handle = self.with_file(path);
-        let alone = handle.context_free_rules_enabled().then(|| {
+        handle.context_free_rules_enabled().then(|| {
             let text = self.fs.read(path).map(|t| t.to_string());
             let own = text
                 .as_deref()
@@ -2586,12 +2605,7 @@ impl LintPipeline<'_> {
                 text: text.unwrap_or_default(),
                 own,
             })
-        });
-        self.include_runs
-            .lock()
-            .ok()?
-            .insert(path.to_path_buf(), alone.clone());
-        alone
+        })
     }
 
     /// Report the findings that sit in an include at the `{...}` site, except

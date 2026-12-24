@@ -1,10 +1,12 @@
 //! The query layer: paths, block exits, dominators and the dataflow solver,
 //! asked the questions the strict analyses will ask.
 
+use std::cell::Cell;
+
 use oxabl_ast::{ExpressionKind, StatementKind};
 use oxabl_flow::dataflow::{
-    Analysis, BitSet, Direction, Exhausted, Limits, default_budget, solve, solve_bounded,
-    solve_within,
+    Analysis, BitSet, Direction, Exhausted, Limits, default_budget, solve, solve_before,
+    solve_bounded, solve_within,
 };
 use oxabl_flow::{
     Action, BlockId, BlockKind, Cfg, Condition, EdgeKind, ErrorDirective, ExitKind, FileFlow,
@@ -250,6 +252,196 @@ impl Analysis for Assigned<'_> {
             self.transfer(cfg, node, fact);
         }
     }
+}
+
+/// `Assigned`, counting the calls of `transfer` that the solver makes itself.
+struct Counted<'a> {
+    inner: Assigned<'a>,
+    transfers: Cell<usize>,
+}
+
+impl Analysis for Counted<'_> {
+    type Fact = BitSet;
+    fn direction(&self) -> Direction {
+        self.inner.direction()
+    }
+    fn initial(&self, cfg: &Cfg) -> BitSet {
+        self.inner.initial(cfg)
+    }
+    fn boundary(&self, cfg: &Cfg) -> BitSet {
+        self.inner.boundary(cfg)
+    }
+    fn join(&self, a: &mut BitSet, b: &BitSet) {
+        self.inner.join(a, b)
+    }
+    fn transfer(&self, cfg: &Cfg, node: NodeIx, fact: &mut BitSet) {
+        self.transfers.set(self.transfers.get() + 1);
+        self.inner.transfer(cfg, node, fact)
+    }
+    fn transfer_edge(&self, cfg: &Cfg, node: NodeIx, edge: &oxabl_flow::Edge, fact: &mut BitSet) {
+        self.inner.transfer_edge(cfg, node, edge, fact)
+    }
+}
+
+#[test]
+fn a_solve_for_the_facts_before_computes_none_after() {
+    let p = parse("DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = 1.\nDISPLAY x.");
+    let flow = p.flow();
+    let cfg = &flow.units()[0];
+    let a = Counted {
+        inner: Assigned {
+            parsed: &p,
+            names: vec!["x".into()],
+        },
+        transfers: Cell::new(0),
+    };
+    let limits = Limits {
+        visits: default_budget(cfg),
+        work: usize::MAX,
+    };
+    let entries = solve_before(cfg, &a, limits).expect("within the limits");
+    assert_eq!(a.transfers.get(), 0);
+    let solution = solve_bounded(cfg, &a, limits).expect("within the limits");
+    assert_eq!(a.transfers.get(), cfg.node_count());
+    for (n, _) in cfg.nodes() {
+        assert_eq!(entries.before(n), solution.before(n));
+    }
+}
+
+/// The variables `Assigned` knows, assigned on some path, and the edges the
+/// solver walked to find them.
+struct Reaching<'a> {
+    inner: Assigned<'a>,
+    walked: Cell<usize>,
+}
+
+impl Analysis for Reaching<'_> {
+    type Fact = BitSet;
+
+    fn direction(&self) -> Direction {
+        Direction::Forward
+    }
+    fn initial(&self, _: &Cfg) -> BitSet {
+        BitSet::new_empty(self.inner.names.len())
+    }
+    fn boundary(&self, cfg: &Cfg) -> BitSet {
+        self.initial(cfg)
+    }
+    fn join(&self, a: &mut BitSet, b: &BitSet) {
+        a.union_with(b);
+    }
+    fn transfer(&self, cfg: &Cfg, node: NodeIx, fact: &mut BitSet) {
+        self.inner.transfer(cfg, node, fact)
+    }
+    fn transfer_edge(&self, cfg: &Cfg, node: NodeIx, edge: &oxabl_flow::Edge, fact: &mut BitSet) {
+        self.walked.set(self.walked.get() + 1);
+        self.inner.transfer_edge(cfg, node, edge, fact)
+    }
+}
+
+#[test]
+fn a_join_of_many_edges_is_walked_once_a_sweep() {
+    let exits = "    IF x = 1 THEN LEAVE.\n".repeat(100);
+    let p = parse(&format!(
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nREPEAT:\n{exits}    x = 1.\nEND.\nDISPLAY x."
+    ));
+    let flow = p.flow();
+    let cfg = &flow.units()[0];
+    let a = Reaching {
+        inner: Assigned {
+            parsed: &p,
+            names: vec!["x".into()],
+        },
+        walked: Cell::new(0),
+    };
+    let limits = Limits {
+        visits: default_budget(cfg),
+        work: usize::MAX,
+    };
+    let entries = solve_before(cfg, &a, limits).expect("within the limits");
+    // The assignment at the end of the body comes round to every exit.
+    assert!(entries.before(p.node(cfg, "DISPLAY")).contains(0));
+    // One sweep to start, one for what the loop brings back, one for the rest.
+    assert!(
+        a.walked.get() <= 3 * cfg.edges().len(),
+        "{} edges walked of {}",
+        a.walked.get(),
+        cfg.edges().len()
+    );
+}
+
+/// `Assigned` where a raised statement leaves nothing assigned, so a raise
+/// edge discards the fact it starts from.
+struct Lossy<'a> {
+    inner: Assigned<'a>,
+    once: bool,
+    raises: Cell<usize>,
+    visits: Cell<usize>,
+}
+
+impl Analysis for Lossy<'_> {
+    type Fact = BitSet;
+    fn direction(&self) -> Direction {
+        self.inner.direction()
+    }
+    fn initial(&self, cfg: &Cfg) -> BitSet {
+        self.inner.initial(cfg)
+    }
+    fn boundary(&self, cfg: &Cfg) -> BitSet {
+        self.inner.boundary(cfg)
+    }
+    fn join(&self, a: &mut BitSet, b: &BitSet) {
+        self.inner.join(a, b)
+    }
+    fn transfer(&self, cfg: &Cfg, node: NodeIx, fact: &mut BitSet) {
+        self.inner.transfer(cfg, node, fact)
+    }
+    fn transfer_edge(&self, cfg: &Cfg, node: NodeIx, edge: &oxabl_flow::Edge, fact: &mut BitSet) {
+        // The second name is never assigned: only the start value has it.
+        if matches!(edge.kind, EdgeKind::Raise(_)) {
+            self.raises.set(self.raises.get() + 1);
+            if !fact.contains(1) {
+                *fact = BitSet::new_empty(self.inner.names.len());
+            }
+        } else {
+            self.transfer(cfg, node, fact);
+        }
+    }
+    fn discards(&self, edge: &oxabl_flow::Edge, fact: &BitSet) -> bool {
+        self.once && matches!(edge.kind, EdgeKind::Raise(_)) && !fact.contains(1)
+    }
+    fn fact_cost(&self, _: &BitSet) -> usize {
+        self.visits.set(self.visits.get() + 1);
+        1
+    }
+}
+
+#[test]
+fn a_visit_takes_one_of_the_edges_that_discard_their_fact() {
+    let p = parse(&format!(
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nREPEAT:\n{}END.\nMESSAGE x.\n",
+        "    x = INTEGER(\"1\").\n".repeat(20),
+    ));
+    let flow = p.flow();
+    let cfg = &flow.units()[0];
+    let lossy = |once| Lossy {
+        inner: Assigned {
+            parsed: &p,
+            names: vec!["x".into(), "never".into()],
+        },
+        once,
+        raises: Cell::new(0),
+        visits: Cell::new(0),
+    };
+    let (all, one) = (lossy(false), lossy(true));
+    let expected = solve(cfg, &all);
+    let found = solve(cfg, &one);
+    for (n, _) in cfg.nodes() {
+        assert_eq!(found.before(n), expected.before(n), "node {}", n.index());
+    }
+    assert_eq!(one.visits.get(), all.visits.get());
+    // Twenty raise edges lead into one node and one more into another.
+    assert_eq!((all.raises.get(), one.raises.get()), (21, 2));
 }
 
 #[test]

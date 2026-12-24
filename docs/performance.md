@@ -466,8 +466,9 @@ perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/er
 
 ## The lexer
 
-The lexer reads each word once with a byte loop and asks the keyword matcher
-(`crates/oxabl_lexer/src/keywords.rs`) for its kind. On the `medium`
+The lexer finds the end of each word (`crates/oxabl_lexer/src/scan.rs`) and
+asks the keyword matcher (`crates/oxabl_lexer/src/keywords.rs`) for its kind.
+On the `medium`
 workspace, 8.6 M of the 18.2 M tokens of the expanded text are words, so the
 matcher runs for about half of the tokens.
 
@@ -493,6 +494,71 @@ folded words) cost as much as the `memcmp`, because the fold of each byte and
 the masks cost as much as the calls; and `#[inline(always)]` on the whole of
 `read_next_token` with `read_next_kind` inlined in it, which added 5% to the
 instructions of `tokenize`.
+
+### The end of a word
+
+ABL words and lines are short. In a 50 MiB expanded `erp` text of 8.9 M tokens,
+words are 49% of the bytes with a mean length of 5.9 (80% are 8 bytes or less),
+89% of the runs of white space are one byte, and block comments (mean 37 bytes)
+are 20% of the bytes.
+
+`scan::plain_word_end` reads the first 8 bytes of a word one at a time. Where
+the target has vector compares in its baseline (x86_64, aarch64), it then
+classifies 16 bytes at once. The block form is plain Rust on a `[u8; 16]`
+with no branch or table, which the compiler turns into vector compares, so it
+needs no intrinsic, run-time detection or `unsafe`. The intrinsics of
+`std::arch` are not an option: a call of one is `unsafe` outside a function with
+`#[target_feature]`, also when the build target has the feature. Other targets,
+wasm32 among them, keep the byte loop, which is also the oracle of the block
+form. With the two changes below, the lex of the text above costs 14% fewer
+instructions (callgrind, 1,641 M to 1,409 M) and about 10% less time (83-87 ms
+to 76-77 ms):
+
+- a token offset is a truncation, not a `u32::try_from`: each constructor of
+  `Lexer` asserts that the source length fits;
+- the rule that a text which ends in a `&DEFINE` value gives `PreprocEnd` before
+  `Eof` is tested where the end is read, not after each token.
+
+The head of 8 bytes is there for time, not for instructions. With blocks from
+the first byte, the next token starts only when the run length of the block is
+computed. The byte loop has a branch for each byte, so the branch predictor runs
+ahead. The head is a counted `for` that the compiler unrolls, with a branch for
+each place. The same head written as a call of the scalar loop on a slice was
+slower than no head. With the unrolled head, the lex of the text above takes
+about 4% less time than with blocks from the first byte, and 1% more
+instructions; on the `lex/1mb` input of `throughput_bench` it takes about 11%
+less time. Measure both forms again before you change this loop.
+
+The time of the lex of `lex/1mb` also moves by 25% with the place of the code
+in the binary, so compare two forms of it in more than one build (for example
+also with `RUSTFLAGS="-C llvm-args=-align-all-functions=6"`).
+
+A crate with `unsafe` intrinsics was not made. The one waste left in the block
+scan is that the compiler reads the vector back through the stack instead of one
+`pmovmskb`, at most about 2% of the lex, and an AVX2 block of 32 bytes has
+nothing to skip in words of 6 bytes.
+
+Tries that did not pay, in instructions of that lex (1.38 G after the changes
+above, measured before the head of 8 bytes): a fast path for no white space or
+one space before a token (+30 M); one dispatch for white space and the first
+byte of a token (+29 M, same time); a push loop bounded by the capacity of the
+vector (+36 M); `read_next_kind` inline (-16 M, 1%, and it is then copied into
+the iterator); one branch for the compares of the keyword probe (+2 M); a
+16-byte head before the `memchr3` of a string (-3 M); a 64-byte head before the
+`memchr2` of a comment (+5 M).
+
+## The expanded text
+
+`PreprocessedFile::to_text` writes one `String`, sized from the lengths of the
+chunks of the span tree. It grew a buffer, copied it into an `Arc<str>`, and
+most callers copied it again. A run of `front_end_throughput` that stops after
+the preprocessor takes about 5% less time on a 50 MiB `erp` text. Callgrind
+shows 11% fewer instructions, more than the gain in time, because it counts a
+`rep movsb` copy byte by byte.
+
+Reused buffers for tokens and pools were not built again. In `check` of that
+text with one thread the page faults are few (3,142 minor faults), `memset`
+does not show in the profile, and `tokenize` sizes its vector once.
 
 ## The parser's expressions
 
@@ -552,6 +618,8 @@ Tries that did not help, with the numbers:
   gathered on the stack (−0.1%), `NameInterner::intern` inlined in the parser
   (−0.2%), and a digit loop in front of `str::parse` for an integer literal
   (no gain).
+- The hash of a name of more than 16 bytes out of line, so that `intern` saves
+  fewer registers: 0.7 M instructions of a parse of 2.0 G (0.03%).
 - Reuse of the token vector and the pools across the files of a worker. Under
   jemalloc, the allocator of the release binary, the allocator takes 3.3% of
   the samples of the whole front end (`perf record`), and the parse adds 21 k

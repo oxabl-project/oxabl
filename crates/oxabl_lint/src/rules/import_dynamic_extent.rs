@@ -124,6 +124,8 @@ struct Imports<'a> {
 }
 
 impl Visitor for Imports<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let ctx = self.ctx;
         let pools = ctx.pools;
@@ -149,6 +151,8 @@ struct Declarations<'a> {
 }
 
 impl Visitor for Declarations<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if !self.wanted.contains(&stmt.id) {
             return true;

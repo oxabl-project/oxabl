@@ -286,6 +286,8 @@ impl Statements {
 }
 
 impl Visitor for Statements {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let shape = match &stmt.kind {
             StatementKind::Find { find_type, .. } => Shape::Find(*find_type),

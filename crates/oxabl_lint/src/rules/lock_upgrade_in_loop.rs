@@ -293,6 +293,8 @@ struct Finds<'a> {
 }
 
 impl Visitor for Finds<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if let StatementKind::Find {
             find_type,

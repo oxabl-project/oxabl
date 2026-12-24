@@ -16,12 +16,15 @@ use rust_decimal::Decimal;
 
 mod builtins;
 mod callable;
+#[cfg(test)]
+mod edge_tests;
 mod fold;
 #[cfg(test)]
 mod keyword_table_tests;
 mod keywords;
 mod kind;
 mod reserved;
+mod scan;
 use crate::keywords::match_keyword;
 pub use builtins::{BUILTIN_FUNCTIONS, is_builtin_function};
 pub use callable::{CALLABLE_FUNCTION_KINDS, is_callable_kind};
@@ -241,10 +244,14 @@ pub fn lex_counts_if_counted() -> Option<(usize, usize, usize)> {
     None
 }
 
+/// An offset into a source. Each constructor of [`Lexer`] asserts that the
+/// source length fits a `u32`, so the low four bytes are the whole value, and
+/// this is a truncation with no branch in the loop of [`tokenize`].
 #[inline]
 fn offset_u32(offset: usize) -> u32 {
-    debug_assert!(offset <= u32::MAX as usize);
-    u32::try_from(offset).unwrap_or(u32::MAX)
+    debug_assert!(u32::try_from(offset).is_ok());
+    let [a, b, c, d, ..] = offset.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
 }
 
 #[inline]
@@ -570,6 +577,12 @@ impl<'a> Lexer<'a> {
                 _ => return Kind::Invalid,
             }
         }
+        // At the end of a text inside a `&DEFINE` value, `PreprocEnd` comes
+        // first, and the next call gives `Eof`.
+        if self.in_directive {
+            self.in_directive = false;
+            return Kind::PreprocEnd;
+        }
         Kind::Eof
     }
 
@@ -700,20 +713,13 @@ impl<'a> Lexer<'a> {
         debug_assert!(self.source.is_char_boundary(self.pos));
         self.skip_whitespace();
         let start = self.pos;
-        let mut kind = match self.bytes.get(start) {
+        let kind = match self.bytes.get(start) {
             Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
                 self.pos = start + 1;
                 self.read_identifier_or_keyword(start)
             }
             _ => self.read_next_kind(start),
         };
-
-        // If EOF reached while inside a &DEFINE directive, emit PreprocEnd first.
-        // The next call will produce Eof.
-        if kind == Kind::Eof && self.in_directive {
-            self.in_directive = false;
-            kind = Kind::PreprocEnd;
-        }
 
         let end = self.pos;
         debug_assert!(start <= end);
@@ -791,22 +797,24 @@ impl<'a> Lexer<'a> {
         let bytes = self.bytes;
         let mut escaped = bytes.get(start) == Some(&b'\\');
         let mut pos = self.pos;
-        while pos < bytes.len() {
-            let b = bytes[pos];
-            if WORD_BYTES[usize::from(b)] {
-                if b == b'&' && self.in_condition && self.directive_then_at(pos) {
-                    break;
+        loop {
+            pos = scan::plain_word_end(bytes, pos);
+            match bytes.get(pos) {
+                Some(b'&') => {
+                    if self.in_condition && self.directive_then_at(pos) {
+                        break;
+                    }
+                    pos += 1;
                 }
-                pos += 1;
-            } else if b == b'\\'
-                && bytes
-                    .get(pos + 1)
-                    .is_some_and(|&next| WORD_BYTES[usize::from(next)])
-            {
-                pos += 2;
-                escaped = true;
-            } else {
-                break;
+                Some(b'\\')
+                    if bytes
+                        .get(pos + 1)
+                        .is_some_and(|&next| WORD_BYTES[usize::from(next)]) =>
+                {
+                    pos += 2;
+                    escaped = true;
+                }
+                _ => break,
             }
         }
         self.pos = pos;

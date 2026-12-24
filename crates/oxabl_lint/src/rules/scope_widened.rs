@@ -288,6 +288,8 @@ fn in_header(source: &str, unit: &UnitScopes, block: BlockId, at: Span) -> bool 
 pub(crate) fn skipped_statements(program: StmtList, pools: &AstPools) -> Vec<Span> {
     struct Skipped(Vec<Span>);
     impl Visitor for Skipped {
+        const EXPRESSIONS: bool = false;
+
         fn statement(&mut self, stmt: &Statement) -> bool {
             if matches!(
                 stmt.kind,

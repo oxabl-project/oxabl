@@ -90,6 +90,8 @@ struct Walker<'a> {
 }
 
 impl Visitor for Walker<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if let StatementKind::Assign { assignments } = &stmt.kind {
             self.assign(stmt.span, *assignments);

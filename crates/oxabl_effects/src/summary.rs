@@ -11,6 +11,7 @@
 
 use oxabl_index::calls::{CallGraph, Callee, UnknownCall};
 use oxabl_scope::{Lock, LockMode, Table};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FileEffects;
 use crate::model::{EffectUnknown, Op, UnitEffects};
@@ -163,10 +164,32 @@ impl Summary {
     }
 }
 
+/// One effect while the summaries are solved. The table is its place in the
+/// sorted table names, so a comparison reads no text and a copy allocates
+/// nothing. The field order is the order of a summary: a direct effect
+/// (`via` is `None`) before an inherited one, then the lowest `via`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Row {
+    table: u32,
+    op: Op,
+    lock: SummaryLock,
+    depth: u8,
+    via: Option<u32>,
+}
+
+/// A [`Summary`] in rows.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Solved {
+    rows: Vec<Row>,
+    partial: Vec<Partial>,
+    recursive: bool,
+}
+
 /// Solve every node's summary. `nodes` and `graph` are indexed alike; the
 /// graph's edges are the nodes' calls (see [`graph_of`]).
 pub fn summarize(nodes: &[Node], graph: &CallGraph) -> Vec<Summary> {
-    let mut out: Vec<Summary> = vec![Summary::default(); nodes.len()];
+    let (names, own) = rows_of(nodes);
+    let mut out: Vec<Solved> = vec![Solved::default(); nodes.len()];
     for comp in graph.components() {
         let recursive = comp.len() > 1
             || nodes[comp[0] as usize]
@@ -174,14 +197,14 @@ pub fn summarize(nodes: &[Node], graph: &CallGraph) -> Vec<Summary> {
                 .iter()
                 .any(|(c, _)| *c == Callee::Node(comp[0]));
         for &n in &comp {
-            out[n as usize] = base(&nodes[n as usize]);
+            out[n as usize] = base(&nodes[n as usize], &own[n as usize]);
             out[n as usize].recursive = recursive;
         }
         let mut rounds = 0;
         loop {
             let mut changed = false;
             for &n in &comp {
-                let next = step(n, nodes, &out, recursive);
+                let next = step(n, &nodes[n as usize], &own[n as usize], &out, recursive);
                 if next != out[n as usize] {
                     out[n as usize] = next;
                     changed = true;
@@ -193,7 +216,7 @@ pub fn summarize(nodes: &[Node], graph: &CallGraph) -> Vec<Summary> {
             }
             if rounds >= MAX_ROUNDS {
                 for &n in &comp {
-                    add_partial(&mut out[n as usize], Partial::Bound);
+                    add_partial(&mut out[n as usize].partial, Partial::Bound);
                 }
                 break;
             }
@@ -201,10 +224,54 @@ pub fn summarize(nodes: &[Node], graph: &CallGraph) -> Vec<Summary> {
     }
     if graph.truncated() {
         for s in &mut out {
-            add_partial(s, Partial::Bound);
+            add_partial(&mut s.partial, Partial::Bound);
         }
     }
-    out
+    out.into_iter()
+        .map(|s| Summary {
+            effects: s.rows.iter().map(|&row| effect_of(row, &names)).collect(),
+            partial: s.partial,
+            recursive: s.recursive,
+        })
+        .collect()
+}
+
+/// The table names of the nodes' effects, sorted, and each node's effects as
+/// rows of them.
+fn rows_of(nodes: &[Node]) -> (Vec<&str>, Vec<Vec<Row>>) {
+    let effects = || nodes.iter().flat_map(|n| &n.effects);
+    let distinct: FxHashSet<&str> = effects().map(|e| e.table.as_str()).collect();
+    let mut names: Vec<&str> = distinct.into_iter().collect();
+    names.sort_unstable();
+    assert!(
+        u32::try_from(names.len()).is_ok(),
+        "a row names its table by a u32"
+    );
+    let places: FxHashMap<&str, u32> = names.iter().copied().zip(0..).collect();
+    let row = |e: &SummaryEffect| Row {
+        table: places[e.table.as_str()],
+        op: e.op,
+        lock: e.lock,
+        depth: e.depth,
+        via: e.via,
+    };
+    let own = nodes
+        .iter()
+        .map(|n| n.effects.iter().map(row).collect())
+        .collect();
+    (names, own)
+}
+
+/// The one place where a summary takes a table name.
+fn effect_of(row: Row, names: &[&str]) -> SummaryEffect {
+    oxabl_common::test_tally::count("effects.summary_name");
+    SummaryEffect {
+        table: names[row.table as usize].to_string(),
+        op: row.op,
+        lock: row.lock,
+        depth: row.depth,
+        via: row.via,
+    }
 }
 
 /// The graph of the nodes' calls.
@@ -218,63 +285,52 @@ pub fn graph_of(nodes: &[Node]) -> CallGraph {
     g
 }
 
-fn add_partial(s: &mut Summary, p: Partial) {
-    if let Err(i) = s.partial.binary_search(&p) {
-        s.partial.insert(i, p);
+fn add_partial(partial: &mut Vec<Partial>, p: Partial) {
+    if let Err(i) = partial.binary_search(&p) {
+        partial.insert(i, p);
     }
 }
 
-fn base(node: &Node) -> Summary {
-    let mut s = Summary {
-        effects: node.effects.clone(),
-        ..Summary::default()
+fn base(node: &Node, own: &[Row]) -> Solved {
+    let mut s = Solved {
+        rows: own.to_vec(),
+        ..Solved::default()
     };
     for u in &node.unknown {
-        add_partial(&mut s, Partial::Unit(*u));
+        add_partial(&mut s.partial, Partial::Unit(*u));
     }
     s
 }
 
-fn step(n: u32, nodes: &[Node], solved: &[Summary], recursive: bool) -> Summary {
-    let node = &nodes[n as usize];
-    let mut s = base(node);
+fn step(n: u32, node: &Node, own: &[Row], solved: &[Solved], recursive: bool) -> Solved {
+    let mut s = base(node, own);
     s.recursive = recursive;
     for &(callee, depth) in &node.calls {
         match callee {
-            Callee::Unknown(r) => add_partial(&mut s, Partial::Call(r)),
+            Callee::Unknown(r) => add_partial(&mut s.partial, Partial::Call(r)),
             Callee::Node(m) => {
+                debug_assert!((m as usize) < solved.len(), "node {n} calls a node");
                 let c = &solved[m as usize];
                 for p in &c.partial {
-                    add_partial(&mut s, *p);
+                    add_partial(&mut s.partial, *p);
                 }
-                for e in &c.effects {
-                    s.effects.push(SummaryEffect {
-                        depth: (e.depth + depth).min(MAX_DEPTH),
-                        via: Some(m),
-                        ..e.clone()
-                    });
-                }
+                s.rows.extend(c.rows.iter().map(|row| Row {
+                    depth: (row.depth + depth).min(MAX_DEPTH),
+                    via: Some(m),
+                    ..*row
+                }));
             }
         }
     }
     // One per table, operation, lock and depth: a direct effect before an
     // inherited one, then the lowest via.
-    s.effects.sort_by(|a, b| {
-        (&a.table, a.op, a.lock, a.depth, a.via.is_some(), a.via).cmp(&(
-            &b.table,
-            b.op,
-            b.lock,
-            b.depth,
-            b.via.is_some(),
-            b.via,
-        ))
-    });
-    s.effects.dedup_by(|b, a| {
+    s.rows.sort();
+    s.rows.dedup_by(|b, a| {
         a.table == b.table && a.op == b.op && a.lock == b.lock && a.depth == b.depth
     });
-    if s.effects.len() > MAX_EFFECTS {
-        s.effects.truncate(MAX_EFFECTS);
-        add_partial(&mut s, Partial::Bound);
+    if s.rows.len() > MAX_EFFECTS {
+        s.rows.truncate(MAX_EFFECTS);
+        add_partial(&mut s.partial, Partial::Bound);
     }
     s
 }

@@ -1575,7 +1575,7 @@ pub fn expand_source_recording(
                     && only.real_start == 0
                     && only.len as usize == source.len()
             ) || (chunks.is_empty() && source.is_empty());
-            let text = pf.to_text().to_string();
+            let text = pf.to_text();
             debug_assert!(
                 !identity || text == source,
                 "an identity expansion differs from its source"
@@ -2291,9 +2291,11 @@ pub fn collect_from_parsed(
     .with_lint_severities(lint_severities.clone())
     .with_index(index);
     let sem = analyze_file(program.statements, &ctx);
+    let skipped_words = fixes::SkippedWords::new(expanded);
     let fixes = fixes::FixMapper::new(
         expanded,
         tokens,
+        &skipped_words,
         source_context.is_include_fragment(),
         out.parse_recovered,
     );
@@ -2337,7 +2339,7 @@ pub fn collect_from_parsed(
         // Another compile of the file can take a branch that this one skipped.
         if d.unless_skipped_text_holds
             .as_deref()
-            .is_some_and(|word| expanded.skipped_text_may_hold(word))
+            .is_some_and(|word| skipped_words.may_hold(word))
         {
             continue;
         }

@@ -101,6 +101,8 @@ struct Sites<'a, 'c> {
 }
 
 impl Visitor for Sites<'_, '_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.ctx.pools;
         let stream =

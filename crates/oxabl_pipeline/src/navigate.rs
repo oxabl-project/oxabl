@@ -63,8 +63,10 @@ pub use signature::{
 /// `span` is `None` when the target is the file itself (a program, an include).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    pub path: PathBuf,
+    // The first field: two places mostly differ here, and two paths compare
+    // component by component.
     pub span: Option<Span>,
+    pub path: PathBuf,
 }
 
 /// What a name refers to, as navigation finds it. Two names refer to one
@@ -202,6 +204,9 @@ pub struct Navigation<'s, 'a> {
     /// The methods of the expanded unit: the folded name at each name's
     /// span, and the name spans of each folded name.
     methods: OnceCell<Methods>,
+    /// The keys of each symbol asked about: a unit names one symbol at many
+    /// sites, and a key of a declaration costs a path.
+    symbol_keys: RefCell<HashMap<SymbolId, Vec<Key>>>,
     /// What the grouping of the includes of a parameter list keeps, built on the
     /// first signature that needs it.
     folding_cache: folding::FoldingCache,
@@ -283,6 +288,7 @@ struct Parsed {
 
 impl Parsed {
     fn of(text: &str) -> Parsed {
+        oxabl_common::test_tally::count(oxabl_common::test_tally::NAVIGATION_PARSE);
         let tokens = oxabl_lexer::tokenize(text);
         let program = oxabl_parser::Parser::new(&tokens, text)
             .without_comments()
@@ -304,8 +310,11 @@ impl<'a> LintPipeline<'a> {
         expansion: &'s Expansion,
         file_of: &'s dyn Fn(IndexedFileId) -> Option<PathBuf>,
     ) -> Option<Navigation<'s, 'a>> {
-        let model = self.navigation_model(expansion)?;
-        self.navigation_with(expansion, Arc::new(model), file_of)
+        let expanded = expansion.expanded()?;
+        let parsed = Box::new(Parsed::of(&expanded.text));
+        let model = self.model_over(expanded, &parsed.tokens, &parsed.program);
+        let parse = NavigationParse::Lazy(OnceCell::from(parsed));
+        self.navigation_over(expansion, parse, Arc::new(model), file_of)
     }
 
     /// The analysis [`navigation`](Self::navigation) runs, for a caller that
@@ -423,6 +432,7 @@ impl<'a> LintPipeline<'a> {
             declarations: OnceCell::new(),
             run_sites: OnceCell::new(),
             methods: OnceCell::new(),
+            symbol_keys: RefCell::new(HashMap::new()),
             folding_cache: folding::FoldingCache::default(),
         })
     }
@@ -1105,10 +1115,13 @@ impl Navigation<'_, '_> {
     pub(crate) fn tokens(&self) -> &[oxabl_lexer::Token] {
         match &self.parse {
             NavigationParse::Unit(unit) => unit.tokens(),
-            NavigationParse::Lazy(_) => self
-                .model
-                .tokens
-                .get_or_init(|| oxabl_lexer::tokenize(&self.expanded.text)),
+            NavigationParse::Lazy(parsed) => match parsed.get() {
+                Some(parsed) => &parsed.tokens,
+                None => self
+                    .model
+                    .tokens
+                    .get_or_init(|| oxabl_lexer::tokenize(&self.expanded.text)),
+            },
         }
     }
 
@@ -1167,6 +1180,16 @@ impl Navigation<'_, '_> {
     }
 
     pub(crate) fn symbol_keys(&self, sym: SymbolId) -> Vec<Key> {
+        if let Some(keys) = self.symbol_keys.borrow().get(&sym) {
+            return keys.clone();
+        }
+        let keys = self.computed_symbol_keys(sym);
+        self.symbol_keys.borrow_mut().insert(sym, keys.clone());
+        keys
+    }
+
+    fn computed_symbol_keys(&self, sym: SymbolId) -> Vec<Key> {
+        oxabl_common::test_tally::count(oxabl_common::test_tally::SYMBOL_KEYS);
         let symbols = &self.model.semantic.symbols;
         if let Some(file) = symbols.member_file(sym)
             && let Some(path) = self.path_of(file)

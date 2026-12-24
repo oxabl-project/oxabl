@@ -3,10 +3,15 @@
 //!
 //! A fix with one edit that does not map is dropped whole; the finding stays.
 
+use std::cell::OnceCell;
+use std::hash::{Hash, Hasher};
+
 use oxabl_ast::Span;
+use oxabl_common::test_tally::{self, SKIPPED_TEXT_BYTE};
 use oxabl_common::{Edit, FileSpan, Fix, FixCondition};
 use oxabl_lexer::{Kind, Token};
 use oxabl_preprocessor::BranchState;
+use rustc_hash::FxHashSet;
 
 use super::{ChunkOrigin, ExpandedFile};
 
@@ -14,6 +19,7 @@ use super::{ChunkOrigin, ExpandedFile};
 pub(super) struct FixMapper<'a> {
     expanded: &'a ExpandedFile,
     tokens: &'a [Token],
+    skipped: &'a SkippedWords<'a>,
     /// Rules 1 and 3: the file is a root, not a fragment, and its parse did
     /// not recover.
     allowed: bool,
@@ -23,12 +29,14 @@ impl<'a> FixMapper<'a> {
     pub(super) fn new(
         expanded: &'a ExpandedFile,
         tokens: &'a [Token],
+        skipped: &'a SkippedWords<'a>,
         fragment: bool,
         parse_recovered: bool,
     ) -> Self {
         FixMapper {
             expanded,
             tokens,
+            skipped,
             allowed: !fragment && !parse_recovered,
         }
     }
@@ -60,11 +68,10 @@ impl<'a> FixMapper<'a> {
         {
             return None;
         }
-        if !fix
-            .conditions
-            .iter()
-            .all(|condition| self.expanded.fix_condition_holds(condition, &edits))
-        {
+        if !fix.conditions.iter().all(|condition| match condition {
+            FixCondition::NotInSkippedText(word) => !self.skipped.may_hold(word),
+            other => self.expanded.fix_condition_holds(other, &edits),
+        }) {
             return None;
         }
         fix.edits = edits;
@@ -244,10 +251,80 @@ impl ExpandedFile {
     }
 }
 
+/// The words of the skipped text of one file, read from the text on the first
+/// question. A file asks once for each finding and for each fix, so a search of
+/// the text for each question costs the text times the findings.
+pub(super) struct SkippedWords<'a> {
+    expanded: &'a ExpandedFile,
+    /// Each longest run of name bytes. `None` when the text of a skipped branch
+    /// cannot be read.
+    words: OnceCell<Option<FxHashSet<Caseless<'a>>>>,
+}
+
+impl<'a> SkippedWords<'a> {
+    pub(super) fn new(expanded: &'a ExpandedFile) -> Self {
+        SkippedWords {
+            expanded,
+            words: OnceCell::new(),
+        }
+    }
+
+    /// The same answer as [`ExpandedFile::skipped_text_may_hold`].
+    pub(super) fn may_hold(&self, word: &str) -> bool {
+        // A match of a word with another byte can begin or end inside a run.
+        if word.is_empty() || !word.bytes().all(is_name) {
+            return self.expanded.skipped_text_may_hold(word);
+        }
+        self.words
+            .get_or_init(|| self.read())
+            .as_ref()
+            .is_none_or(|words| words.contains(&Caseless(word.as_bytes())))
+    }
+
+    fn read(&self) -> Option<FxHashSet<Caseless<'a>>> {
+        let expanded = self.expanded;
+        let mut words = FxHashSet::default();
+        for skipped in &expanded.skipped_text {
+            let text = expanded.skipped_text_of(skipped)?;
+            test_tally::count_by(SKIPPED_TEXT_BYTE, text.len());
+            words.extend(
+                text.as_bytes()
+                    .split(|&b| !is_name(b))
+                    .filter(|run| !run.is_empty())
+                    .map(Caseless),
+            );
+        }
+        Some(words)
+    }
+}
+
+/// A word that compares and hashes without its ASCII letter case.
+struct Caseless<'a>(&'a [u8]);
+
+impl PartialEq for Caseless<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for Caseless<'_> {}
+
+impl Hash for Caseless<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for byte in self.0 {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+    }
+}
+
+/// Whether `byte` is a part of an ABL name.
+fn is_name(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'#' | b'$' | b'%' | b'&')
+}
+
 /// Whether `text` holds `word` as a whole word, in any letter case.
 fn holds_word(text: &str, word: &str) -> bool {
-    let is_name =
-        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'$' | b'%' | b'&');
+    test_tally::count_by(SKIPPED_TEXT_BYTE, text.len());
     let (text, word) = (text.as_bytes(), word.as_bytes());
     if word.is_empty() || word.len() > text.len() {
         return false;
@@ -263,12 +340,13 @@ fn holds_word(text: &str, word: &str) -> bool {
 mod tests {
     use std::path::PathBuf;
 
+    use oxabl_common::test_tally::{self, SKIPPED_TEXT_BYTE};
     use oxabl_common::{Edit, FileId, FileSpan, Fix, FixCondition};
     use oxabl_lexer::tokenize;
     use oxabl_workspace::{InMemoryFileSystem, PreprocessorConfig};
 
     use super::super::{ExpandedFile, PreprocessMode, expand_source_tracking};
-    use super::{FixMapper, holds_word};
+    use super::{FixMapper, SkippedWords, holds_word};
     use oxabl_ast::Span;
 
     const ROOT: FileId = FileId::new(1);
@@ -310,7 +388,8 @@ mod tests {
 
     fn mapped(expanded: &ExpandedFile, fix: Fix) -> Vec<(u32, u32)> {
         let tokens = tokenize(&expanded.text);
-        FixMapper::new(expanded, &tokens, false, false)
+        let skipped = SkippedWords::new(expanded);
+        FixMapper::new(expanded, &tokens, &skipped, false, false)
             .map(vec![fix])
             .iter()
             .flat_map(|fix| {
@@ -429,6 +508,94 @@ mod tests {
             "&IF \"{&PROVERSION}\" = \"\" &THEN\n&ENDIF\nDISPLAY 1.\n",
         );
         assert!(!holds(&expanded, FixCondition::WholeExpansion, 0));
+    }
+
+    /// Every string of up to `length` of the `pieces`.
+    fn strings(pieces: &[&str], length: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..length {
+            let to = all.len();
+            for at in from..to {
+                for piece in pieces {
+                    all.push(format!("{}{piece}", all[at]));
+                }
+            }
+            from = to;
+        }
+        all
+    }
+
+    /// The search of the text is the reference for the set of words.
+    #[test]
+    fn the_words_of_skipped_text_answer_as_the_search_does() {
+        let pieces = ["a", "B", "-", "&", " ", ".", "\u{e9}"];
+        let words = strings(&pieces, 3);
+        let mut found = 0;
+        for text in strings(&pieces, 4) {
+            // With no `&ENDIF`, the skipped text ends at the last byte of `text`.
+            let expanded = expand(&[], &format!("&IF 1 = 2 &THEN {text}"));
+            let skipped = SkippedWords::new(&expanded);
+            for word in &words {
+                let wanted = expanded.skipped_text_may_hold(word);
+                assert_eq!(skipped.may_hold(word), wanted, "{word:?} in {text:?}");
+                found += usize::from(wanted);
+            }
+        }
+        assert!(found > 1000, "{found}");
+    }
+
+    #[test]
+    fn a_word_at_each_end_of_skipped_text_is_found() {
+        // With no `&ENDIF`, the skipped text ends at the end of the source.
+        let expanded = expand(&[], "&IF 1 = 2 &THEN first x-longer-y last");
+        let skipped = SkippedWords::new(&expanded);
+        for word in ["FIRST", "last", "x-longer-y"] {
+            assert!(skipped.may_hold(word), "{word}");
+        }
+        for word in ["longer", "firs", "ast", ""] {
+            assert!(!skipped.may_hold(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn the_skipped_text_is_read_once_for_all_findings_of_a_file() {
+        let body: String = (0..50).map(|i| format!("    x{i} = y.\n")).collect();
+        let defines: String = (0..20)
+            .map(|i| format!("DEFINE VARIABLE iUnused{i} AS INTEGER NO-UNDO.\n"))
+            .collect();
+        let source = format!("&IF 1 = 2 &THEN\n{body}&ENDIF\n{defines}");
+        let expanded = expand(&[], &source);
+        let label = "the_skipped_text_is_read_once";
+        let collected = test_tally::within(
+            || label.to_string(),
+            || {
+                crate::collect::collect_from_expanded(
+                    &expanded,
+                    &oxabl_schema::Schema::empty(),
+                    false,
+                    &oxabl_common::LintSeverityMap::new(),
+                    &oxabl_semantic::NullIndex,
+                )
+                .1
+            },
+        );
+        let fixes: usize = collected.all().map(|d| d.diagnostic.fixes.len()).sum();
+        assert_eq!(fixes, 20);
+        let read: usize = test_tally::counts()
+            .expect("test build")
+            .into_iter()
+            .filter(|(at, event, _)| at == label && *event == SKIPPED_TEXT_BYTE)
+            .map(|(_, _, n)| n)
+            .sum();
+        let skipped: usize = expanded
+            .skipped_text()
+            .iter()
+            .filter_map(|skipped| expanded.skipped_text_of(skipped))
+            .map(str::len)
+            .sum();
+        assert!(skipped > 0);
+        assert_eq!(read, skipped);
     }
 
     #[test]
