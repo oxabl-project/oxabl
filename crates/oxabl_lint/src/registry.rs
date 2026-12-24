@@ -986,19 +986,23 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         default_lock::check,
     ),
     shared_scopes_rule(
-        LK002,
-        lock_outlives_transaction::NAME,
-        lock_outlives_transaction::GROUP,
-        lock_outlives_transaction::DESCRIPTION,
-        lock_outlives_transaction::DEFAULT_SEVERITY,
+        RuleMeta::new(
+            LK002,
+            lock_outlives_transaction::NAME,
+            lock_outlives_transaction::GROUP,
+            lock_outlives_transaction::DESCRIPTION,
+        )
+        .with_default_severity(lock_outlives_transaction::DEFAULT_SEVERITY),
         lock_outlives_transaction::check_shared,
     ),
     shared_scopes_rule(
-        LK003,
-        lock_upgrade_in_loop::NAME,
-        lock_upgrade_in_loop::GROUP,
-        lock_upgrade_in_loop::DESCRIPTION,
-        lock_upgrade_in_loop::DEFAULT_SEVERITY,
+        RuleMeta::new(
+            LK003,
+            lock_upgrade_in_loop::NAME,
+            lock_upgrade_in_loop::GROUP,
+            lock_upgrade_in_loop::DESCRIPTION,
+        )
+        .with_default_severity(lock_upgrade_in_loop::DEFAULT_SEVERITY),
         lock_upgrade_in_loop::check_shared,
     ),
     FnRule {
@@ -1031,11 +1035,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         procedure_wide_transaction::check,
     ),
     shared_scopes_rule(
-        TX003,
-        transaction_spans_ui::NAME,
-        transaction_spans_ui::GROUP,
-        transaction_spans_ui::DESCRIPTION,
-        transaction_spans_ui::DEFAULT_SEVERITY,
+        RuleMeta::new(
+            TX003,
+            transaction_spans_ui::NAME,
+            transaction_spans_ui::GROUP,
+            transaction_spans_ui::DESCRIPTION,
+        )
+        .with_default_severity(transaction_spans_ui::DEFAULT_SEVERITY),
         transaction_spans_ui::check_shared,
     ),
     FnRule {
@@ -1052,11 +1058,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         body: Body::Shared(transaction_spans_call::check_shared),
     },
     shared_scopes_rule(
-        TX005,
-        scope_widened::NAME,
-        scope_widened::GROUP,
-        scope_widened::DESCRIPTION,
-        scope_widened::DEFAULT_SEVERITY,
+        RuleMeta::new(
+            TX005,
+            scope_widened::NAME,
+            scope_widened::GROUP,
+            scope_widened::DESCRIPTION,
+        )
+        .with_default_severity(scope_widened::DEFAULT_SEVERITY),
         scope_widened::check_shared,
     ),
     effects_rule(
@@ -1625,16 +1633,11 @@ const fn scopes_rule(
 
 /// [`scopes_rule`] for a rule that reads other shared facts beside the scopes.
 const fn shared_scopes_rule(
-    code: &'static str,
-    name: &'static str,
-    group: &'static str,
-    description: &'static str,
-    severity: Severity,
+    meta: RuleMeta,
     check: fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>,
 ) -> FnRule {
     FnRule {
-        meta: RuleMeta::new(code, name, group, description)
-            .with_default_severity(severity)
+        meta: meta
             .with_stability(Stability::Preview)
             .context_free()
             .reported_at_use_site(),

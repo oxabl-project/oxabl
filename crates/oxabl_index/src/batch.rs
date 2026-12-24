@@ -1152,11 +1152,11 @@ impl Pending {
                 });
                 match &indexed.value().1 {
                     Some(shown) if shown.settled => {
-                        let lists = shown.lists.clone().map(Arc::new);
-                        let _ = self.signatures.set(indexed.with_value(lists));
+                        self.signatures
+                            .get_or_init(|| indexed.with_value(shown.lists.clone().map(Arc::new)));
                     }
                     Some(shown) => {
-                        let _ = self.written.set(shown.lists.clone());
+                        self.written.get_or_init(|| shown.lists.clone());
                     }
                     None => {}
                 }
