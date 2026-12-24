@@ -11,7 +11,10 @@ mod base;
 mod check;
 mod classify;
 mod diff;
+mod down;
 mod report;
+mod store;
+mod up;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -109,6 +112,43 @@ pub enum Command {
     ///
     /// Exit codes: `0`, or `2` for a configuration error or no schema.
     Classify(classify::ClassifyArgs),
+    /// Make empty test databases with the schema of the project.
+    ///
+    /// `[build.scratch].create` makes each database in `<state>/db/NAME/`, and
+    /// the `.df` files that `[workspace.schema]` names are loaded into it, as
+    /// `oxabl build --check-delta` loads them. A project whose schema files
+    /// divide into databases gets one database for each name of
+    /// `[workspace.preprocessor] databases`. The directory also gets
+    /// `connect.pf` with the `-db` and `-ld` parameters, for a `-pf` in
+    /// tests (add `-1` for each database when no database server runs), and
+    /// `oxabl-db.json`. The databases stay until `oxabl db down`.
+    ///
+    /// A second `up` with the same schema files does nothing. With other schema
+    /// files it needs `--replace`. A failed or cancelled run leaves nothing.
+    ///
+    /// Unix only. Exit codes: `0`; `2` for a usage or configuration error, a
+    /// schema that does not load whole, other schema files without
+    /// `--replace`, or a directory that `up` did not make; `3` when a database
+    /// cannot be made, the worker fails or the databases are in use; `130`
+    /// when cancelled.
+    Up(up::Args),
+    /// Remove test databases that `oxabl db up` made.
+    ///
+    /// Only a directory below `<state>/db/` that `up` made is removed, by its
+    /// name. A database that is in use (a `.lk` file beside it) stays, with its
+    /// whole directory.
+    ///
+    /// Exit codes: `0`, also when there is nothing to remove; `2` for a name
+    /// that is not allowed or a directory that `up` did not make; `3` when the
+    /// databases are in use or cannot be removed.
+    Down(down::Args),
+    /// List the test databases that `oxabl db up` made.
+    ///
+    /// Each line has the name, the logical names of the databases and whether
+    /// the schema files have changed since.
+    ///
+    /// Exit codes: `0`, or `2` for a configuration error.
+    List(down::ListArgs),
 }
 
 pub fn run(command: Command) -> ExitCode {
@@ -116,5 +156,8 @@ pub fn run(command: Command) -> ExitCode {
         Command::Diff(args) => diff::run(&args),
         Command::Check(args) => check::run(&args),
         Command::Classify(args) => classify::run(&args),
+        Command::Up(args) => up::run(&args),
+        Command::Down(args) => down::run(&args),
+        Command::List(args) => down::list(&args),
     }
 }

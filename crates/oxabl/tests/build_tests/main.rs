@@ -78,6 +78,8 @@ mod build_wrapper;
 mod build_yield;
 #[cfg(unix)]
 mod check_delta;
+#[cfg(unix)]
+mod db_up;
 mod schema_drift;
 #[cfg(unix)]
 mod schema_scratch;
