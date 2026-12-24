@@ -2324,6 +2324,51 @@ mod tests {
         }
     }
 
+    /// The released Linux binary is the profile-guided one, and only when its output is that of
+    /// the regular build: the `binary` job builds both and compares them before it uploads, and
+    /// nothing lets it go on after a difference.
+    #[test]
+    fn the_release_publishes_the_profile_guided_binary_only_after_the_comparison() {
+        let workflow = workflow("release.yml");
+        let code: Vec<&str> = job_block(&workflow, "binary")
+            .into_iter()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        let at = |wanted: &str| {
+            code.iter()
+                .position(|line| line.strip_prefix("- ").unwrap_or(line) == wanted)
+                .unwrap_or_else(|| panic!("the job lacks `{wanted}`"))
+        };
+        let regular = at("run: ./scripts/build-musl.sh regular");
+        let guided = at("run: ./scripts/build-musl.sh dist");
+        assert_eq!(
+            code.get(guided + 2),
+            Some(&"OXABL_PGO: 1"),
+            "the binary in dist is the profile-guided one"
+        );
+        let compare = at(
+            "run: cargo xtask compare-binaries regular/oxabl-x86_64-unknown-linux-musl \
+             dist/oxabl-x86_64-unknown-linux-musl",
+        );
+        let upload = at("gh release upload \"$TAG\" \\");
+        assert!(
+            regular < compare && guided < compare && compare < upload,
+            "both builds, the comparison, then the upload"
+        );
+        for line in &code {
+            assert!(
+                !line.starts_with("continue-on-error") && !line.contains("||  true"),
+                "a step of the job goes on after a failure: {line}"
+            );
+        }
+        let after = &code[compare..upload];
+        assert!(
+            !after.iter().any(|line| line.starts_with("if:")),
+            "a condition after the comparison can run a step when it failed"
+        );
+    }
+
     /// The `tomlValidation` entry of the extension names `oxabl.schema.json` of a crate release:
     /// the `binary` job uploads it, and Release Please keeps the version in the URL.
     #[test]
