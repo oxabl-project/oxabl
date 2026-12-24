@@ -264,10 +264,7 @@ impl View {
             false => self.before_splice(offset),
         };
         let source = &self.files[&file];
-        let mut at = (at as usize).min(source.text.len());
-        while !source.text.is_char_boundary(at) {
-            at -= 1;
-        }
+        let at = source.text.floor_char_boundary(at as usize);
         let (line, byte_column) = source.lines.lookup(at);
         let line_start = at + 1 - byte_column;
         let column = source.text[line_start..at].chars().count() + 1;
