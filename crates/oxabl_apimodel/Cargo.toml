@@ -32,6 +32,7 @@ boon = "0.6"
 oxabl_common = { path = "../oxabl_common", version = "5.0.0", features = [
     "test-panics",
 ] }
+tempfile = "3"
 
 [lints]
 workspace = true

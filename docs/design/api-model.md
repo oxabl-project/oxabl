@@ -133,6 +133,7 @@ uri = "/cgi/{path}"
 - With no `handlers` and no `instances`, the model reads the `.handlers` files under each `PATH` that is a directory. The walk skips `[workspace.sources].exclude` and hidden directories, as it does for ABL files.
 - `instances` reads `webapps/<app>/WEB-INF/adapters/web/<service>/*.handlers`.
 - A properties file is read only when `properties` names it, because it can hold passwords. The model copies no value of another key and no text of a line.
+- A file that is named twice is read once.
 - A route file is a regular file, not a link, of at most 1 MiB and UTF-8. At most 4096 files, and 4096 entries of a file or section, are read. A directory of an instance that cannot be listed is an `unreadable` problem. The walk of a `handlers` directory or of a `PATH` skips what it cannot list, as it does for ABL files.
 
 ### A route

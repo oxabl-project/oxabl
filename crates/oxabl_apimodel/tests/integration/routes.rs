@@ -37,6 +37,16 @@ fn model(classes: &[(&str, &str)], routes: &[(&str, &str)]) -> ApiModel {
 
 /// [`model`] with the `[[routes.convention]]` tables of `conventions`.
 fn model_with(classes: &[(&str, &str)], routes: &[(&str, &str)], conventions: &str) -> ApiModel {
+    model_on(&["src"], classes, routes, conventions)
+}
+
+/// [`model_with`] with the PROPATH entries of `propath`, in that order.
+fn model_on(
+    propath: &[&str],
+    classes: &[(&str, &str)],
+    routes: &[(&str, &str)],
+    conventions: &str,
+) -> ApiModel {
     let toml = format!("[workspace]\nname = \"w\"\n{conventions}");
     let config = WorkspaceConfig::from_toml(&toml).unwrap_or_else(|error| panic!("{error}"));
     let conventions = config.routes.convention;
@@ -61,7 +71,7 @@ fn model_with(classes: &[(&str, &str)], routes: &[(&str, &str)], conventions: &s
         root: Path::new(ROOT),
         files: &files,
         fs: &fs,
-        include_paths: &[root_path("src")],
+        include_paths: &propath.iter().map(|p| root_path(p)).collect::<Vec<_>>(),
         root_relative_paths: &[],
         predefined: &PreprocessorConfig::default(),
         schema: &Schema::empty(),
@@ -541,17 +551,249 @@ uri = \"/shop/direct/{name}\"
 #[test]
 fn a_file_is_read_up_to_its_limits() {
     let entry = r#"{"uri": "/a", "class": "app.OrderHandler"}"#;
-    let text = handlers(&vec![entry; 4097].join(",\n"));
-    let listed = model(&CLASSES, &[("shop.handlers", &text)]);
-    let problems: Vec<_> = listed.route_problems.iter().map(|p| p.kind).collect();
-    assert_eq!(problems, [RouteProblemKind::TooMany]);
-    assert_eq!(listed.routes.len(), 4096);
+    for (entries, problems) in [(4096, &[][..]), (4097, &[RouteProblemKind::TooMany][..])] {
+        let text = handlers(&vec![entry; entries].join(",\n"));
+        let listed = model(&CLASSES, &[("shop.handlers", &text)]);
+        let found: Vec<_> = listed.route_problems.iter().map(|p| p.kind).collect();
+        assert_eq!(found, problems, "{entries}");
+        assert_eq!(listed.routes.len(), 4096, "{entries}");
+    }
+}
 
-    let long = format!("/{}", "a".repeat(1024));
-    let route = route_of(
-        &CLASSES,
-        &format!(r#"{{"uri": "{long}", "class": "app.OrderHandler"}}"#),
+#[test]
+fn a_uri_is_read_up_to_its_limit() {
+    for (bytes, is_read) in [(1024, true), (1025, false)] {
+        let uri = format!("/{}", "a".repeat(bytes - 1));
+        let route = route_of(
+            &CLASSES,
+            &format!(r#"{{"uri": "{uri}", "class": "app.OrderHandler"}}"#),
+        );
+        assert_eq!(route.path.is_some(), is_read, "{bytes}");
+        let reasons: &[RouteReason] = if is_read {
+            &[]
+        } else {
+            &[RouteReason::UriPattern]
+        };
+        assert_eq!(route.incomplete, reasons, "{bytes}");
+    }
+}
+
+#[test]
+fn only_the_four_names_of_a_deployment_give_a_web_application() {
+    let text = r#"{"version": "2.0", "handlers": [{"uri": "/o", "class": "app.OrderHandler"}]}"#;
+    for path in [
+        "apps/store/WEB-INF/adapters/web/shop/api.handlers",
+        "webapps/store/WEB/adapters/web/shop/api.handlers",
+        "webapps/store/WEB-INF/other/web/shop/api.handlers",
+        "webapps/store/WEB-INF/adapters/rest/shop/api.handlers",
+    ] {
+        let model = model(&CLASSES, &[(path, text)]);
+        let route = &model.routes[0];
+        assert_eq!(route.web_app, None, "{path}");
+        assert_eq!(route.service.as_deref(), Some("api"), "{path}");
+    }
+}
+
+#[test]
+fn the_service_name_of_a_file_is_a_name_or_empty() {
+    let file = |name: &str| {
+        format!(
+            r#"{{"version": "2.0", "serviceName": {name}, "handlers": [{{"uri": "/o", "class": "app.OrderHandler"}}]}}"#
+        )
+    };
+    let read = model(&CLASSES, &[("api.handlers", &file(r#""""#))]);
+    assert!(read.route_problems.is_empty(), "{:?}", read.route_problems);
+    assert_eq!(read.routes[0].path.as_deref(), Some("/web/o"));
+    assert_eq!(read.routes[0].service, None);
+
+    for name in [r#""a b""#, r#""a/b""#, "1"] {
+        let refused = model(&CLASSES, &[("api.handlers", &file(name))]);
+        assert!(refused.routes.is_empty(), "{name}");
+        let problems: Vec<_> = refused.route_problems.iter().map(|p| p.kind).collect();
+        assert_eq!(problems, [RouteProblemKind::InvalidEntry], "{name}");
+    }
+}
+
+/// The class, order and reasons of each route, and the kind and line of each problem.
+fn read_properties(text: &str) -> (Vec<String>, Vec<(RouteProblemKind, u32)>) {
+    let model = model(&CLASSES, &[("openedge.properties", text)]);
+    let routes = model
+        .routes
+        .iter()
+        .map(|r| {
+            let class = r.class.as_deref().unwrap_or("-");
+            let place = &r.source.place;
+            format!(
+                "{class} {:?} {}:{} {:?}",
+                r.order, place.line, place.column, r.incomplete
+            )
+        })
+        .collect();
+    let problems = model
+        .route_problems
+        .iter()
+        .map(|p| (p.kind, p.place.line))
+        .collect();
+    (routes, problems)
+}
+
+#[test]
+fn a_web_section_that_pasoe_may_not_read_is_a_problem() {
+    let text = "[demo.lower.web]
+handler1=app.OrderHandler: /a
+[demo.twice.WEB]
+handler1=app.OrderHandler: /b
+[demo.twice.WEB]
+handler1=app.OrderHandler: /c
+";
+    let line = RouteProblemKind::LineNotUnderstood;
+    assert_eq!(
+        read_properties(text),
+        (vec![], vec![(line, 1), (line, 3), (line, 5)])
     );
-    assert_eq!(route.path, None);
-    assert_eq!(route.incomplete, [RouteReason::UriPattern]);
+}
+
+#[test]
+fn only_a_broken_handler_line_of_a_web_section_is_a_problem() {
+    let text = "[demo.store.WEB]
+handler1 app.OrderHandler: /a
+words with no meaning
+[demo.store.SessMgr]
+handler1 app.OrderHandler: /b
+";
+    assert_eq!(
+        read_properties(text),
+        (vec![], vec![(RouteProblemKind::LineNotUnderstood, 2)])
+    );
+}
+
+#[test]
+fn a_handler_key_is_handler_and_a_plain_number() {
+    let text = "[demo.store.WEB]
+handler01=app.OrderHandler: /a
+handler+1=app.OrderHandler: /b
+handler0=app.OrderHandler: /c
+handler=app.OrderHandler: /d
+";
+    let line = RouteProblemKind::LineNotUnderstood;
+    assert_eq!(
+        read_properties(text),
+        (vec![], vec![(line, 2), (line, 3), (line, 4), (line, 5)])
+    );
+}
+
+#[test]
+fn a_repeated_key_is_not_picked_from() {
+    let text = "[demo.store.WEB]
+defaultHandler=app.OrderHandler
+defaultHandler=app.BaseHandler
+handler1=app.OrderHandler: /a
+handler1=app.BaseHandler: /b
+";
+    let line = RouteProblemKind::LineNotUnderstood;
+    assert_eq!(
+        read_properties(text),
+        (
+            vec![
+                "app.OrderHandler Some(1) 4:1 [HandlerOrder]".to_string(),
+                "app.BaseHandler Some(1) 5:1 [HandlerOrder]".to_string(),
+            ],
+            vec![(line, 2), (line, 3)]
+        )
+    );
+}
+
+#[test]
+fn a_section_is_read_up_to_its_limit() {
+    use std::fmt::Write;
+    for (lines, problems) in [(4096, vec![]), (4097, vec![(RouteProblemKind::TooMany, 1)])] {
+        let mut text = "[demo.store.WEB]\n".to_string();
+        for n in 1..=lines {
+            writeln!(text, "handler{n}=app.OrderHandler: /a{n}").unwrap();
+        }
+        let (routes, found) = read_properties(&text);
+        assert_eq!(found, problems, "{lines}");
+        assert_eq!(routes.len(), 4096, "{lines}");
+    }
+}
+
+#[test]
+fn a_file_that_is_named_twice_is_read_once() {
+    let text = "[demo.store.WEB]\nhandler1=app.OrderHandler: /a\nhandler 2\n";
+    let file = ("openedge.properties", text);
+    let model = model(&CLASSES, &[file, file]);
+    assert_eq!(model.routes.len(), 1);
+    assert_eq!(model.route_problems.len(), 1, "{:?}", model.route_problems);
+}
+
+#[test]
+fn a_program_of_two_propath_entries_is_that_of_the_first() {
+    let convention = "[[routes.convention]]
+program = \"web/{path}.p\"
+uri = \"/{path}\"
+";
+    let first = ("src/web/ping.p", "message 1.\n");
+    let second = ("lib/web/ping.p", "message 2.\n");
+    for files in [[first, second], [second, first]] {
+        let model = model_on(&["src", "lib"], &files, &[], convention);
+        assert_eq!(
+            matched(&model),
+            [r#"/web/ping src/web/ping.p [] [MethodsUnknown]"#]
+        );
+    }
+}
+
+#[test]
+fn the_declared_spelling_is_that_of_the_file_that_the_compiler_finds() {
+    let class = |name: &str, method: &str| {
+        format!(
+            "class {name} inherits OpenEdge.Web.WebHandler:
+  method override protected integer {method}(input req as OpenEdge.Web.IWebRequest):
+    return 0.
+  end method.
+end class.
+"
+        )
+    };
+    // `old` is not on the PROPATH and sorts first.
+    let copy = class("APP.DUP", "HANDLEGET");
+    let real = class("app.Dup", "handleGet");
+    let classes = [
+        ("old/app/Dup.cls", copy.as_str()),
+        ("src/app/Dup.cls", real.as_str()),
+    ];
+    let route = route_of(&classes, r#"{"uri": "/x", "class": "app.Dup"}"#);
+    assert_eq!(route.class.as_deref(), Some("app.Dup"));
+    assert_eq!(served(&route), ["GET app.Dup.handleGet"]);
+}
+
+#[test]
+fn only_a_method_of_an_object_that_has_a_body_overrides_a_verb() {
+    let text = "class app.Partial abstract inherits OpenEdge.Web.WebHandler:
+  define public property HandleGet as integer no-undo get. set.
+  method override protected abstract integer HandlePost(input req as OpenEdge.Web.IWebRequest).
+  method protected static integer HandlePut(input req as OpenEdge.Web.IWebRequest):
+    return 0.
+  end method.
+end class.
+";
+    let route = route_of(
+        &[("src/app/Partial.cls", text)],
+        r#"{"uri": "/x", "class": "app.Partial"}"#,
+    );
+    assert_eq!(served(&route), Vec::<String>::new());
+}
+
+#[test]
+fn a_shipped_superclass_serves_the_verbs_that_it_overrides() {
+    let text = "class app.Pinger inherits OpenEdge.Web.PingWebHandler:\nend class.\n";
+    let route = route_of(
+        &[("src/app/Pinger.cls", text)],
+        r#"{"uri": "/x", "class": "app.Pinger"}"#,
+    );
+    assert_eq!(
+        served(&route),
+        ["GET OpenEdge.Web.PingWebHandler.HandleGet"]
+    );
+    assert!(route.complete, "{:?}", route.incomplete);
 }
