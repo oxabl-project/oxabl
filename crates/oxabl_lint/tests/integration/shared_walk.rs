@@ -6,7 +6,7 @@ use oxabl_common::{FileId, LintSeverityMap, test_tally};
 use oxabl_lexer::tokenize;
 use oxabl_lint::Registry;
 use oxabl_parser::Parser;
-use oxabl_schema::Schema;
+use oxabl_schema::test_support::schema_from_df;
 use oxabl_semantic::{AnalysisContext, analyze_file};
 
 /// Expression nodes in each repeated line of the source.
@@ -14,7 +14,9 @@ const NODES_PER_LINE: usize = 6;
 
 /// The walks of the expressions of a file: one for the index that the rules of
 /// one expression kind read, and one for `dynamic-invoke`, which also reads
-/// the statements between them.
+/// the statements between them. The rules over unresolved names
+/// (`undefined-symbol`, `unknown-table-or-field`) walk only a file that the
+/// resolve pass left a name of unresolved.
 const WALKS: usize = 2;
 
 #[test]
@@ -29,7 +31,8 @@ fn a_strict_run_walks_the_expressions_of_a_file_twice() {
     let tokens = tokenize(&source);
     let program = Parser::new(&tokens, &source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let schema = Schema::empty();
+    // A loaded schema, so that `unknown-table-or-field` takes part.
+    let schema = schema_from_df("ADD TABLE \"acct\"\n\nADD FIELD \"k\" OF \"acct\" AS integer\n\n");
     let mut severities = LintSeverityMap::new();
     severities.base_mut().enable_group("strict");
     let ctx = AnalysisContext::new(FileId::UNKNOWN, &source, &schema, &program.pools)

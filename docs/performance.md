@@ -152,7 +152,7 @@ A new rule stays cheap when it reads what `RunShared` already has and walks noth
 
 - A rule that looks at one kind of expression reads its list, and registers with `FnRule::with_shared`. Add a kind to `ExpressionIndex` (`rules/expression_index.rs`) rather than a walk. Guard: `shared_walk.rs` in `crates/oxabl_lint/tests/integration` fails when a strict run walks the expressions of a file more than twice.
 - A walk of statements only (`Visitor::EXPRESSIONS = false`) is much cheaper, about 0.2 G.
-- A rule gates on what it needs before it asks for any fact: a text test (`memptr-not-resized`), a type in the file (`lob-field-misuse`), a loaded schema (`extent-out-of-range`).
+- A rule gates on what it needs before it asks for any fact: a text test (`memptr-not-resized`), a type in the file (`lob-field-misuse`), a loaded schema (`extent-out-of-range`), an answer of the resolve pass (`undefined-symbol` and `unknown-table-or-field` walk a file only when `Semantic::references` holds a name that is unresolved for a reason that they report). The gate of the two rules took the default check of `medium` from 16.5 G to 15.3 G instructions, and of `erp` from 208 G to 191 G. Guard: `shared_walk.rs` counts their walks too.
 
 ### CodSpeed's Memory instrument
 
