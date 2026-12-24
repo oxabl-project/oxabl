@@ -2358,7 +2358,7 @@ mod tests {
         );
         for line in &code {
             assert!(
-                !line.starts_with("continue-on-error") && !line.contains("||  true"),
+                !line.starts_with("continue-on-error") && !line.contains("|| true"),
                 "a step of the job goes on after a failure: {line}"
             );
         }
@@ -2366,6 +2366,11 @@ mod tests {
         assert!(
             !after.iter().any(|line| line.starts_with("if:")),
             "a condition after the comparison can run a step when it failed"
+        );
+        // The profile is a build input: with it the released bytes can be made again.
+        assert!(
+            code[upload..].contains(&"dist/oxabl-x86_64-unknown-linux-musl.profdata \\"),
+            "the release lacks the profile that made the binary"
         );
     }
 

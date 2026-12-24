@@ -116,7 +116,8 @@ jobs:
         env:
           OXABL_MUSL_CACHE: ${{ runner.temp }}/oxabl-musl
       # The released binary is the profile-guided one (docs/performance.md,
-      # "Profile-guided build").
+      # "Profile-guided build"). Its profile is published with it: the same
+      # profile and compiler give the same bytes.
       - run: ./scripts/build-musl.sh dist
         env:
           OXABL_PGO: 1
@@ -134,6 +135,7 @@ jobs:
           gh release upload "$TAG" \
             dist/oxabl-x86_64-unknown-linux-musl \
             dist/oxabl-x86_64-unknown-linux-musl.sha256 \
+            dist/oxabl-x86_64-unknown-linux-musl.profdata \
             dist/oxabl.schema.json \
             --clobber
         env:
