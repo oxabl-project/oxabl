@@ -137,6 +137,7 @@ pub use model::{
 };
 
 use oxabl_ast::{AstPools, StmtList};
+use oxabl_common::test_tally;
 use oxabl_flow::{FileFlow, FileInput, FlowOptions, UnitBuilder, UnitId};
 
 /// The dynamic objects of one file, by unit.
@@ -207,6 +208,10 @@ fn analyze(input: FileInput<'_>, options: &FlowOptions, flow: Option<&FileFlow>)
         source,
         tokens,
     } = input;
+    if !events::may_create(pools) {
+        return FileHandles::default();
+    }
+    test_tally::count(test_tally::HANDLE_INDEX);
     let index = index::FileIndex::build(program, pools, source);
     if index.creating.is_empty() {
         return FileHandles::default();
