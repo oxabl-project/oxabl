@@ -80,6 +80,7 @@ mod incremental_pass_lsp;
 mod incremental_pass_script_lsp;
 mod index_store_lsp;
 mod inlay_hints_lsp;
+mod keyword_class_name_lsp;
 #[cfg(unix)]
 mod lex_parse_counts_lsp;
 mod lsp_stdio_smoke;

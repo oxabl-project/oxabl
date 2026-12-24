@@ -91,6 +91,7 @@ mod include_widget_pool_cli;
 mod init_cli;
 mod input_frame_cli;
 mod integrity_cli;
+mod keyword_class_cli;
 #[cfg(unix)]
 mod large_inputs;
 mod lint0004_cli;
