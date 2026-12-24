@@ -2,6 +2,8 @@
 //! units that a signature keeps to compile, and whether a kept r-code is what
 //! the compiler gives now.
 
+use std::collections::BTreeSet;
+
 use super::oracle::{Oracle, Verdict};
 
 /// The `count` of `units` to compile: another choice for every `salt`, so that
@@ -44,6 +46,27 @@ pub fn compare(compiles: &[&[u8]], kept: &[u8], stamps: &[i32]) -> Verdict {
         Ok(oracle) => oracle.verdict(&blanked(kept, &places)),
         Err(why) => Verdict::NotComparable(why),
     }
+}
+
+/// Whether two r-codes name the same built-in generic types. The compiler
+/// leaves out the types that one builds on when its process met them before.
+pub fn same_generic_types(a: &[u8], b: &[u8]) -> bool {
+    generic_types(a) == generic_types(b)
+}
+
+/// Each name of a type of `Progress.Collections` in `rcode`, up to the zero
+/// byte that ends it.
+fn generic_types(rcode: &[u8]) -> BTreeSet<&[u8]> {
+    const PACKAGE: &[u8] = b"Progress.Collections.";
+    rcode
+        .split(|&byte| byte == 0)
+        .filter_map(|text| {
+            let at = text
+                .windows(PACKAGE.len())
+                .position(|part| part == PACKAGE)?;
+            Some(&text[at..])
+        })
+        .collect()
 }
 
 /// The offsets where `bytes` holds one of `stamps`, in either byte order.
@@ -119,6 +142,19 @@ mod tests {
             compare(&[a, b], &rcode(0, 1_798_054_256, "y"), &[1_798_054_260]),
             Verdict::Different(_)
         ));
+    }
+
+    #[test]
+    fn r_codes_that_name_other_generic_types_are_told_apart() {
+        const ITEMS: &str = "\u{1}Progress.Collections.HashMap<pkg.Item,pkg.Item>\0";
+        const SUPER: &str = "Progress.Collections.IMap<pkg.Item,pkg.Item>\0";
+        let of = |time, names: &str| rcode(time, 7, &format!("\0{names}pkg.Item\0"));
+
+        assert!(same_generic_types(&of(1, ITEMS), &of(2, ITEMS)));
+        assert!(same_generic_types(&of(1, ""), &of(2, "pkg.Other\0")));
+        let long = format!("{ITEMS}{SUPER}");
+        assert!(!same_generic_types(&of(1, ITEMS), &of(1, &long)));
+        assert!(!same_generic_types(&of(1, &long), &of(1, ITEMS)));
     }
 
     #[test]

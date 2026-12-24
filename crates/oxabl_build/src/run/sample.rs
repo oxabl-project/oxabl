@@ -8,7 +8,7 @@ use std::thread;
 use super::context::Ctx;
 use super::report::{Difference, SampleReport};
 use crate::verify::oracle::Verdict;
-use crate::verify::sample::{choose, compare};
+use crate::verify::sample::{choose, compare, same_generic_types};
 use crate::worker::{Definitions, Job, Pool, Restart, Worker, WorkerError};
 
 /// The compiles of each form by new processes that a unit gets before it
@@ -186,20 +186,32 @@ impl Confirmation<'_, '_> {
     /// and that the worker did not load, makes it longer. The kept r-code can
     /// have either form. One that has neither, of a unit whose forms differ,
     /// can come from a process that met some of the types, so it is not
-    /// comparable. `None`: the build was cancelled.
+    /// comparable. So is one that names other built-in generic types than the
+    /// compiles do: a type over a class of the workspace, which another unit
+    /// brings and no compile of this one. `None`: the build was cancelled.
     fn verdict(&mut self) -> Option<Verdict> {
         let (cold, verdict) = self.judge_form(Form::Cold)?;
         if !matches!(verdict, Verdict::Different(_)) {
             return Some(verdict);
         }
         let (warm, warmed) = self.judge_form(Form::Warm)?;
+        let one_form = same_form(&cold, &warm, self.stamps) && self.names_the_types_of(&cold);
         Some(match warmed {
-            Verdict::Different(_) if same_form(&cold, &warm, self.stamps) => verdict,
+            Verdict::Different(_) if one_form => verdict,
             Verdict::Different(_) => Verdict::NotComparable(
                 "its r-code depends on what the compiler process compiled before".to_string(),
             ),
             warmed => warmed,
         })
+    }
+
+    /// Whether the kept r-code names the built-in generic types that the first
+    /// of `compiles` names. A unit that does not compile names none.
+    fn names_the_types_of(&self, compiles: &[Compile]) -> bool {
+        match (compiles.first(), kept_rcode(self.ctx, self.unit)) {
+            (Some(Compile::Rcode(now)), Ok(kept)) => same_generic_types(now, &kept),
+            _ => true,
+        }
     }
 
     /// Compiles of one `form` until the kept r-code is one of them or enough
@@ -249,16 +261,20 @@ fn same_form(cold: &[Compile], warm: &[Compile], stamps: &[i32]) -> bool {
     }
 }
 
-fn judge(ctx: &Ctx<'_>, unit: u32, compiles: &[Compile], stamps: &[i32]) -> Verdict {
+/// The installed r-code of `unit`, or why there is none to compare.
+fn kept_rcode(ctx: &Ctx<'_>, unit: u32) -> Result<Vec<u8>, String> {
     let kept = ctx.infos[&unit]
         .expected
         .iter()
         .find(|expected| expected.staged.starts_with("r/"))
-        .map(|expected| std::fs::read(ctx.root.join(&expected.dest)));
-    let kept = match kept {
-        Some(Ok(kept)) => kept,
-        Some(Err(error)) => return Verdict::NotComparable(format!("cannot read it: {error}")),
-        None => return Verdict::NotComparable("it has no r-code".to_string()),
+        .ok_or("it has no r-code")?;
+    std::fs::read(ctx.root.join(&kept.dest)).map_err(|error| format!("cannot read it: {error}"))
+}
+
+fn judge(ctx: &Ctx<'_>, unit: u32, compiles: &[Compile], stamps: &[i32]) -> Verdict {
+    let kept = match kept_rcode(ctx, unit) {
+        Ok(kept) => kept,
+        Err(why) => return Verdict::NotComparable(why),
     };
     let mut rcodes: Vec<&[u8]> = Vec::with_capacity(compiles.len());
     for compile in compiles {

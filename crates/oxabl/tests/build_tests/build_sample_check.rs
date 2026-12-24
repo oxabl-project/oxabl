@@ -300,6 +300,38 @@ fn a_history_dependent_unit_that_matches_no_form_is_not_comparable() {
     assert!(holds(&rcode(&workspace, "src/a.p"), "another history"));
 }
 
+/// A process that met a generic type over a class of the workspace, in another
+/// unit, leaves names of types out of the r-code. No compile of the unit alone
+/// gives that form, and it is no fault of a signature.
+#[test]
+fn a_unit_that_names_other_generic_types_than_its_compiles_is_not_comparable() {
+    const OWN: &str = "\0Progress.Collections.HashMapIterator<pkg.Foo,pkg.Foo>\0";
+    const SUPER: &str = "Progress.Collections.IIterator<pkg.Foo>\0";
+    let named = |names: &str| json!({ "rcode": "binary", "rcode_salt": names });
+    let long = format!("{OWN}{SUPER}");
+    for (kept, now, different) in [
+        (OWN, long.as_str(), false),
+        (long.as_str(), OWN, false),
+        (OWN, &format!("{OWN}pkg.Foo\0"), true),
+    ] {
+        let workspace = built("", &["src/a.p"], "");
+        workspace.set_environment(&named(kept));
+        std::fs::remove_dir_all(workspace.path("build")).unwrap();
+        workspace.build().succeeded();
+        workspace.set_environment(&named(now));
+        workspace.write(CLASS, &foo("MESSAGE \"two\"."));
+
+        let (code, report, stderr) = build(&workspace);
+
+        assert_eq!(code, i32::from(different), "{now:?}: {report}{stderr}");
+        let sample = &report["sample"];
+        let found = sample["different"]["path"] == "src/a.p";
+        assert_eq!(found, different, "{now:?}: {report}{stderr}");
+        let unclear = sample["not_comparable"][0]["path"] == "src/a.p";
+        assert_eq!(unclear, !different, "{now:?}: {report}{stderr}");
+    }
+}
+
 #[test]
 fn a_unit_that_cannot_be_compared_is_compiled_and_said() {
     for (rcode, more) in [("binary", "/* FAKE-RCODE-VARIES */\n"), ("text", "")] {
