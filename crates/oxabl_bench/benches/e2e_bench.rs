@@ -34,9 +34,11 @@ use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use oxabl_bench::alloc::Counting;
-use oxabl_bench::generate::{Knobs, Preset, generate};
+use oxabl_bench::generate::{GenFile, Knobs, Preset, generate};
 use oxabl_bench::{bench, fixtures};
-use oxabl_pipeline::{FormatPipeline, LazyRawUnit, LintPipeline, PipelineConfig};
+use oxabl_pipeline::{
+    FormatPipeline, IncluderPools, LazyRawUnit, LintPipeline, PipelineConfig, SharedFacts,
+};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem};
 
 #[global_allocator]
@@ -77,6 +79,86 @@ fn check_walk(
         .iter()
         .map(|(path, source)| check_root(&lint, format, path, source).0)
         .sum()
+}
+
+/// The files of a generated workspace in memory.
+struct Generated {
+    fs: InMemoryFileSystem,
+    config: PipelineConfig,
+    roots: Vec<(PathBuf, String)>,
+    includes: Vec<(PathBuf, String)>,
+}
+
+/// A workspace that is small enough to check with the strict rules in a bench.
+fn strict_workspace(dir: &Path) -> Generated {
+    let workspace = generate(&Knobs {
+        programs: 10,
+        classes: 2,
+        ..Preset::Ci.knobs()
+    });
+    let (fs, mut config) = fixtures::in_memory(&workspace, dir);
+    config.lint_severities.base_mut().enable_group("strict");
+    let text = |file: &GenFile| (dir.join(&file.path), file.text.clone());
+    let roots = workspace.roots().map(text).collect();
+    let includes: Vec<(PathBuf, String)> = workspace
+        .files
+        .iter()
+        .filter(|file| file.path.ends_with(".i"))
+        .map(text)
+        .collect();
+    assert!(!includes.is_empty());
+    Generated {
+        fs,
+        config,
+        roots,
+        includes,
+    }
+}
+
+/// What `oxabl check` of a directory does with the strict rules: each root with
+/// the facts shared between them, then each include file alone, judged against
+/// its includers. The includer analysis runs on a thread of its own, which
+/// CodSpeed does not count.
+fn check_strict(dir: &Path, workspace: &Generated, format: &FormatPipeline) -> usize {
+    let Generated {
+        fs,
+        config,
+        roots,
+        includes,
+    } = workspace;
+    let paths: Vec<PathBuf> = roots.iter().map(|(path, _)| path.clone()).collect();
+    let fragments: Vec<PathBuf> = includes.iter().map(|(path, _)| path.clone()).collect();
+    let producers = LintPipeline::new(config, fs).deferred_producers(&paths, 1);
+    let facts = SharedFacts::default();
+    let pipeline = || {
+        LintPipeline::new(config, fs)
+            .with_deferred_producers(&producers)
+            .with_shared_facts(&facts)
+    };
+    let lint = pipeline();
+    let in_roots: usize = roots
+        .iter()
+        .map(|(path, source)| check_root(&lint, format, path, source).0)
+        .sum();
+    let pools = IncluderPools::new(
+        &paths,
+        &fragments,
+        1,
+        Some(dir.to_path_buf()),
+        &[],
+        pipeline,
+    );
+    pools.prepare();
+    let in_includes: usize = includes
+        .iter()
+        .map(|(path, source)| {
+            let result = lint.with_file(path).run_context_free(source);
+            let result = pools.judge(path, result);
+            assert!(result.failure().is_none(), "{}", path.display());
+            result.all().count()
+        })
+        .sum();
+    in_roots + in_includes
 }
 
 /// The parser fixtures that expand to themselves and format, repeated, as one
@@ -170,6 +252,14 @@ fn bench_check_and_format(c: &mut Criterion) {
             check_walk(&ws_config, &ws_fs, &ws_format, &roots)
         });
     }
+
+    let dir = Path::new("/gen");
+    let strict = strict_workspace(dir);
+    let strict_format = FormatPipeline::new(strict.config.style.clone());
+    assert!(check_strict(dir, &strict, &strict_format) > 0);
+    bench(&mut group, "check", "workspace_strict", || {
+        check_strict(dir, &strict, &strict_format)
+    });
 
     let (rep_fs, rep_config, rep_path, rep_source) = fixtures::repeated_include(60, 100);
     let rep = [(rep_path, rep_source)];
