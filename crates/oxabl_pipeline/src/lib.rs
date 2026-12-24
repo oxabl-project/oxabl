@@ -116,6 +116,7 @@ mod keyword_docs;
 mod layout;
 mod lint;
 mod navigate;
+mod once_per_path;
 mod outline;
 mod outline_includes;
 #[cfg(test)]
@@ -158,7 +159,7 @@ pub use hints::{FactsWanted, HintKinds, InlayHint, InlayKind};
 pub use includers::{IncluderPools, PoolVerdict};
 pub use layout::{MultiLayout, SchemaLayout, database_names, layout_changes, layout_of_base_files};
 pub use lint::{
-    Expansion, LintPipeline, LintResult, NotObserving, ObservedEdges, SharedRun,
+    Expansion, IncludeRuns, LintPipeline, LintResult, NotObserving, ObservedEdges, SharedRun,
     encrypted_root_diagnostics,
 };
 pub use navigate::{

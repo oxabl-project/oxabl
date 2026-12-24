@@ -3138,6 +3138,8 @@ fn run_check(
         }),
         ..Totals::default()
     };
+    // One for all workers: each has a pipeline of its own.
+    let include_runs = oxabl_pipeline::IncludeRuns::default();
     for (tasks, last) in [(&root_tasks, false), (&fragment_tasks, true)] {
         if last && let Some(builder) = totals.includers.take() {
             let _ = pass.includers.set(builder.finish());
@@ -3152,7 +3154,8 @@ fn run_check(
                     .with_branch_tracking(track_branches)
                     .with_deferred_producers(&producers)
                     .with_shared_facts(&facts)
-                    .with_class_catalog(&classes);
+                    .with_class_catalog(&classes)
+                    .with_include_runs(&include_runs);
                 match &summaries {
                     Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
                     None => handle,
