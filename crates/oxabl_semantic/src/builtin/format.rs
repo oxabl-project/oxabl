@@ -273,8 +273,10 @@ pub mod type_flags {
     pub const COMPLETE: u32 = 1 << 9;
     pub const PAGE_SHIFT: u32 = 10;
     pub const PAGE_MASK: u32 = 0b111;
+    /// A direct supertype is a .NET type, or another one that the table does not hold.
+    pub const OUTSIDE_SUPERTYPE: u32 = 1 << 13;
     /// The bits that no field uses: they must be zero.
-    pub const UNUSED: u32 = !((1 << 13) - 1);
+    pub const UNUSED: u32 = !((1 << 14) - 1);
 }
 
 /// The bits of `MemberFlags`.

@@ -144,13 +144,14 @@ fn builtin_reach(from: BuiltinTypeId, to: Option<BuiltinTypeId>) -> Reach {
     if to.is_some_and(|to| from.is_subtype_of(to)) {
         return Reach::Widens;
     }
-    // A type that does not load has its header from the documentation, which can name a
-    // supertype that the catalog does not hold (a .NET type): the chain past it is not
-    // known. A generic supertype is in the catalog, and so are its own supertypes.
-    let known = from.is_reflected()
-        && from
-            .ancestors()
-            .all(|ancestor| catalog.ty(ancestor).is_reflected());
+    // A type can have a supertype that the catalog does not hold (a .NET type): the chain
+    // past it is not known. Nor is the header of a type that does not load, which is from the
+    // documentation. A generic supertype is in the catalog, and so are its own supertypes.
+    let closed = |id: BuiltinTypeId| {
+        let ty = catalog.ty(id);
+        ty.is_reflected() && !ty.has_outside_supertype()
+    };
+    let known = closed(from.id()) && from.ancestors().all(closed);
     if known {
         Reach::DoesNot
     } else {

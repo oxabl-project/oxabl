@@ -190,6 +190,15 @@ fn word(base: &str, extent: ExtentModel, cx: &TypeCx<'_>) -> Result<TypeRefModel
     if base.bytes().all(|b| b.is_ascii_uppercase() || b == b'-') && !base.contains('.') {
         return Err(format!("`{base}` is a word that the catalog does not know"));
     }
+    if !cx.names.contains_key(&fold(base)) && crate::is_net_name(base) {
+        // A .NET array is one class name, which the ABL reads as an array.
+        return Ok(match base.strip_suffix("[]") {
+            Some(element) if extent == ExtentModel::Scalar => {
+                TypeRefModel::External(element.to_string(), ExtentModel::Indeterminate)
+            }
+            _ => TypeRefModel::External(base.to_string(), extent),
+        });
+    }
     Ok(TypeRefModel::Class(class_of(base, cx)?, extent))
 }
 

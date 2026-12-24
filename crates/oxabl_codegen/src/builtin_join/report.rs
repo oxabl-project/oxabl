@@ -29,10 +29,11 @@ pub enum Count {
     NestedArgumentReduced,
     CrawlSupertypeNotValid,
     CrawlSupertypeOutside,
+    TypesOfAnotherSource,
 }
 
 impl Count {
-    pub const ALL: [Count; 20] = [
+    pub const ALL: [Count; 21] = [
         Count::TypesReflected,
         Count::TypesNotLoaded,
         Count::TypesNotDocumented,
@@ -53,6 +54,7 @@ impl Count {
         Count::NestedArgumentReduced,
         Count::CrawlSupertypeNotValid,
         Count::CrawlSupertypeOutside,
+        Count::TypesOfAnotherSource,
     ];
 
     pub fn label(self) -> &'static str {
@@ -79,6 +81,7 @@ impl Count {
             Count::NestedArgumentReduced => "type-ref.nested-argument-reduced",
             Count::CrawlSupertypeNotValid => "crawl.supertype-not-valid-for-its-kind",
             Count::CrawlSupertypeOutside => "crawl.supertype-outside-the-catalog",
+            Count::TypesOfAnotherSource => "type.reflected-on-another-installation",
         }
     }
 }

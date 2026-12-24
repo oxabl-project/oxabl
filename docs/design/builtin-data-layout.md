@@ -43,13 +43,15 @@ Measured on the shipped blob, which is the join of the reflection of OpenEdge 12
 
 The codegen step `builtin-catalog-table` (`crates/oxabl_codegen/src/builtin_join/`) reads `resources/progress_builtin_reflected.json` and the crawl `resources/progress_builtin_classes.json`, joins them into one model (`oxabl_codegen::builtin_blob::CatalogModel`), and writes the model as the blob with the writer of "The writer". It also writes the report `resources/progress_builtin_join.txt`. The rule is in the data, not in a list of names: each case below is one branch of the join and one test with a synthetic catalog and crawl (`crates/oxabl_codegen/tests/builtin_join.rs`). The counts are from the committed report.
 
-**Reflection wins for every fact**: the signature, the modes, the extents, the access, the flags, the kind and the supertypes of a type that loads. The crawl gives the page and its form, the names of the type parameters, and the documentation-only rows. The join reads the reflected file strictly: an unknown key, another format, a type or a word that it does not know, or a release that is not of the version is an error and writes no file.
+**Reflection wins for every fact**: the signature, the modes, the extents, the access, the flags, the kind and the supertypes of a type that loads. The crawl gives the page and its form, the names of the type parameters, and the documentation-only rows. The join reads the reflected file strictly: an unknown key, another format, a type or a word that it does not know, a source that the file does not declare, or a release that is not of the version is an error and writes no file. A .NET type (a name that starts with `System.`) is the exception: a signature keeps its name, and as a supertype it sets `external_supertype`.
 
 | Case | Outcome | Count |
 | --- | --- | --- |
 | A documented type that loads | A type row, `documented`, `reflected`, with its page and its reflected members. | 1,204 |
 | A documented type that does not load | A type row, not `reflected`, not `complete`. Its members are documentation-only rows from the crawl. Its parent and interfaces come from the page, and only a name that is in the catalog and of the right kind is kept (a parent is a class, an interface of a type is an interface): a name that is not in the catalog (a .NET type) sets `external_supertype`. | 49 (185 rows; 19 names outside the catalog; 6 of the wrong kind) |
 | A type that loads and no page documents | A type row, not `documented`, with no member, and not `complete`. `unwritten_members` is set. | 6 |
+| A reflected type with a .NET supertype | The .NET type is not a parent or an interface of the row, and `external_supertype` is set, so the type and the types below it are not `complete`. A .NET enum needs no implicit enum row. | see the next row |
+| A type from another installation (`source`) | As any reflected type. | 0 |
 | A reflected member | Written, with its reflected signature. Every reflected overload of a name is written. The import already dropped each member that no page lists (see `builtin-catalog.md`, "The filter"). | 14,490 |
 | A reflected constructor | Written, named with the simple name of its type. | 1,441 |
 | A reflected enum value | Written with its number. | 713 |
@@ -129,7 +131,7 @@ One record for each type, as columns (`n_types`). A start column (`..._START`) h
 
 | Column | Width | Holds |
 | --- | --- | --- |
-| `TYPE_FLAGS` | `u16` | bits 0 and 1 the kind (class 0, interface 1, enum 2), 2 `abstract`, 3 `final`, 4 `flags_enum`, 5 `generic`, 6 `documented`, 7 `reflected`, 8 `can_new`, 9 `complete`, 10 to 12 the page form (0 to 4); bits 13 to 15 are zero |
+| `TYPE_FLAGS` | `u16` | bits 0 and 1 the kind (class 0, interface 1, enum 2), 2 `abstract`, 3 `final`, 4 `flags_enum`, 5 `generic`, 6 `documented`, 7 `reflected`, 8 `can_new`, 9 `complete`, 10 to 12 the page form (0 to 4), 13 a direct supertype outside the table; bits 14 and 15 are zero |
 | `TYPE_PARENT` | `u16` | the parent type, or none (`Progress.Lang.Object`, an interface) |
 | `TYPE_IFACE_START`, `IFACE` | `u16`, `u16` | the interfaces it implements or extends |
 | `TYPE_MEMBER_START` | `u16` (planar) | its own member rows (CSR into the member columns) |

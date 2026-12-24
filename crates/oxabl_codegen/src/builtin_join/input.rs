@@ -12,7 +12,40 @@ pub struct ReflectedFile {
     pub format: u32,
     pub openedge: String,
     pub proversion: String,
+    /// The other installations that a type can come from, by name.
+    #[serde(default)]
+    pub sources: BTreeMap<String, ReflectedSource>,
     pub types: Vec<ReflectedType>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReflectedSource {
+    pub openedge: String,
+    pub proversion: String,
+}
+
+impl ReflectedFile {
+    /// Each source that a type names is in `sources`, of the version of the file.
+    pub fn check_sources(&self) -> Result<(), String> {
+        for (name, source) in &self.sources {
+            if source.proversion != self.proversion
+                || !source.openedge.starts_with(&source.proversion)
+            {
+                return Err(format!(
+                    "the source `{name}` is not of the version {}",
+                    self.proversion
+                ));
+            }
+        }
+        for ty in &self.types {
+            let mut named = ty.source.iter().chain(&ty.tried);
+            if let Some(unknown) = named.find(|name| !self.sources.contains_key(*name)) {
+                return Err(format!("{}: no source `{unknown}` in the file", ty.name));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A loaded type has every list, and a type that does not load has `name`, `not_loaded` and
@@ -23,6 +56,11 @@ pub struct ReflectedType {
     pub name: String,
     pub complete: bool,
     pub not_loaded: Option<u32>,
+    /// The other installation that the facts come from.
+    pub source: Option<String>,
+    /// The other installations on which a type that does not load was tried too.
+    #[serde(default)]
+    pub tried: Vec<String>,
     pub kind: Option<String>,
     #[serde(default)]
     pub documented: bool,

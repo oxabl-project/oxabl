@@ -276,6 +276,7 @@ fn flags_of(parts: &Parts<'_>, id: usize) -> Result<u32, WriteError> {
         (ty.is_reflected, type_flags::REFLECTED),
         (can_new, type_flags::CAN_NEW),
         (is_complete(parts, id), type_flags::COMPLETE),
+        (ty.external_supertype, type_flags::OUTSIDE_SUPERTYPE),
     ] {
         if set {
             bits |= bit;

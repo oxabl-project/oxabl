@@ -21,6 +21,7 @@ count accessor.package-protected-written-as-protected 8
 count type-ref.nested-argument-reduced 4
 count crawl.supertype-not-valid-for-its-kind 6
 count crawl.supertype-outside-the-catalog 19
+count type.reflected-on-another-installation 0
 docs-only member.docs-only-newer-docs Progress.Database.VSTTableId StatBaseId
 docs-only member.docs-only-newer-docs Progress.Lang.Class GetAnnotation
 docs-only member.docs-only-newer-docs Progress.Lang.Class GetAnnotations
