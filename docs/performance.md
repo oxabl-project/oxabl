@@ -568,8 +568,8 @@ Most of the expanded text of a workspace is include text that another root expan
 | --- | --- | --- |
 | instructions (callgrind), `-j 1`, `medium` | 21.15 G | 19.32 G (−8.6%) |
 | user-space instructions (`perf_event_open`), `-j 1`, `erp` | 256.6 G | 231.6 G (−9.7%) |
-| CPU time, `-j 8`, `erp`, median of 9 | 31.9 s | 30.3 s |
-| peak RSS, `-j 8`, `erp`, median of 9 | 269 MB | 279 MB (+3.9%) |
+| CPU time, `-j 8`, `erp`, median of 9 | 31.0 s | 29.3 s (−5.4%) |
+| peak RSS, `-j 8`, `erp`, median of 9 | 278 MB | 289 MB (+4.2%) |
 
 The times are from a loaded 24-core host and only their order of size holds. One cache serves all threads. A hit takes a read lock and a hash and a compare of the region.
 
