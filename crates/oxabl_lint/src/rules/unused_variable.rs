@@ -496,6 +496,8 @@ mod tests {
     #[test]
     fn skip_list_interface_method_parameters() {
         let stmts = vec![stmt(StatementKind::Interface {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("I"),
             inherits: vec![],
             body: test_ast::stmts(&[stmt(StatementKind::Method {
@@ -521,6 +523,8 @@ mod tests {
     #[test]
     fn skip_list_abstract_method_parameters() {
         let stmts = vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("A"),
             inherits: None,
             implements: vec![],
@@ -549,6 +553,8 @@ mod tests {
         // Interface and Abstract are independent skip-list entries; both
         // fixtures must stay green under the rule.
         let stmts_iface = vec![stmt(StatementKind::Interface {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("I"),
             inherits: vec![],
             body: test_ast::stmts(&[stmt(StatementKind::Method {
@@ -572,6 +578,8 @@ mod tests {
         use oxabl_ast::{Expression, ExpressionKind};
         let use_p = Expression::new(ExpressionKind::Identifier(id("p")));
         let stmts = vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],

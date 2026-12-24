@@ -30,6 +30,14 @@ const SHAPES: &[(&str, &str)] = &[
         "USING Progress.Lang.*.\nCLASS app.Foo:\nEND CLASS.\n",
         "app.Foo",
     ),
+    (
+        "CLASS app.G<T AS Progress.Lang.Object> INHERITS app.Base<app.Target>:\nEND CLASS.\n",
+        "app.G",
+    ),
+    (
+        "INTERFACE app.I<T AS Progress.Lang.Object>:\nEND INTERFACE.\n",
+        "app.I",
+    ),
 ];
 
 #[test]

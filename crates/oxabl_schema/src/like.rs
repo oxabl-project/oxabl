@@ -14,7 +14,7 @@
 //!   primary index.
 //! - A table has one primary index. When none is marked, the first is.
 
-use oxabl_ast::{NamePool, TempTableIndex, UseIndex};
+use oxabl_ast::{NamePool, SortDirection, TempTableIndex, UseIndex};
 
 use crate::schema::{Index, Table};
 
@@ -28,6 +28,11 @@ pub struct EffectiveIndex {
     pub inactive: bool,
     /// The names of the fields, as written.
     pub fields: Vec<String>,
+    /// Whether each field sorts descending, in the order of `fields`. A
+    /// temp-table field with no direction of its own takes the direction of
+    /// the field before it (OpenEdge 12.8.9: `INDEX i a DESCENDING b` sorts
+    /// `b` descending too).
+    pub descending: Vec<bool>,
 }
 
 impl EffectiveIndex {
@@ -43,10 +48,12 @@ impl EffectiveIndex {
                 .iter()
                 .map(|part| part.display_name.clone())
                 .collect(),
+            descending: index.fields.iter().map(|part| !part.ascending).collect(),
         }
     }
 
     pub fn from_temp_table(index: &TempTableIndex, names: &NamePool) -> EffectiveIndex {
+        let mut descending = false;
         EffectiveIndex {
             name: names.get(index.name.name).to_owned(),
             primary: index.is_primary,
@@ -57,6 +64,16 @@ impl EffectiveIndex {
                 .fields
                 .iter()
                 .map(|field| names.get(field.name.name).to_owned())
+                .collect(),
+            descending: index
+                .fields
+                .iter()
+                .map(|field| {
+                    if let Some(direction) = field.direction {
+                        descending = direction == SortDirection::Descending;
+                    }
+                    descending
+                })
                 .collect(),
         }
     }

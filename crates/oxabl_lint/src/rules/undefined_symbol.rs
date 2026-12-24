@@ -1002,6 +1002,8 @@ mod tests {
             )))]),
         });
         let diags = analyze_and_lint(vec![stmt_n(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],

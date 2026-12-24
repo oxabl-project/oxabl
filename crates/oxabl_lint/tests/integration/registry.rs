@@ -81,6 +81,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
         .collect();
     let error = Severity::Error;
     let warning = Severity::Warning;
+    let info = Severity::Info;
     assert_eq!(
         rules,
         [
@@ -173,6 +174,18 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 warning
             ),
             ("DB010", "condition-always-false", "strict.access", warning),
+            ("DB011", "first-with-by", "strict.access", warning),
+            ("DB012", "walked-index-changed", "strict.access", warning),
+            ("DB013", "where-fails-early", "strict.access", warning),
+            ("DB014", "preselect-never-ends", "strict.access", warning),
+            (
+                "DB015",
+                "descending-inherited",
+                "strict.access",
+                Severity::Info
+            ),
+            ("DB016", "for-without-each", "strict.access", warning),
+            ("DB017", "not-on-indexed-logical", "strict.access", warning),
             ("NL001", "unknown-in-comparison", "strict.nulls", warning),
             ("NL002", "unknown-propagation", "strict.nulls", warning),
             ("NL003", "field-after-failed-find", "strict.nulls", warning),
@@ -203,6 +216,17 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 warning
             ),
             ("ABLSEC022", "credential-stored-plain", "security", warning),
+            ("PF001", "assign-when-order", "strict.pitfalls", warning),
+            ("PF002", "json-write-output", "strict.pitfalls", warning),
+            ("PF003", "empty-then", "strict.pitfalls", warning),
+            ("PF004", "run-surplus-parenthesis", "strict.pitfalls", error),
+            ("PF005", "app-error-without-number", "strict.pitfalls", info),
+            ("PF006", "buffer-compare-mode", "strict.pitfalls", warning),
+            ("PF007", "set-parameter-output", "strict.pitfalls", error),
+            ("PF008", "find-next-not-caught", "strict.pitfalls", warning),
+            ("PF009", "import-dynamic-extent", "strict.pitfalls", error),
+            ("PF010", "time-format-decimal", "strict.pitfalls", error),
+            ("HD006", "memptr-not-resized", "strict.handles", warning),
         ]
     );
     for rule in registry
@@ -271,7 +295,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_seven_strict_groups_schema_style_rename_security_and_rcode() {
+fn the_builtin_groups_are_default_eight_strict_groups_schema_style_rename_security_and_rcode() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -284,6 +308,7 @@ fn the_builtin_groups_are_default_seven_strict_groups_schema_style_rename_securi
             "strict.nulls",
             "strict.calls",
             "strict.integrity",
+            "strict.pitfalls",
             "schema",
             "style",
             "rename",
@@ -297,7 +322,7 @@ fn the_builtin_groups_are_default_seven_strict_groups_schema_style_rename_securi
         assert_eq!(group.toggleable, !is_default, "{}", group.name);
     }
     let registry = Registry::empty();
-    assert_eq!(registry.groups_selected_by("strict").len(), 7);
+    assert_eq!(registry.groups_selected_by("strict").len(), 8);
     assert_eq!(registry.groups_selected_by("STRICT.calls").len(), 1);
     assert!(registry.groups_selected_by("stri").is_empty());
 }

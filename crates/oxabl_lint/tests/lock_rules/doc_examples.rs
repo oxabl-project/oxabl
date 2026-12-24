@@ -55,7 +55,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         "{name}: the bad example gives no finding\n{}",
         blocks[0]
     );
-    let rules: [(&str, RuleFn); 20] = [
+    let rules: [(&str, RuleFn); 38] = [
         ("LK001", default_lock::run),
         ("LK002", lock_outlives_transaction::run),
         ("LK003", lock_upgrade_in_loop::run),
@@ -71,11 +71,29 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         ("DB008", oxabl_lint::class_buffer_moved::run),
         ("DB009", oxabl_lint::class_buffer_unpositioned::run),
         ("DB010", oxabl_lint::condition_false::run),
+        ("DB011", oxabl_lint::first_with_by::run),
+        ("DB012", oxabl_lint::walked_index_changed::run),
+        ("DB013", oxabl_lint::where_fails_early::run),
+        ("DB014", oxabl_lint::preselect_never_ends::run),
+        ("DB015", oxabl_lint::descending_inherited::run),
+        ("DB016", oxabl_lint::for_without_each::run),
+        ("DB017", oxabl_lint::not_on_indexed_logical::run),
         ("NL001", oxabl_lint::unknown_in_comparison::run),
         ("NL002", oxabl_lint::unknown_propagation::run),
         ("NL003", field_after_failed_find::run),
         ("NL004", oxabl_lint::nullable_db_field::run),
         ("NL005", oxabl_lint::missing_return::run),
+        ("PF001", oxabl_lint::assign_when_order::run),
+        ("PF002", oxabl_lint::json_write_output::run),
+        ("PF003", oxabl_lint::empty_then::run),
+        ("PF004", oxabl_lint::run_surplus_parenthesis::run),
+        ("PF005", oxabl_lint::app_error_without_number::run),
+        ("PF006", oxabl_lint::buffer_compare_mode::run),
+        ("PF007", oxabl_lint::set_parameter_output::run),
+        ("PF008", oxabl_lint::find_next_not_caught::run),
+        ("PF009", oxabl_lint::import_dynamic_extent::run),
+        ("PF010", oxabl_lint::time_format_decimal::run),
+        ("HD006", oxabl_lint::memptr_not_resized::run),
     ];
     for (other, f) in rules {
         let fixed = run(f, &blocks[1]);
@@ -271,5 +289,174 @@ fn db010_examples() {
         oxabl_lint::condition_false::run,
         Some(ACCESS_SCHEMA),
         include_str!("../../src/rules/condition_false.rs"),
+    );
+}
+
+#[test]
+fn db011_examples() {
+    examples_in(
+        "DB011",
+        oxabl_lint::first_with_by::run,
+        None,
+        include_str!("../../src/rules/first_with_by.rs"),
+    );
+}
+
+#[test]
+fn db012_examples() {
+    examples_in(
+        "DB012",
+        oxabl_lint::walked_index_changed::run,
+        None,
+        include_str!("../../src/rules/walked_index_changed.rs"),
+    );
+}
+
+#[test]
+fn db013_examples() {
+    examples_in(
+        "DB013",
+        oxabl_lint::where_fails_early::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/where_fails_early.rs"),
+    );
+}
+
+#[test]
+fn db014_examples() {
+    examples_in(
+        "DB014",
+        oxabl_lint::preselect_never_ends::run,
+        None,
+        include_str!("../../src/rules/preselect_never_ends.rs"),
+    );
+}
+
+#[test]
+fn db015_examples() {
+    examples_in(
+        "DB015",
+        oxabl_lint::descending_inherited::run,
+        None,
+        include_str!("../../src/rules/descending_inherited.rs"),
+    );
+}
+
+#[test]
+fn db016_examples() {
+    examples_in(
+        "DB016",
+        oxabl_lint::for_without_each::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/for_without_each.rs"),
+    );
+}
+
+#[test]
+fn db017_examples() {
+    examples_in(
+        "DB017",
+        oxabl_lint::not_on_indexed_logical::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/not_on_indexed_logical.rs"),
+    );
+}
+
+#[test]
+fn pf001_examples() {
+    examples(
+        "PF001",
+        oxabl_lint::assign_when_order::run,
+        include_str!("../../src/rules/assign_when_order.rs"),
+    );
+}
+
+#[test]
+fn pf002_examples() {
+    examples(
+        "PF002",
+        oxabl_lint::json_write_output::run,
+        include_str!("../../src/rules/json_write_output.rs"),
+    );
+}
+
+#[test]
+fn pf003_examples() {
+    examples(
+        "PF003",
+        oxabl_lint::empty_then::run,
+        include_str!("../../src/rules/empty_then.rs"),
+    );
+}
+
+#[test]
+fn pf004_examples() {
+    examples(
+        "PF004",
+        oxabl_lint::run_surplus_parenthesis::run,
+        include_str!("../../src/rules/run_surplus_parenthesis.rs"),
+    );
+}
+
+#[test]
+fn pf005_examples() {
+    examples(
+        "PF005",
+        oxabl_lint::app_error_without_number::run,
+        include_str!("../../src/rules/app_error_without_number.rs"),
+    );
+}
+
+#[test]
+fn pf006_examples() {
+    examples(
+        "PF006",
+        oxabl_lint::buffer_compare_mode::run,
+        include_str!("../../src/rules/buffer_compare_mode.rs"),
+    );
+}
+
+#[test]
+fn pf007_examples() {
+    examples(
+        "PF007",
+        oxabl_lint::set_parameter_output::run,
+        include_str!("../../src/rules/set_parameter_output.rs"),
+    );
+}
+
+#[test]
+fn pf008_examples() {
+    examples(
+        "PF008",
+        oxabl_lint::find_next_not_caught::run,
+        include_str!("../../src/rules/find_next_not_caught.rs"),
+    );
+}
+
+#[test]
+fn pf009_examples() {
+    examples(
+        "PF009",
+        oxabl_lint::import_dynamic_extent::run,
+        include_str!("../../src/rules/import_dynamic_extent.rs"),
+    );
+}
+
+#[test]
+fn pf010_examples() {
+    examples(
+        "PF010",
+        oxabl_lint::time_format_decimal::run,
+        include_str!("../../src/rules/time_format_decimal.rs"),
+    );
+}
+
+#[test]
+fn hd006_examples() {
+    examples(
+        "HD006",
+        oxabl_lint::memptr_not_resized::run,
+        include_str!("../../src/rules/memptr_not_resized.rs"),
     );
 }

@@ -42,9 +42,9 @@ pub mod xref_xml;
 pub use fields::MAX_FIELD_USES;
 pub use model::{
     Access, Effect, EffectUnknown, FieldAccess, FieldList, FieldSet, FieldUse, FindForm,
-    IndexChoice, IndexReason, IndexUnknown, Join, JoinKind, JoinOp, LoopKey, Op, RecordUse,
-    RecordUseKind, RowidKey, Shape, TableNameUse, TieBreak, UnansweredUse, UnitCall, UnitEffects,
-    UseIndexFault,
+    IndexChoice, IndexPart, IndexReason, IndexUnknown, Join, JoinKind, JoinOp, LoopKey, Negation,
+    NegationKind, Op, RecordUse, RecordUseKind, RowidKey, Shape, SortKey, TableNameUse, TieBreak,
+    UnansweredUse, UnitCall, UnitEffects, UseIndexFault,
 };
 
 use oxabl_ast::{
@@ -57,6 +57,7 @@ use oxabl_schema::{EffectiveTable, Schema, TableId, of_join_fields};
 use oxabl_scope::{FileScopes, ReadKind, Table, UnknownReason, UpdateKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use loop_key::LoopKeys;
 use phrase::Reader;
@@ -1269,6 +1270,7 @@ fn table_info(
                         word: false,
                         inactive: false,
                         components: Vec::new(),
+                        parts: Arc::from([]),
                     });
                 }
                 Rc::new(info)
@@ -1365,7 +1367,7 @@ fn of_fields(sides: &OfSides) -> Option<Vec<String>> {
 fn access_of(
     read: &oxabl_scope::RecordRead,
     phrase: &phrase::Phrase,
-    by: Vec<(u32, String)>,
+    by: Vec<phrase::ByItem>,
     reader: &Reader<'_>,
     scopes: &FileScopes,
     schema: Option<&Schema>,
@@ -1398,17 +1400,30 @@ fn access_of(
     let ctx = phrase_context(read, &info, reader, decls);
     // BY fields of the table, in order, up to the first that is not one.
     let mut by_fields = Vec::new();
-    for (at, b) in &by {
+    let mut sort = Vec::with_capacity(by.len());
+    let mut open = true;
+    for item in &by {
+        let (at, b) = (item.name_at, &item.name);
         let field = match b.rsplit_once('.') {
-            Some((q, f)) if ctx.own_qualifier(q, *at) => info.field(f),
+            Some((q, f)) if ctx.own_qualifier(q, at) => info.field(f),
             Some(_) => None,
-            None if !decls.variables.contains(&b.to_ascii_lowercase()) => info.field(b),
+            None if !b.is_empty() && !decls.variables.contains(&b.to_ascii_lowercase()) => {
+                info.field(b)
+            }
             None => None,
         };
-        match field {
-            Some(f) => by_fields.push(f.to_string()),
-            None => break,
+        open &= field.is_some();
+        if open && let Some(f) = field {
+            by_fields.push(f.to_string());
         }
+        sort.push(SortKey {
+            at: Span {
+                start: item.start,
+                end: item.end,
+            },
+            field: field.map(str::to_string),
+            descending: item.descending,
+        });
     }
     let search = Search {
         phrase,
@@ -1417,6 +1432,7 @@ fn access_of(
             ReadKind::For | ReadKind::Preselect | ReadKind::OpenQuery
         ),
         by: by_fields,
+        sort,
         of_fields,
     };
     select::choose(&ctx, &search)

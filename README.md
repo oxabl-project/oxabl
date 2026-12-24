@@ -130,12 +130,20 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - whole-index-scan
     - find-not-unique
     - unknown-use-index
+    - first-with-by
+    - walked-index-changed
+    - where-fails-early
+    - preselect-never-ends
+    - descending-inherited
+    - for-without-each
+    - not-on-indexed-logical
 - Handles and memory (strict.handles, HD)
     - handle-not-deleted
     - delete-not-in-finally
     - persistent-procedure-leak
     - memptr-not-freed
     - missing-widget-pool
+    - memptr-not-resized
 - Unknown values (strict.nulls, NL)
     - field-after-failed-find
     - unknown-in-comparison
@@ -153,6 +161,17 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - create-misses-mandatory
     - create-misses-unique-key
     - valexp-bypassed
+- Statements that do not do what they show (strict.pitfalls, PF)
+    - assign-when-order
+    - json-write-output
+    - empty-then
+    - run-surplus-parenthesis
+    - app-error-without-number
+    - buffer-compare-mode
+    - set-parameter-output
+    - find-next-not-caught
+    - import-dynamic-extent
+    - time-format-decimal
 - Style (style, ST)
     - abbreviated-schema-name
 - Schema (`.df` files, DF)
@@ -173,7 +192,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - Deltas (schema)
         - delta-drops-used-object
 
-The strict groups are off by default and in preview. The `style` group is off by default too, and `strict` does not turn it on. `enable = ["strict"]` in `[workspace.lint]` turns on all seven strict groups, or you can toggle each group on its own.
+The strict groups are off by default and in preview. The `style` group is off by default too, and `strict` does not turn it on. `enable = ["strict"]` in `[workspace.lint]` turns on all eight strict groups, or you can toggle each group on its own.
 
 ### Format
 
@@ -267,7 +286,8 @@ files = ["schema"]
 [workspace.lint]
 # Core rules are always on. "strict" turns on every strict.* group,
 # or name groups one at a time: strict.transactions, strict.locks,
-# strict.access, strict.handles, strict.nulls, strict.calls, strict.integrity.
+# strict.access, strict.handles, strict.nulls, strict.calls, strict.integrity,
+# strict.pitfalls.
 # "strict" does not turn on the "schema", "style" and "security" groups.
 enable = ["strict.locks", "strict.nulls"]
 unused-variable = "info"      # change one rule's severity, or "off"

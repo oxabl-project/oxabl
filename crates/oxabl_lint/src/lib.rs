@@ -73,6 +73,7 @@
 //! | HD003 | [`persistent_procedure_leak`] | `strict.handles`    | `RUN ... PERSISTENT SET h` that nothing deletes           |
 //! | HD004 | [`memptr_not_freed`]        | `strict.handles`      | `SET-SIZE(m) = n` with no `SET-SIZE(m) = 0`               |
 //! | HD005 | [`missing_widget_pool`]     | `strict.handles`      | dynamic objects with no widget pool scoped to the procedure |
+//! | HD006 | [`memptr_not_resized`]      | `strict.handles`      | `SET-SIZE(m) = n` on a MEMPTR that every path reaches already sized, which does nothing |
 //! | LK001 | [`default_lock`]            | `strict.locks`        | a database read with no lock phrase (`SHARE-LOCK`)        |
 //! | LK002 | [`lock_outlives_transaction`] | `strict.locks`      | a record still locked after its transaction, because the buffer scope is wider |
 //! | LK003 | [`lock_upgrade_in_loop`]    | `strict.locks`        | a `NO-LOCK` read upgraded to `EXCLUSIVE-LOCK` on every iteration |
@@ -90,6 +91,13 @@
 //! | DB008 | [`class_buffer_moved`]      | `strict.access`       | a class default buffer used after a method that positions it |
 //! | DB009 | [`class_buffer_unpositioned`] | `strict.access`     | a class default buffer read before the method positions it |
 //! | DB010 | [`condition_false`]           | `strict.access`     | a condition that is never true: `AVAILABLE` after `RELEASE`, or a literal `FALSE` |
+//! | DB011 | [`first_with_by`]             | `strict.access`     | a `FOR FIRST` or `FOR LAST` with a `BY` that its index does not give: the `BY` sorts nothing |
+//! | DB012 | [`walked_index_changed`]      | `strict.access`     | a `FOR EACH` that assigns a field of the index it walks, so a record can be read again |
+//! | DB013 | [`where_fails_early`]         | `strict.access`     | a `WHERE` call that can raise, behind a test of its variable that cannot guard it: the term is computed before the search |
+//! | DB014 | [`preselect_never_ends`]      | `strict.access`     | a `REPEAT` over a `PRESELECT` with `FIND NEXT ... NO-ERROR` and no way out: it never reaches the end of the list |
+//! | DB015 | [`descending_inherited`]      | `strict.access`     | a temp-table index component with no direction after a `DESCENDING` one: it is descending too (it has a fix) |
+//! | DB016 | [`for_without_each`]          | `strict.access`     | a `FOR` with a `WHERE` and no `EACH`, `FIRST` or `LAST` whose condition does not match a unique index in full |
+//! | DB017 | [`not_on_indexed_logical`]    | `strict.access`     | `NOT f` or `f <> YES` on a logical field that an index starts with: a negation brackets no index, `f = NO` does |
 //! | NL001 | [`unknown_in_comparison`]   | `strict.nulls`        | a local that may hold `?` in an ordering comparison or as a condition |
 //! | NL002 | [`unknown_propagation`]     | `strict.nulls`        | a local that may hold `?` in arithmetic whose result is stored or displayed |
 //! | NL003 | [`field_after_failed_find`] | `strict.nulls`        | a buffer field used after a `FIND ... NO-ERROR` that may have failed |
@@ -98,6 +106,16 @@
 //! | IG001 | [`create_misses_mandatory`] | `strict.integrity`    | a `CREATE` that leaves a mandatory field at its unknown initial value (error 110) |
 //! | IG002 | [`create_misses_unique_key`] | `strict.integrity`   | a `CREATE` that leaves every field of a unique index at its initial value (error 132 at the second record) |
 //! | IG003 | [`valexp_bypassed`]         | `strict.integrity`    | an assignment, `BUFFER-COPY` or `IMPORT` of a field with a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
+//! | PF001 | [`assign_when_order`]       | `strict.pitfalls`     | a `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets |
+//! | PF002 | [`json_write_output`] | `strict.pitfalls` | `Write(OUTPUT lc)` of a `JsonObject`, `JsonArray` or `JsonConstruct`, which fails for a long document |
+//! | PF003 | [`empty_then`] | `strict.pitfalls` | a `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block |
+//! | PF004 | [`run_surplus_parenthesis`] | `strict.pitfalls` | a `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument |
+//! | PF005 | [`app_error_without_number`] | `strict.pitfalls` | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message |
+//! | PF006 | [`buffer_compare_mode`] | `strict.pitfalls` | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out |
+//! | PF007 | [`set_parameter_output`] | `strict.pitfalls` | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable |
+//! | PF008 | [`find_next_not_caught`] | `strict.pitfalls` | `FIND NEXT` or `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, which raises ENDKEY that no `CATCH` sees |
+//! | PF009 | [`import_dynamic_extent`] | `strict.pitfalls` | `IMPORT` of a whole array declared with `EXTENT` and no number, which gives every element the first value |
+//! | PF010 | [`time_format_decimal`] | `strict.pitfalls` | `STRING` of a `DECIMAL` with a time format such as `HH:MM:SS`, which raises error 148 |
 //! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
 //! | ABLSEC017 | [`triggers_disabled`]   | `security`            | `DISABLE TRIGGERS` for a table that has a schema trigger which the statement switches off |
 //! | ABLSEC018 | [`metaschema_write`]    | `security`            | a create, update or delete of a record of `_User` or another metaschema table |
@@ -150,25 +168,33 @@ pub use registry::{
 pub use rules::{
     ABLSEC017, ABLSEC018, ABLSEC019, ABLSEC020, ABLSEC021, ABLSEC022, CL001, CL002, CL003, CL004,
     CL005, CL006, CL007, CL008, CL009, CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002,
-    DB005, DB006, DB007, DB008, DB009, DB010, HD001, HD002, HD003, HD004, HD005, IG001, IG002,
-    IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008,
-    LINT0009, LINT0010, LINT0011, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005,
-    ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
-    assigned_but_never_read, block_var_used_outside, break_group_skipped, class_buffer_moved,
-    class_buffer_unpositioned, class_contracts, class_name, computed_event_name, condition_false,
-    create_misses_mandatory, create_misses_unique_key, credential_stored_plain,
-    database_ambiguous_table, default_lock, delete_not_in_finally, dynamic_invoke,
-    extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
-    handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
-    lock_upgrade_in_loop, locked_never_true, member_call_mismatch, memptr_not_freed,
-    metaschema_write, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
-    output_overwritten, persistent_procedure_leak, procedure_wide_transaction, run_value,
-    scope_widened, sensitive_field_logged, sensitive_field_serialized, shared_state,
-    signature_mismatch, super_procedure, table_write_policy, transaction_spans_call,
-    transaction_spans_ui, triggers_disabled, type_mismatch_assignment, undefined_symbol,
-    unfollowed_handle_call, unknown_in_comparison, unknown_member, unknown_propagation,
-    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
+    DB005, DB006, DB007, DB008, DB009, DB010, DB011, DB012, DB013, DB014, DB015, DB016, DB017,
+    HD001, HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004,
+    LINT0005, LINT0006, LINT0007, LINT0008, LINT0009, LINT0010, LINT0011, LK001, LK002, LK003,
+    LK004, NL001, NL002, NL003, NL004, NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006,
+    abbreviated_schema_name, assigned_but_never_read, block_var_used_outside, break_group_skipped,
+    class_buffer_moved, class_buffer_unpositioned, class_contracts, class_name,
+    computed_event_name, condition_false, create_misses_mandatory, create_misses_unique_key,
+    credential_stored_plain, database_ambiguous_table, default_lock, delete_not_in_finally,
+    descending_inherited, dynamic_invoke, extent_out_of_range, field_after_failed_find,
+    find_in_loop, find_not_unique, first_with_by, for_without_each, handle_not_deleted,
+    implicit_transaction, lob_field_misuse, lock_outlives_transaction, lock_upgrade_in_loop,
+    locked_never_true, member_call_mismatch, memptr_not_freed, metaschema_write, missing_no_undo,
+    missing_return, missing_widget_pool, not_on_indexed_logical, nullable_db_field,
+    output_overwritten, persistent_procedure_leak, preselect_never_ends,
+    procedure_wide_transaction, run_value, scope_widened, sensitive_field_logged,
+    sensitive_field_serialized, shared_state, signature_mismatch, super_procedure,
+    table_write_policy, transaction_spans_call, transaction_spans_ui, triggers_disabled,
+    type_mismatch_assignment, undefined_symbol, unfollowed_handle_call, unknown_in_comparison,
+    unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
+    unresolved_call, unused_variable, valexp_bypassed, walked_index_changed, where_fails_early,
     whole_index_scan,
+};
+pub use rules::{
+    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
+    run_surplus_parenthesis, set_parameter_output, time_format_decimal,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

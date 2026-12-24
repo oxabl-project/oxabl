@@ -51,8 +51,13 @@ The lock, scope and transaction hints must never say something that the strict
 rules do not. So the hints do not compute the facts again, and they do not
 select them again. The index hint has no rule to agree with: no rule reports
 index choices alone, so it comes from the effects analysis, and needs no rule.
-Its tooltip says that no lint rule reports it. The tests compare it with
-`oxabl explain --json`, which names the same index.
+Its tooltip says that no lint rule reports it, except for two cases: a search
+that `whole-index-scan` (DB002) reports reads the whole index, and a search with
+a negation of a logical field that `not-on-indexed-logical` (DB017) reports gets
+a tooltip that names that rule. Each case is a flag of the hint, from the same
+function that the rule uses (`whole_scan`, `is_reported`), so the hint and the
+finding agree. The tests compare the hint with `oxabl explain --json`, which
+names the same index.
 
 - Each rule that a kind follows has a selection function: `reported_reads`
   (LK001), `reported_scopes` (TX005), `reported_blocks` (TX001) and

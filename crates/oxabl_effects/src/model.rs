@@ -1,5 +1,7 @@
 //! The data model: effects, index choices, units and their calls.
 
+use std::sync::Arc;
+
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, UnitId, UnitKind};
 use oxabl_index::calls::{CallKind, CallTarget};
@@ -156,6 +158,77 @@ pub struct IndexChoice {
     /// every component (the fields of an `OF` join included): a `FIND` finds
     /// at most one record.
     pub unique_match: bool,
+    /// The components of the index, in order.
+    pub parts: Arc<[IndexPart]>,
+    /// The fields (folded) that the criteria match by equality, an `OF` join
+    /// included.
+    pub fixed: Vec<Arc<str>>,
+    /// The `BY` and `BREAK BY` items of a `FOR`, `PRESELECT` or `OPEN QUERY`,
+    /// in order. Empty for a `FIND` and a `CAN-FIND`, and for the records
+    /// after the first of a `FOR`.
+    pub sort: Vec<SortKey>,
+    /// `NOT f` and `f <> YES` terms of the criteria, which bracket no index.
+    pub negated: Vec<Negation>,
+}
+
+impl IndexChoice {
+    /// Whether the criteria match `field` (folded) by equality.
+    pub fn fixes(&self, field: &str) -> bool {
+        self.fixed.iter().any(|f| **f == *field)
+    }
+}
+
+/// One component of an index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexPart {
+    /// The folded field name.
+    pub field: String,
+    pub descending: bool,
+}
+
+/// One `BY` item of a record phrase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    /// The item, from its `BY` to its end, `DESCENDING` included.
+    pub at: Span,
+    /// The folded field of the phrase's table, `None` for an expression or a
+    /// name that is not a field of it.
+    pub field: Option<String>,
+    pub descending: bool,
+}
+
+/// How a term of the criteria negates a logical field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NegationKind {
+    /// `NOT f`.
+    Not,
+    /// `f <> c` for the logical constant `c` (`YES`, `NO`, `TRUE`, `FALSE`),
+    /// which is the value of `c`.
+    NotEqual(bool),
+}
+
+/// A term `NOT f` or `f <> c` of the criteria, in which `f` is a field of the
+/// phrase's table. Such a term brackets no index, whatever the indexes are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Negation {
+    pub kind: NegationKind,
+    /// The folded field name.
+    pub field: String,
+    /// The term, from its first to its last token.
+    pub at: Span,
+    /// The index that `f = c` would bracket with more equality matches than
+    /// the search gets now; `None` when no index of the table gives more, and
+    /// when `USE-INDEX` names the index.
+    pub gain: Option<NegationGain>,
+}
+
+/// What an equality match on a negated logical field would bracket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NegationGain {
+    /// The index, as defined.
+    pub index: String,
+    /// Its leading components that the criteria would match by equality.
+    pub equality: u8,
 }
 
 /// Why the model does not name an index.
@@ -192,9 +265,6 @@ pub enum IndexUnknown {
     /// `USE-INDEX` names a prefix of several indexes of the table. The
     /// compiler's choice is not known to the model.
     AmbiguousIndex,
-    /// `NOT f` for a logical field `f` of the phrase's table. The compiler may
-    /// bracket an index that starts with `f`; the model does not know.
-    LogicalField,
     /// The table may be a record that an unread superclass defines instead of
     /// the table of the schema, so the search may not be a search of it.
     UnplacedTable,
@@ -215,7 +285,6 @@ impl IndexUnknown {
             IndexUnknown::NoWordIndex => "no-word-index",
             IndexUnknown::UnresolvedName => "unresolved-name",
             IndexUnknown::AmbiguousIndex => "ambiguous-index",
-            IndexUnknown::LogicalField => "logical-field",
             IndexUnknown::UnplacedTable => "unplaced-table",
         }
     }

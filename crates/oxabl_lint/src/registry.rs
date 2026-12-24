@@ -16,25 +16,33 @@ use crate::df::DfInput;
 use crate::rules::{
     ABLSEC017, ABLSEC018, ABLSEC019, ABLSEC020, ABLSEC021, ABLSEC022, CL001, CL002, CL003, CL004,
     CL005, CL006, CL007, CL008, CL009, CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002,
-    DB005, DB006, DB007, DB008, DB009, DB010, HD001, HD002, HD003, HD004, HD005, IG001, IG002,
-    IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008,
-    LINT0009, LINT0010, LINT0011, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005,
-    ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
-    assigned_but_never_read, block_var_used_outside, break_group_skipped, class_buffer_moved,
-    class_buffer_unpositioned, class_contracts, class_name, computed_event_name, condition_false,
-    create_misses_mandatory, create_misses_unique_key, credential_stored_plain,
-    database_ambiguous_table, default_lock, delete_not_in_finally, dynamic_invoke,
-    extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
-    handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
-    lock_upgrade_in_loop, locked_never_true, member_call_mismatch, memptr_not_freed,
-    metaschema_write, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
-    output_overwritten, persistent_procedure_leak, procedure_wide_transaction, run_value,
-    scope_widened, sensitive_field_logged, sensitive_field_serialized, shared_state,
-    signature_mismatch, super_procedure, table_write_policy, transaction_spans_call,
-    transaction_spans_ui, triggers_disabled, type_mismatch_assignment, undefined_symbol,
-    unfollowed_handle_call, unknown_in_comparison, unknown_member, unknown_propagation,
-    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
+    DB005, DB006, DB007, DB008, DB009, DB010, DB011, DB012, DB013, DB014, DB015, DB016, DB017,
+    HD001, HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004,
+    LINT0005, LINT0006, LINT0007, LINT0008, LINT0009, LINT0010, LINT0011, LK001, LK002, LK003,
+    LK004, NL001, NL002, NL003, NL004, NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006,
+    abbreviated_schema_name, assigned_but_never_read, block_var_used_outside, break_group_skipped,
+    class_buffer_moved, class_buffer_unpositioned, class_contracts, class_name,
+    computed_event_name, condition_false, create_misses_mandatory, create_misses_unique_key,
+    credential_stored_plain, database_ambiguous_table, default_lock, delete_not_in_finally,
+    descending_inherited, dynamic_invoke, extent_out_of_range, field_after_failed_find,
+    find_in_loop, find_not_unique, first_with_by, for_without_each, handle_not_deleted,
+    implicit_transaction, lob_field_misuse, lock_outlives_transaction, lock_upgrade_in_loop,
+    locked_never_true, member_call_mismatch, memptr_not_freed, metaschema_write, missing_no_undo,
+    missing_return, missing_widget_pool, not_on_indexed_logical, nullable_db_field,
+    output_overwritten, persistent_procedure_leak, preselect_never_ends,
+    procedure_wide_transaction, run_value, scope_widened, sensitive_field_logged,
+    sensitive_field_serialized, shared_state, signature_mismatch, super_procedure,
+    table_write_policy, transaction_spans_call, transaction_spans_ui, triggers_disabled,
+    type_mismatch_assignment, undefined_symbol, unfollowed_handle_call, unknown_in_comparison,
+    unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
+    unresolved_call, unused_variable, valexp_bypassed, walked_index_changed, where_fails_early,
     whole_index_scan,
+};
+use crate::rules::{
+    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
+    run_surplus_parenthesis, set_parameter_output, time_format_decimal,
 };
 use crate::shared::RunShared;
 
@@ -61,6 +69,8 @@ pub mod groups {
     pub const SCHEMA: &str = "schema";
     /// Records that break mandatory fields, unique keys and validation (`IG`).
     pub const STRICT_INTEGRITY: &str = "strict.integrity";
+    /// Statements that compile and do not do what they show (`PF`).
+    pub const STRICT_PITFALLS: &str = "strict.pitfalls";
     /// How database names are written (`ST`).
     pub const STYLE: &str = "style";
     /// What a program may do to the database and its sensitive data (`ABLSEC`).
@@ -626,6 +636,10 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
         groups::STRICT_INTEGRITY,
         "Records that break mandatory fields, unique keys and validation.",
     ),
+    RuleGroup::opt_in(
+        groups::STRICT_PITFALLS,
+        "Statements that compile and do not do what they show.",
+    ),
     RuleGroup::opt_in(groups::SCHEMA, "Design rules for .df schema files."),
     RuleGroup::opt_in(groups::STYLE, "How database names are written."),
     RuleGroup::opt_in(
@@ -1120,6 +1134,99 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .reported_at_use_site(),
         body: Body::Shared(condition_false::check_shared),
     },
+    FnRule {
+        meta: RuleMeta::new(
+            DB011,
+            first_with_by::NAME,
+            first_with_by::GROUP,
+            first_with_by::DESCRIPTION,
+        )
+        .with_default_severity(first_with_by::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(first_with_by::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            DB012,
+            walked_index_changed::NAME,
+            walked_index_changed::GROUP,
+            walked_index_changed::DESCRIPTION,
+        )
+        .with_default_severity(walked_index_changed::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(walked_index_changed::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            DB013,
+            where_fails_early::NAME,
+            where_fails_early::GROUP,
+            where_fails_early::DESCRIPTION,
+        )
+        .with_default_severity(where_fails_early::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Calls(|program, sem, ctx, _| where_fails_early::run(program, sem, ctx)),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            DB014,
+            preselect_never_ends::NAME,
+            preselect_never_ends::GROUP,
+            preselect_never_ends::DESCRIPTION,
+        )
+        .with_default_severity(preselect_never_ends::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Calls(|program, _sem, ctx, shared| {
+            preselect_never_ends::check_shared(program, ctx, shared)
+        }),
+    },
+    FnRule::new(
+        RuleMeta::new(
+            DB015,
+            descending_inherited::NAME,
+            descending_inherited::GROUP,
+            descending_inherited::DESCRIPTION,
+        )
+        .with_default_severity(descending_inherited::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        descending_inherited::run,
+    ),
+    FnRule {
+        meta: RuleMeta::new(
+            DB016,
+            for_without_each::NAME,
+            for_without_each::GROUP,
+            for_without_each::DESCRIPTION,
+        )
+        .with_default_severity(for_without_each::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(for_without_each::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            DB017,
+            not_on_indexed_logical::NAME,
+            not_on_indexed_logical::GROUP,
+            not_on_indexed_logical::DESCRIPTION,
+        )
+        .with_default_severity(not_on_indexed_logical::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(not_on_indexed_logical::check_shared),
+    },
     FnRule::over_null_values(
         RuleMeta::new(
             NL001,
@@ -1314,6 +1421,99 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .context_free()
         .reported_at_use_site(),
         body: Body::FieldShared(credential_stored_plain::check_shared),
+    },
+    strict_rule(
+        PF001,
+        assign_when_order::NAME,
+        assign_when_order::GROUP,
+        assign_when_order::DESCRIPTION,
+        assign_when_order::DEFAULT_SEVERITY,
+        assign_when_order::run,
+    ),
+    strict_rule(
+        PF002,
+        json_write_output::NAME,
+        json_write_output::GROUP,
+        json_write_output::DESCRIPTION,
+        json_write_output::DEFAULT_SEVERITY,
+        json_write_output::run,
+    ),
+    strict_rule(
+        PF003,
+        empty_then::NAME,
+        empty_then::GROUP,
+        empty_then::DESCRIPTION,
+        empty_then::DEFAULT_SEVERITY,
+        empty_then::run,
+    ),
+    strict_rule(
+        PF004,
+        run_surplus_parenthesis::NAME,
+        run_surplus_parenthesis::GROUP,
+        run_surplus_parenthesis::DESCRIPTION,
+        run_surplus_parenthesis::DEFAULT_SEVERITY,
+        run_surplus_parenthesis::run,
+    ),
+    strict_rule(
+        PF005,
+        app_error_without_number::NAME,
+        app_error_without_number::GROUP,
+        app_error_without_number::DESCRIPTION,
+        app_error_without_number::DEFAULT_SEVERITY,
+        app_error_without_number::run,
+    ),
+    strict_rule(
+        PF006,
+        buffer_compare_mode::NAME,
+        buffer_compare_mode::GROUP,
+        buffer_compare_mode::DESCRIPTION,
+        buffer_compare_mode::DEFAULT_SEVERITY,
+        buffer_compare_mode::run,
+    ),
+    strict_rule(
+        PF007,
+        set_parameter_output::NAME,
+        set_parameter_output::GROUP,
+        set_parameter_output::DESCRIPTION,
+        set_parameter_output::DEFAULT_SEVERITY,
+        set_parameter_output::run,
+    ),
+    strict_rule(
+        PF008,
+        find_next_not_caught::NAME,
+        find_next_not_caught::GROUP,
+        find_next_not_caught::DESCRIPTION,
+        find_next_not_caught::DEFAULT_SEVERITY,
+        find_next_not_caught::run,
+    ),
+    strict_rule(
+        PF009,
+        import_dynamic_extent::NAME,
+        import_dynamic_extent::GROUP,
+        import_dynamic_extent::DESCRIPTION,
+        import_dynamic_extent::DEFAULT_SEVERITY,
+        import_dynamic_extent::run,
+    ),
+    strict_rule(
+        PF010,
+        time_format_decimal::NAME,
+        time_format_decimal::GROUP,
+        time_format_decimal::DESCRIPTION,
+        time_format_decimal::DEFAULT_SEVERITY,
+        time_format_decimal::run,
+    ),
+    FnRule {
+        meta: RuleMeta::new(
+            HD006,
+            memptr_not_resized::NAME,
+            memptr_not_resized::GROUP,
+            memptr_not_resized::DESCRIPTION,
+        )
+        .with_default_severity(memptr_not_resized::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(memptr_not_resized::check_shared),
     },
 ];
 

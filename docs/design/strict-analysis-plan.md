@@ -78,8 +78,8 @@ of the dependency edge set.
 
 ## Rule catalog
 
-Six opt-in groups, each enabled independently: `strict.transactions`, `strict.locks`,
-`strict.access`, `strict.handles`, `strict.nulls`, `strict.calls`. A rule defaults to warning and
+Eight opt-in groups, each enabled independently: `strict.transactions`, `strict.locks`,
+`strict.access`, `strict.handles`, `strict.nulls`, `strict.calls`, `strict.integrity`, `strict.pitfalls`. A rule defaults to warning and
 becomes an error only after its false-positive rate on a large real corpus is under 5%.
 
 | Code | Rule | Detects | Autofix |
@@ -102,6 +102,13 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | DB008 | class-buffer-moved | A class default buffer used after a call of a method of the class that positions it | No |
 | DB009 | class-buffer-unpositioned | A class default buffer tested or read before the method positions it | No |
 | DB010 | condition-always-false | A condition that is never true: AVAILABLE after RELEASE, or a literal FALSE | No |
+| DB011 | first-with-by | FOR FIRST or FOR LAST with a BY that its index does not give | No |
+| DB012 | walked-index-changed | A `FOR EACH` that assigns a field of the index it walks, so a record can be read again | No |
+| DB013 | where-fails-early | A `WHERE` call that can raise, behind a test of its variable that cannot guard it: the term is computed before the search | No |
+| DB014 | preselect-never-ends | A `REPEAT` over a `PRESELECT` with `FIND NEXT ... NO-ERROR` and no way out | No |
+| DB015 | descending-inherited | A temp-table index component with no direction after a `DESCENDING` one, which is descending too | Yes, `Add DESCENDING` |
+| DB016 | for-without-each | `FOR` with a `WHERE` and no `EACH`, `FIRST` or `LAST` whose condition does not match a unique index in full | No |
+| DB017 | not-on-indexed-logical | `NOT f` or `f <> YES` on a logical field that an index starts with: a negation brackets no index, `f = NO` does | No |
 | DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
 | DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |
@@ -109,6 +116,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | HD003 | persistent-procedure-leak | `RUN PERSISTENT` without a matching `DELETE PROCEDURE` or owner | No |
 | HD004 | memptr-not-freed | `SET-SIZE` greater than zero without `SET-SIZE` 0 | No |
 | HD005 | missing-widget-pool | Dynamic objects created with no widget pool scoped to the procedure | Yes |
+| HD006 | memptr-not-resized | `SET-SIZE(m) = n` on a local MEMPTR that every path reaches already sized and not set to 0 | No |
 | NL001 | unknown-in-comparison | Possibly-unknown value in a comparison or `IF` condition | No |
 | NL002 | unknown-propagation | Possibly-unknown value in arithmetic or string concatenation | No |
 | NL003 | field-after-failed-find | Buffer field used after `FIND NO-ERROR` without an `AVAILABLE` check | No |
@@ -120,6 +128,16 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | CL004 | unresolved-call | `RUN` target not found on PROPATH | No |
 | CL005 | shared-state | `NEW SHARED` or `SHARED` variables, buffers, frames, streams | No |
 | CL015 | output-overwritten | An OUTPUT argument overwritten on every path before it is read | No |
+| PF001 | assign-when-order | A `WHEN` of an `ASSIGN` that reads a value which an earlier pair of the same `ASSIGN` sets | No |
+| PF002 | json-write-output | `Write(OUTPUT lc)` of a JSON object, array or construct, which fails for a long document | No |
+| PF003 | empty-then | A `THEN` or `ELSE` with no statement, followed by `END`, which closes the enclosing block | No |
+| PF004 | run-surplus-parenthesis | A `RUN` whose argument list is followed by a surplus `)`, which the compiler reads as a compile-time argument: an internal procedure stops with error 5534, an external program with r-code and no source with error 14427 | No |
+| PF005 | app-error-without-number | `NEW AppError("msg")` with one argument, which sets `ReturnValue` and no message | No |
+| PF006 | buffer-compare-mode | `BUFFER-COMPARE` with a string that is no mode in the place of the mode, such as the list of fields to leave out | No |
+| PF007 | set-parameter-output | `SET-PARAMETER` of a `CALL` object with mode `OUTPUT` or `INPUT-OUTPUT` and a value that is no variable | No |
+| PF008 | find-next-not-caught | `FIND NEXT` or `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, which raises ENDKEY that no `CATCH` sees | No |
+| PF009 | import-dynamic-extent | `IMPORT` of a whole array declared with `EXTENT` and no number, which gives every element the first value | No |
+| PF010 | time-format-decimal | `STRING` of a `DECIMAL` with a time format such as `HH:MM:SS`, which raises error 148 | No |
 
 Deferred: reference cycles between OO objects (ABL uses reference counting, so cycles leak). This
 needs whole-program type flow and comes after the rest.

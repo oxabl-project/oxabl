@@ -208,6 +208,25 @@ Class A.B.Cust [FINAL] @"A.B.Cust"
     );
 }
 
+/// OpenEdge 12.8.9 refuses a generic declaration; the outline names the class
+/// by what comes before the type arguments.
+#[test]
+fn a_generic_header_gives_the_bare_name() {
+    let src = "CLASS app.G<T AS Progress.Lang.Object> INHERITS app.Base<app.Target> FINAL:\n\
+               METHOD PUBLIC VOID Put(INPUT item AS T):\nEND METHOD.\n\
+               END CLASS.\n";
+    assert_tree(
+        src,
+        r#"
+Class app.G [FINAL] @"app.G"
+  Method Put [PUBLIC VOID] @"Put"
+    Parameter item [INPUT T] @"item"
+"#,
+    );
+    let src = "INTERFACE app.I<T AS Progress.Lang.Object> INHERITS app.J<T>:\nEND INTERFACE.\n";
+    assert_tree(src, "Interface app.I @\"app.I\"");
+}
+
 #[test]
 fn abstract_class_and_method_details() {
     let src = "CLASS Shape ABSTRACT:\n\

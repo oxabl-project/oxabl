@@ -457,7 +457,7 @@ fn buffer_compare(
         .fields
         .iter()
         .filter(|f| target_info.exact_at(f).is_some())
-        .map(String::as_str)
+        .map(|f| &**f)
         .collect();
     let kept = |f: &str| match &written {
         Written::All => true,
@@ -558,11 +558,11 @@ fn copied_fields(
         }
         Written::Only(names) => named(names),
     };
-    let in_source: FxHashSet<&str> = source.fields.iter().map(String::as_str).collect();
+    let in_source: FxHashSet<&str> = source.fields.iter().map(|f| &**f).collect();
     let copied: Vec<usize> = candidates
         .iter()
         .copied()
-        .filter(|&i| in_source.contains(target.fields[i].as_str()))
+        .filter(|&i| in_source.contains(&*target.fields[i]))
         .collect();
     if copied.len() == candidates.len() {
         return list_of(written, Some(target));

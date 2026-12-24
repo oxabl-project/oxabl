@@ -17,8 +17,9 @@ use oxabl_ast::{
     PropertyDef, QueryRecord, RunArgList, RunArgument, RunTarget, SkippedTail, SortDirection, Span,
     StatementKind, StmtId, StmtList, StreamDirection, StreamOperation, StreamTarget, StringLiteral,
     SubscribeTarget, TempTableDef, TempTableField, TempTableIndex, TriggerAssignParam,
-    TriggerProcedureDef, TriggerReferencing, TypeSource, UseIndex, UsingSource, WhenBranch,
-    WidgetQualifier, WidgetRef, WidgetTrigger, XmlSerializeOptions,
+    TriggerProcedureDef, TriggerReferencing, TypeArgsId, TypeArgument, TypeArguments, TypeSource,
+    UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger,
+    XmlSerializeOptions,
 };
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
@@ -7057,6 +7058,118 @@ impl Parser<'_> {
         }
     }
 
+    /// Reads the `<...>` after a supertype name in a CLASS or INTERFACE header
+    /// into `arguments`. The header keeps the bare name of the supertype, and
+    /// the arguments go to the model on their own.
+    fn read_supertype_arguments(&mut self, arguments: &mut Vec<TypeArgument>) {
+        if self.check(Kind::LessThan) {
+            arguments.extend(self.parse_generic_type_args().0);
+        }
+    }
+
+    /// The stored form of the arguments that the supertypes of a header wrote.
+    fn store_header_arguments(&mut self, arguments: Vec<TypeArgument>) -> Option<TypeArgsId> {
+        (!arguments.is_empty()).then(|| self.exprs.push_type_args(TypeArguments(arguments)))
+    }
+
+    /// Reads the declaration `<T AS Progress.Lang.Object, U>` after the name of
+    /// a CLASS or INTERFACE and keeps the parameter names, each with the class
+    /// names of its constraint. OpenEdge 12.8.9 refuses a user-defined generic
+    /// declaration, so this is a reading of how the type arguments are
+    /// written: a word that opens the list or follows a top-level comma
+    /// declares a parameter, and the class names after its `AS` constrain it.
+    fn parse_header_type_parameters(&mut self) -> Option<TypeArgsId> {
+        if !self.check(Kind::LessThan) {
+            return None;
+        }
+        self.advance(); // consume `<`
+        let mut parameters: Vec<TypeArgument> = Vec::new();
+        let mut expect_name = true;
+        // Each pass moves at least one token or ends the loop.
+        loop {
+            if self.at_end() || self.at_generic_stop() {
+                self.type_parameter_error("Unclosed '<' in type parameters");
+                break;
+            }
+            let kind = self.peek().kind;
+            match kind {
+                Kind::GreaterThan | Kind::Comma => {
+                    if expect_name {
+                        self.type_parameter_error("Expected a type parameter name");
+                    }
+                    self.advance();
+                    expect_name = true;
+                    if kind == Kind::GreaterThan {
+                        break;
+                    }
+                }
+                _ if expect_name && Self::is_word_kind(kind) => {
+                    parameters.push(self.type_parameter());
+                    expect_name = false;
+                }
+                Kind::KwAs if !expect_name => {
+                    self.advance();
+                    let next = self.peek().kind;
+                    if !(self.starts_type_argument(next) || Self::is_data_type_kind(next)) {
+                        self.type_parameter_error("Expected a type after AS in type parameters");
+                    }
+                }
+                _ if !expect_name && self.starts_type_argument(kind) => {
+                    // A class of the constraint: `T AS pkg.Item<Other>`.
+                    self.constraint_class(&mut parameters);
+                }
+                Kind::Period => {
+                    // A period that no name took: `T AS a.>`.
+                    self.type_parameter_error("Unexpected '.' in type parameters");
+                    self.advance();
+                }
+                _ => {
+                    self.advance();
+                }
+            }
+        }
+        self.store_header_arguments(parameters)
+    }
+
+    /// Record an error at the current token of a type parameter list.
+    fn type_parameter_error(&mut self, message: &str) {
+        self.record_error(ParseError {
+            message: message.to_string(),
+            span: self.current_span(),
+        });
+    }
+
+    /// The type parameter that the current word declares, with its token read.
+    fn type_parameter(&mut self) -> TypeArgument {
+        let token = self.advance();
+        TypeArgument {
+            name: Identifier {
+                span: Span {
+                    start: token.start,
+                    end: token.end,
+                },
+                name: self.intern_ident(token.start, token.end),
+            },
+            arguments: TypeArguments::default(),
+        }
+    }
+
+    /// Read the class of a constraint into the last of `parameters`. A word-like
+    /// token always reads as a name; the loop moves on all the same.
+    fn constraint_class(&mut self, parameters: &mut [TypeArgument]) {
+        match self.parse_class_qualified_name() {
+            Ok(name) => {
+                let arguments = self.parse_generic_type_args();
+                if let Some(parameter) = parameters.last_mut() {
+                    parameter.arguments.0.push(TypeArgument { name, arguments });
+                }
+            }
+            Err(_) => {
+                self.advance();
+            }
+        }
+    }
+
     fn parse_class(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CLASS
 
@@ -7068,22 +7181,27 @@ impl Parser<'_> {
         // Parse class name (dotted). Use parse_class_qualified_name() so that reserved
         // keywords used as namespace prefixes (e.g. `do.widgetobj`) are accepted.
         let name = self.parse_class_qualified_name()?;
+        let type_parameters = self.parse_header_type_parameters();
 
         // The options may follow any clause; ABL documents them after INHERITS/IMPLEMENTS
         let mut use_widget_pool = false;
         let mut inherits = None;
         let mut implements = Vec::new();
+        let mut supertype_arguments = Vec::new();
         loop {
             self.parse_class_modifiers(&mut is_abstract, &mut is_final);
             if self.check(Kind::Inherits) && inherits.is_none() {
                 self.advance();
                 inherits = Some(self.parse_class_qualified_name()?);
+                self.read_supertype_arguments(&mut supertype_arguments);
             } else if self.check(Kind::Implements) && implements.is_empty() {
                 self.advance();
                 implements.push(self.parse_class_qualified_name()?);
+                self.read_supertype_arguments(&mut supertype_arguments);
                 while self.check(Kind::Comma) {
                     self.advance();
                     implements.push(self.parse_class_qualified_name()?);
+                    self.read_supertype_arguments(&mut supertype_arguments);
                 }
             } else if self.check(Kind::UseWidgetPool) {
                 use_widget_pool = true;
@@ -7122,6 +7240,7 @@ impl Parser<'_> {
             self.note_unclosed();
         }
 
+        let supertype_arguments = self.store_header_arguments(supertype_arguments);
         Ok(self.stmt(StatementKind::Class {
             name,
             inherits,
@@ -7129,6 +7248,8 @@ impl Parser<'_> {
             is_abstract,
             is_final,
             use_widget_pool,
+            type_parameters,
+            supertype_arguments,
             body,
         }))
     }
@@ -7144,15 +7265,19 @@ impl Parser<'_> {
         self.advance(); // consume INTERFACE
 
         let name = self.parse_class_qualified_name()?;
+        let type_parameters = self.parse_header_type_parameters();
 
         // Parse optional INHERITS (can inherit multiple interfaces)
         let mut inherits = Vec::new();
+        let mut supertype_arguments = Vec::new();
         if self.check(Kind::Inherits) {
             self.advance();
             inherits.push(self.parse_class_qualified_name()?);
+            self.read_supertype_arguments(&mut supertype_arguments);
             while self.check(Kind::Comma) {
                 self.advance();
                 inherits.push(self.parse_class_qualified_name()?);
+                self.read_supertype_arguments(&mut supertype_arguments);
             }
         }
 
@@ -7182,9 +7307,12 @@ impl Parser<'_> {
         }
         self.in_interface = outer_in_interface;
 
+        let supertype_arguments = self.store_header_arguments(supertype_arguments);
         Ok(self.stmt(StatementKind::Interface {
             name,
             inherits,
+            type_parameters,
+            supertype_arguments,
             body,
         }))
     }

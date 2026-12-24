@@ -26,7 +26,8 @@ use oxabl_semantic::AnalysisContext;
 use crate::RunShared;
 use crate::rules::lock_support::{buffer_label, describe_block, not_judged, scopes_not_judged};
 use crate::rules::{
-    default_lock, implicit_transaction, procedure_wide_transaction, scope_widened, whole_index_scan,
+    default_lock, implicit_transaction, not_on_indexed_logical, procedure_wide_transaction,
+    scope_widened, whole_index_scan,
 };
 
 /// The kinds of hint to select. A kind that is off costs nothing.
@@ -69,6 +70,8 @@ pub enum DatabaseHint {
         /// `whole-index-scan` (DB002) reports this search: a database table,
         /// with a condition that brackets no index.
         scan_reported: bool,
+        /// `not-on-indexed-logical` (DB017) reports a negation in this search.
+        negation_reported: bool,
     },
     /// A buffer scope raised to a routine block: the block, the reference
     /// that raises it, and the first `FOR` block whose scope it raises, each
@@ -134,6 +137,7 @@ pub fn database_hints(
                     reason: choice.reason,
                     whole: choice.whole,
                     scan_reported: judged && whole_index_scan::whole_scan(e).is_some(),
+                    negation_reported: judged && not_on_indexed_logical::is_reported(e, ctx),
                 });
             }
         }

@@ -241,8 +241,9 @@ FIND sports.Customer WHERE sports.Customer.Name = \"x\" NO-LOCK NO-ERROR.
 
 #[test]
 fn a_bare_logical_field_brackets_its_index() {
-    // `WHERE f` is `f = TRUE`. `NOT f` may bracket too; the model does not
-    // know, and says nothing. The last search is the control.
+    // `WHERE f` is `f = TRUE`. `NOT f` brackets nothing, and `not-on-indexed-
+    // logical` (DB017) speaks of it when an index starts with the field, so
+    // DB002 says nothing. The last search is the control.
     let src = "\
 FOR EACH Account WHERE Account.Active NO-LOCK:
 END.

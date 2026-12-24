@@ -204,6 +204,54 @@ fn db010_with_an_unread_base_class() {
     silent_with_an_unread_base_class(oxabl_lint::condition_false::run, DB010);
 }
 
+const DB011: &str = "FOR FIRST Customer NO-LOCK BY Customer.Name:\nEND.\n";
+
+#[test]
+fn db011_after_a_lost_include() {
+    silent_after_a_lost_include(oxabl_lint::first_with_by::run, DB011);
+}
+
+#[test]
+fn db011_with_an_unread_base_class() {
+    silent_with_an_unread_base_class(oxabl_lint::first_with_by::run, DB011);
+}
+
+const DB012: &str = "FOR EACH Customer USE-INDEX Region EXCLUSIVE-LOCK:\n    Customer.Region = Customer.Region + \"x\".\nEND.\n";
+
+#[test]
+fn db012_after_a_lost_include() {
+    silent_after_a_lost_include(oxabl_lint::walked_index_changed::run, DB012);
+}
+
+#[test]
+fn db012_with_an_unread_base_class() {
+    silent_with_an_unread_base_class(oxabl_lint::walked_index_changed::run, DB012);
+}
+
+const DB016: &str = "FOR Customer WHERE Customer.Region = \"East\" NO-LOCK:\nEND.\n";
+
+#[test]
+fn db016_after_a_lost_include() {
+    silent_after_a_lost_include(oxabl_lint::for_without_each::run, DB016);
+}
+
+#[test]
+fn db016_with_an_unread_base_class() {
+    silent_with_an_unread_base_class(oxabl_lint::for_without_each::run, DB016);
+}
+
+const DB017: &str = "FOR EACH Account WHERE NOT Account.Active NO-LOCK:\nEND.\n";
+
+#[test]
+fn db017_after_a_lost_include() {
+    silent_after_a_lost_include(oxabl_lint::not_on_indexed_logical::run, DB017);
+}
+
+#[test]
+fn db017_with_an_unread_base_class() {
+    silent_with_an_unread_base_class(oxabl_lint::not_on_indexed_logical::run, DB017);
+}
+
 #[test]
 fn db006_after_a_lost_include() {
     silent_after_a_lost_include(oxabl_lint::unknown_use_index::run, DB006);
@@ -336,4 +384,40 @@ fn the_index_hint_says_db002_only_where_db002_reports() {
 fn no_index_hint_names_an_index_of_a_table_that_an_unread_base_class_may_shadow() {
     assert_eq!(class_hints(DB002, false, INDEX).len(), 1);
     assert!(class_hints(DB002, true, INDEX).is_empty());
+}
+
+/// The `negation_reported` flag of an index hint says that DB017 reports a
+/// negation in the search.
+fn negation_flags(hints: &[DatabaseHint]) -> Vec<bool> {
+    hints
+        .iter()
+        .filter_map(|h| match h {
+            DatabaseHint::Index {
+                negation_reported, ..
+            } => Some(*negation_reported),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_index_hint_says_db017_only_where_db017_reports() {
+    // DB002 is silent for this search, which DB017 reports: the hint names
+    // DB017, not "no rule".
+    let found = hints(DB017, &[], false, INDEX);
+    assert_eq!(negation_flags(&found), [true]);
+    assert_eq!(scan_flags(&found), [false]);
+    // The control: a search with no negation names neither.
+    assert_eq!(
+        negation_flags(&hints(DB002, &[], false, INDEX)),
+        [false],
+        "DB002 search"
+    );
+    // The file is not judged after an include that did not arrive, and in a
+    // class whose base class is not read: the flag follows the rule.
+    let after = format!("{DB017}@\n");
+    let (text, at) = elide(&after);
+    assert!(!negation_flags(&hints(&text, &at, false, INDEX)).contains(&true));
+    assert_eq!(negation_flags(&class_hints(DB017, false, INDEX)), [true]);
+    assert!(!negation_flags(&class_hints(DB017, true, INDEX)).contains(&true));
 }

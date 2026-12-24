@@ -35,7 +35,7 @@ use oxabl_ast::{
     HeaderStrength, Identifier, JoinRecordList, Literal, NodeId, OnAction, OnKind,
     ParameterDirection, ParameterExtent, ParameterType, ParentIdRelation, PersistentRunTarget,
     QueryRecordList, RunTarget, Span, Statement, StatementKind, StmtId, StmtList, StreamOperation,
-    SubscribeTarget, TempTableIndex, TypeArguments, TypeSource, UsingSource,
+    SubscribeTarget, TempTableIndex, TypeArgsId, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -898,6 +898,7 @@ impl<'a> Walker<'a> {
                 name,
                 inherits,
                 body,
+                ..
             } => {
                 let sym = self.declare(
                     stmt,
@@ -2091,6 +2092,11 @@ struct ResolveWalker<'a> {
     /// word, and it is assigned on the ordinary class-walk path rather than from
     /// behind an index gate, so boxing it would buy nothing and cost a branch.
     current_class: Option<SymbolId>,
+    /// The type parameters that the header of the class or interface being
+    /// walked declares (`T` in `CLASS G<T AS Progress.Lang.Object>`). Such a
+    /// name stands for a type that the header of a subclass supplies, so a type
+    /// of that spelling is no class to search for.
+    type_parameters: Option<TypeArgsId>,
     /// Whether the walk is outside every routine and trigger. Kept with two or
     /// more databases only.
     in_main_block: bool,
@@ -2922,6 +2928,7 @@ impl<'a> ResolveWalker<'a> {
             synth_buffers: FxHashMap::default(),
             lazy: None,
             current_class: None,
+            type_parameters: None,
             in_main_block: true,
             in_static: false,
             // Deliberately not created here, not even when an index *is*
@@ -3118,7 +3125,48 @@ impl<'a> ResolveWalker<'a> {
         if let Some(sym) = self.tree.resolve_name(scope, NamespaceId::Types, raw) {
             return TypeLookup::Local(sym);
         }
+        if self.names_a_type_parameter(raw) {
+            return TypeLookup::External;
+        }
         self.resolve_type_in_workspace(raw, use_span)
+    }
+
+    /// The classes that a header names between angle brackets: the constraints
+    /// of its type parameters and the arguments of its supertypes. Each is read
+    /// as a class of the file's imports, so a class that no file declares is a
+    /// gap in the edges like any other. A type parameter of the header itself
+    /// names no class.
+    fn note_header_types(
+        &mut self,
+        type_parameters: Option<TypeArgsId>,
+        supertype_arguments: Option<TypeArgsId>,
+        scope: ScopeId,
+    ) {
+        if !self.ctx.index_loaded {
+            return;
+        }
+        let pools = self.ctx.pools;
+        if let Some(id) = type_parameters {
+            for parameter in &pools.type_args(id).0 {
+                self.note_type_arguments(&parameter.arguments, scope, TypeSearch::Exact);
+            }
+        }
+        if let Some(id) = supertype_arguments {
+            self.note_type_arguments(pools.type_args(id), scope, TypeSearch::Exact);
+        }
+    }
+
+    /// Whether `raw` is a type parameter of the class or interface being
+    /// walked. Its type is not known here, and no file declares it.
+    fn names_a_type_parameter(&self, raw: &str) -> bool {
+        let pools = self.ctx.pools;
+        self.type_parameters.is_some_and(|id| {
+            pools
+                .type_args(id)
+                .0
+                .iter()
+                .any(|parameter| pools.ident(parameter.name).eq_ignore_ascii_case(raw))
+        })
     }
 
     /// Steps 2-7 of [`Self::resolve_type_name`], memoized by the folded name.
@@ -4577,7 +4625,13 @@ impl<'a> ResolveWalker<'a> {
                     self.walk_block(*body, fs);
                 }
             }
-            StatementKind::Class { name, body, .. } => {
+            StatementKind::Class {
+                name,
+                type_parameters,
+                supertype_arguments,
+                body,
+                ..
+            } => {
                 if let Some(cs) = self.find_child_scope(scope, stmt.id, ScopeKind::Class) {
                     // Remember which class we are inside so a name the scope
                     // chain cannot answer can be tried against what this class
@@ -4600,13 +4654,25 @@ impl<'a> ResolveWalker<'a> {
                     {
                         self.cross_file_mut().partial_local_classes.insert(class);
                     }
+                    let outer_parameters =
+                        std::mem::replace(&mut self.type_parameters, *type_parameters);
+                    self.note_header_types(*type_parameters, *supertype_arguments, scope);
                     self.walk_block(*body, cs);
+                    self.type_parameters = outer_parameters;
                     self.current_class = outer;
                 }
             }
-            StatementKind::Interface { body, .. } => {
+            StatementKind::Interface {
+                type_parameters,
+                supertype_arguments,
+                body,
+                ..
+            } => {
                 if let Some(is_) = self.find_child_scope(scope, stmt.id, ScopeKind::Interface) {
+                    let outer = std::mem::replace(&mut self.type_parameters, *type_parameters);
+                    self.note_header_types(*type_parameters, *supertype_arguments, scope);
                     self.walk_block(*body, is_);
+                    self.type_parameters = outer;
                 }
             }
             StatementKind::Method {
@@ -14380,6 +14446,8 @@ mod tests {
     #[test]
     fn class_declares_type_and_opens_scope() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("Foo"),
             inherits: None,
             implements: vec![],
@@ -14396,6 +14464,8 @@ mod tests {
     #[test]
     fn abstract_final_class_flags_set() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("Base"),
             inherits: None,
             implements: vec![],
@@ -14412,6 +14482,8 @@ mod tests {
     #[test]
     fn interface_declares_type() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Interface {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("IFoo"),
             inherits: vec![],
             body: list(vec![]),
@@ -14423,6 +14495,8 @@ mod tests {
     #[test]
     fn method_in_class_opens_method_scope() {
         let (tree, _symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],
@@ -14448,6 +14522,8 @@ mod tests {
     #[test]
     fn constructor_opens_constructor_scope() {
         let (tree, _symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],
@@ -14467,6 +14543,8 @@ mod tests {
     #[test]
     fn destructor_opens_destructor_scope() {
         let (tree, _symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],
@@ -15029,6 +15107,8 @@ mod tests {
     #[test]
     fn two_methods_same_name_still_sem0001() {
         let (_t, _s, diags) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],
@@ -15071,6 +15151,8 @@ mod tests {
     #[test]
     fn distinct_method_overloads_are_preserved_without_sem0001() {
         let (_tree, symbols, diags) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],
@@ -15453,6 +15535,8 @@ mod tests {
     #[test]
     fn nested_classes_open_nested_class_scopes() {
         let (tree, _s, _d) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("Outer"),
             inherits: None,
             implements: vec![],
@@ -15503,6 +15587,8 @@ mod tests {
     #[test]
     fn method_abstract_flag_tracked() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("A"),
             inherits: None,
             implements: vec![],
@@ -15539,6 +15625,8 @@ mod tests {
     #[test]
     fn method_override_flag_tracked() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("A"),
             inherits: None,
             implements: vec![],
@@ -15575,6 +15663,8 @@ mod tests {
     #[test]
     fn static_class_member_carries_static_flag() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("U"),
             inherits: None,
             implements: vec![],
@@ -16132,6 +16222,8 @@ mod tests {
         let new_id = expr_nid(new_expr);
         let stmts = vec![
             stmt_n(StatementKind::Class {
+                type_parameters: None,
+                supertype_arguments: None,
                 name: id("Foo"),
                 inherits: None,
                 implements: vec![],
@@ -17450,6 +17542,8 @@ mod tests {
         })));
         let pid = pdecl.id;
         let stmts = vec![stmt_n(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("Foo"),
             inherits: None,
             implements: vec![],
@@ -17488,6 +17582,8 @@ mod tests {
     fn resolve_class_typed_variable_upgrades_to_class() {
         let stmts = vec![
             stmt_n(StatementKind::Class {
+                type_parameters: None,
+                supertype_arguments: None,
                 name: id("Foo"),
                 inherits: None,
                 implements: vec![],
@@ -17663,6 +17759,8 @@ mod tests {
             body: list(vec![stmt_n(StatementKind::ExpressionStatement(body_use))]),
         });
         let stmts = vec![stmt_n(StatementKind::Class {
+            type_parameters: None,
+            supertype_arguments: None,
             name: id("C"),
             inherits: None,
             implements: vec![],

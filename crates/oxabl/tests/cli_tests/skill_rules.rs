@@ -68,6 +68,7 @@ fn problems(markdown: &str) -> Vec<String> {
     for title in [
         "Core rules",
         "Strict rules",
+        "Pitfall rules",
         "Security rules",
         "Schema rules",
         "Project rules",
@@ -86,7 +87,7 @@ fn problems(markdown: &str) -> Vec<String> {
                     severity: cells[2].clone(),
                     security: None,
                 }
-            } else if title == "Schema rules" {
+            } else if title == "Schema rules" || title == "Pitfall rules" {
                 // | Code | Name | Group | Default | Reports |
                 Stated {
                     name,
@@ -104,11 +105,13 @@ fn problems(markdown: &str) -> Vec<String> {
                     security: Some(cells[3].clone()),
                 }
             } else {
-                // | Code | Name | Group | Reports |, all default to warning
+                // | Code | Name | Group | Reports |, default warning, or info when
+                // Reports starts with `Info:`
+                let info = cells[3].starts_with("Info:");
                 Stated {
                     name,
                     group: cells[2].clone(),
-                    severity: "warning".into(),
+                    severity: if info { "info" } else { "warning" }.into(),
                     security: None,
                 }
             };

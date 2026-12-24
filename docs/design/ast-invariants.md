@@ -591,7 +591,8 @@ statement node of one parse. The tree holds only handles into it.
   `Option<Box<XmlSerializeOptions>>`: `None` means that no option took effect. The default
   value is never stored, so there is one representation of "no options".
 - **Size guards.** `StatementKind` is at most 72 bytes (`Method` sets it at 68, then
-  `Class` 67, `DefineBuffer` 66, `DefineParameter` 65, and `Display`, `Message` and `On` at 64) and
+  `DefineBuffer` 66, `DefineParameter` 65, and `Display`, `Message` and `On` at 64; `Class`
+  holds two 4-byte handles of header type arguments and still fits) and
   `Statement` at most 96; `Expression` is at most 40 bytes. A `const` assertion fails when a
   variant makes any of them larger. The handle form of `CREATE` (`CreateHandle`) and the
   `REFERENCING` phrase of an `ON` database trigger are boxed, the `EXCEPT` list of `DISPLAY`
@@ -606,8 +607,8 @@ statement node of one parse. The tree holds only handles into it.
 - **`PreprocIfId`** and **`TypeArgsId`** (4 bytes each) are handles into side pools of
   `ExprPool`, for the two payloads that own a `Vec`: the `PreprocIf<ExprId>` of a
   mid-expression `&IF` (`pools.preproc_if(id)`) and the `TypeArguments` of a generic `NEW`
-  (`pools.type_args(id)`). They keep `ExpressionKind` and `Expression` `Copy`, with no drop
-  glue: a `const` assertion fails when a variant makes `Expression` need a drop.
+  or of a `CLASS` or `INTERFACE` header (`pools.type_args(id)`). They keep `ExpressionKind` and
+  `Expression` `Copy`, with no drop glue: a `const` assertion fails when a variant makes `Expression` need a drop.
 - **A handle is valid only with the pools of its own parse.** A handle from one `Program`
   read through the pools of another gives a wrong node or a panic. Code that keeps
   statements of several files (the workspace index, the daemon, a cross-file view) keeps each

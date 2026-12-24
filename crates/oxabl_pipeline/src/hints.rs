@@ -390,10 +390,13 @@ impl LintPipeline<'_> {
                     reason,
                     whole,
                     scan_reported,
+                    negation_reported,
                 } => {
                     let Some(to) = end(at) else { continue };
                     let code = if scan_reported {
                         oxabl_lint::DB002
+                    } else if negation_reported {
+                        oxabl_lint::DB017
                     } else {
                         oxabl_lint::DB001
                     };
@@ -410,6 +413,8 @@ impl LintPipeline<'_> {
                     }
                     tooltip.push_str(if scan_reported {
                         " whole-index-scan (DB002) reports this when `strict.access` is on."
+                    } else if negation_reported {
+                        " not-on-indexed-logical (DB017) reports this when `strict.access` is on."
                     } else {
                         " No lint rule reports this choice; it is an estimate."
                     });

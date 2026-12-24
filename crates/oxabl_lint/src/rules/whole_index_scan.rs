@@ -51,8 +51,8 @@
 //!   (an abbreviation of a field, or a name that no declaration in the file
 //!   shows, such as a member of a base class): it may be a value that
 //!   brackets the index;
-//! - a search whose condition is `NOT` of a logical field: the compiler may
-//!   bracket the index that starts with it, and the model does not know;
+//! - a search with a `NOT f` or `f <> YES` term that an index of `f` would
+//!   bracket: `not-on-indexed-logical` (DB017) reports it, with the fix;
 //! - a read of a temp-table, or of a table the loaded schema does not have;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
@@ -109,7 +109,8 @@ pub(crate) fn whole_scan(e: &Effect) -> Option<(ReadKind, &Table, &IndexChoice)>
     else {
         return None;
     };
-    (c.whole && c.criteria).then_some((kind, table, c))
+    let spoken_for = c.negated.iter().any(|n| n.gain.is_some());
+    (c.whole && c.criteria && !spoken_for).then_some((kind, table, c))
 }
 
 /// The findings over an analysed file.

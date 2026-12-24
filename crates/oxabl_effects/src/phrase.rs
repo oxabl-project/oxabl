@@ -286,22 +286,39 @@ impl<'a> Reader<'a> {
         i > 0 && self.toks[i - 1].kind == Kind::By
     }
 
-    /// The `BY` fields of a block header or `OPEN QUERY` statement, from
-    /// token `from` up to `limit`.
-    pub fn by_fields(&self, from: usize, limit: u32) -> Vec<(u32, String)> {
-        let mut out = Vec::new();
+    /// The `BY` items of a block header or `OPEN QUERY` statement, from token
+    /// `from` up to `limit`.
+    pub fn by_fields(&self, from: usize, limit: u32) -> Vec<ByItem> {
+        let mut out: Vec<ByItem> = Vec::new();
         let mut depth = 0i32;
         let mut i = from;
+        // The end of the last token that is not a comment.
+        let mut last_end = 0;
         while i < self.toks.len() && self.toks[i].start < limit {
             match self.toks[i].kind {
                 Kind::LeftParen | Kind::LeftBracket => depth += 1,
                 Kind::RightParen | Kind::RightBracket => depth -= 1,
                 Kind::Colon | Kind::Period if depth == 0 && self.ends(i) => break,
+                Kind::KwBreak if depth == 0 => {
+                    if let Some(item) = out.last_mut().filter(|b| b.end == 0) {
+                        item.end = last_end;
+                    }
+                }
                 Kind::By
                     if depth == 0
                         && i + 1 < self.toks.len()
                         && self.toks[i + 1].kind != Kind::LeftParen =>
                 {
+                    if let Some(item) = out.last_mut().filter(|b| b.end == 0) {
+                        // The item before ends with the token before `BREAK`
+                        // or `BY`.
+                        let stop = if i > 0 && self.toks[i - 1].kind == Kind::KwBreak {
+                            self.toks[i - 1].start
+                        } else {
+                            self.toks[i].start
+                        };
+                        item.end = last_end.min(stop).max(item.start);
+                    }
                     let (end, name) = self.name(i + 1);
                     // A BY expression (`BY f + 1`, `BY SUBSTRING(...)`) sorts on
                     // no field.
@@ -320,15 +337,44 @@ impl<'a> Reader<'a> {
                                 | Kind::KwBreak
                         ) || t.start >= limit
                     });
-                    let name = if plain { name } else { String::new() };
-                    out.push((self.toks[i + 1].start, name));
-                    i = end;
+                    out.push(ByItem {
+                        start: self.toks[i].start,
+                        end: 0,
+                        name_at: self.toks[i + 1].start,
+                        name: if plain { name } else { String::new() },
+                        descending: false,
+                    });
+                    last_end = self.toks[i].end;
+                    i += 1;
                     continue;
+                }
+                Kind::Descending if depth == 0 => {
+                    if let Some(last) = out.last_mut() {
+                        last.descending = true;
+                    }
                 }
                 _ => {}
             }
+            last_end = self.toks[i].end;
             i += 1;
+        }
+        if let Some(item) = out.last_mut().filter(|b| b.end == 0) {
+            item.end = last_end.max(item.start);
         }
         out
     }
+}
+
+/// One `BY` item of a record phrase.
+#[derive(Debug, Clone)]
+pub(crate) struct ByItem {
+    /// Where the `BY` keyword starts.
+    pub start: u32,
+    /// Where the item ends, `DESCENDING` included.
+    pub end: u32,
+    /// Where the item's name or expression starts.
+    pub name_at: u32,
+    /// The name, empty for an expression.
+    pub name: String,
+    pub descending: bool,
 }

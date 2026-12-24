@@ -39,7 +39,7 @@ pub(super) fn walk_block(v: &mut impl Visitor, p: &AstPools, stmts: StmtList) {
     }
 }
 
-fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
+pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
     if !v.statement(stmt) {
         return;
     }
@@ -452,7 +452,7 @@ fn walk_preproc_if<V: Visitor, T>(
     }
 }
 
-fn walk_expression(v: &mut impl Visitor, p: &AstPools, id: ExprId) {
+pub(super) fn walk_expression(v: &mut impl Visitor, p: &AstPools, id: ExprId) {
     let expr = p.expr(id);
     v.expression(expr);
     match &expr.kind {

@@ -15,7 +15,7 @@ section 6 the handle semantics that `oxabl_handles` relies on, section 7 the buf
 transaction and lock semantics that `oxabl_scope` relies on, section 8 the database effects,
 index selection and call graph that `oxabl_effects` and `oxabl_index` rely on, section 9 the
 unknown-value and record-availability semantics that `oxabl_nulls` relies on, and section 10 how
-`RUN` matches arguments to parameters and which `RUN` targets the call rules judge.
+`RUN` matches arguments to parameters and which `RUN` targets the call rules judge. Sections 8.11 to 8.18 record the runs behind DB011 to DB017, section 6.1 those behind HD006, and section 11 those behind the pitfall rules PF001 to PF010.
 
 **How to read the confidence marks.** No OpenEdge installation or ABL reference was available
 while this was written. Each claim is marked:
@@ -511,7 +511,7 @@ queries are pinned by `crates/oxabl_handles/tests/rules.rs`.
 | H9 | An object left in a pool this procedure deletes is freed with it, so it is not an HD001 leak, also when a loop overwrites its handle. It can still grow memory until the procedure ends. | Proposed. | `pools.p` |
 | H10 | A statement that raises does not complete: a `CREATE` that raises makes nothing, and an assignment that raises stores nothing. The assignment of a plain variable or literal to a plain variable, and `RETURN` of one, cannot raise, although the flow graph gives every assignment a raise edge. So does a test with only variable references, literals, comparisons and `AND`/`OR`/`NOT`: `IF`, `ELSE IF`, `CASE` (its `WHEN` values too), `DO WHILE`, `REPEAT WHILE`. `VALID-HANDLE(v)`, `VALID-OBJECT(v)` and `ERROR-STATUS:ERROR` read a value and do not raise, so a `FINALLY` that tests `IF VALID-HANDLE(h)` before its delete adds no raise edge. A `DO i = a TO b [BY c]` header whose bounds are variables or literals does not raise either, so an error in a loop is taken from a statement of its body, which is what HD002 names. Any other call, attribute, method, arithmetic or field in the test can raise. `h:HANDLE` counts as a plain variable. This list is for the handle walk only; `oxabl_flow` keeps the raise edges. | Proposed, high for assignments. Medium for tests (an invalid-handle read is excluded by the no-call rule, a `?` comparison on a variable is taken as safe). | `alias.p`, `escapes.p`, `cannot_raise_tests.p`, `finally.p` |
 | H11 | Overwriting the last variable that holds a live object (a new create into it, `h = ?`, an `OUTPUT` argument) loses the object there. An `OUTPUT` parameter starts at its initial value in the callee, so the old value is not seen. A create in a loop whose object is still live on the next iteration is lost at that create. | Recalled for `OUTPUT`, high. Proposed for the rest. | `loops_overwrite.p`, `alias.p` |
-| H12 | `SET-SIZE` on a MEMPTR that already has a size raises an error and frees nothing, so it does not lose the old allocation. Assigning a MEMPTR copies the pointer, not the memory, so both variables name one allocation. `COPY-LOB ... TO m` allocates `m` when the definition `m` resolves to from the unit (its own, an enclosing unit's, or a member) is `AS MEMPTR`. The target is the target operand of the `COPY-LOB` statement, and `TO FILE` has none. It is the same allocation as an earlier `SET-SIZE` or `COPY-LOB` of `m` that dominates it, not a second object. `COPY-LOB FROM m` is a use. | Recalled, medium for `SET-SIZE`. Proposed, low for `COPY-LOB`. | `memptr.p`; `model_fixes.rs` |
+| H12 | `SET-SIZE` on a MEMPTR that already has a size does nothing: no error, no message, and the size stays (section 6.1). It does not lose the old allocation. Assigning a MEMPTR copies the pointer, not the memory, so both variables name one allocation (`m = m2` of 30, then `SET-SIZE(m) = 40`: both 30). `COPY-LOB ... TO m` allocates `m` when the definition `m` resolves to from the unit (its own, an enclosing unit's, or a member) is `AS MEMPTR`. The target is the target operand of the `COPY-LOB` statement, and `TO FILE` has none. It is the same allocation as an earlier `SET-SIZE` or `COPY-LOB` of `m` that dominates it, not a second object. `COPY-LOB FROM m` is a use. | Run on OpenEdge 12.8.9 for `SET-SIZE`, the copy of the pointer and `COPY-LOB` into a sized MEMPTR (section 6.1). Proposed, low for `COPY-LOB` into an unsized one. | `memptr.p`; `model_fixes.rs` |
 | H13 | `RUN p PERSISTENT` without `SET` keeps no handle in this file (a singleton or a self-managing super procedure): verdict "uncaptured", for HD003 to treat on its own. | Proposed. | `persistent.p` |
 | H14 | An `INPUT` handle argument goes by what the callee shows. A procedure, function or method this file defines is matched by name, and its parameter by position. A method is matched only when no subclass can override it: a `PRIVATE` or `STATIC` method, or any method of a `FINAL` class. A call of any other method, or of an `ABSTRACT` one, is unknown (`callee`), because the code that runs may be a subclass's in another file; interface methods are never read. A prototype is not a definition: `PROCEDURE p IN SUPER`, `PROCEDURE p IN h` and `FUNCTION f ... IN h` / `IN SUPER` / `MAP TO` run code of another file (`PROCEDURE p EXTERNAL` is H14a). A `FUNCTION f ... FORWARD` is matched through its definition. A body whose parameter at that position is not declared `HANDLE`, `WIDGET-HANDLE`, `COM-HANDLE`, `MEMPTR` or as a table, dataset or buffer parameter (`CHARACTER`, a class, `LIKE`) is not the callee: an inherited overload may take the handle, so the object is unknown (`callee`). What the defined callee does with the parameter, or with a local variable it copies the parameter into, is read without regard to order: a free hands the object over (escape `freed-by-callee`); a store where it outlives the call (a member, an outer or shared variable, an `OUTPUT` parameter, a field, an attribute), `RETURN`, or any other escape of this list keeps it (escape `kept-by-callee`); a pass to a callee the file does not define, a skipped statement or a dynamic call that names it makes the object unknown (`callee`); otherwise the callee borrows it, a use. A pass on to another callee of the file takes that callee's fate, up to four calls deep, then unknown; a call back into a callee whose parameter is being read (recursion) adds nothing. One fate reads at most 1,000 callee bodies, then it is unknown, so callees that pass a handle to each other cost a bounded time. If the callee is not in the file (`RUN x.p`, `RUN p IN h`, a static class call), the object is unknown (`callee`): the callee may delete or keep it. Built-in functions borrow. A method call resolves by its receiver: on a variable declared `AS HANDLE` or `WIDGET-HANDLE`, a buffer, table or dataset parameter (any `TABLE`/`DATASET` form), a static buffer, temp-table, dataset, data-source or frame, a system handle, a chain of attributes from one of these, or a chain whose last link is a `...HANDLE` attribute (`BUFFER b:HANDLE`), a method that looks built in (a hyphenated name such as `SET-BUFFERS`, or `FILL`, `READ`, `WRITE`, `CONNECT`, `DISCONNECT`, `INVOKE`, `SAVE`, `LOAD`, `PARSE`, `SELECT`) borrows. A call with no receiver, on `THIS-OBJECT`, or on a variable whose declared type is this class names a method of the file, read only when the method is matched as above. Any other method call (`oRepo:Save(h)` on another class, `CAST(...)`, `SUPER:`, a name the file does not declare) is unknown. A `TABLE`, `TABLE-HANDLE`, `DATASET` or `DATASET-HANDLE` argument passes a copy, so the callee cannot free the caller's object: a borrow (the keyword is read from the text before the argument, since the parser drops it). A call with no receiver in a class may name one of the class's methods. A built-in function missing from the lexer registry is unknown too, which errs towards no report. An `INPUT-OUTPUT` argument escapes. Passing to a constructor (`NEW C(h)`), `ADD-SUPER-PROCEDURE`, `PUBLISH` and `SUBSCRIBE PROCEDURE` escapes. `ADD-BUFFER` on a query this unit creates is a use (a query does not own its buffers), and on a dataset this unit creates it is H15. On any other receiver (a parameter, a static dataset, a variable of another unit) the receiver may be a dataset, so the object is unknown (`add-buffer`; in a callee, `callee`). `SET-BUFFERS` is a use. | Proposed, medium. Recalled for queries, high. | `escapes.p`, `dataset_member.p`; `model_fixes.rs`, `callees.rs` |
 | H14a | A `PROCEDURE p EXTERNAL "lib"` prototype (a shared-library entry point) borrows every `INPUT` argument. Only `SET-SIZE(m) = 0` frees an ABL MEMPTR: a library that frees the pointer corrupts the AVM's bookkeeping, and one that keeps the pointer does not free it either. A handle reaches a library only as a `LONG` or `INT64`, not as a handle. | Recalled, medium. | `callees.rs` |
@@ -559,6 +559,31 @@ file is counted once per includer, so the corpus runner also counts distinct sit
 
 **Still to verify against a licensed install:** H6 and H7 (pool scope, and the persistent
 procedure case), H8 for the less common object kinds, H11 for a MEMPTR passed `OUTPUT`, H12, and H15.
+
+### 6.1 `SET-SIZE` on a MEMPTR that has a size (HD006)
+
+HD006 does not use `oxabl_handles`. It runs a forward dataflow over the flow graph of each routine, with the states unreached, unsized, sized (a constant when all paths agree) and unknown. The runs on OpenEdge 12.8.9 used a local MEMPTR `m` and printed `GET-SIZE(m)`.
+
+| Statements | Size afterwards |
+|---|---|
+| `SET-SIZE(m) = 10. SET-SIZE(m) = 20.` | 10 |
+| `SET-SIZE(m) = 10. SET-SIZE(m) = 0. SET-SIZE(m) = 20.` | 20 |
+| the same constant twice | 10 |
+| `SET-SIZE(m) = 10. SET-SIZE(m) = n.` with `n` = 20 | 10 |
+| a loop of `SET-SIZE(m) = 5` | 5 |
+| `10` before a loop of `20` | 10 |
+| `IF n = 0 THEN SET-SIZE(m) = 10.` with `n` not 0, then `20` | 20 |
+| `COPY-LOB` of 40 characters into a sized MEMPTR | 40 |
+| `RUN grow(OUTPUT m)`, where the callee sizes to 64, then `SET-SIZE(m) = 128` | 64 |
+| `m = m2` (30), then `SET-SIZE(m) = 40` | both 30 |
+
+The second `SET-SIZE` of a sized MEMPTR does nothing and says nothing: `ERROR-STATUS:ERROR` is `no` and `NUM-MESSAGES` is 0, with and without `NO-ERROR`.
+
+The rule reports a `SET-SIZE(m) = n` that every path reaches with `m` sized and not set to 0. The finding is on the second statement, with a label on the one before. The MEMPTR is a variable of the routine that no other routine names, `SET-SIZE` included. A use of the name other than `GET-` and `PUT-` calls and `SET-SIZE` statements ends the fact, also in a statement that the parser skips (the rule reads its tokens): `RAW-TRANSFER m TO lc.` is one. A statement on a raise edge does not apply its size. At a loop back edge the join of unsized and sized is unknown, so a loop of one constant is silent and `10` before a loop of `20` is reported.
+
+It stays silent for the same constant twice, a path that reaches the statement unsized, a call, `COPY-LOB`, assignment or `OUTPUT` argument between the two statements, a parameter, a property, a shared variable, a class member, a recovered parse and an include that did not arrive. A routine reads the flow only when two statements size the variable and one of them is not 0.
+
+The rule does not decide what a callee does to a MEMPTR that it receives.
 
 ## 7. Buffer scopes and transactions: the semantics `oxabl_scope` relies on
 
@@ -924,10 +949,10 @@ phrase (the parser keeps only the first phrase's `WHERE`).
 | # | The model | Confidence | Fixture |
 |---|---|---|---|
 | I1 | A criterion is **active** when it is a conjunct of the `WHERE` at the top level: joined to the rest by `AND`, not under `OR` or `NOT`, not inside `IF ... THEN ... ELSE`. Parentheses around a conjunct are looked through. | Documented. | `index.p` |
-| I2 | `USE-INDEX i` makes the search use `i`. The bracket is still decided by I3 and I4 on `i`'s components, so `USE-INDEX` with no matching criterion is `WHOLE-INDEX`. The name is the exact name of an index, else the one index it is a prefix of (the compiler accepts an abbreviation: a table with the indexes `k` and `cidx` takes `USE-INDEX ci` and XREF names `cidx`, checked on OpenEdge 12.8.9). A prefix of several indexes is Unknown (`ambiguous-index`). A name that is neither is Unknown (`unknown-index`) and a compile error 229. A name of an inactive index is Unknown (`inactive-index`): it compiles and fails at run time with error 995 (a `FOR EACH` stops the session, a `FIND` with `NO-ERROR` finds no record). A phrase keeps its own access: an unknown name is the answer (`unknown-index`) whatever the criteria are, and an inactive or ambiguous name is judged after the `ROWID` case and after an unresolved name or `NOT f` (I5, I16), so a re-find by `ROWID` stays `rowid`. Each effect also keeps a `use-index-fault` (`unknown` or `inactive`) that does not depend on the access: DB006 reads it, so an `OF` join the model cannot read, a `ROWID` or an unresolved name does not hide the name. A `ROWID` phrase with an inactive index fails with error 995 as well (checked on OpenEdge 12.8.9: `FIND` and `FIND FIRST` compile and fail at run time). | Documented; the unknown and inactive cases were checked with an OpenEdge compile and run. | `index.p` |
+| I2 | `USE-INDEX i` makes the search use `i`. The bracket is still decided by I3 and I4 on `i`'s components, so `USE-INDEX` with no matching criterion is `WHOLE-INDEX`. The name is the exact name of an index, else the one index it is a prefix of (the compiler accepts an abbreviation: a table with the indexes `k` and `cidx` takes `USE-INDEX ci` and XREF names `cidx`, checked on OpenEdge 12.8.9). A prefix of several indexes is Unknown (`ambiguous-index`). A name that is neither is Unknown (`unknown-index`) and a compile error 229. A name of an inactive index is Unknown (`inactive-index`): it compiles and fails at run time with error 995 (a `FOR EACH` stops the session, a `FIND` with `NO-ERROR` finds no record). A phrase keeps its own access: an unknown name is the answer (`unknown-index`) whatever the criteria are, and an inactive or ambiguous name is judged after the `ROWID` case and after an unresolved name (I5, I16), so a re-find by `ROWID` stays `rowid`. Each effect also keeps a `use-index-fault` (`unknown` or `inactive`) that does not depend on the access: DB006 reads it, so an `OF` join the model cannot read, a `ROWID` or an unresolved name does not hide the name. A `ROWID` phrase with an inactive index fails with error 995 as well (checked on OpenEdge 12.8.9: `FIND` and `FIND FIRST` compile and fail at run time). | Documented; the unknown and inactive cases were checked with an OpenEdge compile and run. | `index.p` |
 | I3 | An **equality match** is an active `field = expr` (or `EQ`), on either side, where the field is of the phrase's table and `expr` does not name the phrase's own record. A name in `expr` that is a declared variable, parameter, property, data member or buffer, a field of another buffer, a call or a built-in function is a value, like a constant. A bare name that none of these explains makes the access Unknown (`unresolved-name`, I16). The equality matches of an index are those on its leading components, without a gap. | Documented for the leading components; Inferred for "does not name its own record" (the record is not there before the search). | `index.p` |
 | I4 | A **range match** is an active `<`, `<=`, `>`, `>=` (either side) or `field BEGINS expr`, on the first component, or on the component after the equality matches. | Documented. | `index.p` |
-| I5 | Not matches: `<>`, `MATCHES`, a field inside a function (`SUBSTRING(f, 1, 2) = x`), a field of an array element, a field compared with a field of its own record. A bare logical field is `f = TRUE`, an equality match (`WHERE t.active`); `NOT f` may bracket the same way, and the model does not know, so the access is Unknown (`logical-field`). `RECID(b)` and `ROWID(b)` of a buffer other than the phrase's own are values, so `t.f = RECID(b)` is an equality match; only the phrase's own buffer names its own record. | Documented for `<>`, `MATCHES` and functions; Inferred for the rest; the bare logical field follows the XREF rows of a real tree (a logical condition on an indexed field brackets it). | `index.p`, `values_logical.p` |
+| I5 | Not matches: `<>`, `MATCHES`, a field inside a function (`SUBSTRING(f, 1, 2) = x`), a field of an array element, a field compared with a field of its own record. A bare logical field is `f = TRUE`, an equality match (`WHERE t.active`); `NOT f` and `f <> YES` bracket nothing (checked on OpenEdge 12.8.9: the XREF says `WHOLE-INDEX`), and each is kept as a negation of the field, with the index that `f = NO` would bracket (DB017). `RECID(b)` and `ROWID(b)` of a buffer other than the phrase's own are values, so `t.f = RECID(b)` is an equality match; only the phrase's own buffer names its own record. | Documented for `<>`, `MATCHES` and functions; Inferred for the rest; the bare logical field follows the XREF rows of a real tree (a logical condition on an indexed field brackets it). | `index.p`, `values_logical.p` |
 | I6 | The choice, in order: `TABLE-SCAN`; `USE-INDEX`; `FIND t constant` (I11); a `CONTAINS` (I14); a unique index whose every component has an equality match; the most equality matches; then a range match on the next component; then the most `BY` fields in index order (I12); then the primary index; then the first by name. With no match at all, the primary index, `WHOLE-INDEX`. Inactive indexes are never chosen; word indexes only by `CONTAINS`. | Documented for unique-equality, equality, range and "primary when nothing matches"; Recalled, low, for the order of the tie breaks. | `index.p` |
 | I7 | **WHOLE-INDEX**: the chosen index has neither an equality match on its first component nor a range match on it. | Documented. | `index.p` |
 | I8 | `TABLE-SCAN` (OpenEdge 11.? and later, Type II areas) reads the table without an index. | Documented. | `index.p` |
@@ -1130,7 +1155,7 @@ analysis the `LK` and `TX` rules use, and only when the rule is enabled. They ar
   `NO-ERROR` finds no record), so both cases are findings (row I2). A name that is the prefix of one
   index is that index (the compiler accepts an abbreviation); a prefix of several is Unknown. The
   name is judged apart from the access (`use-index-fault`), so a `ROWID`, an `OF` join the model
-  cannot read, an unresolved name or `NOT f` in the phrase does not hide an unknown or inactive
+  cannot read or an unresolved name in the phrase does not hide an unknown or inactive
   index.
 - **DB007** (a lost break group, `break-group-skipped`) does not read the effects: it reads the flow graph of the unit and the scope references. `FIRST-OF(f)` or `LAST-OF(f)` is true on one row of its group, so a condition that skips that row loses the group's work. The rule reports a test when an `IF` or `CASE` of the loop reads a field of the row and one way out of it reaches the end of the iteration without the same test while another reaches the test. The row is that of the last `EACH` phrase. A field named in the `BY` items up to the tested one holds for the whole group. A condition that calls `FIRST-OF`, `LAST-OF`, `FIRST` or `LAST`, or reads anything but a field of the row, is taken to be meant. So is a conjunction with the test in one condition (`IF line.qty > 0 AND FIRST-OF(line.item)`), which can ask about the first row. `LEAVE`, `RETURN` and a raised error end the loop, not the row. Two more cases are silent: an earlier skip of the same loop that asks the same question of the same field (`IF NOT FIRST-OF(line.item) THEN NEXT.`), which leaves the later filters only the rows that the test asks about; and, in a condition joined by `AND` or `OR`, a test that is negated or is one side of an `OR`. One condition gives one finding, for the outermost break field of its tests. The message names no line, because the rule reads the expanded text; the related place names the file and line of the `NEXT` or the condition.
 
@@ -1222,6 +1247,257 @@ The fact starts on the normal edge out of the `RELEASE` only. What a `RELEASE` o
 A literal is read only when the root file or an include wrote it outside every `&IF` chain. A literal that a `{&name}` or an include argument gave, or that stands in a branch of an `&IF`, is a build choice and is unknown. A condition is not reported when a chain starts or ends inside it or between it and the words around it, because another build can have other text there. The decision uses the places of the directives, which the preprocessor records, and not the text of a skipped branch. The analysis asks for one byte at a time, so a run without the rule only records the places of the chains.
 
 A literal in the plain text of an include that a branch names is reported: the include wrote it outside every chain.
+
+### 8.11 A `FOR FIRST` with a `BY` (DB011)
+
+A `FOR FIRST` or `FOR LAST` takes the first or last record of the index it walks. The `BY` orders that one record. A compiler run with OpenEdge 12.8.9 shows the record by the index, not the sorted one. The runs used a temp-table `tA` with the primary index on `a` and the rows `(a, b)` = (1, 20), (2, 40), (3, 10), (4, 30). `tB` has the same rows and a second index `ib` on `b`.
+
+| Statement | Record | Sorted answer |
+|---|---|---|
+| `FOR FIRST tA BY b` | a = 1 | a = 3 |
+| `FOR LAST tA BY b` | a = 4 | a = 2 |
+| `FOR FIRST tA BY b DESCENDING` | a = 1 | a = 2 |
+| `FOR LAST tA BY b DESCENDING` | a = 4 | a = 3 |
+| `FOR FIRST BY b`, `FOR LAST BY b`, `FOR FIRST BY b DESCENDING` on a table with no index | a = 1, 4, 1 | a = 3, 2, 2 |
+| `FOR FIRST tB BY b`, `FOR LAST tB BY b` | a = 3, a = 2 | right |
+| `FOR FIRST tB BY b DESCENDING` | a = 3 | a = 2 |
+| `FOR LAST tB BY b DESCENDING` | a = 2 | a = 3 |
+| the same with `INDEX ib b DESCENDING`: `FIRST BY b DESCENDING`, `LAST BY b DESCENDING` | a = 2, a = 3 | right |
+| the same with `INDEX ib b DESCENDING`: `FIRST BY b` | a = 2 | a = 3 |
+| `FOR FIRST tA WHERE a > 0 BY b` | a = 1 | a = 3 |
+| `FOR FIRST tB WHERE a >= 1 AND b > 0 BY b`, `WHERE c > 0 BY b` | a = 3 | right |
+| `FOR FIRST tB USE-INDEX ia BY b`, `USE-INDEX ib BY b` | a = 1, a = 3 | a = 3 |
+| `FOR FIRST tA BY b + 0`, `BREAK BY b` | a = 1 | a = 3 |
+
+`DESCENDING` is ignored by `FIRST` and `LAST`, also on the walked index. Only an index that is itself descending gives the descending order. `BREAK BY` is a `BY` for this purpose.
+
+An index on `(a, b)` with the rows (1, 20), (1, 40), (2, 10), (2, 30) gave these records for `FOR FIRST`:
+
+| Statement | Record | Sorted answer |
+|---|---|---|
+| `BY b` | (1, 20) | (2, 10) |
+| `BY a BY b` | right | |
+| `WHERE a = 2 BY b` | right | |
+| `WHERE a >= 1 BY b` | (1, 20) | (2, 10) |
+
+An index on `(a, b, c)` with `WHERE b = 2` gave the right record for `BY a BY c` and a wrong one for `BY c`. With ties on `b` in the index `ib`, `BY b BY c` took the first of the tie by the index, not the one with the lowest `c`. In a join, `FOR EACH p, FIRST q ... BY q.x` sorted the records of `p`, and `FOR FIRST p, EACH q BY q.x` sorted `q`. A database table `Rec` (fields `a`, `b`, `c`, indexes `ia` primary on `a` and `ib` on `b`, five rows) gave the same answers: `FOR FIRST Rec BY c` took a = 1 where the sorted answer is a = 3, `FOR LAST Rec BY c` took a = 4 where it is a = 1, and `FOR FIRST Rec BY b DESCENDING` took a = 3 where it is a = 1.
+
+The rule reports a `FOR FIRST` or `FOR LAST` with one record phrase, no unique-key `WHERE`, and a `BY` item that the index of the search does not give. The index does not hold the field after the components that the `WHERE` fixes, or the direction differs, or the item is an expression. The finding is on the first such item.
+
+It stays silent for a `BY` that the walked index gives, for items on a field that the `WHERE` fixes by equality, for a search that finds at most one record, for a `FOR` with more than one phrase (the join rows above sort the first phrase), and when the index is not known: no schema, several indexes, unexpanded text or a file the scope analysis cannot judge.
+
+The rule does not decide whether the data happens to be in the order of the index, so it reports a `BY` that is right by chance. It does not decide whether the author wants the sort or the first record.
+
+### 8.12 A walked index that the loop changes (DB012)
+
+`FOR EACH` reads the records of one index in order. A record whose key changes moves to its new place. When that place is ahead of the cursor, the loop reads the record again. The runs used a temp-table with the index `ib` on `b` and three records with `b` = 1, 2, 3. The body counted its passes and stopped at a cap, so "cap" is a loop that did not end. Every row is `FOR EACH tt USE-INDEX ib` unless it says otherwise.
+
+| Assignment | Passes |
+|---|---|
+| `b = b + 10` (also `ASSIGN`, `10 + b`, `b += 10`, `BY b`, `BREAK BY b`, `WHERE b > 0`) | cap |
+| `b = b - 10`, `b = b + -1`, `b = b + 0`, `b -= 10`, `b = -5` | 3 |
+| `b = b * 2` and `b *= 2` | past the cap |
+| `b = 100` | 6 |
+| `b = 2` | 4 |
+| `b = ?` | 6 |
+| character `s = "9"` | 6 |
+| character `s = s + "x"` | past the cap |
+| character `s = "0-" + s` | 3 |
+| character `s = "z" + s` | past the cap |
+| date `d + 1`, decimal `m + 0.5`, `100 + m` | past the cap |
+| decimal `m - 0.5` | 3 |
+| `WHERE b < 50` with `b = 100` | 3 |
+| `WHERE b < 50` with `b = 20` | 6 |
+| `WHERE b < 50` with `b = b + 10` | 15 |
+| `WHERE b = 2` with `b = 5` | 1 |
+| walk of the index on `a`, assigning `b` | 3 |
+| a sort (`BY b + 0`, `BY c BY a`) | 3 |
+| `BY c DESCENDING` with `c = c + 10`, with `c = c - 10` | 3, cap |
+| index `(a, b)`, `WHERE a = 1`, with `b = b + 10`, with `a = a + 10` | cap, 3 |
+| `LEAVE` after the assignment | 1 |
+
+A database table `Rec` with the indexes `ia` on `a` and `ib` on `b` and five records gave the same: `USE-INDEX ib` with `b = b + 100` ran past 60 passes, a walk of `ia` that assigns `b` ran 5, and `WHERE b = 20` with `b = 25` ran 1.
+
+The corpus check (section 11.13) led to more runs. Each uses three records and an index on `n`.
+
+| Run | Passes |
+|---|---|
+| `WHERE g = "4"`: `ASSIGN g = "5" n = n + 10` | 3 |
+| the same as two statements, `g` first or `n` first | 3 |
+| the same with the walk of an index on `g` | 3 |
+| `n = n + 10` alone | past 50 |
+| a change of `g` under an `IF` that holds for some records | 4 |
+| a change of `g` under an `IF` that never holds | past 50 |
+| `FOR EACH tt USE-INDEX ixn: tt.n = 100.` | 6, and the table is as after `REPEAT PRESELECT` |
+| `IF tt.n <> 100 THEN tt.n = 100.` | the same |
+| `tt.n = 100` with a counter `m = m + 1` in the body | each `m` is 2 |
+| `n -= 10`, `n += 10`, `n *= 2` | 3, past 50, past 50 |
+| index `(g, s)`, four records one with `s = ?`: `s = ""`, `s = "0"`, `s = ?` | 4, 4, 7 |
+
+The rule reports an assignment of a field of the walked index in a `FOR EACH` with one phrase when the value is a positive step (`f + n`, `f += n`, `f - -n` with a number, a date, a decimal or a text that is not empty, and `n + f` for a number or a date, not for text: a prefix can sort on either side), or a constant and the body does something else than assign constants. The index must be certain: `USE-INDEX`, or the choice of the model with no tie to break, ascending and giving every `BY` item. The finding is on the target of the assignment.
+
+It stays silent where a row above shows no second read:
+
+- a field that the `WHERE` or an `OF` join fixes by equality, and a constant that the other terms put out of range;
+- a loop that, on every path from the assignment to the next pass, assigns a field that the `WHERE` fixes (the record leaves the range). The rule reads this from the flow graph. A change on some paths only, as the `IF` rows show, is reported;
+- a constant when the body only holds `IF`, `CASE`, `DO` and assignments of constants to the walked buffer: the second pass writes the same values;
+- the empty string, which sorts before every other text, so the record moves behind the cursor;
+- `-=`, `*=`, `/=`, `+=` with a negative number and every value that is not a constant or a field plus a positive number. The parser keeps `f += 10` and `f -= 10` as `f = 10`, so the rule reads the operator from the text between the target and the value, with its comments left out (`f = /* x */ f + 1` still reads as `=`);
+- a loop that leaves on every path after the assignment, another buffer, a field the index does not hold, a sort, a descending walk, `PRESELECT`, a `FOR` with a join, and an index that the model does not pick with certainty.
+
+The rule does not decide whether the data makes the record move ahead, so a constant that sorts behind the cursor is reported when the rule cannot see the value that an `IF` tested. It does not read `UPDATE`, `SET` or `BUFFER-COPY` into the walked buffer. It does not judge a descending walk: only `BY c DESCENDING` was measured.
+
+### 8.13 A `WHERE` that fails before the search (DB013)
+
+A term of a `WHERE` that reads no field is computed once, before the search starts. A test on its left side does not guard it. A term that reads a field is computed for each record, and a `WHERE` computes both sides of an `AND` and an `OR`, so the test does not guard it either. The runs set a variable `c` to `"abc"` and an integer `n` to 0, and used `WHERE c = "abc" OR tt.a = <call>`, over a table with one record and over an empty table. Both gave the same result. A `FIND ... NO-ERROR` found nothing and set the error status.
+
+| Call | Error |
+|---|---|
+| `INTEGER(c)`, `INT(c)`, `INT64(c)`, `DECIMAL(c)`, `DEC(c)`, `INTE(c)`, also inside `INTEGER(c) + 1`, `INTEGER(TRIM(c))`, `SUBSTRING(tt.s, 1, INTEGER(c))` and `INTEGER(c) * tt.a` | 76 |
+| `LOGICAL(c)`, also for a blank `c` | 87 |
+| `ENTRY(n, "a,b")`, `ENTRY(2, c)` with a blank `c` or a list of one entry | 560 |
+| `ENTRY(1, c)` with a blank `c` | no error, not reported |
+| `ENTRY(1, c)` and `ENTRY(2, c)` with `c = ?` | no error, not reported |
+| `ex[n]` for an array of three elements, `n` = 0 | 26 |
+| `NOT VALID-OBJECT(o) OR o:GetInteger("x")`, `VALID-OBJECT(o) AND ...` | 3135 |
+| a handle field: `VALID-HANDLE(tt.h) AND tt.h:PRIVATE-DATA` | 3135, 3140 |
+| `tt.a = INTEGER(c) OR c = "abc"` (the test on the right of the call) | 76, not reported |
+
+`FOR EACH`, `FOR` and `FIND` raised in the same way. `DO PRESELECT` raised error 76 too. `OPEN QUERY` raised the error of each call in its record phrases, the second phrase also when the first one found no record. A database table raised error 76 for `FOR EACH Rec WHERE c = "abc" OR Rec.a = INTEGER(c)`. These did not raise:
+
+| Term | Result |
+|---|---|
+| `INTEGER("")`, `DECIMAL("")`, `DATE(c)`, `10 / n` | no error |
+| `INTEGER(d)` of a DECIMAL 3.7, `DECIMAL(n)` of an INTEGER, `LOGICAL(lf)` of a LOGICAL | no error |
+| `INTEGER(c + STRING(tt.a))` (reads a field) | no error |
+| a handle variable: `VALID-HANDLE(hv)`, `hv:NAME`, `hv:GET-BUFFER-HANDLE(1):NAME` | no error |
+| `CAN-FIND(...)` | no error |
+| `IF`, `DO WHILE`, `REPEAT WHILE` | no error |
+| `DO i = 1 TO NUM-ENTRIES(c): FOR EACH tt WHERE c = "*" OR tt.s = ENTRY(i, c)` with a list of one entry and with two | no error |
+| the same with `i = 3` and the list `a,b`, behind `i > 2` | 560 |
+
+The rule reports a call on the right of an `OR` or `AND` when the left side tests the same variable and reads no field, and the call reads no field and can raise. The calls are `INTEGER`, `INT`, `INT64`, `DECIMAL`, `DEC`, `LOGICAL` (of text), `ENTRY`, an array subscript, a method of an object variable, and an attribute of a handle field that the left side tests with `VALID-HANDLE`. A name that the semantic model does not resolve to a variable gives no finding. One finding is for one call.
+
+A conversion is reported only when its subject is `CHARACTER` or `LONGCHAR` for sure. The semantic model gives no type to the result of a built-in function, so `INTEGER(TRIM(c))` is not judged.
+
+A test for a blank value (`c = ""`, `c <> ""`, `c = ?`) does not guard `INTEGER`, `INT64` or `DECIMAL`, which raise for no blank value, and does guard `LOGICAL`. A test for `c = ""` or `<> ""` guards `ENTRY(n, c)` for a position other than the literal 1; a test for `?` guards no `ENTRY`, which needs none. `ENTRY` and a subscript are reported only behind a test that names the position, or that tests the list for a blank value or for `NUM-ENTRIES`.
+
+It stays silent for what the second table shows, for a call that reads a field, and for a counted `DO` from a literal of 1 or more to `NUM-ENTRIES` of the same list with no step around the statement, as the `ENTRY(i, c)` row shows.
+
+The rule reads each record phrase of an `OPEN QUERY`. It does not read `PRESELECT` and the second and later phrases of a `FOR`, because the parser keeps their `WHERE` as text. The message for a handle field says that the `WHERE` computes both sides, not that the call is computed once. It reads a handle field only behind `VALID-HANDLE`: a test `tt.h <> ?` raised the same and is not read. It does not decide whether the call raises for the data of the program.
+
+### 8.14 A `PRESELECT` loop that does not end (DB014)
+
+A `REPEAT PRESELECT EACH t: FIND NEXT t. ... END.` ends because `FIND NEXT` raises ENDKEY at the end of the list, and a `REPEAT` leaves on ENDKEY. The end of the list is not the error condition: with `ON ENDKEY UNDO, RETRY` the loop retried without end, with `ON ERROR UNDO, RETRY` it ended after the two records, and a `CATCH` of `Progress.Lang.Error` did not run. With `NO-ERROR` the `FIND NEXT` raises nothing. The runs used two records and a cap of 50 passes.
+
+| Loop | Passes |
+|---|---|
+| `REPEAT PRESELECT EACH tt: FIND NEXT tt NO-ERROR.` | past the cap |
+| `DO PRESELECT EACH tt: REPEAT: FIND NEXT tt NO-ERROR.` | past the cap |
+| `REPEAT PRESELECT EACH tt: FIND NEXT tt.` | 2 |
+| `FIND NEXT tt NO-ERROR. IF NOT AVAILABLE tt THEN LEAVE.` | 2 |
+| `FIND NEXT tt NO-ERROR. IF ERROR-STATUS:ERROR THEN LEAVE.` | past the cap |
+| `FIND NEXT uu NO-ERROR` and `FIND FIRST tt NO-ERROR` in the loop | past the cap |
+| `REPEAT PRESELECT EACH tt WHILE n < 5` | 5 |
+| a plain `FIND NEXT tt` before or after the `NO-ERROR` one | ends |
+| `REPEAT PRESELECT EACH tt: FIND NEXT tt NO-ERROR. tt.s = "q".` | past the cap, error 142 on each pass |
+| `REPEAT PRESELECT EACH tt: FIND NEXT tt NO-ERROR. MESSAGE tt.a.` | past the cap, error 91 on each pass |
+
+A database table with five records gave the same: past the cap with `NO-ERROR`, 5 without.
+
+The `WHILE` goes after the record phrase. The other order does not compile.
+
+The rule reports `FIND NEXT t NO-ERROR` whose innermost repeating block is a `REPEAT` with no `WHILE`, when it or a block around it has `PRESELECT ... t` and the loop has no way out. The way out is any of `LEAVE`, `RETURN`, `UNDO`, `QUIT`, `STOP`, `THROW`, `AVAILABLE`, `ERROR-STATUS`, `WHILE`, a statement that waits for the user (`UPDATE`, `SET`, `PROMPT-FOR`, `WAIT-FOR`, `PAUSE`, `READKEY`, `CHOOSE`, `INSERT`, `MESSAGE ... UPDATE` or `SET`), a `FIND` of the same buffer with no `NO-ERROR`, or a call site. A statement that waits for the user is not run on 12.8.9 here: END-ERROR raises ENDKEY in it, and a `REPEAT` leaves on ENDKEY, so the loop can end. The finding is on the `FIND`, with a label on the `PRESELECT`.
+
+The row with `ERROR-STATUS` shows that the test does not end the loop. The rule stays silent for it all the same, as for every way out that it cannot judge. The rows with `uu` and `FIND FIRST` also never end, and are not reported, because the rule asks for a `FIND NEXT` of the preselected buffer.
+
+A read or an assignment of the buffer after the failed `FIND` is not a way out: the two rows above raise on each pass under the default `ON ERROR UNDO, RETRY` of the `REPEAT` and the loop still does not end. The message speaks about the `FIND` only: at the end of the list this `FIND` finds no record and raises nothing.
+
+The rule does not decide whether a called routine raises or leaves. A `FIND NEXT` in a `FOR EACH`, a `DO WHILE` or a counted `DO` inside the `REPEAT` ends its own way, and is not reported.
+
+### 8.15 An index component that inherits `DESCENDING` (DB015)
+
+In a temp-table index, a component with no `ASCENDING` or `DESCENDING` takes the direction of the one before it. `INDEX-INFORMATION` on OpenEdge 12.8.9 gave a digit after each field name: 1 for descending.
+
+| Index | Directions |
+|---|---|
+| `a b DESCENDING c` | a 0, b 1, c 1 |
+| `a b DESCENDING c ASCENDING` | 0, 1, 0 |
+| `a DESCENDING b c ASCENDING d` | 1, 1, 0, 0 |
+| `a DESCENDING b ASCENDING c` | 1, 0, 0 |
+| `a ASCENDING b DESCENDING c ASCENDING` | 0, 1, 0 |
+| `a DESC b` | 1, 1 |
+
+The rule reports the first component with no direction that follows a `DESCENDING` one, once for each index. It is info. Its fix writes `DESCENDING` after every component of the index that takes its direction from one before it, which keeps the order and leaves nothing for a second `--fix` run. It offers no fix for text from an include.
+
+OpenEdge 12.8.9 does not compile `INDEX i a DESCENDING b ASCENDING ASCENDING` (errors 277, 247 and 198). A definition in which an `&IF` chain starts or ends, or in which a reference gave no text, can read another word after the field in another build. The rule gives no finding and no fix for it: a fix would write `DESCENDING` in front of a word that another build puts there.
+
+It stays silent for a component before the first `DESCENDING`, which is ascending, and for a component after `ASCENDING`. It reads temp-tables only: a database index carries a direction on every component.
+
+The rule does not decide whether the inherited order is the one that the author wants. The finding is a reading aid.
+
+### 8.16 `FOR` without `EACH` (DB016)
+
+`FOR t WHERE ...:` is the form for a search that finds one record. When several records match, OpenEdge 12.8.9 compiled the block, ran it once for the first record by the index, and printed no message. The runs used a temp-table `tt` with the non-unique index `ia` on `a` and the unique index `iu` on `b`, and `tU` with a unique index on `(a, b)`.
+
+| Statement | Result |
+|---|---|
+| `FOR tt WHERE tt.a = 1`, two matches | 1 pass |
+| `FOR tt WHERE tt.a > 0` | 1 pass |
+| `FOR tt WHERE tt.b = 2` | 1 pass |
+| `FOR tU WHERE tU.a = 1 AND tU.b = 2` | 1 pass |
+| `FOR tU WHERE tU.a = 1` (part of the unique key) | error 173, not compiled |
+| `FOR tt WHERE tt.c = 5` (no index) | error 173, not compiled |
+| `FOR tt` with no `WHERE` | error 173, not compiled |
+| `FOR tt WHERE tt.a = 1 BY tt.b DESCENDING` | 1 pass, the record with the highest `b` |
+| `FOR EACH p, q OF p` and `FOR EACH p, q WHERE q.k = p.k`, three matches | 3 passes |
+| `FOR tQ OF tP`, two matches | 1 pass |
+| `FOR tP OF tQ`, two records | 2 passes |
+
+A database table with a non-unique index on `a` and two records with `a = 1` gave one pass for `FOR Rec WHERE Rec.a = 1` and two for `FOR EACH`.
+
+The rule reports the table of the first phrase of a `FOR` with no qualifier and a `WHERE` or `OF`, when the search does not find one record. It uses the fact of DB005: a unique index with an equality match on every field, the fields of an `OF` join included. The finding is the same for a form that the compiler refuses with error 173, so the rule reports those too.
+
+It stays silent for a `WHERE` or `OF` that matches a unique index in full, for a phrase after the first (it acts as `EACH`), and when the index is not known. A `FOR` with no `WHERE` and no `OF` does not compile, so the rule skips it.
+
+The rule does not decide whether the author wants the first record: `FOR FIRST` says it.
+
+### 8.17 A negation on an indexed logical field (DB017)
+
+A negation brackets no index. The runs used a table with the indexes `ia` on `a` and `ixf` on `f` (a logical field), and the rows `a` = 1 (`f` yes), 2 (no), 3 (unknown), 4 (no). `INDEX-INFORMATION` of a query and the XREF of `FOR EACH`, `FIND`, `CAN-FIND` and `DO PRESELECT` agreed.
+
+| `WHERE` | Records | Index |
+|---|---|---|
+| `NOT f` | 2, 4 | whole index |
+| `f = NO` | 2, 4 | `ixf` |
+| `f <> YES`, `NOT f = YES` | 2, 3, 4 | whole index |
+| `f <> NO` | 1, 3 | whole index |
+| `f`, `f = YES` | 1 | `ixf` |
+| `f <> ?` | | whole index |
+| `NOT f AND a > 1` | | `ia` |
+| `f = NO AND a > 1` | | `ixfa`, when the table has it |
+| `NOT f AND a = 2` | | `ia` |
+| `f = NO AND a = 2` | | `ixfa`, or `ia` and `ixf` together when `ixfa` is absent |
+| `a = 1 AND NOT f`, `a = 1 AND f = NO` | | `ia`, `iaf` |
+| `NOT f AND a = 2 AND b = 3` | | `iab` |
+| `f = NO` with an index `(a, f)` only | | whole index |
+| `USE-INDEX ia` with `f = NO` | | whole index |
+
+A word index on `s` does not bracket `s = "x"`. A database table gave the same XREF rows.
+
+The rule reports `NOT f` and `f <> c` (`YES`, `NO`, `TRUE`, `FALSE`, either side, `NE`) as a conjunct of the `WHERE`, when an index leads with `f`, or continues with it after fields that the `WHERE` fixes, and `f = c` would give more equality matches than the search has. The message names the term, the replacement and the index. For `<>` it says that the records where `f` is unknown are left out, and gives `f = NO OR f = ?`.
+
+It stays silent for a term of an `OR`, for `USE-INDEX`, for `f <> ?`, and for an index that holds `f` after a field that the `WHERE` does not fix. It is silent when another term brackets as much or more: `f = NO AND a = 2` can use two indexes, so the rewrite is not always better, and the rule leaves it to the reader.
+
+`whole-index-scan` (DB002) and DB017 do not both report one search. DB017 speaks when an index of `f` helps. DB002 stays silent for those searches and keeps a `NOT f` on a field that no index helps.
+
+The rule does not decide which of `f = NO` and `f = NO OR f = ?` the author means for `<>`.
+
+### 8.18 The index model after DB011 to DB017
+
+- A negation brackets nothing. `NOT f` and `f <> c` are no equality match and no range match, as OpenEdge 12.8.9 shows (section 8.17). `IndexUnknown::LogicalField` is gone, and the model no longer calls a search with `NOT f` unknown. Each such term is kept as a negation of the field, with the index that `f = NO` would bracket, which DB017 reads. DB005 and DB006 judge a search with `NOT f` now: before, DB005 had no access to read, and DB006 left an inactive or ambiguous index name in such a search unjudged.
+- The model keeps how the index is walked: its components with their direction (a temp-table component with no direction takes that of the one before, section 8.15), the fields that equality matches fix, and every `BY` item with its span, field and direction. DB011 and DB012 read these.
+- One search gets one finding. DB002 leaves a search to DB017 when a negation has an index that helps. DB005 and DB016 ask one function whether a search finds at most one record.
 
 ## 9. Unknown values and records that may be missing
 
@@ -1868,3 +2144,214 @@ A compiler run with OpenEdge 12.8 gives these facts:
 The rule does not report a variable that another routine names, or a local variable that nothing reads. A reset to a blank value right after the call is a deliberate discard as far as the rule can tell. A callee is known not to set its output only when it is a routine of the same file that declares an output parameter and never names it again. The rule reads nothing about a callee in another file.
 
 The finding does not ask to remove the call, because the call may run for its side effect.
+
+## 11. Pitfalls: statements that compile and do not do what they show
+
+The group `strict.pitfalls` (PF001 to PF010, preview) holds rules for statements whose result differs from what they show, with no message. Each rule rests on a program that OpenEdge 12.8.9 ran in `_progres -b`, with no database. A case that was not run gives no finding. The rows below are the record of those runs. The module doc of each rule says what the rule reports.
+
+### 11.1 `ASSIGN` with `WHEN` (PF001)
+
+`ASSIGN` evaluates every `WHEN` condition before it makes the first assignment.
+
+| Statement | Result |
+|---|---|
+| `ASSIGN i = 5 j = 7 WHEN i = 5.` with `i` = 0 | `j` stays 0 |
+| `ASSIGN i = 9 k = i + 1.` | `k` is 10: a value expression sees the new `i` |
+| the same with temp-table fields `tt.a`, `tt.b` | `b` stays 0 |
+| an array element `x[1]` as the target and in the `WHEN` | stays 0 (`x[2]` read gave 7, which has no relation) |
+| a property `o:Prop` | stays 0 |
+| `fi:SCREEN-VALUE` | the old value |
+| a later `WHEN i = 5` after an earlier pair | stays 0, also when the earlier pair has `WHEN FALSE` |
+| the own pair: `ASSIGN i = 5 WHEN i = 0 j = 8` | the `WHEN` reads the old `i`, and `i` is 5, as the author wants |
+| a pair assigned after the `WHEN` | stays 0 |
+| the same record under another buffer name | stays 0 as well |
+
+The rule reports a `WHEN` that reads a variable, a field with its buffer, an array element with a constant subscript or a member of a named object (`o:Prop`), when an earlier pair of the statement assigns the same thing. It matches by the text of the name, whatever the letter case, because the parser keeps no node for a `WHEN` condition: the rule reads the tokens. The finding is on the read, with a label on the earlier pair.
+
+It stays silent for the `WHEN` of the pair itself, a later pair, another subscript, `x[k]`, `o:i`, `o:Name:i`, `i(1)`, a field written without its buffer, a name inside a string, two statements, and text that the preprocessor may change. It is silent for the same record under another buffer name, because it cannot tell the names for one record. A name that stands for a record (`AVAILABLE t`, `ROWID(t)`, `CAN-FIND(FIRST t)`, `t.f`) is not a variable: a variable can have the name of a table (section 11.13).
+
+`i:SCREEN-VALUE` reads the widget that `i` names, not the value that the statement sets, unless `i` is a handle or an object: the rule reads the colon form as a read of the target only for a target of a handle or class type, and stays silent when the type is not known. A comment in the `WHEN` does not hide a word from the rule (`AVAILABLE /* c */ t`).
+
+The rule does not decide whether the author meant the old value. A property getter with side effects was not run.
+
+### 11.2 `Write(OUTPUT lc)` (PF002)
+
+| Document | Result of `Write(OUTPUT lc)` |
+|---|---|
+| 5 elements (166 characters) | works |
+| 500 elements (16,403 characters) | works |
+| 3,000 elements (100,904 characters) | error 9324, `lc` empty |
+
+The long document failed for `JsonObject`, `JsonArray` and `JsonConstruct`, also with `OUTPUT lc, TRUE`. `Write(lc)`, `Write(lc, TRUE)`, `Write(INPUT-OUTPUT lc)` and `WriteFile` wrote all of it. `OUTPUT` into a `CHARACTER` worked for a small document.
+
+The rule reports `Write` with a first argument `OUTPUT` of type `LONGCHAR`, on a receiver whose static type is one of the three classes. Other arguments do not matter. The message says "when the document is long". It stays silent for no mode, `INPUT-OUTPUT`, `WriteFile`, `WriteStream`, a `CHARACTER` argument and a receiver whose type is not one of the three (a handle, a class of the workspace, an unknown type).
+
+The rule does not decide the size at which the call fails. The runs show it between 16,403 and 100,904 characters.
+
+### 11.3 A `THEN` or `ELSE` with no statement (PF003)
+
+| Program | Result |
+|---|---|
+| `DO: IF i = 1 THEN END.` | compiles |
+| `DO: IF i = 1 THEN ... ELSE END.` | compiles |
+| `PROCEDURE p: IF i = 1 THEN END PROCEDURE.` | compiles and runs |
+| `THEN .` and `THEN DO: END.` | compile, and the next statement stays in the block |
+| `IF i = 1 THEN END.` at the top level | error 197, extra `END` |
+
+The `END` closes the enclosing block, so the statements meant for the branch, and every statement after the `IF` in that block, are outside it. The parser already gives the branch an empty statement at the `END`. The rule looks in the text before it for `THEN` or `ELSE`, skipping white space and block comments.
+
+It stays silent for an empty statement that the author wrote (`THEN .`), an empty block, a branch that holds a statement, a branch followed by anything but `END`, text that the preprocessor may change, and a recovered parse. A `//` comment between `THEN` and `END` gives no finding; no run checked that form.
+
+### 11.4 A surplus `)` after `RUN` (PF004)
+
+The compiler takes the text after the argument list as compile-time arguments.
+
+| `RUN` | Result |
+|---|---|
+| an internal procedure with `)))`, `))`, `) )`, `NO-ERROR)`, `)) NO-ERROR`, `VALUE(n) ("x"))`, `"y" )` | error 5534, "Compile time arguments may not be passed to an internal procedure"; with `NO-ERROR)` the procedure does not run |
+| an external program `("a")))`, `("a"))`, `PERSISTENT SET h ("a"))`, with its source present | runs, no error |
+| an external program with r-code and no source | error 14427, "Compile arguments provided to the RUN statement, but could not find procedure"; balanced parentheses run the r-code |
+
+An external program runs only while its source is there, because compile-time arguments make the session compile the source. A deployed system with r-code only stops.
+
+The rule reads the tokens of the `RUN`, because the parser keeps the text after the argument list only when it holds a name. It reports the first `)` that closes no `(` of the statement, for every form of `RUN`. It stays silent for real compile-time arguments (`("a") arg1 arg2`), a `)` in a string or a comment, and text that the preprocessor may change.
+
+The rule does not decide whether the target is an internal procedure or an external program, so the message does not name the error.
+
+### 11.5 `NEW AppError("msg")` (PF005)
+
+| Statement | `NumMessages` | `GetMessage(1)` | `ReturnValue` |
+|---|---|---|---|
+| `NEW AppError("msg")` | 0 | empty | `msg` |
+| `NEW AppError("msg", 1)` | 1 | `msg` | empty |
+| `NEW AppError("a" + "b", 0)` | 1 | `ab` | empty |
+| `RETURN ERROR NEW AppError("m")`, `UNDO, THROW NEW AppError("m")` | as the one-argument form | | |
+| `NEW AppError(STRING(5))` | works | | |
+| a subclass with `SUPER("msg")` | `ReturnValue` only | | |
+
+What the caller sees. The routines `p` (`RETURN ERROR NEW AppError("m1")`), `q` (`UNDO, THROW NEW AppError("m2")`) and `r` (`RETURN ERROR NEW AppError("m3", 1)`) ran with `RUN ... NO-ERROR` in the caller:
+
+| Routine | `ERROR-STATUS:ERROR` | `NUM-MESSAGES` | `GET-MESSAGE(1)` | `RETURN-VALUE` |
+|---|---|---|---|---|
+| `p`, `RETURN ERROR NEW AppError("m1")` | yes | 0 | empty | `m1` |
+| `q`, `UNDO, THROW NEW AppError("m2")` | no | 0 | empty | `m2` |
+| `r`, `RETURN ERROR NEW AppError("m3", 1)` | yes | 1 | `m3` | not set by it |
+
+An error that nobody catches, with `BLOCK-LEVEL ON ERROR UNDO, THROW` and `RUN p` of `UNDO, THROW NEW AppError("unhandled one")`, ended the program and printed no text. With `AppError("with number", 1)` the same program printed `with number`. So the text of a one-argument `AppError` is lost where a message is shown, and found only through `RETURN-VALUE` after a `RETURN ERROR`.
+
+A `LONGCHAR` argument does not compile (error 12905), so `CHARACTER` is the only case. The rule reports `NEW Progress.Lang.AppError(x)` with one `CHARACTER` argument, also through `USING`. It is info. It stays silent for `RETURN ERROR NEW AppError(x)`, which is how the caller reads the text, when the file reads `:ReturnValue` of an error or the function `RETURN-VALUE` (any letter case; a longer word does not count), for two arguments, a subclass and an argument of another type. It keeps `UNDO, THROW NEW AppError(x)` and a plain `NEW`. The semantic model gives no type to `STRING(5)`, so that form is silent.
+
+The rule does not decide whether a handler in another file reads the messages.
+
+### 11.6 `BUFFER-COMPARE` with a field list in the mode place (PF006)
+
+The signature is `BUFFER-COMPARE(source [, mode [, except [, pairs [, no-lobs]]]])`. The runs compared two records that differ only in `k`.
+
+| Second argument | Result |
+|---|---|
+| `"k"` (also for a handle variable) | NO and message 20921 |
+| `"foo"`, `" "` | message 20921 |
+| `"k,v"` alone | NO and message 20921 |
+| `"case-sensitive"`, `"CASE-SENSITIVE"`, `"binary"`, `"Binary"` before `"k"` | YES, no message |
+| `?`, `""` before `"k"` | YES, no message |
+
+The rule reports a string literal in the second place that is none of `binary` and `case-sensitive` (any letter case) and not empty, when the receiver is a buffer or a `HANDLE`. A blank text such as `" "` is reported. It stays silent for `?`, the empty string, a mode that is not a literal, fewer than two arguments and another receiver type. A single-quoted mode was not run.
+
+### 11.7 `SET-PARAMETER` with `OUTPUT` (PF007)
+
+| Value of an `OUTPUT` or `INPUT-OUTPUT` `SET-PARAMETER` | Result |
+|---|---|
+| `TEMP-TABLE tt:HANDLE`, `BUFFER tt:HANDLE`, `hq:NAME`, `hq:QUERY-OFF-END`, `hb:HANDLE`, `o:Prop`, `o:Fld`, `o:Get()` | error 12777 |
+| a literal (also `-1`, `?`), `INTEGER(1)`, `i + 1` | error 10060 |
+| a variable, a field, an element, `hb::k`, `hf:BUFFER-VALUE`, a chain that ends in `:BUFFER-VALUE`, `(x[1])` | works |
+| `hf:BUFFER-VALUE(1)` | error 7365, another defect |
+| the mode `INPUT` with every value above | works |
+
+The mode in any letter case gave the same errors. The rule reports a value of the first two kinds, and reads `::` from the text between the object and the member. It stays silent for the third kind, the mode `INPUT`, a mode that is not a literal, the `BUFFER-VALUE` call, and the method `SetParameter` of a class, which is another method. One probe with `SESSION:FIRST-BUFFER` as the value stopped `_progres` with a memory violation (49), so it is not a row.
+
+### 11.8 `FIND NEXT` and `CATCH` (PF008)
+
+Each run first did `FIND LAST tt`, then `FIND NEXT` or `FIND PREV` past the end.
+
+| Setting | Result |
+|---|---|
+| `DO ON ERROR UNDO, THROW` with a `CATCH` | the `CATCH` does not run, nor does any statement after the block or in the rest of the routine; no message; the caller goes on |
+| the same in `DO TRANSACTION`, `DO i = 1 TO 3`, a nested `DO` with the `CATCH` in the outer block, and at the routine level with the routine's `CATCH` | the same |
+| `FIND FIRST ... WHERE k = 99`, `FIND tt WHERE k = 99` | the `CATCH` runs |
+| a `REPEAT` around, `FOR EACH tt: FIND NEXT b2.` | the loop ends, the code after it runs |
+| `FIND NEXT ... NO-ERROR` | `AVAILABLE` is no |
+| `DO ON ENDKEY UNDO, LEAVE` | the block is left |
+| `DO ON ENDKEY UNDO, RETURN` | the routine returns |
+| `DO ON ENDKEY UNDO, THROW` | refused, error 14131 |
+
+The end of the records raises ENDKEY, and a `CATCH` sees ERROR only. The control-flow model (`oxabl_flow`) gives `DO TRANSACTION` an ENDKEY handler that leaves the block. OpenEdge did not (the routine ended silently), so the rule keeps its own block stack. A routine is a boundary: the `CATCH` of the main block counts only for the main block. So is the body of an `ON` trigger, which runs later as a block of its own: the `CATCH` of the routine around it does not see its ENDKEY.
+
+The rule reports `FIND NEXT` and `FIND PREV` with no `NO-ERROR` in a routine with a `CATCH`, when the block that ENDKEY goes to is a plain `DO`, a `DO TRANSACTION`, a counted or `WHILE` `DO`, or the routine itself. The finding is on the statement, with a label on the nearest `CATCH`. It stays silent for `NO-ERROR`, `FIND FIRST`, `FIND LAST`, `FIND CURRENT`, a `FIND` by key, a `FIND` inside a `REPEAT` or `FOR EACH` (the usual idiom), a block with an `ON ENDKEY` phrase around it, a routine with no `CATCH`, a `FIND` in a `CATCH` or `FINALLY`, and a `FIND` in the body of an `ON` trigger (the `CATCH` of a block inside the trigger still counts). A comment in the header of a block does not hide its `ON ENDKEY` phrase.
+
+### 11.9 `IMPORT` into a dynamic array (PF009)
+
+| Statement | Result for the line `A B C` |
+|---|---|
+| a variable with a bare `EXTENT`, after `EXTENT(v) = 3` | `A A A` |
+| the same with `DELIMITER " "`, with `STREAM s` | `A A A` |
+| an `INPUT-OUTPUT` or `OUTPUT` procedure parameter with `EXTENT`, a class property with `EXTENT`, a method parameter with `EXTENT`, passed a variable of three elements | `A A A` |
+| `EXTENT 3` | `A B C` |
+| `IMPORT w[1] w[2] w[3]` | `A B C` |
+| `SET v`, `UPDATE v` of a dynamic array | does not compile (11433) |
+| `EXPORT v` | does not compile (361) |
+
+The rule reports `IMPORT` of a whole variable, parameter or property that is declared with `EXTENT` and no number, with or without `STREAM` and `DELIMITER`. The finding is on the name. It stays silent for a fixed extent (also with a comment between `EXTENT` and its number), one element, a scalar, an unknown type and `IMPORT UNFORMATTED`; the last was not run.
+
+The parser keeps a bare `EXTENT` of a variable or a property as `extent: None`, though the field says `Some(0)`, and a property's span ends before its `EXTENT`. The rule reads the tokens of the declaration instead of changing the parser, which would change the type facts of every rule.
+
+### 11.10 A time format and a `DECIMAL` (PF010)
+
+| Statement | Result |
+|---|---|
+| `STRING(d, "HH:MM:SS")`, `"HH:MM"`, `"HH:MM AM"`, `"hh:mm:ss"`, `"HH:MM:SS.SSS"` with `d` a `DECIMAL` | error 148, blank |
+| `STRING(i / 1, ...)`, `i / 2`, `i + 0.5`, `3661.0`, `DECIMAL(i)`, `TRUNCATE(d, 0)`, `ROUND(d, 0)`, `m / 1000`, `MTIME(dt) / 1000` | error 148 |
+| `INTEGER`, `INT64`, `3661`, `i * 2`, `i MODULO 86400`, `INTEGER(d)`, `INTEGER(TRUNCATE(d, 0))`, `INTEGER(i / 1)`, `TIME` | right (`01:01:01` for 3661) |
+
+`STRING(d, "999")` gave error 74, which is another thing.
+
+The rule reports a format literal that starts with `HH:` in any letter case and a first argument that is a `DECIMAL` for sure: a variable, parameter or field of that type, a decimal literal, a division or a sum with a decimal. `DECIMAL(i)`, `TRUNCATE` and `ROUND` also fail on OpenEdge, but the semantic model gives no type to those calls, so they stay silent. The rule is silent for an `INTEGER` or `INT64`, `INTEGER(...)`, `MODULO`, a format that is not a literal and another format.
+
+### 11.11 The rule that was not written: `undo-without-transaction`
+
+The idea was to report `UNDO b, LEAVE b` in a block with no transaction, which undoes nothing. The runs used a variable `k` without `NO-UNDO`, starting at 1, and `b1: DO ON ERROR UNDO, LEAVE: k = 2. UNDO b1, LEAVE b1. END.`
+
+| Where the block runs | `k` afterwards |
+|---|---|
+| the main block of the program, run alone | 2 (no undo) |
+| an internal procedure called from the main block | 2 |
+| the same procedure called inside `DO TRANSACTION: RUN p. END.` | 1 |
+| an external program run with `RUN x.p.` | 2 |
+| the same external program run inside `DO TRANSACTION:` | 1 |
+
+A transaction of a caller makes the `UNDO` work, in an internal procedure, in an external program and, by the same mechanism, in a method. No routine of a file is certain not to run inside a transaction, not even the main block. The callers of an internal procedure are never all in the file (`IN handle`, `PERSISTENT`, `SUPER`, dynamic calls). So no case is certain, and no rule is written.
+
+### 11.12 A class header with type arguments
+
+| Text | Result of OpenEdge 12.8.9 |
+|---|---|
+| `CLASS G<T AS Progress.Lang.Object>:` | "User-defined generic type declaration is not supported.", then error 196 |
+| `CLASS H INHERITS G<Progress.Lang.Object>:` | the same, for the superclass `G` |
+| `INTERFACE I<T AS ...>:`, `CLASS J IMPLEMENTS I<...>:`, `INTERFACE I2 INHERITS I<...>:` | the same, for the interface `I` |
+| `CLASS K INHERITS Plain<Progress.Lang.Object>:`, `Plain` not generic | error 20489, "Type 'Plain' is not generic so may not take generic arguments." |
+
+So 12.8.9 refuses the declaration form, and reads the argument form of a supertype only to say that the supertype is not generic. The parser reads both forms, for a later release. The header keeps the bare names, so the class catalog, the inheritance graph, the outline, LINT0009, hover and `USING` see `G`. Two fields of the AST hold the rest: `type_parameters` (a parameter with the classes of its constraint as arguments) and `supertype_arguments` (the arguments of `INHERITS` and `IMPLEMENTS`). A type parameter is a type that no file declares inside its own class or interface, so `T` in the body is no undefined symbol. The classes in the arguments are class sites: a missing class is an unresolved class, as anywhere else.
+
+The parser no longer gives PARSE001 for the declaration form, and no rule reports it, though 12.8.9 refuses it. This is on purpose: the parser reads the form for a later release, and a 12.8 project learns from its compiler.
+
+### 11.13 Corpus check
+
+The rules DB012, DB013 and PF001 ran over a large real-world codebase kept outside the repository, and a reading of the findings against the source showed these kinds of false alarm. Each is a silent case with a test and a reported control.
+
+- DB012, a record that leaves the range. The loop also assigns a field that the `WHERE` fixes by equality, in the same statement or in another one, so the record is no longer in the range after the pass. The rule is silent when every path from the assignment to the next pass assigns such a field.
+- DB012, a constant that a second pass repeats. The body only assigns constants to the walked buffer under `IF`, `CASE` and `DO`, so a second read of the record writes the same values. The rule reports a constant only when the body does something else.
+- DB012, the empty string. It sorts before every other text, so the record moves behind the cursor. The rule is silent for it.
+- DB012, compound operators. The parser keeps `f -= 10` as `f = 10`, which the rule reported as a constant. It reads the operator.
+- DB013, a counter that ends at `NUM-ENTRIES`. `DO i = 1 TO NUM-ENTRIES(list)` around a search with `ENTRY(i, list)` never goes past the end. The rule is silent for a counted `DO` from 1 or more to `NUM-ENTRIES` of the same list, and it reports `ENTRY` only behind a test that names the position or the list.
+- PF001, a variable with the name of a table. A `WHEN` that reads `AVAILABLE t` or `ROWID(t)` named a record, not a variable. The rule does not read a name used as a record.
+
+One kind is left. A constant that DB012 reports may sort behind the cursor, when an `IF` tested a value that sorts after it. The rule does not compare the constant with the tested value: that needs the tested literal and the order of the index components.
