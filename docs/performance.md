@@ -464,6 +464,28 @@ target/release/examples/front_end_throughput /tmp/erp 1          # every stage
 perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/erp 1 lex
 ```
 
+## Why a check needs more CPU time on many threads
+
+`check` on the `erp` workspace, release build, on a virtual machine with 24 cores and one thread for each core, with other work on it (load 16 to 20). Five alternated runs, smallest and median:
+
+| `-j` | 1 | 2 | 4 | 8 | 16 | 24 |
+| --- | --- | --- | --- | --- | --- | --- |
+| wall, s | 22.8 / 25.4 | 12.9 / 13.4 | 6.1 / 6.6 | 3.27 / 3.28 | 2.06 / 2.20 | 2.26 / 2.36 |
+| CPU, s | 22.8 / 25.3 | 26.2 / 27.1 | 25.0 / 26.9 | 26.4 / 26.4 | 27.3 / 27.7 | 28.1 / 29.1 |
+| peak RSS, MB | 101 | 131 | 184 | 284 | 448 | 594 |
+
+The CPU time at `-j 8` is about 16% above that of one thread. It is not a cost of the threads in one process:
+
+- The user instructions are equal (232.9 G and 233.1 G), so nothing spins.
+- One check takes 79 G user cycles with `-j 1`, 81.5 to 81.8 G with `-j 8`, and 81.3 to 82.9 G when eight separate `-j 1` processes run at once. Locks, the atom set, the allocator and shared cache lines cost nothing that this can see.
+- A program that only computes needs 6 to 12% more CPU time in total on 8 threads than on 1. That is the clock of the host.
+- The threads share the last-level cache: its misses go from 98 M to 139 M, as much as for separate processes or less.
+- The kernel time grows by 0.25 s. No thread waits: eight times the wall time is not above the CPU time.
+
+So measure the cost of many threads against that of as many processes (`perf stat -e cycles:u`), not against one thread. A machine with two threads for each core adds the cost of two threads on one core, which this host cannot show.
+
+Tried on `check -j 8` and left out, each under 2% of the wall and CPU time: the jemalloc settings `narenas`, `percpu_arena`, `thp`, `metadata_thp`, `dirty_decay_ms`, `tcache_max` and `background_thread` (`narenas:8` lowers the peak RSS by 13% and no time); buffers that a worker keeps from file to file (the whole allocator is 2.5% of the cycles); fewer `statx` calls (all kernel time is 2.8% of the CPU time); a different order of the files.
+
 ## The lexer
 
 The lexer finds the end of each word (`crates/oxabl_lexer/src/scan.rs`) and

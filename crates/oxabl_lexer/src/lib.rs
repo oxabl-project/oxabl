@@ -1289,12 +1289,31 @@ mod tests {
     }
 
     #[test]
+    fn builtin_lookup_answers_for_the_list_and_no_other_name() {
+        for name in BUILTIN_FUNCTIONS {
+            assert!(is_builtin_function(name), "`{name}` is in the list");
+            for near in [
+                &name[..name.len() - 1],
+                &format!("{name}s"),
+                &format!("x{name}"),
+                &name.to_ascii_uppercase(),
+            ] {
+                assert_eq!(
+                    is_builtin_function(near),
+                    BUILTIN_FUNCTIONS.contains(&near),
+                    "`{near}`"
+                );
+            }
+        }
+        assert!(!is_builtin_function(""));
+    }
+
+    #[test]
     fn builtin_functions_slice_is_sorted() {
-        // `is_builtin_function` relies on `binary_search`, which requires the
-        // generated slice to be sorted with no duplicates.
+        // The list is public and its doc says that it is sorted.
         assert!(
             BUILTIN_FUNCTIONS.windows(2).all(|w| w[0] < w[1]),
-            "BUILTIN_FUNCTIONS must be sorted and deduped for binary_search"
+            "BUILTIN_FUNCTIONS must be sorted and deduped"
         );
         // No entry may contain whitespace: ABL identifiers never do, so a
         // space signals a multi-word documentation phrase leaked into the
