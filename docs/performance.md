@@ -146,6 +146,8 @@ On the generated workspaces with `enable = ["strict"]`, `check -j 1`, the instru
 
 A rule that walks the whole tree to look at one kind of expression costs about 0.6 G instructions on the generated `medium` workspace (`check -j 1`), whatever it then does: 0.5% of a strict check for each such rule. `RunShared::expressions` walks the tree once for a file and keeps its function calls, method calls, `NEW` expressions and subscripts, and six rules read it. On `medium` with `enable = ["strict"]` the instructions fell 2.6% (117.3 G to 114.2 G); the default check did not change (18.4 G).
 
+A rule that reports at the use site also costs in includes: an include that holds one of its findings is analysed once more alone, with every context-free rule, to see which findings the include reports itself. On the same workspace these runs are 3.0 G (2.6% of the strict run, 133 includes). Running only the rules of the findings there would save at most 1.6 G (1.4%), because the rest is the expansion, lex, parse, semantic analysis, flow and scopes that the finding itself needs.
+
 A new rule stays cheap when it reads what `RunShared` already has and walks nothing of its own:
 
 - A rule that looks at one kind of expression reads its list, and registers with `FnRule::with_shared`. Add a kind to `ExpressionIndex` (`rules/expression_index.rs`) rather than a walk. Guard: `shared_walk.rs` in `crates/oxabl_lint/tests/integration` fails when a strict run walks the expressions of a file more than twice.
