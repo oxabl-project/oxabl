@@ -5113,7 +5113,7 @@ impl<'a> ResolveWalker<'a> {
                     );
                 }
                 for item in items {
-                    self.walk_expression(item.expression, scope, AccessMode::Read);
+                    self.walk_display_value(item.expression, scope);
                     if let Some(w) = item.when_condition {
                         self.walk_expression(w, scope, AccessMode::Read);
                     }
@@ -5838,6 +5838,40 @@ impl<'a> ResolveWalker<'a> {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// One value of `DISPLAY`. `v (TOTAL)` parses as a call of `v`; when `v` is
+    /// no function but a value in scope, the parentheses hold the aggregate
+    /// phrase, whose word names nothing.
+    fn walk_display_value(&mut self, item: ExprId, scope: ScopeId) {
+        let expr = self.ctx.pools.expr(item);
+        if let ExpressionKind::FunctionCall { name, arguments } = &expr.kind
+            && let [argument] = self.ctx.pools.exprs(*arguments)
+            && let ExpressionKind::Identifier(word) = &self.ctx.pools.expr(*argument).kind
+            && is_aggregate_word(self.ctx.pools.name(word.name))
+            && !is_builtin_function(self.ctx.pools.ident(*name))
+            && self
+                .lookup_statement_ident(
+                    name,
+                    scope,
+                    &[NamespaceId::Functions, NamespaceId::Procedures],
+                )
+                .is_none()
+            && self
+                .lookup_statement_ident(name, scope, &[NamespaceId::Values])
+                .is_some()
+        {
+            self.note_site(name.span, SiteTarget::Reference(expr.id));
+            self.resolve_expr_ident(
+                name,
+                expr.id,
+                scope,
+                &[NamespaceId::Values],
+                AccessMode::Read,
+            );
+        } else {
+            self.walk_expression(item, scope, AccessMode::Read);
         }
     }
 
@@ -13054,6 +13088,28 @@ fn dotted_name(expr: &Expression, pools: &AstPools) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether `word` is an aggregate of `DISPLAY` and `ACCUMULATE`, in any
+/// spelling that the lexer knows.
+fn is_aggregate_word(word: &str) -> bool {
+    use oxabl_lexer::Kind;
+    let kind = oxabl_lexer::Lexer::new(word).next().map(|token| token.kind);
+    matches!(
+        kind,
+        Some(
+            Kind::Average
+                | Kind::Count
+                | Kind::Maximum
+                | Kind::Minimum
+                | Kind::Total
+                | Kind::SubAverage
+                | Kind::SubCount
+                | Kind::SubMaximum
+                | Kind::SubMinimum
+                | Kind::SubTotal
+        )
+    )
 }
 
 /// Whether a type name the parser carries as a class is a built-in ABL type it

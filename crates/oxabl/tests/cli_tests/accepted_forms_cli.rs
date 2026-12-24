@@ -488,3 +488,32 @@ fn wait_is_a_spelling_of_wait_for() {
         assert!(!found.is_empty(), "{statement}");
     }
 }
+
+/// The aggregate phrase of `DISPLAY` is no argument list and no value of its
+/// own.
+#[test]
+fn display_reads_an_aggregate_phrase() {
+    let head = "define temp-table tt no-undo field f1 as integer field f2 as character \
+                field f3 as integer extent 3.\ndefine variable v as integer no-undo.\nmessage v.\n";
+    for items in [
+        "tt.f1 (total)",
+        "tt.f1(total) tt.f2",
+        "tt.f1 (total count maximum)",
+        "tt.f1 (total by tt.f2)",
+        "tt.f1 format \"zz9\" (total)",
+        "tt.f1 label \"a\" (total)",
+        "tt.f1 (total label \"a\" maximum)",
+        "tt.f3[1] (total)",
+        "(tt.f1 + 1) (total)",
+        "v (total)",
+        "v (total count)",
+    ] {
+        no_findings(&format!(
+            "{head}for each tt break by tt.f2: display {items}. end.\n"
+        ));
+    }
+    for statement in ["display v (tota).", "message v (total)."] {
+        let found = findings(&format!("{head}for each tt: {statement} end.\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}

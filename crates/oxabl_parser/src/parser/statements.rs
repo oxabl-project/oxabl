@@ -5124,6 +5124,34 @@ impl Parser<'_> {
         Ok(self.stmt_with_tail(StatementKind::Clear { frame }, tail))
     }
 
+    /// The token count of an aggregate phrase at the cursor:
+    /// `( aggregate [LABEL string] ... [BY break-group] ... )`.
+    pub(super) fn aggregate_phrase_len(&self) -> Option<usize> {
+        if !self.check(Kind::LeftParen) || !Self::is_aggregate_kind(self.peek_at(1).kind) {
+            return None;
+        }
+        let mut length = 1;
+        while Self::is_aggregate_kind(self.peek_at(length).kind) {
+            length += 1;
+            if self.peek_at(length).kind == Kind::Label
+                && self.peek_at(length + 1).kind == Kind::StringLiteral
+            {
+                length += 2;
+            }
+        }
+        while self.peek_at(length).kind == Kind::By
+            && Self::can_be_identifier(self.peek_at(length + 1).kind)
+        {
+            length += 2;
+            while self.peek_at(length).kind == Kind::Period
+                && Self::can_be_identifier(self.peek_at(length + 1).kind)
+            {
+                length += 2;
+            }
+        }
+        (self.peek_at(length).kind == Kind::RightParen).then_some(length + 1)
+    }
+
     /// Whether `kind` is an `ACCUMULATE` aggregate keyword.
     fn is_aggregate_kind(kind: Kind) -> bool {
         matches!(
@@ -6184,7 +6212,14 @@ impl Parser<'_> {
         // These can appear in any order after the item expression.
         let mut when_condition = None;
         loop {
-            if self.check(Kind::Format)
+            if let Some(length) = self.aggregate_phrase_len() {
+                // No pass reads the break group of the phrase.
+                let phrase_start = self.current;
+                for _ in 0..length {
+                    self.advance();
+                }
+                self.note_dropped(phrase_start);
+            } else if self.check(Kind::Format)
                 || self.check(Kind::Form)
                 || self.check(Kind::ColumnLabel)
                 || self.check(Kind::Label)

@@ -1420,11 +1420,20 @@ impl Parser<'_> {
         };
 
         // Check for function call: identifier/callable followed by '('
-        if self.check(Kind::LeftParen) {
+        if self.check(Kind::LeftParen) && !self.at_long_aggregate_phrase() {
             return self.parse_function_call(identifier);
         }
 
         Ok(self.expr(ExpressionKind::Identifier(identifier)))
+    }
+
+    /// Whether the `(` at the cursor opens the aggregate phrase of `DISPLAY` and
+    /// cannot open arguments: more than one word is no argument. A lone word
+    /// stays one, as in `STRING(total)`.
+    fn at_long_aggregate_phrase(&self) -> bool {
+        const ONE_WORD: usize = 3;
+        self.aggregate_phrase_len()
+            .is_some_and(|length| length > ONE_WORD)
     }
 
     /// A reserved word that names a built-in value. The name is the full
