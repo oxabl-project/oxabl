@@ -1070,6 +1070,22 @@ impl Schema {
         self.tombstones.push(id);
     }
 
+    /// Give back the spare capacity of the vectors of each table. A schema lives
+    /// for the whole run. The merge takes the exact size for most of them, and
+    /// this costs nothing for those.
+    pub(crate) fn shrink(&mut self) {
+        for table in &mut self.arena {
+            table.fields.shrink_to_fit();
+            table.indexes.shrink_to_fit();
+            for index in &mut table.indexes {
+                index.fields.shrink_to_fit();
+            }
+            for field in &mut table.fields {
+                field.extras.shrink_to_fit();
+            }
+        }
+    }
+
     /// Close the arena slots of removed tables and the positions of removed
     /// sequences, so that `TableId`s are dense again. Every `TableId` and
     /// sequence position taken before it is stale.

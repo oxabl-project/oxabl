@@ -187,7 +187,8 @@ fn a_loaded_schema_keeps_no_spare_capacity() {
             "ADD INDEX \"i{n}\" ON \"t\"\n  INDEX-FIELD \"f{n}\" ASCENDING\n\n"
         ));
     }
-    let second = "ADD FIELD \"late\" OF \"t\" AS integer\n\n";
+    let second = "ADD FIELD \"late\" OF \"t\" AS integer\n\n\
+                  ADD INDEX \"late\" ON \"t\"\n  INDEX-FIELD \"late\" ASCENDING\n\n";
     let one = load(&[("/a.df", &first), ("/b.df", second)]);
     let databases =
         [("first", 1, "/a.df"), ("second", 2, "/b.df")].map(|(name, id, path)| DatabaseFiles {

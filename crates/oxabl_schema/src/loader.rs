@@ -183,6 +183,8 @@ impl SchemaLoader {
             schema.record_source_file(file_id, path.clone());
         }
 
+        schema.shrink();
+
         // The catalog is enabled for any load that went through this
         // function, empty result or not. It is safe to do unconditionally
         // because it is borrowed rather than merged: `is_empty`, `len` and
@@ -301,7 +303,8 @@ impl SchemaLoader {
 
         let mut aliases = aliases.to_vec();
         sort_aliases(&mut aliases);
-        let schema = Schema::join(parts, aliases, parsed.source_files());
+        let mut schema = Schema::join(parts, aliases, parsed.source_files());
+        schema.shrink();
         if let Some((cache, key)) = &keyed
             && let Some(entry) = schema.encode(&diagnostics)
         {
@@ -872,6 +875,18 @@ fn merge_sequence(fold: &mut Fold<'_>, schema: &mut Schema, sequence: Sequence) 
     }
 }
 
+/// Make room for `run` records of one table that come together. A `.df` gives
+/// the records of a table together, so this grows a vector once. The exact size
+/// is taken only when it at least doubles the vector: records of two tables that
+/// take turns would else copy the vector for each record.
+fn grow_for_run<T>(records: &mut Vec<T>, run: usize) {
+    if run >= records.len() {
+        records.reserve_exact(run);
+    } else {
+        records.reserve(run);
+    }
+}
+
 /// `following` are the records that the file gives after `pending`.
 fn merge_field(
     fold: &mut Fold<'_>,
@@ -882,7 +897,7 @@ fn merge_field(
     let PendingField {
         table,
         table_display,
-        mut field,
+        field,
     } = pending;
     if fold.defers(&table) {
         fold.deferred_fields.push(PendingField {
@@ -905,7 +920,6 @@ fn merge_field(
         return;
     };
     fold.touch(&table, field.source, false);
-    field.extras.shrink_to_fit();
 
     let t = schema.table_mut(table_id);
     if t.fields.len() >= LOAD_FIELD_CAP {
@@ -960,11 +974,9 @@ fn merge_field(
             t.fields[existing_idx] = field;
         }
     } else {
-        // A schema lives for the whole run, so the vector grows once for the
-        // fields of the table that follow, with no spare capacity.
         if t.fields.len() == t.fields.capacity() {
             let run = following.iter().take_while(|next| next.table == table);
-            t.fields.reserve_exact(1 + run.count());
+            grow_for_run(&mut t.fields, 1 + run.count());
         }
         t.fields.push(field);
     }
@@ -979,7 +991,7 @@ fn merge_index(
     let PendingIndex {
         table,
         table_display,
-        mut index,
+        index,
     } = pending;
     if fold.defers(&table) {
         fold.deferred_indexes.push(PendingIndex {
@@ -1002,7 +1014,6 @@ fn merge_index(
         return;
     };
     fold.touch(&table, index.source, false);
-    index.fields.shrink_to_fit();
     let t = schema.table_mut(table_id);
     if let Some(existing_idx) = t.indexes.iter().position(|i| i.name == index.name) {
         let previous = t.indexes[existing_idx].source;
@@ -1024,7 +1035,7 @@ fn merge_index(
     } else {
         if t.indexes.len() == t.indexes.capacity() {
             let run = following.iter().take_while(|next| next.table == table);
-            t.indexes.reserve_exact(1 + run.count());
+            grow_for_run(&mut t.indexes, 1 + run.count());
         }
         t.indexes.push(index);
         t.settle_added_index(t.indexes.len() - 1);
