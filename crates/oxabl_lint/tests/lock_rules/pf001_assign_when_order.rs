@@ -148,3 +148,47 @@ fn a_statement_with_text_that_did_not_arrive_is_silent() {
     let control = program("ASSIGN i = 5 j = 7 WHEN i = 5 .");
     assert_eq!(check(run, &control).len(), 1);
 }
+
+#[test]
+fn a_comment_does_not_hide_the_word_before_a_name() {
+    // `AVAILABLE /* c */ Customer` asks for a record, as `AVAILABLE Customer`.
+    let of = |when: &str| {
+        let source = format!(
+            "DEFINE VARIABLE Customer AS INTEGER NO-UNDO.\nDEFINE VARIABLE j AS INTEGER NO-UNDO.\n\
+             ASSIGN Customer = 1 Customer.CustNum = 3 j = 2 WHEN {when}.\n"
+        );
+        check(run, &source).len()
+    };
+    assert_eq!(of("Customer = 1"), 1, "the control reports");
+    for when in ["AVAILABLE Customer", "AVAILABLE /* c */ Customer"] {
+        assert_eq!(of(when), 0, "{when}");
+    }
+}
+
+#[test]
+fn an_attribute_of_a_value_that_is_no_handle_is_not_a_read_of_it() {
+    // `i:SCREEN-VALUE` reads the widget that `i` is the name of, not the value
+    // that the ASSIGN sets. For a handle or an object the colon form is the
+    // handle itself, which the earlier pair sets.
+    let of = |body: &str| {
+        let source = format!(
+            "DEFINE VARIABLE i AS INTEGER NO-UNDO.\nDEFINE VARIABLE j AS INTEGER NO-UNDO.\n\
+             DEFINE VARIABLE h AS HANDLE NO-UNDO.\n{body}\n"
+        );
+        check(run, &source).len()
+    };
+    assert_eq!(
+        of("ASSIGN i = 5 j = 7 WHEN i <> 0."),
+        1,
+        "the control reports"
+    );
+    assert_eq!(
+        of("ASSIGN h = ? j = 7 WHEN h:SCREEN-VALUE <> \"\"."),
+        1,
+        "a handle"
+    );
+    assert_eq!(
+        of("ASSIGN i = 5 j = 7 WHEN i:SCREEN-VALUE IN FRAME fr <> \"\"."),
+        0
+    );
+}

@@ -37,7 +37,13 @@
 //! - a variable (`i`);
 //! - a field with its buffer (`tt.a`);
 //! - an element of an array with a constant subscript (`x[1]`);
-//! - a property or attribute of a named object (`o:Prop`, `fi:SCREEN-VALUE`).
+//! - a property or attribute of a named object (`o:Prop`, `fi:SCREEN-VALUE`);
+//! - the colon form of a handle or an object (`h:SCREEN-VALUE` for a HANDLE
+//!   variable `h` that the statement assigns) as a read of that variable.
+//!
+//! `i:SCREEN-VALUE` of an INTEGER `i` reads a widget, not the value that the
+//! statement sets, so it is no read of `i`. A target whose type the model does
+//! not know is not judged for it. A comment in the condition is not a word of it.
 //!
 //! Not reported: a read of another subscript, of a whole array, of a name that
 //! is the member of something else (`o:i`), of a call (`i(1)`), or of a field
@@ -67,9 +73,10 @@ pub const DESCRIPTION: &str =
     "A WHEN of an ASSIGN that reads a value which an earlier pair of the same ASSIGN sets";
 
 /// Entry point.
-pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut walker = Walker {
         ctx,
+        sem,
         diags: Vec::new(),
     };
     walk_block(&mut walker, ctx.pools, program);
@@ -78,6 +85,7 @@ pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Dia
 
 struct Walker<'a> {
     ctx: &'a AnalysisContext<'a>,
+    sem: &'a Semantic,
     diags: Vec<Diagnostic>,
 }
 
@@ -134,7 +142,8 @@ impl Walker<'_> {
                 let Some(key) = self.key_of(ctx.pools.expr(target)) else {
                     continue;
                 };
-                if let Some(read) = self.find_read(&condition, &key) {
+                let handle = self.is_handle_or_object(target);
+                if let Some(read) = self.find_read(&condition, &key, handle) {
                     self.diags.push(self.finding(read, spans[earlier].0, &key));
                 }
             }
@@ -163,8 +172,24 @@ impl Walker<'_> {
         named.then(|| tokens_in(self.ctx, target.span))
     }
 
-    /// The tokens of the first read of `key` in `condition`.
-    fn find_read(&self, condition: &[&Token], key: &[Token]) -> Option<Span> {
+    /// Whether the target of a pair is a handle or an object: `t:ATTRIBUTE` is
+    /// then a read of `t`. For any other type it is not (`i:SCREEN-VALUE` of an
+    /// integer reads a widget), and a type that is not known is not judged.
+    fn is_handle_or_object(&self, target: oxabl_ast::ExprId) -> bool {
+        use oxabl_semantic::{PrimitiveTy, ResolvedType};
+        let id = self.ctx.pools.expr(target).id;
+        matches!(
+            self.sem.types.get(id),
+            Some(
+                ResolvedType::Class(_)
+                    | ResolvedType::Primitive(PrimitiveTy::Handle | PrimitiveTy::ComHandle)
+            )
+        )
+    }
+
+    /// The tokens of the first read of `key` in `condition`. `handle` tells
+    /// whether what the key names is a handle or an object.
+    fn find_read(&self, condition: &[&Token], key: &[Token], handle: bool) -> Option<Span> {
         let source = self.ctx.source;
         let spelled = |t: &Token| t.slice(source).to_ascii_lowercase();
         let wanted: Vec<String> = key.iter().map(spelled).collect();
@@ -185,10 +210,13 @@ impl Walker<'_> {
             // `x[1]` is a whole key, whose `[` is already matched.
             let continued = after.is_some_and(|t| {
                 // `t.f` is a field of the buffer `t`.
-                matches!(
-                    t.kind,
-                    Kind::LeftParen | Kind::LeftBracket | Kind::Period | Kind::DoubleColon
-                ) && t.start == run[wanted.len() - 1].end
+                let attribute = t.kind == Kind::Colon && !handle;
+                (attribute
+                    || matches!(
+                        t.kind,
+                        Kind::LeftParen | Kind::LeftBracket | Kind::Period | Kind::DoubleColon
+                    ))
+                    && t.start == run[wanted.len() - 1].end
             });
             let value =
                 same && !joined_to_before && !continued && !names_a_record(&condition[..from]);
