@@ -84,9 +84,9 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         ("NL004", oxabl_lint::nullable_db_field::run),
         ("NL005", oxabl_lint::missing_return::run),
         ("PF001", oxabl_lint::assign_when_order::run),
+        ("PF002", oxabl_lint::json_write_output::run),
         ("PF003", oxabl_lint::empty_then::run),
         ("PF004", oxabl_lint::run_surplus_parenthesis::run),
-        ("PF002", oxabl_lint::json_write_output::run),
         ("PF005", oxabl_lint::app_error_without_number::run),
         ("PF006", oxabl_lint::buffer_compare_mode::run),
         ("PF007", oxabl_lint::set_parameter_output::run),
@@ -372,6 +372,15 @@ fn pf001_examples() {
 }
 
 #[test]
+fn pf002_examples() {
+    examples(
+        "PF002",
+        oxabl_lint::json_write_output::run,
+        include_str!("../../src/rules/json_write_output.rs"),
+    );
+}
+
+#[test]
 fn pf003_examples() {
     examples(
         "PF003",
@@ -386,15 +395,6 @@ fn pf004_examples() {
         "PF004",
         oxabl_lint::run_surplus_parenthesis::run,
         include_str!("../../src/rules/run_surplus_parenthesis.rs"),
-    );
-}
-
-#[test]
-fn pf002_examples() {
-    examples(
-        "PF002",
-        oxabl_lint::json_write_output::run,
-        include_str!("../../src/rules/json_write_output.rs"),
     );
 }
 
