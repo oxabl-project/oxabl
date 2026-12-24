@@ -136,6 +136,9 @@ struct Variable {
 struct Problem<'a> {
     pools: &'a AstPools,
     statements: FxHashMap<NodeId, &'a Statement>,
+    /// The statements that cannot change which record a buffer holds, see
+    /// [`keeps_buffers`]. A solve asks on each visit of a node.
+    keeping_buffers: FxHashSet<NodeId>,
     variables: Vec<Variable>,
     /// The index of each local, by the folded id of its name in `table`.
     names: FxHashMap<FoldedNameId, usize>,
@@ -528,6 +531,7 @@ fn tested_names<'a>(
 
 /// A statement that cannot change which record a buffer holds.
 fn keeps_buffers(pools: &AstPools, s: &Statement) -> bool {
+    oxabl_common::test_tally::count("nulls.keeps_buffers");
     matches!(
         s.kind,
         S::Assignment { .. }
@@ -1405,7 +1409,7 @@ impl Problem<'_> {
         if f.dead() {
             return;
         }
-        if !keeps_buffers(self.pools, s) {
+        if !self.keeping_buffers.contains(&s.id) {
             self.forget_buffers(f);
         }
         if let Some(c) = self.condition(s) {
@@ -2227,7 +2231,7 @@ impl Problem<'_> {
             return out;
         }
         let mut f = before.clone();
-        if !keeps_buffers(self.pools, s) {
+        if !self.keeping_buffers.contains(&s.id) {
             self.forget_buffers(&mut f);
         }
         for (k, (target, value)) in pairs.into_iter().enumerate() {
@@ -2715,6 +2719,7 @@ fn analyze_inspect(
         let mut p = Problem {
             pools,
             statements,
+            keeping_buffers: FxHashSet::default(),
             variables: Vec::new(),
             names: FxHashMap::default(),
             table: &table,
@@ -2875,7 +2880,10 @@ fn analyze_inspect(
                 .collect();
         }
         let mut buffers = FxHashMap::default();
-        for s in p.statements.values() {
+        for (&id, s) in &p.statements {
+            if keeps_buffers(pools, s) {
+                p.keeping_buffers.insert(id);
+            }
             for e in expressions(pools, s) {
                 walk(pools, e, &mut |e| {
                     if let Some(b) = available_key(pools, e, &available) {
@@ -3018,6 +3026,7 @@ mod tests {
             let p = Problem {
                 pools: &program.pools,
                 statements: FxHashMap::default(),
+                keeping_buffers: FxHashSet::default(),
                 variables: vec![
                     Variable {
                         name: "a".into(),
@@ -3168,6 +3177,27 @@ mod tests {
         assert_eq!(taken.len(), 1);
         let (raises, visits) = taken[0];
         assert!(raises <= visits, "{raises} raise edges in {visits} visits");
+    }
+
+    #[test]
+    fn a_statement_is_asked_once_whether_it_keeps_the_buffers() {
+        let source = "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nREPEAT:\n    x = INTEGER(\"1\").\n    IF x = 1 THEN x = ?.\nEND.\nMESSAGE x.\n";
+        let (tokens, program, flow) = parse(source);
+        let input = FileInput::new(program.statements, &program.pools, source, &tokens);
+        let label = || "nulls buffers asked".to_string();
+        let mut statements = 0;
+        oxabl_common::test_tally::within(label, || {
+            analyze_inspect(input, &flow, &[], Run::Locals(None), &mut |_, p, _| {
+                statements += p.statements.len();
+            });
+        });
+        let counts = oxabl_common::test_tally::counts().expect("a test build");
+        let asked: usize = counts
+            .iter()
+            .filter(|(l, event, _)| *l == label() && *event == "nulls.keeps_buffers")
+            .map(|(_, _, n)| n)
+            .sum();
+        assert_eq!(asked, statements);
     }
 
     #[test]
