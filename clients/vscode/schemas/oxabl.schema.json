@@ -539,6 +539,87 @@
       },
       "type": "object"
     },
+    "routes": {
+      "additionalProperties": false,
+      "description": "Where the API model finds the HTTP routes (`[routes]`).",
+      "properties": {
+        "convention": {
+          "description": "Routes that the code follows by a convention and that no file lists.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One `[[routes.convention]]` as the file writes it.",
+            "properties": {
+              "class": {
+                "description": "A class name with one `{capture}`, for example `app.api.{name}Handler`. The capture holds no `.`. Give `class` or `program`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "methods": {
+                "description": "The HTTP methods of the routes. Without it, those whose `Handle<Verb>` method the class overrides.",
+                "items": {
+                  "description": "An HTTP method that a WebHandler can serve.",
+                  "enum": [
+                    "DELETE",
+                    "GET",
+                    "HEAD",
+                    "OPTIONS",
+                    "PATCH",
+                    "POST",
+                    "PUT",
+                    "TRACE"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "program": {
+                "description": "A procedure path on the PROPATH with one `{capture}`, for example `web/{path}.p`. The capture can hold `/`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "uri": {
+                "description": "The URI template of each match, below `/web`, for example `/api/{name}`. It holds the capture of the pattern once, which the matched text replaces. Other `{names}` stay path parameters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "handlers": {
+          "default": [],
+          "description": "Directories that hold `<service>.handlers` files, at any depth.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "instances": {
+          "default": [],
+          "description": "Directories of PASOE instances. Their `.handlers` files are read from `webapps/<app>/WEB-INF/adapters/web/<service>/`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "properties": {
+          "default": [],
+          "description": "`openedge.properties` files, for the `handlerN=` and `defaultHandler=` lines of `[<instance>.<app>.WEB]`. A file is read only when it is named here, because it can hold passwords, and no value of another key reaches the model or a message.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "run": {
       "additionalProperties": false,
       "default": {
