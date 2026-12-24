@@ -560,6 +560,29 @@ Reused buffers for tokens and pools were not built again. In `check` of that
 text with one thread the page faults are few (3,142 minor faults), `memset`
 does not show in the profile, and `tokenize` sizes its vector once.
 
+### The include text of the expanded text
+
+Most of the expanded text of a workspace is include text that another root expanded to before. `ExpandedFile::tokenize` copies the tokens of such a region (`oxabl_lexer::TokenCache`, `crates/oxabl_lexer/src/regions.rs`, `docs/design/shared-unit.md`): the `cached_region` bench copies at 5.6 GiB/s, the lexer reads the same text at 0.8 GiB/s. On the `erp` workspace 35,917 regions are copied, 1.1 GiB of its 1.3 GiB of expanded text is not lexed, and `check` takes:
+
+| `oxabl check` | before | after |
+| --- | --- | --- |
+| instructions (callgrind), `-j 1`, `medium` | 21.15 G | 19.32 G (−8.6%) |
+| user-space instructions (`perf_event_open`), `-j 1`, `erp` | 256.6 G | 231.6 G (−9.7%) |
+| CPU time, `-j 8`, `erp`, median of 9 | 31.9 s | 30.3 s |
+| peak RSS, `-j 8`, `erp`, median of 9 | 269 MB | 279 MB (+3.9%) |
+
+The times are from a loaded 24-core host and only their order of size holds. One cache serves all threads. A hit takes a read lock and a hash and a compare of the region.
+
+Tries, on the same workspaces:
+
+- A cache for each worker thread needs its bytes once for each thread. With 2 MiB each it used no less CPU time than one shared cache of 8 MiB; with 64 MiB each the peak RSS was 1.9 times that of no cache.
+- A limit of 64 MiB copies no more than 8 MiB does, and adds 45 MB to the peak RSS of `erp`. 2 MiB copies as much as 8 MiB there; the limit leaves room for a codebase with more includes.
+- A run kept at the first sight of a text saved as much as one kept at the second (19.30 G and 19.33 G on `medium`, measured with all else equal). The second sight is kept: a text with arguments of its own then does not hide the includes inside it.
+- The top-level includes alone saved as much as every depth on the generated workspace (19.31 G). Every depth is named, for include text whose outer include differs in each root.
+- A least region of 512 bytes, 2 KiB or 8 KiB gave counts within 0.5% of each other; 2 KiB was the lowest.
+
+The preprocessor also scans the text of an include again for each root. That is not kept by text: its scan (`process_source`, `skip_comment_body` and their `memchr` calls) is 2.2% of the instructions of `check` on `medium`, and that includes the work at each directive and reference, which a kept list of their places would not remove.
+
 ## The parser's expressions
 
 The expression grammar has a function for each level: `parse_or`,
