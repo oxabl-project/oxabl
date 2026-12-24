@@ -174,14 +174,13 @@ fn order(cfg: &Cfg) -> Vec<NodeIx> {
     let n = cfg.node_count();
     let mut seen = BitSet::new_empty(n);
     let mut post = Vec::with_capacity(n);
-    let mut stack: Vec<(NodeIx, usize)> = vec![(cfg.entry(), 0)];
+    // Each node keeps its place among its successors, so each edge is read once.
+    let mut stack = vec![(cfg.entry(), cfg.successors(cfg.entry()))];
     seen.insert(cfg.entry().index());
-    while let Some((node, i)) = stack.last_mut() {
+    while let Some((node, successors)) = stack.last_mut() {
         let node = *node;
-        let succ = cfg.successors(node).nth(*i).map(|e| e.to);
-        *i += 1;
-        match succ {
-            Some(s) if seen.insert(s.index()) => stack.push((s, 0)),
+        match successors.next().map(|e| e.to) {
+            Some(s) if seen.insert(s.index()) => stack.push((s, cfg.successors(s))),
             Some(_) => {}
             None => {
                 post.push(node);
