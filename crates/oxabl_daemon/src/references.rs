@@ -27,11 +27,11 @@ use oxabl_pipeline::schema_document::{
 };
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
-    RenameSubject, ReverseGraph, Search, Target, UnitIncoming, UnitReferences, dedupe_spans,
-    fold_gaps, includers_of,
+    RenameSubject, ReverseGraph, Search, SearchOutlines, Target, UnitIncoming, UnitReferences,
+    dedupe_spans, fold_gaps, includers_of,
 };
 
-use crate::db::{NavigationUnit, with_navigation};
+use crate::db::{NavigationUnit, with_shared_navigation};
 use crate::methods::{ReferenceGraph, reference_graph};
 use crate::{SessionHost, canonical_path};
 
@@ -1597,6 +1597,7 @@ pub(crate) fn search_units<T: Send + 'static>(
         next: AtomicUsize::new(0),
         stop: AtomicBool::new(false),
         answer: Box::new(answer),
+        outlines: SearchOutlines::default(),
         results: sender,
     });
     if !Pool::shared().submit(Arc::clone(&task) as Arc<dyn PoolTask>) {
@@ -1726,6 +1727,8 @@ struct SearchTask<T> {
     next: AtomicUsize,
     stop: AtomicBool,
     answer: Box<UnitAnswer<T>>,
+    /// What the units outline of the files they name.
+    outlines: SearchOutlines,
     results: std::sync::mpsc::Sender<(usize, Result<T, String>)>,
 }
 
@@ -1764,7 +1767,8 @@ impl<T: Send> PoolTask for SearchTask<T> {
             results: &self.results,
             sent: false,
         };
-        let outcome = analyse_unit(&self.host, &self.session_root, unit, at, &*self.answer);
+        let search = (&self.host, self.session_root.as_path(), &self.outlines);
+        let outcome = analyse_unit(search, unit, at, &*self.answer);
         unsent.sent = true;
         // The search may have stopped and gone.
         let _ = self.results.send((at, outcome));
@@ -1775,8 +1779,7 @@ impl<T: Send> PoolTask for SearchTask<T> {
 /// What `answer` gives for `unit`, analysed again when an edit cancelled its
 /// analysis. A panic in one file costs that file, not the request.
 fn analyse_unit<T>(
-    host: &SessionHost,
-    session_root: &Path,
+    (host, session_root, outlines): (&SessionHost, &Path, &SearchOutlines),
     unit: &Path,
     at: usize,
     answer: &dyn Fn(&NavigationUnit<'_, '_, '_>, usize) -> T,
@@ -1786,7 +1789,7 @@ fn analyse_unit<T>(
         oxabl_common::test_tally::within(label, || {
             (0..ATTEMPTS)
                 .find_map(|_| {
-                    analyse(host, session_root, unit, |unit| {
+                    analyse_sharing(host, session_root, unit, outlines, |unit| {
                         oxabl_common::test_tally::count("daemon.reference-unit");
                         oxabl_common::hold_if_injected_with(
                             oxabl_common::panic_sites::REFERENCE_UNIT,
@@ -1814,6 +1817,16 @@ pub(crate) fn analyse<T>(
     root: &Path,
     answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
 ) -> Option<Result<T, String>> {
+    analyse_sharing(host, session_root, root, &SearchOutlines::default(), answer)
+}
+
+fn analyse_sharing<T>(
+    host: &SessionHost,
+    session_root: &Path,
+    root: &Path,
+    outlines: &SearchOutlines,
+    answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
+) -> Option<Result<T, String>> {
     let taken = host.with(|sessions| {
         let session = sessions.get(session_root)?;
         Some((
@@ -1825,5 +1838,5 @@ pub(crate) fn analyse<T>(
     let Some((snapshot, schema, overlay)) = taken else {
         return Some(Err("no session".to_string()));
     };
-    with_navigation(&snapshot, schema, root, overlay, answer)
+    with_shared_navigation(&snapshot, schema, root, overlay, outlines, answer)
 }

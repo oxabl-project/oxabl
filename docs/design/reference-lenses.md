@@ -312,7 +312,7 @@ A batch could analyse no other file if the pass kept, for each file, a table of 
 
 A table that the search keeps for the files it has analysed has the last two costs too, and it does not help the first batch of a class.
 
-What is left of a searched file is mostly analysis that the answer needs. One repeated part remains: each analysed file reads the declarations of the declaring files again, which is about 8% of the instructions.
+The units of one search share the outlines of the files that they name (`SearchOutlines`). An outline is kept by the path and by the text that it was made of: a unit that reads another text (an open buffer, an edit during the search, another expansion of the file) makes its own. Only the outlines are shared. Each unit still reads and expands a declaring file itself and places the declarations with its own source map. The outlines go away with the search, and one search keeps outlines of at most 32 MiB of text.
 
 ## The client asks again
 

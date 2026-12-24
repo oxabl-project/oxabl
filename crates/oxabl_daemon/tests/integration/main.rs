@@ -19,6 +19,7 @@ mod methods;
 mod parity_daemon;
 mod pass_cost;
 mod pass_schema_hash;
+mod references_cost;
 mod relations;
 mod rename_index;
 mod schema_tree;

@@ -108,7 +108,7 @@ use oxabl_index::search::{self, NameKind};
 use oxabl_index::{FileFacts, IncludeContext, index_file_at, program_signatures_at};
 use oxabl_pipeline::{
     ExpandedUnit, Expansion, FactsWanted, HintKinds, InlayHint, LintPipeline, NavigationModel,
-    PipelineConfig, RawUnit, TransactionView,
+    PipelineConfig, RawUnit, SearchOutlines, TransactionView,
 };
 use oxabl_semantic::{
     ClassDescriptor, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
@@ -2329,6 +2329,20 @@ pub fn with_navigation<T>(
     overlay: HashMap<PathBuf, Arc<str>>,
     answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
 ) -> Option<Result<T, String>> {
+    let outlines = SearchOutlines::default();
+    with_shared_navigation(snapshot, schema, root, overlay, &outlines, answer)
+}
+
+/// [`with_navigation`] for one unit of a search, which shares `outlines` with
+/// the other units.
+pub(crate) fn with_shared_navigation<T>(
+    snapshot: &AnalysisDatabase,
+    schema: SchemaHandle,
+    root: &Path,
+    overlay: HashMap<PathBuf, Arc<str>>,
+    outlines: &SearchOutlines,
+    answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
+) -> Option<Result<T, String>> {
     let _held = HeldSnapshot::mark();
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         let _revision = schema.revision(snapshot);
@@ -2340,7 +2354,9 @@ pub fn with_navigation<T>(
         let source = fs
             .read(root)
             .map_err(|error| format!("cannot read it: {error}"))?;
-        let run = LintPipeline::new(&config.pipeline, &fs).with_preprocess(config.preprocess);
+        let run = LintPipeline::new(&config.pipeline, &fs)
+            .with_preprocess(config.preprocess)
+            .with_search_outlines(outlines);
         let handle = run.with_file(root);
         let expansion = handle.expand(&source);
         if expansion.preprocessing_failed() {

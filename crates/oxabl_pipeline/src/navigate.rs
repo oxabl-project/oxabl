@@ -39,7 +39,7 @@ use oxabl_semantic::{
 use oxabl_workspace::is_include_fragment;
 
 use crate::builtin_source::ClassSource;
-use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol, outline};
+use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 
 mod declarations;
 mod doc_entry;
@@ -181,7 +181,7 @@ pub struct Navigation<'s, 'a> {
     identities: RefCell<HashMap<SymbolId, Option<Identity>>>,
     /// The outline of each file read for an answer, by path. `None` when the
     /// file cannot be read or outlined.
-    outlines: RefCell<HashMap<PathBuf, Option<Rc<[OutlineSymbol]>>>>,
+    outlines: RefCell<HashMap<PathBuf, Option<Arc<[OutlineSymbol]>>>>,
     /// The routines of the expanded text, outlined on first use, sorted by
     /// start, each with the index of the innermost routine that holds it.
     pub(crate) routines: OnceCell<(Vec<OutlineSymbol>, Vec<Option<usize>>)>,
@@ -1542,7 +1542,7 @@ impl Navigation<'_, '_> {
         let expanded = expansion.expanded()?;
         let root = search::normalize_lexically(path);
         let mut found = Vec::new();
-        let outlined = outline(&expanded.text).ok()?;
+        let outlined = self.run.search_outlines().expanded(path, &expanded.text)?;
         let mut stack: Vec<(&OutlineSymbol, Option<OutlineKind>)> =
             outlined.iter().map(|symbol| (symbol, None)).collect();
         while let Some((symbol, parent)) = stack.pop() {
@@ -1847,8 +1847,9 @@ impl Navigation<'_, '_> {
         spans
     }
 
-    /// The outline of a file, read and outlined once per analysis.
-    pub(crate) fn outline_of(&self, path: &Path) -> Option<Rc<[OutlineSymbol]>> {
+    /// The outline of a file, read once per analysis and outlined once per
+    /// search ([`crate::SearchOutlines`]).
+    pub(crate) fn outline_of(&self, path: &Path) -> Option<Arc<[OutlineSymbol]>> {
         if let Some(known) = self.outlines.borrow().get(path) {
             return known.clone();
         }
@@ -1857,8 +1858,7 @@ impl Navigation<'_, '_> {
             .file_system()
             .read(path)
             .ok()
-            .and_then(|text| outline(&text).ok())
-            .map(Rc::from);
+            .and_then(|text| self.run.search_outlines().written(path, &text));
         self.outlines
             .borrow_mut()
             .insert(path.to_path_buf(), outlined.clone());

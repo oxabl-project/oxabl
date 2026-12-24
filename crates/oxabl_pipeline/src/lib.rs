@@ -133,6 +133,7 @@ pub mod schema_impact;
 pub mod schema_lint;
 pub mod schema_valexp;
 mod schema_view;
+mod search_outlines;
 mod source_actions;
 mod syntax;
 pub mod tokens;
@@ -191,6 +192,7 @@ pub use schema_view::{
     SchemaTable, SchemaTrigger, SchemaView, TextPosition, TextRange, schema_database, schema_table,
     schema_view, schema_view_table, schema_view_until,
 };
+pub use search_outlines::SearchOutlines;
 pub use source_actions::{
     KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, Refused, SourceAction,
 };
