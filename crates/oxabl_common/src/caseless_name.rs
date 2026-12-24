@@ -20,3 +20,22 @@ impl Hash for CaselessName<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+    use super::CaselessName;
+
+    #[test]
+    fn names_are_equal_and_hash_equal_by_their_letters_and_not_their_case() {
+        let hash = |name| BuildHasherDefault::<DefaultHasher>::default().hash_one(name);
+        let name = CaselessName("cust-Num");
+        assert_eq!(name, CaselessName("CUST-NUM"));
+        assert_eq!(hash(name), hash(CaselessName("CUST-NUM")));
+        for other in ["cust-nu", "cust-numb", "cust_num", ""] {
+            assert_ne!(name, CaselessName(other));
+            assert_ne!(hash(name), hash(CaselessName(other)));
+        }
+    }
+}
