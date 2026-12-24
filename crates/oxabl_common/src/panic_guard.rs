@@ -299,6 +299,11 @@ pub mod panic_sites {
     /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
     /// workspace root path.
     pub const MCP_STOP_GRACE: &str = "mcp.stop-grace";
+    /// One program of an `oxabl build` refresh after its analysis and before the
+    /// check for files that changed under the run, for
+    /// [`hold_if_injected_with`](super::hold_if_injected_with). The marker is
+    /// in the program's source.
+    pub const BUILD_ANALYSED: &str = "build.analysed";
     /// The `--fix` engine while it applies the fixes of one file: a panic
     /// marker, and the fault marker `fix.conflict` and `fix.guard`.
     pub const FIX_APPLY: &str = "fix.apply";

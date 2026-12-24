@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use oxabl_pipeline::{ExpandedUnit, Expansion, ObservedEdges, PipelineConfig, SharedRun};
-use oxabl_workspace::{Observations, ObservingFileSystem};
+use oxabl_workspace::{CachedFileSystem, Observations, ObservingFileSystem};
 
 use super::convert::Converter;
 use super::intern::Interner;
@@ -16,7 +16,7 @@ use crate::store::Analysis;
 /// What the analysis of a batch of nodes reads through.
 pub struct Analyser<'a> {
     pub config: &'a PipelineConfig,
-    pub fs: &'a ObservingFileSystem<SnapshotFs>,
+    pub fs: &'a ObservingFileSystem<CachedFileSystem<SnapshotFs>>,
     pub paths: &'a PathMap,
     pub interner: &'a Interner,
     pub generation: u64,
@@ -49,7 +49,7 @@ impl Analyser<'_> {
             oxabl_common::test_tally::within(label, || {
                 oxabl_common::test_tally::count(oxabl_common::test_tally::BUILD_ANALYSIS);
             });
-            let (text, hash) = self.fs.inner().read_hashed(&node.path);
+            let (text, hash) = self.fs.inner().inner().read_hashed(&node.path);
             let analysis = match text {
                 Ok(text) => {
                     let handle = run
@@ -63,7 +63,15 @@ impl Analyser<'_> {
                             signature = class_signature(expansion);
                         }
                     };
-                    match pipeline.edges_of_observed_with(&text, inspect) {
+                    let observed = pipeline.edges_of_observed_with(&text, inspect);
+                    oxabl_common::hold_if_injected_with(
+                        oxabl_common::panic_sites::BUILD_ANALYSED,
+                        &text,
+                        || {
+                            oxabl_common::stderr_line(format_args!("oxabl-test: analysis held"));
+                        },
+                    );
+                    match observed {
                         Ok(ObservedEdges {
                             edges,
                             observations,

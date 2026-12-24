@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use oxabl_pipeline::PipelineConfig;
-use oxabl_workspace::ObservingFileSystem;
+use oxabl_workspace::{CachedFileSystem, ObservingFileSystem};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::analyse::{Analyser, Node};
@@ -64,7 +64,7 @@ impl Analyses {
 /// What the analysis loop works on.
 pub struct Settle<'a> {
     pub config: &'a PipelineConfig,
-    pub fs: &'a ObservingFileSystem<SnapshotFs>,
+    pub fs: &'a ObservingFileSystem<CachedFileSystem<SnapshotFs>>,
     pub paths: &'a PathMap,
     pub interner: &'a Interner,
     pub files: &'a mut Files,
@@ -96,9 +96,11 @@ impl Settle<'_> {
                     "the workspace kept changing during the refresh".to_string(),
                 ));
             }
+            // What runs again reads the files again, not the kept texts.
+            self.fs.inner().clear();
             for id in &drifted {
                 let path = self.host_path(*id);
-                self.files.reprobe(*id, &path, self.fs.inner());
+                self.files.reprobe(*id, &path, self.fs.inner().inner());
             }
             pending = analyses
                 .iter()
@@ -150,7 +152,7 @@ impl Settle<'_> {
             for (id, _) in &results {
                 if !self.files.contains(*id) {
                     let path = self.host_path(*id);
-                    self.files.discover(*id, &path, self.fs.inner());
+                    self.files.discover(*id, &path, self.fs.inner().inner());
                 }
             }
             let batch_ids: Vec<u32> = results.iter().map(|(id, _)| *id).collect();
@@ -175,7 +177,7 @@ impl Settle<'_> {
                 ObservationKind::Read | ObservationKind::Absent => {
                     if !self.files.contains(observation.path) {
                         self.files
-                            .discover(observation.path, &path, self.fs.inner());
+                            .discover(observation.path, &path, self.fs.inner().inner());
                     }
                 }
             }
@@ -188,6 +190,7 @@ impl Settle<'_> {
     fn drifted(&mut self, analyses: &Analyses) -> FxHashSet<u32> {
         let mut drifted: FxHashSet<u32> = self
             .fs
+            .inner()
             .inner()
             .take_drift()
             .iter()

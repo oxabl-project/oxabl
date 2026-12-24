@@ -44,7 +44,7 @@ fn workspace(dir: &Path) {
     fs::create_dir_all(&lib).unwrap();
     fs::write(
         dir.join("oxabl.toml"),
-        "[workspace]\nname = \"reads\"\n\n[workspace.sources]\ninclude_paths = [\"lib\"]\n",
+        "[workspace]\nname = \"reads\"\n\n[workspace.sources]\ninclude_paths = [\"lib\", \"src\"]\n",
     )
     .unwrap();
     fs::write(lib.join("shared.i"), "MESSAGE \"shared\".\n").unwrap();
@@ -75,6 +75,19 @@ fn effects_reads_an_include_of_many_programs_once() {
     assert!(
         !stdout.is_empty(),
         "the fixture must give a report: {stdout}"
+    );
+    assert_eq!(reads, 1, "reads of the include");
+}
+
+#[test]
+fn a_build_refresh_reads_an_include_of_many_programs_once() {
+    let tmp = TempDir::new().unwrap();
+    workspace(tmp.path());
+    let args = ["build", "--plan"];
+    let (reads, stdout) = counted(tmp.path(), &args, "fs.read", "shared.i");
+    assert!(
+        stdout.contains(&format!("{ROOTS} to rebuild")),
+        "the plan must hold each program: {stdout}"
     );
     assert_eq!(reads, 1, "reads of the include");
 }

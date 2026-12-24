@@ -4,6 +4,8 @@
 use crate::build_support;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -104,6 +106,39 @@ fn attempt(attempt: usize) {
         "attempt {attempt}: no unit may reach {not_reached}\n{}",
         other.summary()
     );
+}
+
+/// The test build holds the refresh after it analysed the program, so the
+/// include goes after the read and before the check for changed files.
+#[test]
+fn an_include_that_goes_during_the_refresh_is_analysed_again() {
+    let workspace = Workspace::with_sources("include_paths = [\"inc\"]");
+    let release = workspace.path("release");
+    workspace.write("inc/gone.i", "DEFINE VARIABLE gone AS INTEGER NO-UNDO.\n");
+    workspace.write(
+        "src/a.p",
+        &format!(
+            "/* OXABL-TEST-HOLD:build.analysed@120000|{}| */\n{{gone.i}}\n",
+            release.display()
+        ),
+    );
+
+    let mut child = workspace
+        .command(&["--plan"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut held = String::new();
+    stderr.read_line(&mut held).unwrap();
+    assert!(held.contains("oxabl-test: analysis held"), "{held}");
+    workspace.remove("inc/gone.i");
+    fs::write(&release, "").unwrap();
+
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success(), "{rest}");
 }
 
 #[test]

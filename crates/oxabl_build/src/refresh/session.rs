@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files, resolve_from_config_deferred};
-use oxabl_workspace::{ObservingFileSystem, StatedEnvironment};
+use oxabl_workspace::{CachedFileSystem, ObservingFileSystem, StatedEnvironment};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::RefreshError;
@@ -171,7 +171,9 @@ pub fn run(
         && !units_lack_analysis;
     let skipped = unchanged && !request.need_graph && !request.need_keys;
 
-    let fs = ObservingFileSystem::new(snapshot);
+    // One read of each include for a round of analyses; [`Settle::run`] drops
+    // the kept texts before it analyses again.
+    let fs = ObservingFileSystem::new(CachedFileSystem::new(snapshot));
     let mut analyses = Analyses::default();
     if !skipped {
         let mut old: FxHashMap<u32, Analysis> = FxHashMap::default();
