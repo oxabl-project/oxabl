@@ -135,11 +135,14 @@ fn the_output_for_each_kind_of_item_is_the_committed_one() {
     let actual = String::from_utf8(output.stdout).expect("stdout is UTF-8");
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/doc_model.json");
+    let parse = |json: &str| serde_json::from_str::<Value>(json).unwrap();
     if std::env::var_os("OXABL_BLESS").is_some() {
-        fs::write(&committed, &actual).unwrap();
+        // Indented, so that a change of the file can be read.
+        let mut text = serde_json::to_string_pretty(&parse(&actual)).unwrap();
+        text.push('\n');
+        fs::write(&committed, text).unwrap();
     }
     let expected = fs::read_to_string(&committed).unwrap();
-    let parse = |json: &str| serde_json::from_str::<Value>(json).unwrap();
     assert!(
         parse(&actual) == parse(&expected),
         "the output differs from {}:\n{actual}",

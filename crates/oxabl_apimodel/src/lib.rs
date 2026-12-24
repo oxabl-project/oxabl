@@ -169,13 +169,23 @@ fn name_resolved(types: &mut [TypeItem]) {
 }
 
 impl ApiModel {
-    /// The JSON form, with a line feed at its end.
+    /// Write the JSON form as it is made: give a writer that buffers.
+    ///
+    /// # Errors
+    ///
+    /// The error of the writer.
+    pub fn write_json(&self, mut out: impl std::io::Write) -> std::io::Result<()> {
+        serde_json::to_writer(&mut out, self)?;
+        out.write_all(b"\n")
+    }
+
+    /// The JSON form: one line, with a line feed at its end.
     ///
     /// # Errors
     ///
     /// The error of the serializer.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        let mut json = serde_json::to_string_pretty(self)?;
+        let mut json = serde_json::to_string(self)?;
         json.push('\n');
         Ok(json)
     }

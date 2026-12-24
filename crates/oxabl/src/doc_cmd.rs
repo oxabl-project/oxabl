@@ -1,6 +1,6 @@
 //! `oxabl doc --json`: the API model of the workspace (`oxabl_apimodel`).
 
-use std::io::Write as _;
+use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -133,38 +133,44 @@ fn files(paths: &[PathBuf], config: &PipelineConfig) -> Result<Vec<PathBuf>, Str
 }
 
 fn write(model: &ApiModel, out: Option<&Path>) -> Result<(), String> {
-    let json = model
-        .to_json()
-        .map_err(|error| format!("json serialize: {error}"))?;
     let Some(path) = out else {
-        return print(&json).map_err(|error| format!("standard output: {error}"));
+        return print(model).map_err(|error| format!("standard output: {error}"));
     };
     let written = if path.exists() {
-        crate::write_atomic(path, json.as_bytes())
+        crate::stage_atomic_with(path, |file| write_buffered(model, file))
+            .and_then(crate::Staged::commit)
     } else {
-        create_atomic(path, json.as_bytes())
+        create_atomic(path, model)
     };
     written.map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Write `text` to standard output. A reader that stops early is not an error.
-fn print(text: &str) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+fn write_buffered(model: &ApiModel, out: impl std::io::Write) -> std::io::Result<()> {
+    let mut out = BufWriter::new(out);
+    model.write_json(&mut out)?;
+    out.flush()
+}
+
+/// Write the model to standard output. A reader that stops early is not an
+/// error.
+fn print(model: &ApiModel) -> std::io::Result<()> {
+    match write_buffered(model, std::io::stdout().lock()) {
         Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error),
         _ => Ok(()),
     }
 }
 
 /// [`crate::write_atomic`] for a file that does not exist yet.
-fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn create_atomic(path: &Path, model: &ApiModel) -> std::io::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(
         ".{}.oxabl-{}.tmp",
         name.unwrap_or_default(),
         std::process::id()
     ));
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let written = std::fs::File::create(&tmp)
+        .and_then(|file| write_buffered(model, file))
+        .and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() && tmp.exists() {
         std::fs::remove_file(&tmp)?;
     }

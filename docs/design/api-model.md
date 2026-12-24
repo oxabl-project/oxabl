@@ -4,7 +4,7 @@ The model is one description of the surface of ABL code. A tool outside this rep
 
 ## Format policy
 
-The JSON has a `format_version` (now 1). An added optional field keeps the version. A removed or changed field, and a removed or changed value of an enumeration, increases it. A reader ignores fields that it does not know. The Rust API is pre-1.0 and can change. The JSON Schema of the format is `crates/oxabl_apimodel/schema/api-model.schema.json`; the test `schema::` of the crate fails when a type changes and the file does not (`OXABL_BLESS=1` writes it again).
+The JSON is one line with no indentation; a person pipes it through a formatter. `ApiModel::write_json` writes it as it is made, so no second copy of the whole output is in memory. The JSON has a `format_version` (now 1). An added optional field keeps the version. A removed or changed field, and a removed or changed value of an enumeration, increases it. A reader ignores fields that it does not know. The Rust API is pre-1.0 and can change. The JSON Schema of the format is `crates/oxabl_apimodel/schema/api-model.schema.json`; the test `schema::` of the crate fails when a type changes and the file does not (`OXABL_BLESS=1` writes it again).
 
 A field is absent when it has nothing to say: `false`, an empty list and an absent value are not written.
 

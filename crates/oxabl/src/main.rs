@@ -4777,6 +4777,14 @@ impl Staged {
 /// The first half of [`write_atomic`]: everything but the rename.
 fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
     use std::io::Write as _;
+    stage_atomic_with(path, |file| file.write_all(bytes))
+}
+
+/// [`stage_atomic`] for a file that is written as its content is made.
+fn stage_atomic_with(
+    path: &Path,
+    content: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<Staged> {
     let real = oxabl_common::canonical_path(path)?;
     // Opens with no truncation: only the permission check matters.
     drop(std::fs::OpenOptions::new().write(true).open(&real)?);
@@ -4792,7 +4800,7 @@ fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
             .write(true)
             .create_new(true)
             .open(&tmp)?;
-        file.write_all(bytes)?;
+        content(&mut file)?;
         file.set_permissions(mode)?;
         file.sync_all()
     })();

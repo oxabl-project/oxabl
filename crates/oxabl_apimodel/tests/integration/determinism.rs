@@ -46,6 +46,42 @@ fn json(files: &[(String, String)], threads: usize) -> String {
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// The length of each part that the writer was given.
+struct Parts(Vec<usize>);
+
+impl std::io::Write for Parts {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.push(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_json_is_written_in_parts_and_has_one_line() {
+    let files = files();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let model = model_of(&files, 1);
+    let mut parts = Parts(Vec::new());
+    model
+        .write_json(&mut parts)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let text = model.to_json().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(parts.0.iter().sum::<usize>(), text.len());
+    assert!(
+        parts.0.iter().all(|len| *len < 100),
+        "{:?}",
+        parts.0.iter().max()
+    );
+    assert_eq!(text.find('\n'), Some(text.len() - 1));
+}
+
 #[test]
 fn the_bytes_do_not_depend_on_file_order_or_threads() {
     let mut files = files();
