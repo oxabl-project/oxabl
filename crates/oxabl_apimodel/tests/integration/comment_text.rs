@@ -131,6 +131,21 @@ fn a_tag_in_a_fenced_block_is_code_and_one_after_it_is_a_tag() {
 }
 
 #[test]
+fn a_block_that_opens_a_section_of_a_tool_header_starts_on_its_own_line() {
+    for (block, written) in [
+        ("  ```\n    run a.p.\n  ```", "```\n  run a.p.\n```"),
+        ("  ~~~\n    run a.p.\n  ~~~", "~~~\n  run a.p.\n~~~"),
+        ("  - one\n  - two", "- one\n- two"),
+        ("  * one\n  * two", "* one\n* two"),
+        ("  1. one\n  2. two", "1. one\n2. two"),
+    ] {
+        let comment = format!("/*\n  Purpose: Saves it.\n  Notes:\n{block}\n*/");
+        let expected = format!("Saves it.\n\nNotes:\n{written}");
+        assert_eq!(body(&comment), expected, "{block}");
+    }
+}
+
+#[test]
 fn only_a_whole_mark_before_a_parameter_name_is_dropped() {
     let doc = read("/**\n  @param values[] The values.\n  @param {pre}name The name.\n*/");
     let names: Vec<_> = doc.params.iter().map(|p| p.name.as_str()).collect();

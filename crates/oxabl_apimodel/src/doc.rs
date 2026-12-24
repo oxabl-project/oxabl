@@ -334,7 +334,8 @@ fn headed_body(text: &[&str], sections: &[(usize, Vec<&str>)], tags: &mut Vec<Do
             "output parameters" => "Output Parameters",
             _ => "History",
         };
-        rest.push(format!("{label}: {said}"));
+        let join = if opens_block(&said) { "\n" } else { " " };
+        rest.push(format!("{label}:{join}{said}"));
     }
     let before = Some(joined(text)).filter(|t| !t.is_empty());
     // The text before the first heading names the program and its history.
@@ -345,6 +346,14 @@ fn headed_body(text: &[&str], sections: &[(usize, Vec<&str>)], tags: &mut Vec<Do
         .chain(rest)
         .collect();
     paragraphs.join("\n\n")
+}
+
+/// Whether `text` starts a code fence or a list, which Markdown reads only at
+/// the start of a line.
+fn opens_block(text: &str) -> bool {
+    ["```", "~~~", "- ", "* ", "+ ", "1. "]
+        .iter()
+        .any(|mark| text.trim_start().starts_with(mark))
 }
 
 fn named(name: &str, text: String) -> DocTag {

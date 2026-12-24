@@ -65,7 +65,7 @@ Comments on following lines are one comment: `///` lines, or block comments such
 - A comment documents only a declaration of the same file, and none when a preprocessor directive stands between them.
 - A field that `LIKE` copies keeps the doc of its source; its own comment replaces it.
 
-A line that is a divider (`/* **** Definitions **** */`), a `_UIB` mark, an empty template, or a plain comment with no word in it (a change mark, as `/* 112233 */`) gives no doc. A block with a `Purpose:`, `Description:` or `File:` heading is read as the header of the OpenEdge tools: the purpose and then the description are the start of `body`, the text before the first heading and of other headings follows as paragraphs, `Author` and `Syntax` become `tags`, and an empty heading or `<none>` is left out.
+A line that is a divider (`/* **** Definitions **** */`), a `_UIB` mark, an empty template, or a plain comment with no word in it (a change mark, as `/* 112233 */`) gives no doc. A block with a `Purpose:`, `Description:` or `File:` heading is read as the header of the OpenEdge tools: the purpose and then the description are the start of `body`, the text before the first heading and of other headings follows as paragraphs, `Author` and `Syntax` become `tags`, and an empty heading or `<none>` is left out. Another heading stays before its text as a label; a code block or a list starts on the line below it.
 
 ### Links and findings
 
