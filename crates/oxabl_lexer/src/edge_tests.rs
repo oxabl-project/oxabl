@@ -18,22 +18,26 @@ fn spelled(source: &str) -> Vec<(Kind, &str)> {
 
 #[test]
 fn a_name_of_each_length_is_one_token_at_each_place_of_a_block() {
-    let filler = "aZ0_-#$%&q9".repeat(13);
-    for len in 1..=130 {
-        let name = &filler[..len];
-        for lead in 0..17 {
-            let before = " ".repeat(lead);
-            for (after, rest) in [
-                ("", &[][..]),
-                (".", &[(Kind::Period, ".")][..]),
-                (" (                    ", &[(Kind::LeftParen, "(")][..]),
-                ("\t\r\n\x0c", &[(Kind::Invalid, "\x0c")][..]),
-                ("é", &[(Kind::Invalid, "é")][..]),
-            ] {
-                let source = format!("{before}{name}{after}");
-                let mut expected = vec![(Kind::Identifier, name)];
-                expected.extend_from_slice(rest);
-                assert_eq!(spelled(&source), expected, "{source:?}");
+    // The second filler has no `&`, which starts the scan anew, so its long
+    // names are scanned in blocks.
+    for part in ["aZ0_-#$%&q9", "aZ0_-#$%q9"] {
+        let filler = part.repeat(14);
+        for len in 1..=130 {
+            let name = &filler[..len];
+            for lead in 0..17 {
+                let before = " ".repeat(lead);
+                for (after, rest) in [
+                    ("", &[][..]),
+                    (".", &[(Kind::Period, ".")][..]),
+                    (" (                    ", &[(Kind::LeftParen, "(")][..]),
+                    ("\t\r\n\x0c", &[(Kind::Invalid, "\x0c")][..]),
+                    ("é", &[(Kind::Invalid, "é")][..]),
+                ] {
+                    let source = format!("{before}{name}{after}");
+                    let mut expected = vec![(Kind::Identifier, name)];
+                    expected.extend_from_slice(rest);
+                    assert_eq!(spelled(&source), expected, "{source:?}");
+                }
             }
         }
     }

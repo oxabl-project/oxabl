@@ -1,12 +1,17 @@
-//! The byte scan of a word. On a target with vector instructions in its
-//! baseline it classifies 16 bytes at once, in plain Rust that the compiler
-//! turns into vector compares: no intrinsic, run-time detection or `unsafe`.
-//! Other targets, wasm32 among them, read one byte at a time, and that form is
-//! the oracle of the block form.
+//! The byte scan of a word. It reads the first bytes one at a time. On a target
+//! with vector instructions in its baseline it then classifies 16 bytes at once,
+//! in plain Rust that the compiler turns into vector compares: no intrinsic,
+//! run-time detection or `unsafe`. Other targets, wasm32 among them, read every
+//! byte one at a time, and that form is the oracle of the block form.
 
 /// Whether the target compares 16 bytes in a few instructions. Without that,
 /// the block form costs more than the byte loop.
 const BLOCKS: bool = cfg!(any(target_feature = "sse2", target_feature = "neon"));
+
+/// The bytes read one at a time before the first block. Most words end here, and
+/// the branch predictor then runs ahead of the loop, while the run length of a
+/// block holds up the start of the next token (`docs/performance.md`).
+const HEAD_LEN: usize = 8;
 
 /// The bytes that continue a word with no further test: the word bytes of the
 /// lexer without `&`, which can start the directive `&THEN` in a condition.
@@ -31,6 +36,12 @@ pub(crate) fn plain_word_end(bytes: &[u8], from: usize) -> usize {
     debug_assert!(from <= bytes.len());
     let mut pos = from;
     if BLOCKS {
+        for _ in 0..HEAD_LEN {
+            match bytes.get(pos) {
+                Some(&byte) if PLAIN_WORD_BYTES[usize::from(byte)] => pos += 1,
+                _ => return pos,
+            }
+        }
         while let Some(block) = bytes.get(pos..).and_then(<[u8]>::first_chunk::<16>) {
             let run = plain_word_run(block);
             pos += run;
