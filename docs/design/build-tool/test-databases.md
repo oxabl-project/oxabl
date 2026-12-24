@@ -31,7 +31,7 @@ A test needs a database that has the schema of the project. `oxabl db up` makes 
 
 `connect.pf` holds only `-db` and `-ld`. A test that runs with no database server adds `-1` for each database, as `[build.scratch].command` does. A path with white space is in double quotes. `up` refuses (exit 2) a state directory whose path has `#`, a quote or a control character, because what a `.pf` does with it is not established.
 
-**The databases are built in place.** OpenEdge keeps paths in the structure file and the control area of a database, and no record of this repository says that a moved directory still opens without `prostrct repair`. So `up` does not build in a staging directory. It writes the marker first and removes it last. A directory with the marker is unfinished, and `up` treats it as absent. A run that fails or is cancelled removes its directory. A run that is killed leaves the marker, and the next `up` or `down` removes the directory.
+**The databases are built in place.** OpenEdge keeps paths in the structure file and the control area of a database, and no record of this repository says that a moved directory still opens without `prostrct repair`. So `up` does not build in a staging directory. It writes the marker first and removes it last. A directory with the marker is unfinished, and `up` treats it as absent. A run that fails or is cancelled removes its directory. A run that is killed leaves the marker, and the next `up` or `down` removes the directory. A run that is killed before it wrote the marker leaves an empty directory: `up` takes it, and `down` leaves it.
 
 ## Which files load
 
