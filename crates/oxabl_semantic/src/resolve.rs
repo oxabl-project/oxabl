@@ -5235,6 +5235,7 @@ impl<'a> ResolveWalker<'a> {
                 items,
                 except,
                 frame,
+                widget_options,
             } => {
                 if let Some(s) = stream_name {
                     self.resolve_statement_ident(
@@ -5249,6 +5250,9 @@ impl<'a> ResolveWalker<'a> {
                     if let Some(w) = item.when_condition {
                         self.walk_expression(w, scope, AccessMode::Read);
                     }
+                }
+                for &option in self.ctx.pools.exprs(*widget_options) {
+                    self.walk_expression(option, scope, AccessMode::Read);
                 }
                 self.walk_except_fields(items, self.ctx.pools.exprs(*except), scope);
                 if let Some(fr) = frame {
@@ -17145,6 +17149,7 @@ mod tests {
                 }],
                 except: oxabl_ast::ExprList::EMPTY,
                 frame: None,
+                widget_options: oxabl_ast::ExprList::EMPTY,
             }),
         ];
         let (_t, symbols, _r, _) = run_full(&stmts);

@@ -940,3 +940,39 @@ fn a_buffer_argument_needs_no_schema() {
         ["4 LINT0001 undefined symbol `customer`"]
     );
 }
+
+/// The colors and the font of a `DISPLAY` item are options that read their
+/// expression, also after `VIEW-AS`.
+#[test]
+fn a_display_item_takes_colors_and_a_font() {
+    for options in [
+        "bgcolor n",
+        "fgc n + 1",
+        "dcolor n",
+        "pfcolor n",
+        "font n",
+        "view-as text fgcolor n format \"x(3)\"",
+        "view-as fill-in size 10 by 1 bgcolor n font 2",
+        "@ v fgcolor n",
+        "fgcolor (n) bgcolor -1",
+    ] {
+        no_findings(&format!(
+            "define variable v as character no-undo.\n\
+             define variable n as integer no-undo.\n\
+             n = 1.\n\
+             display v {options} with frame f.\n"
+        ));
+    }
+}
+
+/// An option word that no operand follows is the name of an item.
+#[test]
+fn a_display_item_may_be_named_like_a_color_option() {
+    no_findings(
+        "define variable v as character no-undo.\n\
+         define variable fgc as integer no-undo.\n\
+         define variable bgcolor as integer no-undo.\n\
+         assign fgc = 1 bgcolor = 2.\n\
+         display v fgc format \"9\" bgcolor with frame f.\n",
+    );
+}

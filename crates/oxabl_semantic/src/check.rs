@@ -352,7 +352,14 @@ impl<'a> CheckWalker<'a> {
             }
 
             // ---- Output / display ----------------------------------------
-            StatementKind::Display { items, .. } => {
+            StatementKind::Display {
+                items,
+                widget_options,
+                ..
+            } => {
+                for &option in self.pools.exprs(*widget_options) {
+                    self.check_expression(option, scope);
+                }
                 for item in items {
                     self.check_expression(item.expression, scope);
                     if let Some(w) = item.when_condition {

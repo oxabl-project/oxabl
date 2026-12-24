@@ -1871,7 +1871,14 @@ impl Problem<'_> {
                     self.assign(a.target, a.value, &mut f);
                 }
             }
-            S::Display { items, .. } => {
+            S::Display {
+                items,
+                widget_options,
+                ..
+            } => {
+                for &e in self.pools.exprs(*widget_options) {
+                    self.sinks(e, f, unit, true, out);
+                }
                 for i in items {
                     match i.when_condition {
                         Some(w) if self.fields_only => {

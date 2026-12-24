@@ -1762,21 +1762,8 @@ impl Parser<'_> {
     /// Read one option of `DEFINE VARIABLE` that only its widget uses. Returns
     /// whether it read one.
     fn parse_variable_widget_option(&mut self) -> ParseResult<bool> {
-        // Each option with its shortest abbreviation. All take one expression.
-        const WITH_OPERAND: [(&str, usize); 7] = [
-            ("BGCOLOR", 3),
-            ("FGCOLOR", 3),
-            ("DCOLOR", 6),
-            ("PFCOLOR", 3),
-            ("FONT", 4),
-            ("MOUSE-POINTER", 7),
-            ("CONTEXT-HELP-ID", 15),
-        ];
         let start = self.current;
-        if WITH_OPERAND
-            .iter()
-            .any(|&(full, shortest)| self.peek_abbreviates(full, shortest))
-        {
+        if self.at_widget_option_with_operand() {
             self.advance();
             self.parse_expression()?;
         } else if self.peek_text_eq_ignore_ascii_case("DROP-TARGET") {
@@ -1789,6 +1776,46 @@ impl Parser<'_> {
         }
         self.note_dropped(start);
         Ok(true)
+    }
+
+    /// Whether the current word is a widget option that takes one expression.
+    fn at_widget_option_with_operand(&self) -> bool {
+        // Each option with its shortest abbreviation.
+        const WITH_OPERAND: [(&str, usize); 7] = [
+            ("BGCOLOR", 3),
+            ("FGCOLOR", 3),
+            ("DCOLOR", 6),
+            ("PFCOLOR", 3),
+            ("FONT", 4),
+            ("MOUSE-POINTER", 7),
+            ("CONTEXT-HELP-ID", 15),
+        ];
+        WITH_OPERAND
+            .iter()
+            .any(|&(full, shortest)| self.peek_abbreviates(full, shortest))
+    }
+
+    /// Whether an operand follows the option word at the cursor. Without one
+    /// the word is the name of the next item, as for a variable `fgc`.
+    fn has_option_operand(&self) -> bool {
+        !matches!(
+            self.peek_at(1).kind,
+            Kind::Period
+                | Kind::With
+                | Kind::Except
+                | Kind::NoError
+                | Kind::Format
+                | Kind::Label
+                | Kind::ColumnLabel
+                | Kind::When
+                | Kind::At
+                | Kind::ViewAs
+                | Kind::Skip
+                | Kind::Space
+                | Kind::NoLabels
+                | Kind::LeftBracket
+                | Kind::Eof
+        )
     }
 
     /// Whether the current word is `full`, or its start with `shortest` letters
@@ -6151,7 +6178,9 @@ impl Parser<'_> {
             self.advance();
         }
 
-        let items = self.parse_display_items()?;
+        let mut widget_options = SmallVec::new();
+        let items = self.parse_display_items(&mut widget_options)?;
+        let widget_options = self.push_expr_list(&widget_options);
 
         let mut except = Vec::new();
         // Parse optional EXCEPT clause
@@ -6193,6 +6222,7 @@ impl Parser<'_> {
                     items,
                     except,
                     frame,
+                    widget_options,
                 },
                 tail,
             ));
@@ -6206,6 +6236,7 @@ impl Parser<'_> {
                 items,
                 except,
                 frame,
+                widget_options,
             },
             head,
         ))
@@ -6265,7 +6296,10 @@ impl Parser<'_> {
     }
 
     /// Parse display items until `WITH`, `EXCEPT`, `FRAME`, or `.`.
-    fn parse_display_items(&mut self) -> ParseResult<Vec<DisplayItem>> {
+    fn parse_display_items(
+        &mut self,
+        widget_options: &mut SmallVec<[ExprId; 4]>,
+    ) -> ParseResult<Vec<DisplayItem>> {
         let mut items = Vec::new();
         while !self.check(Kind::Except)
             && !self.at_display_clause()
@@ -6301,7 +6335,7 @@ impl Parser<'_> {
                 }
             }
             let expression = self.parse_expression()?;
-            let when_condition = self.parse_display_item_options()?;
+            let when_condition = self.parse_display_item_options(widget_options)?;
             items.push(DisplayItem {
                 expression,
                 when_condition,
@@ -6311,7 +6345,10 @@ impl Parser<'_> {
     }
 
     /// Consume per-item display options (`FORMAT`, `WHEN`, `AT`, `VIEW-AS`, etc.).
-    fn parse_display_item_options(&mut self) -> ParseResult<Option<ExprId>> {
+    fn parse_display_item_options(
+        &mut self,
+        widget_options: &mut SmallVec<[ExprId; 4]>,
+    ) -> ParseResult<Option<ExprId>> {
         // Skip per-item display options (FORMAT, WHEN, AT, VIEW-AS, etc.)
         // These can appear in any order after the item expression.
         let mut when_condition = None;
@@ -6353,10 +6390,17 @@ impl Parser<'_> {
                     self.peek().kind,
                     Kind::IntegerLiteral | Kind::DecimalLiteral | Kind::By
                 ) || (Self::can_be_identifier(self.peek().kind)
-                    && !self.check(Kind::When)
-                    && !self.check(Kind::At)
-                    && !self.check(Kind::Period)
-                    && !self.check(Kind::With))
+                    && !matches!(
+                        self.peek().kind,
+                        Kind::When
+                            | Kind::At
+                            | Kind::Period
+                            | Kind::With
+                            | Kind::Format
+                            | Kind::Label
+                            | Kind::ColumnLabel
+                    )
+                    && !self.at_widget_option_with_operand())
                 {
                     self.advance();
                 }
@@ -6375,6 +6419,9 @@ impl Parser<'_> {
                 if self.check(Kind::IntegerLiteral) || self.check(Kind::DecimalLiteral) {
                     self.advance();
                 }
+            } else if self.at_widget_option_with_operand() && self.has_option_operand() {
+                self.advance();
+                widget_options.push(self.parse_expression()?);
             } else {
                 break;
             }

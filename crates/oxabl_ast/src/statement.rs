@@ -246,6 +246,8 @@ pub enum StatementKind {
         except: ExprList,
         /// Optional frame name (`WITH FRAME f1`).
         frame: Option<Identifier>,
+        /// The operands of the color, font and pointer options of all items.
+        widget_options: ExprList,
     },
 
     /// MESSAGE statement — displays messages to the user (console or alert box).

@@ -798,7 +798,14 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         StatementKind::CreateWidgetPool { name, .. }
         | StatementKind::DeleteWidgetPool { name, .. } => walk_opt(v, p, *name),
         StatementKind::Return(expression) => walk_opt(v, p, *expression),
-        StatementKind::Display { items, .. } => {
+        StatementKind::Display {
+            items,
+            widget_options,
+            ..
+        } => {
+            for &option in p.exprs(*widget_options) {
+                walk_expression(v, p, option);
+            }
             for item in items {
                 walk_expression(v, p, item.expression);
                 walk_opt(v, p, item.when_condition);
