@@ -392,6 +392,23 @@ fn a_db_directory_that_is_a_link_is_refused() {
 }
 
 #[test]
+fn a_link_at_the_lock_of_a_name_is_refused_and_its_target_keeps_its_text() {
+    let workspace = workspace(&[("a.df", BASE)]);
+    workspace.write("elsewhere/keep", "kept");
+    fs::create_dir_all(databases_dir(&workspace)).unwrap();
+    let lock = databases_dir(&workspace).join("default.lock");
+    symlink(workspace.path("elsewhere/keep"), lock).unwrap();
+
+    for args in [&["up"][..], &["down"]] {
+        expect(&workspace, args, 2);
+    }
+    expect(&workspace, &["down", "--all"], 0);
+
+    let kept = fs::read_to_string(workspace.path("elsewhere/keep")).unwrap();
+    assert_eq!(kept, "kept");
+}
+
+#[test]
 fn a_link_inside_the_directory_is_removed_and_its_target_stays() {
     let workspace = workspace(&[("a.df", BASE)]);
     expect(&workspace, &["up"], 0);
