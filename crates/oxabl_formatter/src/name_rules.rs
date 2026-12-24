@@ -58,7 +58,7 @@ pub(crate) fn operand_names(source: &str, toks: &[Token], sig: &[usize]) -> Vec<
         toks,
         sig,
         may_use: may_have_using(toks, sig),
-        var_heads: var_statements(source, toks),
+        var_heads: Some(var_statements(source, toks)).filter(|heads| heads.contains(&true)),
     };
     for p in 0..sig.len() {
         if is_word(source, &toks[sig[p]]) && rules.is_class(p) {
@@ -66,8 +66,12 @@ pub(crate) fn operand_names(source: &str, toks: &[Token], sig: &[usize]) -> Vec<
         }
     }
     cast_types(toks, sig, &mut names);
-    rules.generic_arguments(&mut names);
-    rules.unnamed_parameters(&mut names);
+    if toks.iter().any(|t| t.kind == Kind::LessThan) {
+        rules.generic_arguments(&mut names);
+    }
+    if toks.iter().any(|t| t.kind == Kind::Function) {
+        rules.unnamed_parameters(&mut names);
+    }
     command_words(source, toks, sig, &mut names);
     names
 }
@@ -95,7 +99,7 @@ fn command_words(source: &str, toks: &[Token], sig: &[usize], names: &mut [bool]
         toks,
         sig,
         may_use: false,
-        var_heads: Vec::new(),
+        var_heads: None,
     };
     let text = |p: usize| toks[sig[p]].slice(source);
     for p in 0..sig.len() {
@@ -321,7 +325,8 @@ struct Rules<'a> {
     toks: &'a [Token],
     sig: &'a [usize],
     may_use: bool,
-    var_heads: Vec<bool>,
+    /// By token: whether it is the head of a `VAR` statement. `None` for a file with none.
+    var_heads: Option<Vec<bool>>,
 }
 
 /// The most tokens read for one generic argument list, and for the header of a
@@ -371,10 +376,13 @@ impl Rules<'_> {
 
     /// Whether the word at `p` is the type of a `VAR` statement.
     fn is_var_type(&self, p: usize) -> bool {
+        let Some(var_heads) = &self.var_heads else {
+            return false;
+        };
         (0..p)
             .rev()
             .find(|&q| !(crate::declared::is_modifier(self.kind(q)) || self.kind(q) == Kind::Class))
-            .is_some_and(|q| self.var_heads[self.sig[q]])
+            .is_some_and(|q| var_heads[self.sig[q]])
     }
 
     /// Flags the words between the `<` and `>` of each generic type.
@@ -594,7 +602,7 @@ pub(crate) fn member_words(source: &str, toks: &[Token]) -> Vec<bool> {
         toks,
         sig: &sig,
         may_use: false,
-        var_heads: Vec::new(),
+        var_heads: None,
     };
     let mut members = vec![false; toks.len()];
     for p in 0..sig.len() {
