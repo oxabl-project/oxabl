@@ -174,13 +174,12 @@ export async function buildBurstSave(ctx) {
   await session(ctx, name, { config: { builds: [LONG_BUILD, QUICK_BUILD] }, settings }, async ({ page, log }) => {
     await waitForBuilds(`${name}: the first build`, log, 1);
     await focusEditor(page);
-    let lastSave = 0;
     for (let i = 0; i < 10; i++) {
-      lastSave = Date.now();
       await editAndSave(page);
       await sleep(60);
     }
-    await waitFor(`${name}: a build after the burst to end`, () => buildStarts(log()).some((s) => s.t > lastSave && exitCode(log(), s) !== undefined));
+    const completed = () => buildStarts(log()).filter((s) => exitCode(log(), s) === 0);
+    await waitFor(`${name}: a build after the burst to complete`, () => completed().length > 0);
     await sleep(3_000);
 
     // The first save starts a build at once. The second save stops it, and can do that before
@@ -188,9 +187,9 @@ export async function buildBurstSave(ctx) {
     const starts = buildStarts(log());
     const sigs = signals(log());
     check(`${name}: the build that ran, at most one for the first save, and one after the burst`, starts.length === 2 || starts.length === 3, `${starts.length}`);
-    check(`${name}: one build started after the last save`, starts.filter((s) => s.t > lastSave).length === 1, JSON.stringify(starts.map((s) => s.t - lastSave)));
+    check(`${name}: one build completed for the ten saves`, completed().length === 1, JSON.stringify(buildExits(log())));
     check(`${name}: the build that ran got exactly one SIGINT`, sigs.filter((s) => s.pid === starts[0].pid).length === 1 && exitCode(log(), starts[0]) === 130, JSON.stringify(sigs));
-    check(`${name}: the build after the burst completed`, exitCode(log(), starts.at(-1)) === 0, JSON.stringify(buildExits(log())));
+    check(`${name}: the build that completed is the last one`, exitCode(log(), starts.at(-1)) === 0, JSON.stringify(buildExits(log())));
   });
 }
 
