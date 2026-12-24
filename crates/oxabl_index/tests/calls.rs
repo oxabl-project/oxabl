@@ -73,6 +73,19 @@ RUN far.p ASYNCHRONOUS.
 }
 
 #[test]
+fn the_first_prototype_of_a_name_says_where_it_is_delegated() {
+    let src = "\
+PROCEDURE away IN SUPER.
+PROCEDURE AWAY IN h.
+RUN Away.
+";
+    assert_eq!(
+        targets(src),
+        [(CallKind::Run, unknown(Some("Away"), UnknownCall::Super))]
+    );
+}
+
+#[test]
 fn a_handle_set_only_by_one_persistent_run_names_its_program() {
     let src = "\
 DEFINE VARIABLE hLib AS HANDLE NO-UNDO.

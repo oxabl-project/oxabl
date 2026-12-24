@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 
 use oxabl_ast::{Identifier, NodeId};
+use oxabl_common::CaselessName;
 use oxabl_flow::{
     BlockId, BlockKind, Cfg, EdgeKind, ExitKind, ForQualifier, NodeIx, NodeKind,
     OpaqueReason as FlowOpaque,
@@ -19,7 +20,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::events::{self, Effect, Place, PoolRef};
-use crate::index::{FileIndex, Name, Passed};
+use crate::index::{FileIndex, Passed};
 use crate::model::*;
 
 /// More walk states than this for one object marks it opaque.
@@ -187,9 +188,9 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
         let facts = index.unit_facts(unit_stmt).unwrap_or(&empty);
         // Variables this unit creates a dataset or a query into, and variables
         // that walk a procedure list.
-        let mut datasets: FxHashSet<Name> = FxHashSet::default();
-        let mut queries: FxHashSet<Name> = FxHashSet::default();
-        let mut walkers: FxHashSet<Name> = FxHashSet::default();
+        let mut datasets: FxHashSet<CaselessName> = FxHashSet::default();
+        let mut queries: FxHashSet<CaselessName> = FxHashSet::default();
+        let mut walkers: FxHashSet<CaselessName> = FxHashSet::default();
         for e in facts.values().flat_map(|f| &f.effects) {
             match e {
                 Effect::Create {
@@ -197,22 +198,22 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
                     into: Some(Place::Var(v)),
                     ..
                 } => {
-                    datasets.insert(Name(v));
+                    datasets.insert(CaselessName(v));
                 }
                 Effect::Create {
                     kind: ObjectKind::Query,
                     into: Some(Place::Var(v)),
                     ..
                 } => {
-                    queries.insert(Name(v));
+                    queries.insert(CaselessName(v));
                 }
                 Effect::ProcedureWalk { var } => {
-                    walkers.insert(Name(var));
+                    walkers.insert(CaselessName(var));
                 }
                 _ => {}
             }
         }
-        let mut var_ix: FxHashMap<Name, u32> = FxHashMap::default();
+        let mut var_ix: FxHashMap<CaselessName, u32> = FxHashMap::default();
         let mut obj_ix: FxHashMap<(NodeId, u32), u32> = FxHashMap::default();
         let mut pool_seen: FxHashMap<NodeId, ()> = FxHashMap::default();
         let mut skipped: Vec<(NodeIx, &'a [Identifier])> = Vec::new();
@@ -283,7 +284,7 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
                                 w.objs.len() as u32 - 1
                             });
                         }
-                        Effect::Free { var: v, .. } if walkers.contains(&Name(v)) => {
+                        Effect::Free { var: v, .. } if walkers.contains(&CaselessName(v)) => {
                             out.push(Fx::Sweep)
                         }
                         Effect::Free {
@@ -344,7 +345,7 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
                             });
                         }
                         Effect::Skipped(names) => skipped.push((n, names)),
-                        Effect::Attach { recv, var: v } => match recv.map(Name) {
+                        Effect::Attach { recv, var: v } => match recv.map(CaselessName) {
                             Some(r) if datasets.contains(&r) => out.push(Fx::Escape {
                                 var: var(v),
                                 kind: EscapeKind::DatasetMember,
@@ -393,7 +394,7 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
         // hold an object.
         for (n, names) in skipped {
             for name in names {
-                if let Some(&v) = var_ix.get(&Name(index.pools.ident(*name))) {
+                if let Some(&v) = var_ix.get(&CaselessName(index.pools.ident(*name))) {
                     w.fx[n.index()].push(Fx::Opaque {
                         var: v,
                         reason: OpaqueReason::SkippedStatement,
@@ -427,8 +428,8 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
         }
     }
 
-    fn var(&mut self, ix: &mut FxHashMap<Name<'a>, u32>, name: &'a str) -> u32 {
-        let key = Name(name);
+    fn var(&mut self, ix: &mut FxHashMap<CaselessName<'a>, u32>, name: &'a str) -> u32 {
+        let key = CaselessName(name);
         if let Some(&i) = ix.get(&key) {
             return i;
         }

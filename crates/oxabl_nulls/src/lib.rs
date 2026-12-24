@@ -245,6 +245,25 @@ pub fn analyze_values(
     .values_of(input, flow, Some(scopes), options)
 }
 
+/// The uses of [`analyze_values`] for a caller that reads no value facts:
+/// [`FileNulls::value_before`] answers `None`. A unit where no local can hold
+/// `?` is not solved, so it is never [`FileNulls::exhausted`].
+pub fn analyze_value_uses(
+    input: FileInput<'_>,
+    flow: &FileFlow,
+    scopes: &FileScopes,
+    options: &NullOptions<'_>,
+) -> FileNulls {
+    let mut out = FileNulls {
+        unknown: scopes.unknown().to_vec(),
+        ..FileNulls::default()
+    };
+    if out.unknown.is_empty() {
+        (out.values, out.exhausted) = values::analyze_uses(input, flow, options.elided, scopes);
+    }
+    out
+}
+
 /// The nullable database field uses alone, without the local value facts
 /// and the failed finds: see [`FileNulls::with_fields`].
 pub fn analyze_fields(

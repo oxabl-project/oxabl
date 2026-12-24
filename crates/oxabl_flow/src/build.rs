@@ -68,8 +68,16 @@ pub fn build_file_tokens(
         .iter()
         .enumerate()
         .map(|(i, spec)| Builder::new(src, pools, directive, UnitId(i as u32), spec).build(spec))
-        .collect();
-    FileFlow { units, directive }
+        .collect::<Vec<Cfg>>();
+    let block_count = units.iter().map(|c| c.blocks().count()).sum();
+    FileFlow {
+        units,
+        block_count,
+        directive,
+        defined: Default::default(),
+        held: Default::default(),
+        places: Default::default(),
+    }
 }
 
 /// Builds the units of a parsed file one at a time.

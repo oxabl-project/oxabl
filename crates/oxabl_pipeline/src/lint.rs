@@ -2701,6 +2701,21 @@ fn lower_includer_dependent(
     let Outcome::Computed { diagnostics, .. } = &mut result.outcome else {
         return result;
     };
+    let registry = oxabl_lint::Registry::builtin_shared();
+    let context_free = |code: &str| {
+        registry
+            .rules()
+            .any(|rule| rule.meta().context_free && rule.meta().code == code)
+    };
+    let may_depend = |found: &CollectedDiagnostic| {
+        found.source == DiagnosticSource::Lint
+            && found.diagnostic.span.file == ROOT_FILE_ID
+            && context_free(found.diagnostic.code.0)
+    };
+    // The scan lexes the whole fragment.
+    if !diagnostics.diagnostics.iter().any(may_depend) {
+        return result;
+    }
     let dependence = oxabl_lint::fragment::IncludeDependence::scan(source);
     if dependence.is_empty() {
         return result;
@@ -2711,20 +2726,8 @@ fn lower_includer_dependent(
         fs,
         texts: RefCell::default(),
     };
-    let registry = oxabl_lint::Registry::builtin_shared();
-    let context_free = |code: &str| {
-        registry
-            .rules()
-            .any(|rule| rule.meta().context_free && rule.meta().code == code)
-    };
-    for found in &mut diagnostics.diagnostics {
+    for found in diagnostics.diagnostics.iter_mut().filter(|d| may_depend(d)) {
         let d = &found.diagnostic;
-        if found.source != DiagnosticSource::Lint
-            || d.span.file != ROOT_FILE_ID
-            || !context_free(d.code.0)
-        {
-            continue;
-        }
         if let Some(depends) = dependence.dependence(d.code.0, d.span.span, &probe) {
             found.diagnostic = oxabl_lint::fragment::lower_confidence(d.clone(), depends);
         }

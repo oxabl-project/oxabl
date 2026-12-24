@@ -561,19 +561,19 @@ pub fn analyze_file(
     }
     for (at, unit) in dynamic
         .into_iter()
-        .filter_map(|at| locate(flow, at.start).map(|(u, _)| (at, u)))
+        .filter_map(|at| flow.place_of(at.start).map(|(u, _)| (at, u)))
     {
         unknown(unit, EffectUnknown::Dynamic, at);
     }
     if with_fields {
         for at in dynamic_field_access(&reader) {
-            if let Some((unit, _)) = locate(flow, at.start) {
+            if let Some((unit, _)) = flow.place_of(at.start) {
                 unknown(unit, EffectUnknown::DynamicField, at);
             }
         }
     }
     for &at in &collected.unread {
-        if let Some((unit, _)) = locate(flow, at.start) {
+        if let Some((unit, _)) = flow.place_of(at.start) {
             unknown(unit, EffectUnknown::SkippedStatement, at);
         }
     }
@@ -595,7 +595,7 @@ pub fn analyze_file(
 
     // Calls.
     for site in &calls.sites {
-        let Some((unit, block)) = locate(flow, site.at.start) else {
+        let Some((unit, block)) = flow.place_of(site.at.start) else {
             continue;
         };
         let depth = loops.depth(flow, unit, block);
@@ -768,22 +768,6 @@ fn get_moves(reader: &Reader<'_>, at: u32) -> bool {
         })
 }
 
-/// The innermost unit and block whose text holds the offset.
-fn locate(flow: &FileFlow, at: u32) -> Option<(UnitId, BlockId)> {
-    let inside = |span: Span| span.start <= at && at < span.end;
-    let cfg = flow
-        .units()
-        .iter()
-        .filter(|c| inside(c.unit().span) || c.unit().parent.is_none())
-        .max_by_key(|c| (inside(c.unit().span), c.unit().span.start))?;
-    let block = cfg
-        .blocks()
-        .filter(|(_, b)| inside(b.span))
-        .max_by_key(|(_, b)| b.span.start)
-        .map_or(BlockId::ROUTINE, |(id, _)| id);
-    Some((cfg.id(), block))
-}
-
 /// Dynamic database access the compiler does not see: `CREATE QUERY`,
 /// `CREATE BUFFER`, and the methods of dynamic queries, buffers and datasets
 /// that read or write records. Most work on temp-tables, which the model
@@ -926,7 +910,7 @@ impl<'a> Loops<'a> {
                 && ["get-next", "get-prev"]
                     .iter()
                     .any(|m| reader.text(i + 1).eq_ignore_ascii_case(m))
-                && let Some((unit, block)) = locate(flow, toks[i].start)
+                && let Some((unit, block)) = flow.place_of(toks[i].start)
             {
                 mark(unit, block);
             }

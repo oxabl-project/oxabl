@@ -34,6 +34,10 @@ pub const OUTGOING_STEP: &str = "references.outgoing_step";
 /// call passes on.
 pub const CALLEE_READ: &str = "handles.callee_read";
 
+/// The event of one walk of a file's statements by `oxabl_handles`, for the
+/// objects the file creates.
+pub const HANDLE_INDEX: &str = "handles.index";
+
 /// The event of one analysis of a node in the refresh of `oxabl build`,
 /// counted for the canonical path of the node.
 pub const BUILD_ANALYSIS: &str = "build.analysis";

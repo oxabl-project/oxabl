@@ -727,6 +727,25 @@ fn field_effects(
 }
 
 impl Problem<'_> {
+    /// Whether some local of the unit can be `?` anywhere. A local gets `?`
+    /// from its start value, from a `?` literal that a statement reads (the
+    /// parser also makes one for an empty argument), or from another local
+    /// that has it.
+    fn may_hold_question(&self) -> bool {
+        if self.variables.iter().any(|v| v.initial & QUESTION != 0) {
+            return true;
+        }
+        let mut found = false;
+        for s in self.statements.values() {
+            for e in expressions(self.pools, s) {
+                walk(self.pools, e, &mut |e| {
+                    let kind = &self.pools.expr(e).kind;
+                    found |= matches!(kind, E::Literal(Literal::Unknown(_)));
+                });
+            }
+        }
+        found
+    }
     /// The condition `e` tests, as the atom that says it is true, and whether
     /// it may also be `?` (a logical local).
     fn atom(&self, e: ExprId) -> Option<(usize, bool)> {
@@ -2496,8 +2515,35 @@ pub(crate) fn analyze(
     elided: &[u32],
     scopes: Option<&oxabl_scope::FileScopes>,
 ) -> (Vec<ValueUse>, Vec<UnitValues>) {
-    let run = Run::Locals(scopes);
+    let run = Run::Locals {
+        scopes,
+        uses_only: false,
+    };
     analyze_inspect(input, flow, elided, run, &mut |_, _, _| {})
+}
+
+/// The uses that [`analyze`] finds, and the units whose solve ran out of its
+/// budget. A unit where no local can hold `?` has no use and is not solved.
+pub(crate) fn analyze_uses(
+    input: FileInput<'_>,
+    flow: &FileFlow,
+    elided: &[u32],
+    scopes: &oxabl_scope::FileScopes,
+) -> (Vec<ValueUse>, Vec<UnitId>) {
+    let run = Run::Locals {
+        scopes: Some(scopes),
+        uses_only: true,
+    };
+    let (uses, facts) = analyze_inspect(input, flow, elided, run, &mut |_, _, _| {});
+    (uses, exhausted(&facts))
+}
+
+fn exhausted(facts: &[UnitValues]) -> Vec<UnitId> {
+    facts
+        .iter()
+        .filter(|f| f.exhausted)
+        .map(|f| f.unit)
+        .collect()
 }
 
 /// The uses of database fields that may hold `?`, and the units whose solve
@@ -2510,19 +2556,19 @@ pub(crate) fn analyze_fields(
 ) -> (Vec<ValueUse>, Vec<UnitId>) {
     let run = Run::Fields(sources);
     let (uses, facts) = analyze_inspect(input, flow, elided, run, &mut |_, _, _| {});
-    let exhausted = facts
-        .iter()
-        .filter(|f| f.exhausted)
-        .map(|f| f.unit)
-        .collect();
-    (uses, exhausted)
+    (uses, exhausted(&facts))
 }
 
 /// What a solve is over: the locals, with the scope analysis where the caller
 /// has one, or the database fields.
 #[derive(Clone, Copy)]
 enum Run<'a> {
-    Locals(Option<&'a oxabl_scope::FileScopes>),
+    Locals {
+        scopes: Option<&'a oxabl_scope::FileScopes>,
+        /// The caller reads no value facts: none are kept, and a unit that
+        /// can have no use is not solved.
+        uses_only: bool,
+    },
     Fields(&'a FieldSources<'a>),
 }
 
@@ -2540,9 +2586,9 @@ fn analyze_inspect(
         source,
         tokens,
     } = input;
-    let (scopes, fields) = match run {
-        Run::Locals(scopes) => (scopes, None),
-        Run::Fields(sources) => (Some(sources.scopes), Some(sources)),
+    let (scopes, fields, uses_only) = match run {
+        Run::Locals { scopes, uses_only } => (scopes, None, uses_only),
+        Run::Fields(sources) => (Some(sources.scopes), Some(sources), false),
     };
     let unit_fields = fields.map(|input| fields::collect(source, input));
     let available = resolved_buffers(scopes);
@@ -2850,7 +2896,7 @@ fn analyze_inspect(
                 });
             }
         }
-        if p.variables.is_empty() {
+        if p.variables.is_empty() || (uses_only && !p.may_hold_question()) {
             continue;
         }
         // Tested locals first: a source records which of them must be `?`.
@@ -2921,6 +2967,7 @@ fn analyze_inspect(
                 .map(|(_, &i)| i)
                 .collect();
         }
+        oxabl_common::test_tally::count("nulls.value_solve");
         let Ok(solution) = solve_before(
             cfg,
             &p,
@@ -2965,7 +3012,7 @@ fn analyze_inspect(
             &mut out[unit_uses..],
             &use_nodes,
         ));
-        if fields.is_some() {
+        if fields.is_some() || uses_only {
             continue;
         }
         facts.push(UnitValues {
@@ -3168,25 +3215,102 @@ mod tests {
         let (tokens, program, flow) = parse(&source);
         let input = FileInput::new(program.statements, &program.pools, &source, &tokens);
         let mut taken = Vec::new();
-        analyze_inspect(input, &flow, &[], Run::Locals(None), &mut |cfg, p, _| {
-            let counted = Raises {
-                problem: p,
-                taken: std::cell::Cell::new(0),
-                visits: std::cell::Cell::new(0),
-            };
-            let limits = Limits {
-                visits: default_budget(cfg),
-                work: WORK_LIMIT,
-            };
-            solve_before(cfg, &counted, limits).expect("within the limits");
-            let edges = cfg.edges().iter();
-            let raise = edges.filter(|e| matches!(e.kind, EdgeKind::Raise(_)));
-            assert!(raise.count() > 20, "a raise edge for each statement");
-            taken.push((counted.taken.get(), counted.visits.get()));
-        });
+        analyze_inspect(
+            input,
+            &flow,
+            &[],
+            Run::Locals {
+                scopes: None,
+                uses_only: false,
+            },
+            &mut |cfg, p, _| {
+                let counted = Raises {
+                    problem: p,
+                    taken: std::cell::Cell::new(0),
+                    visits: std::cell::Cell::new(0),
+                };
+                let limits = Limits {
+                    visits: default_budget(cfg),
+                    work: WORK_LIMIT,
+                };
+                solve_before(cfg, &counted, limits).expect("within the limits");
+                let edges = cfg.edges().iter();
+                let raise = edges.filter(|e| matches!(e.kind, EdgeKind::Raise(_)));
+                assert!(raise.count() > 20, "a raise edge for each statement");
+                taken.push((counted.taken.get(), counted.visits.get()));
+            },
+        );
         assert_eq!(taken.len(), 1);
         let (raises, visits) = taken[0];
         assert!(raises <= visits, "{raises} raise edges in {visits} visits");
+    }
+
+    #[test]
+    fn a_run_for_the_uses_solves_only_units_where_a_local_can_be_unknown() {
+        const KNOWN_INT: &str = "DEFINE VARIABLE i AS INTEGER NO-UNDO.\n";
+        const INPUT_INT: &str = "DEFINE INPUT PARAMETER i AS INTEGER NO-UNDO.\n";
+        // The source, the number of its uses and the units that are solved.
+        let cases = [
+            // Nothing can be `?`.
+            (format!("{KNOWN_INT}IF i > 1 THEN MESSAGE i + 1.\n"), 0, 0),
+            // The start value of the type.
+            (
+                "DEFINE VARIABLE d AS DATE NO-UNDO.\nIF d > TODAY THEN MESSAGE 1.\n".into(),
+                1,
+                1,
+            ),
+            // A start value that says `?`.
+            (
+                "DEFINE VARIABLE i AS INTEGER NO-UNDO INITIAL ?.\nMESSAGE i + 1.\n".into(),
+                1,
+                1,
+            ),
+            // A literal in an assignment.
+            (
+                format!("{KNOWN_INT}i = ?.\nIF i > 1 THEN MESSAGE 1.\n"),
+                1,
+                1,
+            ),
+            // A literal in a test only.
+            (format!("{INPUT_INT}IF i = ? THEN MESSAGE i + 1.\n"), 1, 1),
+            // A literal in a choice inside an expression.
+            (
+                format!("{INPUT_INT}MESSAGE (IF i = ? THEN i + 1 ELSE 2).\n"),
+                1,
+                1,
+            ),
+            // One unit of two has a source.
+            (
+                format!(
+                    "{KNOWN_INT}MESSAGE i + 1.\nPROCEDURE p:\n    DEFINE VARIABLE d AS DATE NO-UNDO.\n    MESSAGE d + 1.\nEND PROCEDURE.\n"
+                ),
+                1,
+                1,
+            ),
+        ];
+        for (k, (source, uses, solved)) in cases.iter().enumerate() {
+            let (tokens, program, flow) = parse(source);
+            let input = || FileInput::new(program.statements, &program.pools, source, &tokens);
+            let all = analyze(input(), &flow, &[], None).0;
+            let label = move || format!("nulls uses case {k}");
+            let run = Run::Locals {
+                scopes: None,
+                uses_only: true,
+            };
+            let (found, facts) = oxabl_common::test_tally::within(label, || {
+                analyze_inspect(input(), &flow, &[], run, &mut |_, _, _| {})
+            });
+            assert_eq!(found, all, "case {k}:\n{source}");
+            assert_eq!(found.len(), *uses, "case {k}:\n{source}");
+            assert!(facts.is_empty(), "case {k} keeps value facts");
+            let counts = oxabl_common::test_tally::counts().expect("a test build");
+            let solves: usize = counts
+                .iter()
+                .filter(|(l, event, _)| *l == label() && *event == "nulls.value_solve")
+                .map(|(_, _, n)| n)
+                .sum();
+            assert_eq!(solves, *solved, "case {k}:\n{source}");
+        }
     }
 
     #[test]
@@ -3197,9 +3321,18 @@ mod tests {
         let label = || "nulls buffers asked".to_string();
         let mut statements = 0;
         oxabl_common::test_tally::within(label, || {
-            analyze_inspect(input, &flow, &[], Run::Locals(None), &mut |_, p, _| {
-                statements += p.statements.len();
-            });
+            analyze_inspect(
+                input,
+                &flow,
+                &[],
+                Run::Locals {
+                    scopes: None,
+                    uses_only: false,
+                },
+                &mut |_, p, _| {
+                    statements += p.statements.len();
+                },
+            );
         });
         let counts = oxabl_common::test_tally::counts().expect("a test build");
         let asked: usize = counts
@@ -3221,7 +3354,10 @@ mod tests {
                 input,
                 &flow,
                 &[],
-                Run::Locals(None),
+                Run::Locals {
+                    scopes: None,
+                    uses_only: false,
+                },
                 &mut |cfg, p, solution| {
                     let mut pool: Vec<&Fact> = Vec::new();
                     for (n, _) in cfg.nodes() {

@@ -18,4 +18,5 @@
 # The number below also holds the renames, the stored index and the operands of the key-value and stream statements (27 KB).
 # The number below also holds the rules DB011 to DB017, HD006 and PF001 to PF010 and the index facts that they read (58 KB).
 # The number below also holds the block scan of the lexer and the faster solvers (19 KB).
-2901585
+# The number below also holds the reserved word rule, the forms that the compiler accepts and the indexes of the strict rules (32 KB).
+2933759

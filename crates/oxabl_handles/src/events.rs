@@ -501,6 +501,46 @@ fn plain_condition(e: ExprId, pools: &AstPools) -> bool {
     }
 }
 
+/// Whether some node of the tree can create an object. Without one no unit can,
+/// so no statement needs a walk. It holds for every node that [`effects`] turns
+/// into a create.
+pub(crate) fn may_create(pools: &AstPools) -> bool {
+    pools.stmts.nodes().iter().any(|s| {
+        matches!(
+            s.kind,
+            SK::Create {
+                target: CreateTarget::Handle(_),
+                ..
+            } | SK::Run {
+                persistent: true,
+                ..
+            } | SK::CopyLob { .. }
+        )
+    }) || pools.exprs.iter().any(|e| match &e.kind {
+        EK::New { .. } => true,
+        EK::FunctionCall { name, .. } => {
+            let name = pools.ident(*name);
+            name.eq_ignore_ascii_case("DYNAMIC-NEW") || name.eq_ignore_ascii_case("SET-SIZE")
+        }
+        _ => false,
+    })
+}
+
+/// The `CREATE` statements that make a handle object. No other statement makes
+/// an object that uses a widget pool.
+pub(crate) fn handle_creates(pools: &AstPools) -> impl Iterator<Item = Span> + '_ {
+    pools.stmts.nodes().iter().filter_map(|s| {
+        matches!(
+            s.kind,
+            SK::Create {
+                target: CreateTarget::Handle(_),
+                ..
+            }
+        )
+        .then_some(s.span)
+    })
+}
+
 /// Whether `s` creates something this crate tracks, without building effects.
 pub(crate) fn creates(effects: &Effects) -> bool {
     effects

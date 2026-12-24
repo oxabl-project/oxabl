@@ -168,3 +168,46 @@ RUN lib.p PERSISTENT SET hProc.
     // A persistent procedure never goes in a widget pool.
     assert_eq!(report(unpooled, hd005), vec![3]);
 }
+
+#[test]
+fn only_a_file_that_can_create_an_object_is_walked() {
+    let walks = |label: &str, source: &str| {
+        oxabl_common::test_tally::within(|| label.to_string(), || analyze(source));
+        let counts = oxabl_common::test_tally::counts().expect("test builds count");
+        counts
+            .iter()
+            .filter(|(l, event, _)| l == label && *event == oxabl_common::test_tally::HANDLE_INDEX)
+            .map(|(_, _, n)| n)
+            .sum::<usize>()
+    };
+    let plain = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nMESSAGE h:NAME.\nRUN p.p (h).\n";
+    assert_eq!(walks("rules.creates_nothing", plain), 0);
+    for (label, creating) in [
+        (
+            "rules.create",
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE QUERY h.\n",
+        ),
+        (
+            "rules.persistent",
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN p.p PERSISTENT SET h.\n",
+        ),
+        (
+            "rules.set_size",
+            "DEFINE VARIABLE m AS MEMPTR NO-UNDO.\nSET-SIZE(m) = 8.\n",
+        ),
+        (
+            "rules.copy_lob",
+            "DEFINE VARIABLE m AS MEMPTR NO-UNDO.\nCOPY-LOB FROM FILE \"f\" TO m.\n",
+        ),
+        (
+            "rules.new",
+            "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = NEW a.B().\n",
+        ),
+        (
+            "rules.dynamic_new",
+            "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = DYNAMIC-NEW \"a.B\" ().\n",
+        ),
+    ] {
+        assert_eq!(walks(label, creating), 1, "{creating}");
+    }
+}

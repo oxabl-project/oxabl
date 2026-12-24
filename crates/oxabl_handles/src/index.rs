@@ -4,7 +4,6 @@
 //! per-statement facts are kept only for units that create something.
 
 use std::cell::{Cell, RefCell};
-use std::hash::{Hash, Hasher};
 
 use oxabl_ast::{
     AccessModifier, AstPools, DataType, Identifier, NodeId, OnAction, OnKind, ParameterDirection,
@@ -13,7 +12,7 @@ use oxabl_ast::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use oxabl_common::test_tally;
+use oxabl_common::{CaselessName, test_tally};
 
 use crate::events::{self, Callee, Effect, Effects, Guards, Place, PoolRef, Receiver};
 use crate::model::{EscapeKind, ObjectKind};
@@ -48,26 +47,6 @@ struct Def<'a> {
     ty: VarType<'a>,
 }
 
-/// A name compared without ASCII case, as ABL compares names.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Name<'a>(pub(crate) &'a str);
-
-impl PartialEq for Name<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.eq_ignore_ascii_case(other.0)
-    }
-}
-
-impl Eq for Name<'_> {}
-
-impl Hash for Name<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        for b in self.0.bytes() {
-            state.write_u8(b.to_ascii_lowercase());
-        }
-    }
-}
-
 /// What a call by name can run in this file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallableKind {
@@ -99,9 +78,9 @@ struct Callable {
 #[derive(Default)]
 struct Scope<'a> {
     parent: Option<NodeId>,
-    defs: FxHashMap<Name<'a>, Def<'a>>,
+    defs: FxHashMap<CaselessName<'a>, Def<'a>>,
     /// Static buffers, temp-tables, datasets, data-sources and frames.
-    statics: FxHashSet<Name<'a>>,
+    statics: FxHashSet<CaselessName<'a>>,
 }
 
 /// What a callee does with a handle passed to it, weakest first.
@@ -186,17 +165,17 @@ pub(crate) struct FileIndex<'a> {
     /// Public methods: code outside the class may call them again.
     public_methods: FxHashSet<NodeId>,
     /// Data members declared as variables that no code outside the class sees.
-    private_fields: FxHashSet<Name<'a>>,
+    private_fields: FxHashSet<CaselessName<'a>>,
     /// Constructors and destructors, which run once per instance.
     once_units: FxHashSet<NodeId>,
     /// Variable name to the other units that free it, assign it or hand it on.
-    touched: FxHashMap<Name<'a>, SmallVec<[NodeId; 2]>>,
+    touched: FxHashMap<CaselessName<'a>, SmallVec<[NodeId; 2]>>,
     /// Some unit that may run again deletes procedures found by a walk.
     sweeps: bool,
     /// Variable name to the units that free it.
-    frees: FxHashMap<Name<'a>, SmallVec<[NodeId; 2]>>,
+    frees: FxHashMap<CaselessName<'a>, SmallVec<[NodeId; 2]>>,
     /// Procedures, functions and methods the file defines, by name.
-    callables: FxHashMap<Name<'a>, SmallVec<[Callable; 1]>>,
+    callables: FxHashMap<CaselessName<'a>, SmallVec<[Callable; 1]>>,
     /// The parameter names of each unit, in order.
     /// Per callable, its parameters in order: the name, and whether the
     /// declared type can take a handle or a MEMPTR.
@@ -270,7 +249,7 @@ impl<'a> FileIndex<'a> {
     /// How `name` resolves from the unit defined by `unit`: `None` for a
     /// variable the unit owns, else the escape that storing a handle in it is.
     pub(crate) fn escape_of(&self, unit: NodeId, name: &str) -> Option<EscapeKind> {
-        let key = Name(name);
+        let key = CaselessName(name);
         let mut cur = Some(unit);
         let mut own = true;
         while let Some(u) = cur {
@@ -298,7 +277,7 @@ impl<'a> FileIndex<'a> {
     /// The unit whose definitions the name `name` resolves to from `unit`;
     /// `None` when no unit of the file defines it.
     fn defining_unit(&self, unit: NodeId, name: &str) -> Option<NodeId> {
-        let key = Name(name);
+        let key = CaselessName(name);
         let mut cur = Some(unit);
         while let Some(u) = cur {
             let scope = self.scopes.get(&u)?;
@@ -313,12 +292,12 @@ impl<'a> FileIndex<'a> {
     /// The definition `name` resolves to from `unit`.
     fn def_of(&self, unit: NodeId, name: &str) -> Option<Def<'a>> {
         let u = self.defining_unit(unit, name)?;
-        self.scopes.get(&u)?.defs.get(&Name(name)).copied()
+        self.scopes.get(&u)?.defs.get(&CaselessName(name)).copied()
     }
 
     /// Whether `name` is a static object visible from `unit`.
     fn is_static(&self, unit: NodeId, name: &str) -> bool {
-        let key = Name(name);
+        let key = CaselessName(name);
         let mut cur = Some(unit);
         while let Some(u) = cur {
             let Some(scope) = self.scopes.get(&u) else {
@@ -337,7 +316,7 @@ impl<'a> FileIndex<'a> {
     /// variable.
     pub(crate) fn freed_elsewhere(&self, unit: NodeId, name: &str) -> bool {
         let here = self.defining_unit(unit, name);
-        self.frees.get(&Name(name)).is_some_and(|units| {
+        self.frees.get(&CaselessName(name)).is_some_and(|units| {
             units
                 .iter()
                 .any(|&u| u != unit && self.defining_unit(u, name) == here)
@@ -351,11 +330,11 @@ impl<'a> FileIndex<'a> {
         let field = |u| self.defining_unit(u, name) == Some(NodeId::PROGRAM);
         !self.sweeps
             && self.public_methods.contains(&unit)
-            && self.private_fields.contains(&Name(name))
+            && self.private_fields.contains(&CaselessName(name))
             && field(unit)
             && self
                 .touched
-                .get(&Name(name))
+                .get(&CaselessName(name))
                 .is_none_or(|units| units.iter().all(|&u| u == unit || !field(u)))
     }
 
@@ -430,7 +409,7 @@ impl<'a> FileIndex<'a> {
             c.kind == kind || (kind == CallableKind::Function && c.kind == CallableKind::Method)
         };
         self.callables
-            .get(&Name(name))?
+            .get(&CaselessName(name))?
             .iter()
             .filter(named)
             .map(|c| match c.runs {
@@ -477,9 +456,9 @@ impl<'a> FileIndex<'a> {
             return Passed::Unknown;
         }
         let uses = self.uses.get(&unit).map_or(&[][..], Vec::as_slice);
-        let mut holders: SmallVec<[Name; 4]> = SmallVec::new();
-        holders.push(Name(param));
-        let holds = |h: &SmallVec<[Name; 4]>, v: &str| h.contains(&Name(v));
+        let mut holders: SmallVec<[CaselessName; 4]> = SmallVec::new();
+        holders.push(CaselessName(param));
+        let holds = |h: &SmallVec<[CaselessName; 4]>, v: &str| h.contains(&CaselessName(v));
         let local = |v: &str| self.escape_of(unit, v).is_none();
         loop {
             let before = holders.len();
@@ -492,7 +471,7 @@ impl<'a> FileIndex<'a> {
                     && !holds(&holders, w)
                     && local(w)
                 {
-                    holders.push(Name(w));
+                    holders.push(CaselessName(w));
                 }
             }
             if holders.len() == before {
@@ -515,7 +494,9 @@ impl<'a> FileIndex<'a> {
                 Use::Attach { recv, var } if holds(&holders, var) => {
                     let created = recv.and_then(|r| {
                         uses.iter().find_map(|u| match *u {
-                            Use::Created { kind, var } if Name(var) == Name(r) => Some(kind),
+                            Use::Created { kind, var } if CaselessName(var) == CaselessName(r) => {
+                                Some(kind)
+                            }
                             _ => None,
                         })
                     });
@@ -573,7 +554,7 @@ impl<'a> FileIndex<'a> {
 
     fn callable(&mut self, name: &'a Identifier, kind: CallableKind, unit: NodeId, runs: Runs) {
         self.callables
-            .entry(Name(self.pools.ident(*name)))
+            .entry(CaselessName(self.pools.ident(*name)))
             .or_default()
             .push(Callable { kind, unit, runs });
     }
@@ -583,7 +564,7 @@ impl<'a> FileIndex<'a> {
             .entry(unit)
             .or_default()
             .defs
-            .insert(Name(name), Def { class, ty });
+            .insert(CaselessName(name), Def { class, ty });
     }
 
     fn define_static(&mut self, unit: NodeId, name: &'a Identifier) {
@@ -591,7 +572,7 @@ impl<'a> FileIndex<'a> {
             .entry(unit)
             .or_default()
             .statics
-            .insert(Name(self.pools.ident(*name)));
+            .insert(CaselessName(self.pools.ident(*name)));
     }
 
     /// Keep what a unit that a call can run does with variables.
@@ -689,7 +670,8 @@ impl<'a> FileIndex<'a> {
                 if class == VarClass::Member
                     && matches!(access, None | Some(AccessModifier::Private))
                 {
-                    self.private_fields.insert(Name(self.pools.ident(*name)));
+                    self.private_fields
+                        .insert(CaselessName(self.pools.ident(*name)));
                 }
                 self.define(unit, self.pools.ident(*name), class, var_type(type_source));
             }
@@ -889,7 +871,7 @@ impl<'a> FileIndex<'a> {
                     _ => None,
                 };
                 if let Some(var) = var {
-                    let units = self.touched.entry(Name(var)).or_default();
+                    let units = self.touched.entry(CaselessName(var)).or_default();
                     if !units.contains(&unit) {
                         units.push(unit);
                     }
@@ -898,7 +880,7 @@ impl<'a> FileIndex<'a> {
             }
             match e {
                 Effect::Free { var, .. } => {
-                    let units = self.frees.entry(Name(var)).or_default();
+                    let units = self.frees.entry(CaselessName(var)).or_default();
                     if !units.contains(&unit) {
                         units.push(unit);
                     }

@@ -7,6 +7,7 @@ description = "Lint rules for Progress ABL built on the oxabl_semantic model"
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_lint"
 
 [dependencies]
+memchr = "2"
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
 oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
 oxabl_effects = { path = "../oxabl_effects", version = "0.6.0" }

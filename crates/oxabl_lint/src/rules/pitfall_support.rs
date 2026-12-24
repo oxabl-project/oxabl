@@ -43,14 +43,25 @@ pub(super) fn without_period(ctx: &AnalysisContext, span: Span) -> Span {
     }
 }
 
+/// Where `needle`, in lower case, starts in `text` in any letter case.
+pub(super) fn occurrences<'a>(
+    text: &'a [u8],
+    needle: &'a [u8],
+) -> impl Iterator<Item = usize> + 'a {
+    let first = needle[0];
+    memchr::memchr2_iter(first, first.to_ascii_uppercase(), text).filter(move |&at| {
+        text.get(at..at + needle.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(needle))
+    })
+}
+
 /// Whether `text` holds `word` as a whole word, in any letter case. `word` is
 /// in lower case.
 pub(super) fn holds_word(text: &str, word: &str) -> bool {
     let bytes = text.as_bytes();
     let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-    bytes.windows(word.len()).enumerate().any(|(at, w)| {
-        w.eq_ignore_ascii_case(word.as_bytes())
-            && (at == 0 || !is_word(bytes[at - 1]))
+    occurrences(bytes, word.as_bytes()).any(|at| {
+        (at == 0 || !is_word(bytes[at - 1]))
             && !bytes.get(at + word.len()).copied().is_some_and(is_word)
     })
 }
@@ -80,4 +91,21 @@ pub(super) fn builtin_class_of(sem: &Semantic, expr: oxabl_ast::NodeId) -> Optio
     };
     let ty = sem.symbols.builtin_class(*class)?;
     Some(Catalog::shipped().ty(ty).name())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::holds_word;
+
+    #[test]
+    fn a_word_is_found_whole_in_any_case() {
+        for text in ["find", "FIND x.", "x = Find.", "(fInD)", "\u{e9} find"] {
+            assert!(holds_word(text, "find"), "{text:?}");
+        }
+        for text in ["", "fin", "finds", "refind", "x-find", "find_x", "f ind"] {
+            assert!(!holds_word(text, "find"), "{text:?}");
+        }
+        assert!(holds_word("finds find", "find"));
+        assert!(holds_word("a return-value.", "return-value"));
+    }
 }

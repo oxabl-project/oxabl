@@ -3160,6 +3160,7 @@ name = "oxabl_lint"
 version = "10.0.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "memchr",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_effects",
