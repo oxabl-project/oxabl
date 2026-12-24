@@ -1330,6 +1330,9 @@ END.
 DEFINE TEMP-TABLE tt NO-UNDO FIELD k AS INTEGER.
 FOR EACH tt WHERE tt.k = 1:
 END.
+DEFINE TEMP-TABLE tl NO-UNDO FIELD f AS LOGICAL FIELD k AS INTEGER INDEX ik IS PRIMARY k INDEX jf f.
+FOR EACH tl WHERE NOT tl.f:
+END.
 ";
     let root = workspace_with(&toml, &[("scan.p", src)]);
     let found = findings(root.path(), "scan.p");
@@ -1340,7 +1343,7 @@ END.
         .iter()
         .filter(|h| h.label.ends_with("WHOLE-INDEX"))
         .collect();
-    assert_eq!(whole.len(), 3, "{hints:?}");
+    assert_eq!(whole.len(), 4, "{hints:?}");
     let line = |n: usize| whole.iter().find(|h| h.line == n).unwrap();
     // The search with a condition: DB002 reports it, and the tooltip says so.
     assert!(line(1).tooltip.contains("whole-index-scan (DB002)"));
@@ -1350,6 +1353,14 @@ END.
             .any(|(s, _)| *s == line(n).at - "customer".len())
     };
     assert!(at(1), "{found:?}");
+    // A negation that an index of the field would bracket: DB017 reports it,
+    // and the hint names that rule, not DB002.
+    assert!(line(9).tooltip.contains("not-on-indexed-logical (DB017)"));
+    assert!(!line(9).tooltip.contains("DB002"), "{}", line(9).tooltip);
+    assert!(
+        !coded(&found, &["DB017"]).is_empty(),
+        "DB017 reports the search: {found:?}"
+    );
     // No condition, or a temp-table: no rule reports it.
     for n in [3, 6] {
         assert!(

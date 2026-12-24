@@ -80,7 +80,7 @@
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_effects::{Access, IndexChoice, Negation, NegationKind, Op};
+use oxabl_effects::{Access, Effect, IndexChoice, Negation, NegationKind, Op};
 use oxabl_semantic::AnalysisContext;
 
 use super::DB017;
@@ -127,6 +127,18 @@ pub fn check_shared(
     }
     out.sort_by_key(|d| d.span.span.start);
     out
+}
+
+/// Whether the rule reports a negation of the search `e`. The inlay hints use
+/// it, so a hint that names this rule and a finding never disagree.
+pub(crate) fn is_reported(e: &Effect, ctx: &AnalysisContext) -> bool {
+    let (Op::Read, Some(Access::Index(choice))) = (e.op, &e.access) else {
+        return false;
+    };
+    choice
+        .negated
+        .iter()
+        .any(|negation| finding(ctx, choice, negation).is_some())
 }
 
 /// The finding for one negation of a search, when an index of the field would
