@@ -83,6 +83,23 @@ fn persistent_procedure_uses_the_named_unit() {
     assert!(findings(&files, src).is_empty());
 }
 
+/// The routine is found by its kind and its name: a routine of another kind can
+/// have the name, and another procedure can come first.
+#[test]
+fn a_named_unit_is_not_the_first_procedure_or_a_function_of_the_name() {
+    let files = [(
+        "library.p",
+        "FUNCTION add-one RETURNS LOGICAL ():\nRETURN TRUE.\nEND FUNCTION.\nPROCEDURE read-only:\nFIND FIRST Customer NO-LOCK.\nEND PROCEDURE.\nPROCEDURE add-one:\nCREATE Customer.\nEND PROCEDURE.",
+    )];
+    let call = |name: &str| {
+        format!(
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN library.p PERSISTENT SET h.\nDO TRANSACTION:\nRUN {name} IN h.\nEND."
+        )
+    };
+    assert!(findings(&files, &call("read-only")).is_empty());
+    assert_eq!(findings(&files, &call("add-one")).len(), 1);
+}
+
 const PEEK: &str = "PROCEDURE peek:\nDEFINE INPUT PARAMETER hb AS HANDLE NO-UNDO.\nFIND FIRST Customer NO-LOCK.\nDISPLAY hb::name.\nEND PROCEDURE.";
 const PEEK_AND_CREATE: &str = "PROCEDURE peek:\nDEFINE INPUT PARAMETER hb AS HANDLE NO-UNDO.\nCREATE Customer.\nDISPLAY hb::name.\nEND PROCEDURE.";
 const CALL_PEEK: &str = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN library.p PERSISTENT SET h.\nDO TRANSACTION:\nRUN peek IN h (INPUT BUFFER Customer:HANDLE).\nEND.";
