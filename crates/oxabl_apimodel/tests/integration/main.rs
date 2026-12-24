@@ -9,6 +9,7 @@ use oxabl_workspace::{FileSystem, InMemoryFileSystem, PreprocessorConfig};
 mod comment_places;
 mod completeness;
 mod conditions;
+mod declared_types;
 mod determinism;
 mod doc_comments;
 mod include;
