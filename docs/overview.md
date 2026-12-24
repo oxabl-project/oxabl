@@ -246,6 +246,8 @@ A compile key is 32 bytes. It names one compile: the unit, its closure, its PROP
 
 A class that a unit only uses counts by its signature, not by its bytes: an edit of a method body, a comment or the layout of the class compiles the class and not its users, and a change of a declaration compiles them too. Include files always count by their bytes. This holds only where it is proven, on OpenEdge 12.8 on Linux x86-64; elsewhere the key holds the source. `[build].class_key = "source"` holds the source everywhere. See `docs/design/build-tool/compile-key.md`, "The class entry".
 
+Of the database schema, a key holds only the tables and sequences that its unit can name, so a change of another table does not compile the unit. This holds only where it is proven: OpenEdge 12.8.9 on Linux x86-64, PROGRESS databases that the `.df` files of `[workspace.schema]` describe, and a single-byte code page or UTF-8. Elsewhere the key holds the whole schema, and the plan says why. `[build].schema_key = "whole"` holds the whole schema everywhere. See `docs/design/build-tool/compile-key.md`, "A schema key per unit".
+
 The PROPATH of a unit is `$OUT`, the `root_relative_include_paths` joined to the base directory of the unit (its own directory, or the package root of a class), `include_paths` (under the root, under `$DLC`, or `$LIB:<name>` from `[build.libraries]`), and the entries of the worker's own startup PROPATH that are under its `$DLC`. An `include_paths` entry that has none of these forms is a usage error. The compile name is the unit path below the first entry that holds it.
 
 **A unit without a key.** Each reason is listed. The unit is in the rebuild set at every plan and compiles at every build.
