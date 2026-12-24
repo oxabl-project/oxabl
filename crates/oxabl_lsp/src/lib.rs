@@ -66,6 +66,7 @@ pub mod position;
 mod quick_fix;
 mod range_formatting;
 mod read_only;
+mod refactor;
 mod reference_lens;
 mod references;
 mod rename;

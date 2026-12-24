@@ -230,7 +230,9 @@ fn the_capability_lists_the_quick_fix_and_source_kinds() {
             EXPAND_KIND,
             ORGANIZE_PARENT,
             ORGANIZE_KIND,
-            STRIP_KIND
+            STRIP_KIND,
+            "refactor.extract.variable.oxabl",
+            "refactor.inline.variable.oxabl"
         ]),
         "{provider}"
     );

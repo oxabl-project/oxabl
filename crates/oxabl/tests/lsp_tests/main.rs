@@ -99,6 +99,7 @@ mod quoted_class_name_lsp;
 mod range_formatting_lsp;
 mod read_counts_lsp;
 mod read_only_lsp;
+mod refactor_lsp;
 mod reference_lens_lsp;
 mod references_lsp;
 mod related_information_lsp;
