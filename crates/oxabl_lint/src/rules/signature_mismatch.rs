@@ -140,7 +140,7 @@ pub fn check(
     let mut local: Option<ProgramSignatures> = None;
     let mut diags = Vec::new();
     for_each_run(
-        program,
+        shared.statement_lists(program, ctx),
         ctx.pools,
         shared.calls(program, ctx),
         |stmt, site| {

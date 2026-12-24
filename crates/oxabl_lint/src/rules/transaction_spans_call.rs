@@ -80,7 +80,8 @@ use oxabl_semantic::AnalysisContext;
 use super::TX004;
 use super::handle_support::{quote, warning};
 use super::lock_support::{describe_block, enclosing_transaction, locate, not_judged};
-use super::syntactic::{Visitor, leading_tokens, source_of, walk_block};
+use super::statement_index::StatementIndex;
+use super::syntactic::{leading_tokens, source_of};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "transaction-spans-call";
@@ -107,7 +108,7 @@ pub fn check_shared(
     ctx: &AnalysisContext,
     shared: &crate::RunShared,
 ) -> Vec<Diagnostic> {
-    check(shared.scopes(program, ctx), program, ctx)
+    judge(shared.scopes(program, ctx), program, ctx, shared)
         .into_iter()
         .filter(|d| {
             !shared
@@ -129,12 +130,21 @@ enum Callee {
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    judge(scopes, program, ctx, &crate::RunShared::default())
+}
+
+fn judge(
+    scopes: &FileScopes,
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &crate::RunShared,
+) -> Vec<Diagnostic> {
     if not_judged(scopes, ctx) {
         return Vec::new();
     }
     let fragment = ctx.source_context.is_include_fragment();
     let mut diags = Vec::new();
-    for (span, callee) in opaque_runs(program, ctx.pools, ctx.source) {
+    for (span, callee) in opaque_runs(shared.statement_lists(program, ctx), ctx.pools, ctx.source) {
         // In an include checked alone, a bare name may be an internal
         // procedure of the includer.
         if fragment
@@ -183,16 +193,14 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
 
 /// Every `RUN` whose callee is not in the file, in source order. One with an
 /// `ON SERVER` phrase, which runs in another session, is among them.
-fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, Callee)> {
+fn opaque_runs(statements: &StatementIndex, pools: &AstPools, source: &str) -> Vec<(Span, Callee)> {
     struct Runs<'a> {
         pools: &'a AstPools,
         source: &'a str,
         runs: Vec<(Span, Callee)>,
     }
-    impl Visitor for Runs<'_> {
-        const EXPRESSIONS: bool = false;
-
-        fn statement(&mut self, stmt: &Statement) -> bool {
+    impl Runs<'_> {
+        fn statement(&mut self, stmt: &Statement) {
             let StatementKind::Run {
                 target,
                 in_handle,
@@ -200,10 +208,10 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
                 ..
             } = &stmt.kind
             else {
-                return true;
+                return;
             };
             if *asynchronous {
-                return true;
+                return;
             }
             let this_procedure = in_handle.is_some_and(|h| {
                 leading_tokens(self.source, self.pools.expr(h).span, 2)
@@ -219,7 +227,6 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
                 (RunTarget::Literal { name, .. }, _) => Callee::Outside(*name),
             };
             self.runs.push((stmt.span, callee));
-            true
         }
     }
     let mut v = Runs {
@@ -227,8 +234,10 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
         source,
         runs: Vec::new(),
     };
-    walk_block(&mut v, pools, program);
-    let internal = internal_procedures(program, pools);
+    for stmt in statements.all(pools) {
+        v.statement(stmt);
+    }
+    let internal = internal_procedures(statements, pools);
     let mut runs: Vec<(Span, Callee)> = v
         .runs
         .into_iter()
@@ -246,12 +255,10 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
 
 /// The internal procedures the file defines with a body, or as an entry
 /// point of a shared library.
-fn internal_procedures(program: StmtList, pools: &AstPools) -> Vec<String> {
+fn internal_procedures(statements: &StatementIndex, pools: &AstPools) -> Vec<String> {
     struct Procs<'a>(&'a AstPools, Vec<String>);
-    impl Visitor for Procs<'_> {
-        const EXPRESSIONS: bool = false;
-
-        fn statement(&mut self, stmt: &Statement) -> bool {
+    impl Procs<'_> {
+        fn statement(&mut self, stmt: &Statement) {
             if let StatementKind::Procedure {
                 name,
                 is_prototype,
@@ -262,11 +269,12 @@ fn internal_procedures(program: StmtList, pools: &AstPools) -> Vec<String> {
             {
                 self.1.push(self.0.ident(*name).to_string());
             }
-            true
         }
     }
     let mut v = Procs(pools, Vec::new());
-    walk_block(&mut v, pools, program);
+    for stmt in statements.all(pools) {
+        v.statement(stmt);
+    }
     v.1
 }
 

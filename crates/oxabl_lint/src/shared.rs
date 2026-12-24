@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell};
 use crate::rules::class_buffer::ClassBuffers;
 use crate::rules::expression_index::ExpressionIndex;
 use crate::rules::record_state::Statements;
+use crate::rules::statement_index::StatementIndex;
 
 use oxabl_ast::StmtList;
 use oxabl_effects::{Detail, EffectOptions, FileEffects};
@@ -41,6 +42,7 @@ pub struct RunShared<'a> {
     class_buffers: OnceCell<Option<ClassBuffers>>,
     statements: OnceCell<Statements>,
     expressions: OnceCell<ExpressionIndex>,
+    statement_lists: OnceCell<StatementIndex>,
     null_values: OnceCell<FileNulls>,
     null_fields: OnceCell<FileNulls>,
 }
@@ -89,10 +91,23 @@ impl<'a> RunShared<'a> {
             .get_or_init(|| ExpressionIndex::of(program, ctx.pools))
     }
 
+    /// The statements of the file, from one walk for every rule that reads
+    /// them.
+    pub(crate) fn statement_lists(
+        &self,
+        program: StmtList,
+        ctx: &AnalysisContext,
+    ) -> &StatementIndex {
+        self.statement_lists
+            .get_or_init(|| StatementIndex::of(program, ctx.pools))
+    }
+
     /// Each statement with the records and references it holds.
     pub(crate) fn statements(&self, program: StmtList, ctx: &AnalysisContext) -> &Statements {
-        self.statements
-            .get_or_init(|| Statements::new(program, ctx.pools, self.scopes(program, ctx)))
+        self.statements.get_or_init(|| {
+            let statements = self.statement_lists(program, ctx);
+            Statements::new(statements, ctx.pools, self.scopes(program, ctx))
+        })
     }
 
     /// The class default buffers of a class file, analysed once.

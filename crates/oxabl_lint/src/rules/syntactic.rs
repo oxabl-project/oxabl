@@ -14,7 +14,8 @@
 
 use oxabl_ast::{
     AstPools, CreateHandle, CreateTarget, ExprId, ExprList, Expression, ExpressionKind, OnAction,
-    OnKind, PreprocIf, Span, Statement, StatementKind, StmtList, StreamOperation, SubscribeTarget,
+    OnKind, PreprocIf, Span, Statement, StatementKind, StmtId, StmtList, StreamOperation,
+    SubscribeTarget,
 };
 use oxabl_common::FileSpan;
 use oxabl_lexer::{Kind, Lexer, Token};
@@ -33,6 +34,10 @@ pub(super) trait Visitor {
         true
     }
 
+    /// Called for every statement with its handle, before
+    /// [`statement`](Self::statement).
+    fn statement_id(&mut self, _id: StmtId) {}
+
     /// Called for every expression with its handle, before
     /// [`expression`](Self::expression).
     fn expression_id(&mut self, _id: ExprId) {}
@@ -48,12 +53,15 @@ pub(super) trait Visitor {
 
 /// Walk `stmts` and everything beneath them.
 pub(super) fn walk_block(v: &mut impl Visitor, p: &AstPools, stmts: StmtList) {
-    for stmt in p.stmt_iter(stmts) {
-        walk_statement(v, p, stmt);
+    for &id in p.stmts(stmts) {
+        walk_statement(v, p, id);
     }
 }
 
-pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
+pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, id: StmtId) {
+    oxabl_common::test_tally::count("lint.statement_walked");
+    v.statement_id(id);
+    let stmt = p.stmt(id);
     if !v.statement(stmt) {
         return;
     }
@@ -152,9 +160,9 @@ pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statemen
             else_branch,
         } => {
             walk_expression(v, p, *condition);
-            walk_statement(v, p, p.stmt(*then_branch));
+            walk_statement(v, p, *then_branch);
             if let Some(eb) = else_branch {
-                walk_statement(v, p, p.stmt(*eb));
+                walk_statement(v, p, *eb);
             }
         }
         StatementKind::Case {
@@ -171,10 +179,10 @@ pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statemen
                 walk_block(v, p, *o);
             }
         }
-        StatementKind::Label { body, .. } => walk_statement(v, p, p.stmt(*body)),
+        StatementKind::Label { body, .. } => walk_statement(v, p, *body),
         StatementKind::On { kind } => match kind {
             OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. } => match action {
-                OnAction::Block(body) => walk_statement(v, p, p.stmt(*body)),
+                OnAction::Block(body) => walk_statement(v, p, *body),
                 OnAction::PersistentRun {
                     procedure,
                     in_handle,
@@ -403,7 +411,7 @@ pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statemen
                 }
                 for t in triggers {
                     match &t.action {
-                        OnAction::Block(body) => walk_statement(v, p, p.stmt(*body)),
+                        OnAction::Block(body) => walk_statement(v, p, *body),
                         OnAction::PersistentRun {
                             procedure,
                             in_handle,

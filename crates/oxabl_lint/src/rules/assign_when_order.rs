@@ -58,9 +58,11 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::{Kind, Token};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+use crate::RunShared;
+
 use super::PF001;
 use super::pitfall_support::{may_differ, tokens_in};
-use super::syntactic::{Visitor, file_span, source_of, walk_block};
+use super::syntactic::{file_span, source_of};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "assign-when-order";
@@ -74,12 +76,24 @@ pub const DESCRIPTION: &str =
 
 /// Entry point.
 pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] over what a registry run shares.
+pub(crate) fn check(
+    program: StmtList,
+    sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     let mut walker = Walker {
         ctx,
         sem,
         diags: Vec::new(),
     };
-    walk_block(&mut walker, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).assigns(ctx.pools) {
+        walker.statement(stmt);
+    }
     walker.diags
 }
 
@@ -89,14 +103,11 @@ struct Walker<'a> {
     diags: Vec<Diagnostic>,
 }
 
-impl Visitor for Walker<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Walker<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         if let StatementKind::Assign { assignments } = &stmt.kind {
             self.assign(stmt.span, *assignments);
         }
-        true
     }
 }
 

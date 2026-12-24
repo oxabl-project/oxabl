@@ -68,10 +68,13 @@ use oxabl_scope::{BufferId, FileScopes, Lock, LockMode, ReadKind, RecordRead};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
+use crate::RunShared;
+
 use super::LK003;
 use super::handle_support::{quote, warning};
 use super::lock_support::{describe_block, names_buffer, no_wait, not_judged, read_form};
-use super::syntactic::{Visitor, leading_tokens, walk_block};
+use super::statement_index::StatementIndex;
+use super::syntactic::leading_tokens;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "lock-upgrade-in-loop";
@@ -103,11 +106,29 @@ enum Upgrade {
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    judge(scopes, program, ctx, &RunShared::default())
+}
+
+/// [`check`] over what a registry run shares.
+pub(crate) fn check_shared(
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
+    judge(shared.scopes(program, ctx), program, ctx, shared)
+}
+
+fn judge(
+    scopes: &FileScopes,
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     if not_judged(scopes, ctx) {
         return Vec::new();
     }
     let multi = ctx.schema.is_multi();
-    let upgrades = upgrades(program, scopes, ctx);
+    let upgrades = upgrades(shared.statement_lists(program, ctx), scopes, ctx);
     if upgrades.is_empty() {
         return Vec::new();
     }
@@ -261,7 +282,7 @@ fn every_iteration(cfg: &Cfg, lp: BlockId, stmt: NodeId) -> bool {
 
 /// Every `FIND ... EXCLUSIVE-LOCK` that locks a record again, by statement.
 fn upgrades(
-    program: StmtList,
+    statements: &StatementIndex,
     scopes: &FileScopes,
     ctx: &AnalysisContext,
 ) -> FxHashMap<NodeId, Upgrade> {
@@ -278,7 +299,9 @@ fn upgrades(
             .collect(),
         out: FxHashMap::default(),
     };
-    walk_block(&mut v, ctx.pools, program);
+    for stmt in statements.all(ctx.pools) {
+        v.statement(stmt);
+    }
     v.out
 }
 
@@ -292,10 +315,8 @@ struct Finds<'a> {
     out: FxHashMap<NodeId, Upgrade>,
 }
 
-impl Visitor for Finds<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Finds<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         if let StatementKind::Find {
             find_type,
             buffer,
@@ -316,7 +337,6 @@ impl Visitor for Finds<'_> {
                 self.out.insert(stmt.id, u);
             }
         }
-        true
     }
 }
 

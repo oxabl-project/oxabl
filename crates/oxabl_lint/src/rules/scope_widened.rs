@@ -78,12 +78,14 @@ use oxabl_scope::{
 };
 use oxabl_semantic::AnalysisContext;
 
+use crate::RunShared;
+
 use super::TX005;
 use super::handle_support::{quote, warning};
 use super::lock_support::{
     buffer_label, describe_block, header, is_class, locate, not_judged, table_label, unit_within,
 };
-use super::syntactic::{Visitor, walk_block};
+use super::statement_index::StatementIndex;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "scope-widened";
@@ -106,7 +108,25 @@ pub fn run(
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
-    reported_scopes(scopes, program, ctx)
+    judge(scopes, program, ctx, &RunShared::default())
+}
+
+/// [`check`] over what a registry run shares.
+pub(crate) fn check_shared(
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
+    judge(shared.scopes(program, ctx), program, ctx, shared)
+}
+
+fn judge(
+    scopes: &FileScopes,
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
+    reported_scopes(scopes, program, ctx, shared)
         .iter()
         .map(|w| finding(scopes, ctx, w))
         .collect()
@@ -128,11 +148,12 @@ pub(crate) fn reported_scopes<'s>(
     scopes: &'s FileScopes,
     program: StmtList,
     ctx: &AnalysisContext,
+    shared: &RunShared,
 ) -> Vec<Widened<'s>> {
     if not_judged(scopes, ctx) || is_class(scopes) {
         return Vec::new();
     }
-    let skipped = skipped_statements(program, ctx.pools);
+    let skipped = skipped_statements(shared.statement_lists(program, ctx), ctx.pools);
     let mut found = Vec::new();
     for buffer in scopes.buffers() {
         let Some(seen) = buffer.scopes().filter(|_| judged_buffer(buffer)) else {
@@ -285,22 +306,21 @@ fn in_header(source: &str, unit: &UnitScopes, block: BlockId, at: Span) -> bool 
 
 /// The statements the parser skips. A reference in one is a free reference by
 /// an inferred rule (S3): `DISABLE TRIGGERS FOR LOAD OF t` names a table.
-pub(crate) fn skipped_statements(program: StmtList, pools: &AstPools) -> Vec<Span> {
+pub(crate) fn skipped_statements(statements: &StatementIndex, pools: &AstPools) -> Vec<Span> {
     struct Skipped(Vec<Span>);
-    impl Visitor for Skipped {
-        const EXPRESSIONS: bool = false;
-
-        fn statement(&mut self, stmt: &Statement) -> bool {
+    impl Skipped {
+        fn statement(&mut self, stmt: &Statement) {
             if matches!(
                 stmt.kind,
                 StatementKind::Skipped { .. } | StatementKind::OpenQuery { .. }
             ) {
                 self.0.push(stmt.span);
             }
-            true
         }
     }
     let mut v = Skipped(Vec::new());
-    walk_block(&mut v, pools, program);
+    for stmt in statements.all(pools) {
+        v.statement(stmt);
+    }
     v.0
 }

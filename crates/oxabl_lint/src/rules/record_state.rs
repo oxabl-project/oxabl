@@ -5,7 +5,7 @@
 
 use oxabl_ast::{
     AstPools, CreateTarget, ExprId, ExpressionKind, FindType, NodeId, Span, Statement,
-    StatementKind, StmtList,
+    StatementKind,
 };
 use oxabl_flow::{BlockKind, Cfg, EdgeKind, ForQualifier, NodeIx, NodeKind, UnitKind};
 use oxabl_lexer::{Kind, Token};
@@ -14,7 +14,7 @@ use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
 use super::lock_support::names_buffer;
-use super::syntactic::{Visitor, walk_block};
+use super::statement_index::StatementIndex;
 
 /// Buffers one analysis can follow: one bit of a mask each.
 pub(super) const MAX_BUFFERS: usize = 64;
@@ -261,9 +261,11 @@ struct Facts {
 }
 
 impl Statements {
-    pub fn new(program: StmtList, pools: &AstPools, scopes: &FileScopes) -> Self {
+    pub(crate) fn new(statements: &StatementIndex, pools: &AstPools, scopes: &FileScopes) -> Self {
         let mut out = Statements::default();
-        walk_block(&mut out, pools, program);
+        for stmt in statements.all(pools) {
+            out.statement(stmt);
+        }
         for (i, r) in (0u32..).zip(scopes.references()) {
             if let Some(stmt) = r.stmt {
                 out.0.entry(stmt).or_default().refs.push(i);
@@ -285,10 +287,8 @@ impl Statements {
     }
 }
 
-impl Visitor for Statements {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Statements {
+    fn statement(&mut self, stmt: &Statement) {
         let shape = match &stmt.kind {
             StatementKind::Find { find_type, .. } => Shape::Find(*find_type),
             StatementKind::Release { buffer, no_error } => Shape::Release {
@@ -316,10 +316,9 @@ impl Visitor for Statements {
                 while_condition: Some(condition),
                 ..
             } => Shape::While(*condition),
-            _ => return true,
+            _ => return,
         };
         self.0.entry(stmt.id).or_default().shape = Some(shape);
-        true
     }
 }
 

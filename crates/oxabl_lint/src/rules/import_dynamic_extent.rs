@@ -31,8 +31,8 @@
 //!
 //! # What is and is not reported
 //!
-//! A file with no `IMPORT` of a whole name costs one walk. The declaration of
-//! a name is read only when an `IMPORT` resolves to it.
+//! A file with no `IMPORT` of a whole name costs one pass over its statements.
+//! The declaration of a name is read only when an `IMPORT` resolves to it.
 //!
 //! The finding is on the name in the `IMPORT`, with or without `STREAM` and
 //! `DELIMITER`, when the name stands for a variable, a parameter or a property
@@ -52,9 +52,11 @@ use oxabl_lexer::Kind;
 use oxabl_semantic::{AnalysisContext, Resolution, Semantic};
 use rustc_hash::FxHashSet;
 
+use crate::RunShared;
+
 use super::PF009;
 use super::pitfall_support::tokens_to;
-use super::syntactic::{Visitor, file_span, source_of, walk_block};
+use super::syntactic::{file_span, source_of};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "import-dynamic-extent";
@@ -67,14 +69,26 @@ pub const DESCRIPTION: &str = "IMPORT of a whole array declared with EXTENT and 
 
 /// Entry point.
 ///
-/// A file with no `IMPORT` of a whole name costs one walk and no allocation. The
-/// declarations are read only for the names that an `IMPORT` resolves to.
+/// A file with no `IMPORT` of a whole name costs one pass over its statements.
+/// The declarations are read only for the names that an `IMPORT` resolves to.
 pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] over what a registry run shares.
+pub(crate) fn check(
+    program: StmtList,
+    sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     let mut imports = Imports {
         ctx,
         imported: Vec::new(),
     };
-    walk_block(&mut imports, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        imports.statement(stmt);
+    }
     if imports.imported.is_empty() {
         return Vec::new();
     }
@@ -93,7 +107,9 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         wanted: declared.iter().map(|d| d.0).collect(),
         dynamic: FxHashSet::default(),
     };
-    walk_block(&mut declarations, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        declarations.statement(stmt);
+    }
     let mut diags = Vec::new();
     for (declaration, span) in declared {
         if !declarations.dynamic.contains(&declaration) {
@@ -123,10 +139,8 @@ struct Imports<'a> {
     imported: Vec<(NodeId, Span)>,
 }
 
-impl Visitor for Imports<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Imports<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         let ctx = self.ctx;
         let pools = ctx.pools;
         if let StatementKind::Import { targets, .. } = &stmt.kind
@@ -139,7 +153,6 @@ impl Visitor for Imports<'_> {
                 }
             }
         }
-        true
     }
 }
 
@@ -150,12 +163,10 @@ struct Declarations<'a> {
     dynamic: FxHashSet<NodeId>,
 }
 
-impl Visitor for Declarations<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Declarations<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         if !self.wanted.contains(&stmt.id) {
-            return true;
+            return;
         }
         let ctx = self.ctx;
         let dynamic = match &stmt.kind {
@@ -179,7 +190,6 @@ impl Visitor for Declarations<'_> {
         if dynamic {
             self.dynamic.insert(stmt.id);
         }
-        true
     }
 }
 

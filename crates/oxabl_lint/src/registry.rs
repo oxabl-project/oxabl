@@ -840,7 +840,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         shared_state::DESCRIPTION,
         shared_state::DEFAULT_SEVERITY,
         shared_state::run,
-    ),
+    )
+    .with_shared(shared_state::check),
     strict_rule(
         CL006,
         member_call_mismatch::NAME,
@@ -984,21 +985,21 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         default_lock::DEFAULT_SEVERITY,
         default_lock::check,
     ),
-    scopes_rule(
+    shared_scopes_rule(
         LK002,
         lock_outlives_transaction::NAME,
         lock_outlives_transaction::GROUP,
         lock_outlives_transaction::DESCRIPTION,
         lock_outlives_transaction::DEFAULT_SEVERITY,
-        lock_outlives_transaction::check,
+        lock_outlives_transaction::check_shared,
     ),
-    scopes_rule(
+    shared_scopes_rule(
         LK003,
         lock_upgrade_in_loop::NAME,
         lock_upgrade_in_loop::GROUP,
         lock_upgrade_in_loop::DESCRIPTION,
         lock_upgrade_in_loop::DEFAULT_SEVERITY,
-        lock_upgrade_in_loop::check,
+        lock_upgrade_in_loop::check_shared,
     ),
     FnRule {
         meta: RuleMeta::new(
@@ -1029,13 +1030,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         procedure_wide_transaction::DEFAULT_SEVERITY,
         procedure_wide_transaction::check,
     ),
-    scopes_rule(
+    shared_scopes_rule(
         TX003,
         transaction_spans_ui::NAME,
         transaction_spans_ui::GROUP,
         transaction_spans_ui::DESCRIPTION,
         transaction_spans_ui::DEFAULT_SEVERITY,
-        transaction_spans_ui::check,
+        transaction_spans_ui::check_shared,
     ),
     FnRule {
         meta: RuleMeta::new(
@@ -1050,13 +1051,13 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .reported_at_use_site(),
         body: Body::Shared(transaction_spans_call::check_shared),
     },
-    scopes_rule(
+    shared_scopes_rule(
         TX005,
         scope_widened::NAME,
         scope_widened::GROUP,
         scope_widened::DESCRIPTION,
         scope_widened::DEFAULT_SEVERITY,
-        scope_widened::check,
+        scope_widened::check_shared,
     ),
     effects_rule(
         DB001,
@@ -1179,7 +1180,7 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .with_stability(Stability::Preview)
         .context_free()
         .reported_at_use_site(),
-        body: Body::Calls(|program, sem, ctx, _| where_fails_early::run(program, sem, ctx)),
+        body: Body::Calls(where_fails_early::check),
     },
     FnRule {
         meta: RuleMeta::new(
@@ -1208,7 +1209,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .context_free()
         .reported_at_use_site(),
         descending_inherited::run,
-    ),
+    )
+    .with_shared(descending_inherited::check),
     FnRule {
         meta: RuleMeta::new(
             DB016,
@@ -1437,7 +1439,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         assign_when_order::DESCRIPTION,
         assign_when_order::DEFAULT_SEVERITY,
         assign_when_order::run,
-    ),
+    )
+    .with_shared(assign_when_order::check),
     strict_rule(
         PF002,
         json_write_output::NAME,
@@ -1454,7 +1457,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         empty_then::DESCRIPTION,
         empty_then::DEFAULT_SEVERITY,
         empty_then::run,
-    ),
+    )
+    .with_shared(empty_then::check),
     strict_rule(
         PF004,
         run_surplus_parenthesis::NAME,
@@ -1462,7 +1466,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         run_surplus_parenthesis::DESCRIPTION,
         run_surplus_parenthesis::DEFAULT_SEVERITY,
         run_surplus_parenthesis::run,
-    ),
+    )
+    .with_shared(run_surplus_parenthesis::check),
     strict_rule(
         PF005,
         app_error_without_number::NAME,
@@ -1505,7 +1510,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         import_dynamic_extent::DESCRIPTION,
         import_dynamic_extent::DEFAULT_SEVERITY,
         import_dynamic_extent::run,
-    ),
+    )
+    .with_shared(import_dynamic_extent::check),
     strict_rule(
         PF010,
         time_format_decimal::NAME,
@@ -1615,6 +1621,25 @@ const fn scopes_rule(
             .reported_at_use_site(),
         check,
     )
+}
+
+/// [`scopes_rule`] for a rule that reads other shared facts beside the scopes.
+const fn shared_scopes_rule(
+    code: &'static str,
+    name: &'static str,
+    group: &'static str,
+    description: &'static str,
+    severity: Severity,
+    check: fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>,
+) -> FnRule {
+    FnRule {
+        meta: RuleMeta::new(code, name, group, description)
+            .with_default_severity(severity)
+            .with_stability(Stability::Preview)
+            .context_free()
+            .reported_at_use_site(),
+        body: Body::Shared(check),
+    }
 }
 
 /// A strict rule over database effects: routed like [`scopes_rule`].

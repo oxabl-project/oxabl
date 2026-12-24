@@ -88,7 +88,7 @@ use oxabl_semantic::AnalysisContext;
 
 use super::DB014;
 use super::handle_support::{quote, warning};
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "preselect-never-ends";
@@ -122,7 +122,9 @@ pub fn check_shared(
         blocks: Vec::new(),
         finds: Vec::new(),
     };
-    walk_block(&mut file, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        file.statement(stmt);
+    }
     if !file.finds.iter().any(|f| f.next && f.no_error) {
         return Vec::new();
     }
@@ -218,10 +220,8 @@ fn table_of(name: &str) -> String {
     name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase()
 }
 
-impl Visitor for File<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl File<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         let pools = self.pools;
         let preselects = |records| {
             pools
@@ -273,7 +273,6 @@ impl Visitor for File<'_> {
             }),
             _ => {}
         }
-        true
     }
 }
 

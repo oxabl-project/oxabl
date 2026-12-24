@@ -118,7 +118,9 @@ pub fn check(program: StmtList, ctx: &AnalysisContext, shared: &RunShared) -> Ve
         pools: ctx.pools,
         list: Vec::new(),
     };
-    walk_block(&mut found, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        found.statement(stmt);
+    }
     if found.list.is_empty() {
         return Vec::new();
     }
@@ -148,10 +150,8 @@ struct Candidates<'a> {
     list: Vec<Candidate>,
 }
 
-impl Visitor for Candidates<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Candidates<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         match &stmt.kind {
             StatementKind::Method {
                 is_abstract: false,
@@ -208,7 +208,6 @@ impl Visitor for Candidates<'_> {
             }
             _ => {}
         }
-        true
     }
 }
 

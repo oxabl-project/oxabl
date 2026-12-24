@@ -110,7 +110,8 @@ pub fn check(program: StmtList, ctx: &AnalysisContext, shared: &RunShared) -> Ve
     let tokens = shared.tokens(ctx);
     let port_type = binds_port_type(calls, tokens);
     let mut diags = Vec::new();
-    for_each_run(program, ctx.pools, calls, |stmt, site| {
+    let statements = shared.statement_lists(program, ctx);
+    for_each_run(statements, ctx.pools, calls, |stmt, site| {
         let CallTarget::Program(name) = &site.target else {
             return;
         };

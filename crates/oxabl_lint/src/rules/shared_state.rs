@@ -60,8 +60,10 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::Kind;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+use crate::RunShared;
+
 use super::CL005;
-use super::syntactic::{Visitor, file_span, leading_tokens, walk_block};
+use super::syntactic::{file_span, leading_tokens};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "shared-state";
@@ -73,12 +75,24 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 pub const DESCRIPTION: &str = "NEW SHARED and SHARED definitions pass state outside the signature";
 
 /// Entry point.
-pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] over what a registry run shares.
+pub(crate) fn check(
+    program: StmtList,
+    _sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     let mut v = SharedDefinitions {
         ctx,
         diags: Vec::new(),
     };
-    walk_block(&mut v, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        v.statement(stmt);
+    }
     v.diags
 }
 
@@ -186,10 +200,8 @@ impl SharedDefinitions<'_> {
     }
 }
 
-impl Visitor for SharedDefinitions<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl SharedDefinitions<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         match &stmt.kind {
             StatementKind::VariableDeclaration {
                 name,
@@ -245,7 +257,6 @@ impl Visitor for SharedDefinitions<'_> {
             StatementKind::Skipped { .. } => self.report_from_tokens(stmt, None),
             _ => {}
         }
-        true
     }
 }
 

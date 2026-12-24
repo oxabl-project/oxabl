@@ -98,6 +98,8 @@ use oxabl_scope::{
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
+use crate::RunShared;
+
 use super::LK002;
 use super::handle_support::warning;
 use super::lock_class_buffer::ClassFile;
@@ -127,6 +129,24 @@ pub fn run(
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    judge(scopes, program, ctx, &RunShared::default())
+}
+
+/// [`check`] over what a registry run shares.
+pub(crate) fn check_shared(
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
+    judge(shared.scopes(program, ctx), program, ctx, shared)
+}
+
+fn judge(
+    scopes: &FileScopes,
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     if not_judged(scopes, ctx) {
         return Vec::new();
     }
@@ -149,7 +169,8 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
         }
         group.push(read);
     }
-    let skipped = super::scope_widened::skipped_statements(program, ctx.pools);
+    let statements = shared.statement_lists(program, ctx);
+    let skipped = super::scope_widened::skipped_statements(statements, ctx.pools);
     let mut class = is_class(scopes).then(|| ClassFile::new(scopes, program, ctx));
     let mut diags = Vec::new();
     for key in order {

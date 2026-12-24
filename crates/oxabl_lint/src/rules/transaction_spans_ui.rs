@@ -70,10 +70,13 @@ use oxabl_lexer::{Kind, Lexer, Token};
 use oxabl_scope::FileScopes;
 use oxabl_semantic::AnalysisContext;
 
+use crate::RunShared;
+
 use super::TX003;
 use super::handle_support::{quote, warning};
 use super::lock_support::{describe_block, enclosing_transaction, locate, not_judged};
-use super::syntactic::{Visitor, source_of, walk_block};
+use super::statement_index::StatementIndex;
+use super::syntactic::source_of;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "transaction-spans-ui";
@@ -95,12 +98,30 @@ pub fn run(
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    judge(scopes, program, ctx, &RunShared::default())
+}
+
+/// [`check`] over what a registry run shares.
+pub(crate) fn check_shared(
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
+    judge(shared.scopes(program, ctx), program, ctx, shared)
+}
+
+fn judge(
+    scopes: &FileScopes,
+    program: StmtList,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     if not_judged(scopes, ctx) {
         return Vec::new();
     }
     let fragment = ctx.source_context.is_include_fragment();
     let mut diags = Vec::new();
-    for (span, candidate) in candidates(program, ctx.pools) {
+    for (span, candidate) in candidates(shared.statement_lists(program, ctx), ctx.pools) {
         let Some((unit, block)) = locate(scopes, span.start) else {
             continue;
         };
@@ -150,12 +171,10 @@ impl Candidate {
 }
 
 /// The statements that may wait for the user, in source order.
-fn candidates(program: StmtList, pools: &AstPools) -> Vec<(Span, Candidate)> {
+fn candidates(statements: &StatementIndex, pools: &AstPools) -> Vec<(Span, Candidate)> {
     struct Candidates(Vec<(Span, Candidate)>);
-    impl Visitor for Candidates {
-        const EXPRESSIONS: bool = false;
-
-        fn statement(&mut self, stmt: &Statement) -> bool {
+    impl Candidates {
+        fn statement(&mut self, stmt: &Statement) {
             let candidate = match &stmt.kind {
                 StatementKind::Skipped { .. }
                 | StatementKind::Update { .. }
@@ -171,14 +190,15 @@ fn candidates(program: StmtList, pools: &AstPools) -> Vec<(Span, Candidate)> {
                 } => Candidate::Message {
                     set: !set_targets.is_empty() || !fields.is_empty(),
                 },
-                _ => return true,
+                _ => return,
             };
             self.0.push((stmt.span, candidate));
-            true
         }
     }
     let mut v = Candidates(Vec::new());
-    walk_block(&mut v, pools, program);
+    for stmt in statements.all(pools) {
+        v.statement(stmt);
+    }
     v.0.sort_by_key(|(s, _)| s.start);
     v.0
 }
