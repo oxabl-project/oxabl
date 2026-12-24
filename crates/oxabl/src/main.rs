@@ -40,6 +40,7 @@ mod schema_cache;
 mod schema_cmd;
 mod schema_drift;
 mod schema_inline;
+mod scratch_load;
 mod self_update;
 mod skill;
 mod source_note;
