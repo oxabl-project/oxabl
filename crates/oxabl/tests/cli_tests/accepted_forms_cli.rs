@@ -569,3 +569,45 @@ fn find_takes_using_and_a_late_of() {
         assert!(!found.is_empty(), "{statement}");
     }
 }
+
+/// With no schema the fields of a table are not known, so a bare name can be a
+/// field wherever the compiler has a record of it: in the record phrase, in the
+/// block of the phrase and in the body of its trigger.
+#[test]
+fn a_bare_name_beside_an_unread_record_is_no_finding() {
+    for source in [
+        "find first customer where customer.id = 1 and name = \"a\" no-lock no-error.",
+        "for each customer where name = \"a\": message name. end.",
+        "if can-find(first customer where name = \"a\") then.",
+        "do for customer: message name. end.",
+        "repeat for customer: message name. leave. end.",
+        "define temp-table tt like customer. for each tt: message name. end.",
+        "define temp-table tt like customer. define temp-table u like tt. for each u: message name. end.",
+        "define buffer b for customer. for each b: message name. end.",
+        "define temp-table tt field k as integer. for each tt, each customer: message name. end.",
+        "for each customer: do: message name. end. end.",
+        "for each customer: assign name = \"b\". message name[1] first-of(name). end.",
+        "for each customer: name = \"b\". display name. end.",
+        "on write of customer do:\n  message name.\nend.",
+        "trigger procedure for write of customer.\nmessage name.",
+        "define buffer b for customer. open query q for each b where name = \"a\".",
+    ] {
+        no_findings(&format!("{source}\n"));
+    }
+    for source in [
+        "for each customer: end. message nosuch.",
+        "find first customer where customer.id = 1. message nosuch.",
+        "if can-find(first customer where name = \"a\") then. message nosuch.",
+        "on write of customer do:\n  message name.\nend.\nmessage nosuch.",
+        "define buffer b for customer. message nosuch.",
+        "define temp-table tt field k as integer. for each tt: message nosuch. end.",
+        "define temp-table tt field k as integer. find first tt where tt.k = nosuch.",
+        "define temp-table tt field k as integer. if can-find(first tt where nosuch = 1) then.",
+    ] {
+        let found = findings(&format!("{source}\n"));
+        assert!(
+            found.iter().any(|f| f.contains("LINT0001")),
+            "{source}\n{found:#?}"
+        );
+    }
+}

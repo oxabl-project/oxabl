@@ -2059,9 +2059,9 @@ struct ResolveWalker<'a> {
     /// the harvest is lexical, so crediting it as a read or a write would make
     /// the counts lie about what the code does.
     unmodelled_touch: FxHashSet<SymbolId>,
-    /// The `OPEN QUERY` being walked names a record that is not known, so any
-    /// bare name in it could be a field of that record.
-    in_unknown_query: bool,
+    /// The text being walked has a record in scope whose fields are not read, so
+    /// any bare name in it could be a field of that record.
+    in_unread_record: bool,
     /// True only when the declare pass hoisted at least one `DEFINE VARIABLE`
     /// out of a block (`SymbolTable::has_block_scoped_var`). The vast majority
     /// of files have none, so callers skip [`Self::note_block_var_use`]
@@ -2921,7 +2921,7 @@ impl<'a> ResolveWalker<'a> {
             block_var_outside: FxHashMap::default(),
             output_args: FxHashSet::default(),
             unmodelled_touch: FxHashSet::default(),
-            in_unknown_query: false,
+            in_unread_record: false,
             track_block_vars: false,
             track_default_records: false,
             buffer_phrase: None,
@@ -4776,23 +4776,17 @@ impl<'a> ResolveWalker<'a> {
                         AccessMode::ReadWrite,
                     );
                 }
-                if let Some(e) = *from {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                if let Some(e) = *to {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                if let Some(e) = *by {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                if let Some(e) = *while_condition {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                for &e in self.ctx.pools.exprs(*on_actions) {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                self.read_block_header(stmt, *body, bs);
-                self.walk_block(*body, bs);
+                let records = self.ctx.pools.stmts.header_records(*records);
+                let names = records.iter().map(|record| &record.name);
+                self.with_unread_records(names, bs, |walker| {
+                    let clauses = [*from, *to, *by, *while_condition];
+                    let on_actions = walker.ctx.pools.exprs(*on_actions);
+                    for &e in clauses.iter().flatten().chain(on_actions) {
+                        walker.walk_expression(e, bs, AccessMode::Read);
+                    }
+                    walker.read_block_header(stmt, *body, bs);
+                    walker.walk_block(*body, bs);
+                });
                 self.leave_record_depth(depth);
             }
             StatementKind::Repeat {
@@ -4810,14 +4804,16 @@ impl<'a> ResolveWalker<'a> {
                 self.note_block_records(stmt.span, bs);
                 self.bind_header_records(stmt, *records, bs);
                 self.read_strong_buffers(*records, bs);
-                if let Some(e) = *while_condition {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                for &e in self.ctx.pools.exprs(*on_actions) {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                self.read_block_header(stmt, *body, bs);
-                self.walk_block(*body, bs);
+                let records = self.ctx.pools.stmts.header_records(*records);
+                let names = records.iter().map(|record| &record.name);
+                self.with_unread_records(names, bs, |walker| {
+                    let on_actions = walker.ctx.pools.exprs(*on_actions);
+                    for &e in while_condition.iter().chain(on_actions) {
+                        walker.walk_expression(e, bs, AccessMode::Read);
+                    }
+                    walker.read_block_header(stmt, *body, bs);
+                    walker.walk_block(*body, bs);
+                });
                 self.leave_record_depth(depth);
             }
             StatementKind::ForEach {
@@ -4857,25 +4853,29 @@ impl<'a> ResolveWalker<'a> {
                         );
                     });
                 }
-                if let Some(w) = *where_clause {
-                    self.at_operand(Operand::Where, |walker| {
-                        walker.walk_expression(w, bs, AccessMode::Read);
-                    });
-                }
-                for &e in self.ctx.pools.exprs(*on_actions) {
-                    self.walk_expression(e, bs, AccessMode::Read);
-                }
-                // The joined records after the first are not in the AST.
-                let first_end = [Some(buffer.span), of_relation.as_ref().map(|of| of.span)]
-                    .into_iter()
-                    .flatten()
-                    .map(|span| span.end)
-                    .chain(where_clause.map(|w| self.ctx.pools.expr(w).span.end))
-                    .max()
-                    .unwrap_or(stmt.span.start);
-                self.note_record_text(after(stmt.span, first_end), bs);
-                self.read_block_header(stmt, *body, bs);
-                self.walk_block(*body, bs);
+                let joined = self.ctx.pools.stmts.join_records(*joins);
+                let records = std::iter::once(buffer).chain(joined.iter().map(|join| &join.name));
+                self.with_unread_records(records, bs, |walker| {
+                    if let Some(w) = *where_clause {
+                        walker.at_operand(Operand::Where, |walker| {
+                            walker.walk_expression(w, bs, AccessMode::Read);
+                        });
+                    }
+                    for &e in walker.ctx.pools.exprs(*on_actions) {
+                        walker.walk_expression(e, bs, AccessMode::Read);
+                    }
+                    // The joined records after the first are not in the AST.
+                    let first_end = [Some(buffer.span), of_relation.as_ref().map(|of| of.span)]
+                        .into_iter()
+                        .flatten()
+                        .map(|span| span.end)
+                        .chain(where_clause.map(|w| walker.ctx.pools.expr(w).span.end))
+                        .max()
+                        .unwrap_or(stmt.span.start);
+                    walker.note_record_text(after(stmt.span, first_end), bs);
+                    walker.read_block_header(stmt, *body, bs);
+                    walker.walk_block(*body, bs);
+                });
             }
             StatementKind::Find {
                 buffer,
@@ -4896,13 +4896,16 @@ impl<'a> ResolveWalker<'a> {
                         );
                     });
                 }
-                self.at_operand(Operand::Where, |walker| {
-                    if let Some(k) = *key_value {
-                        walker.walk_expression(k, scope, AccessMode::Read);
-                    }
-                    if let Some(w) = *where_clause {
-                        walker.walk_expression(w, scope, AccessMode::Read);
-                    }
+                let records = std::iter::once(buffer).chain(of.as_ref());
+                self.with_unread_records(records, scope, |walker| {
+                    walker.at_operand(Operand::Where, |walker| {
+                        if let Some(k) = *key_value {
+                            walker.walk_expression(k, scope, AccessMode::Read);
+                        }
+                        if let Some(w) = *where_clause {
+                            walker.walk_expression(w, scope, AccessMode::Read);
+                        }
+                    });
                 });
                 // The options before the key or `WHERE` are not in the AST.
                 let end = (*key_value)
@@ -5013,7 +5016,13 @@ impl<'a> ResolveWalker<'a> {
                                 {
                                     walker.records_in_scope().enter_strong(table);
                                 }
-                                walker.walk_statement(walker.ctx.pools.stmt(*body), ts);
+                                let target = match kind {
+                                    OnKind::DbEvent { target, .. } => Some(target),
+                                    _ => None,
+                                };
+                                walker.with_unread_records(target, scope, |walker| {
+                                    walker.walk_statement(walker.ctx.pools.stmt(*body), ts);
+                                });
                             });
                             if let Some(driver) = self.driver() {
                                 driver.leave_unit(stmt.span.end);
@@ -5057,6 +5066,8 @@ impl<'a> ResolveWalker<'a> {
                 if let Some(table) = self.trigger_record(def.event, &def.target, scope) {
                     self.records_in_scope().open(table);
                 }
+                // The record stays in scope to the end of the file.
+                self.in_unread_record |= !self.ctx.schema_loaded;
             }
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);
@@ -6288,7 +6299,9 @@ impl<'a> ResolveWalker<'a> {
                 self.soften_record_miss_without_schema(expr.id);
                 self.with_can_find_record(buffer, scope, |walker| {
                     if let Some(w) = *where_clause {
-                        walker.walk_expression(w, scope, AccessMode::Read);
+                        walker.with_unread_records([buffer], scope, |walker| {
+                            walker.walk_expression(w, scope, AccessMode::Read);
+                        });
                     }
                     let end =
                         where_clause.map_or(expr.span.end, |w| walker.ctx.pools.expr(w).span.start);
@@ -8092,12 +8105,12 @@ impl<'a> ResolveWalker<'a> {
         scope: ScopeId,
     ) {
         let pools = self.ctx.pools;
-        let outer = self.in_unknown_query;
+        let outer = self.in_unread_record;
         let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
         for record in pools.stmts.query_records(records) {
             for name in std::iter::once(&record.name).chain(record.of.as_ref()) {
                 self.resolve_record_ident(name, scope, &namespaces, AccessMode::Read);
-                self.in_unknown_query |= !self.is_known_record(name, scope);
+                self.in_unread_record |= !self.is_known_record(name, scope);
             }
             if let Some(w) = record.where_clause {
                 self.walk_expression(w, scope, AccessMode::Read);
@@ -8106,15 +8119,61 @@ impl<'a> ResolveWalker<'a> {
         for &e in pools.exprs(by).iter().chain(max_rows.iter()) {
             self.walk_expression(e, scope, AccessMode::Read);
         }
-        self.in_unknown_query = outer;
+        self.in_unread_record = outer;
     }
 
     fn is_known_record(&mut self, name: &Identifier, scope: ScopeId) -> bool {
         let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
         match self.lookup_statement_ident(name, scope, &namespaces) {
-            Some(sym) => !self.symbols.is_not_known(sym),
+            Some(sym) => {
+                !self.symbols.is_not_known(sym)
+                    && (self.ctx.schema_loaded || self.has_read_fields(sym))
+            }
             None => self.scoped_table(self.ctx.pools.ident(*name)).is_some(),
         }
+    }
+
+    /// With no schema, whether oxabl still has every field of the record
+    /// `buffer`: a metaschema table, or a temp-table that copies no unread one.
+    fn has_read_fields(&self, buffer: SymbolId) -> bool {
+        let mut record = buffer;
+        // A `LIKE` chain is short; the bound only guards a malformed cycle.
+        for _ in 0..=8 {
+            if self.symbols.is_unlinked(record) {
+                return false;
+            }
+            let table = match self.symbols.record_source(record) {
+                Some(RecordSource::TempTable(table)) => table,
+                Some(RecordSource::Schema(_)) => return true,
+                None => return false,
+            };
+            if self.symbols.is_unlinked(table) {
+                return false;
+            }
+            match self.symbols.temp_table_like(table) {
+                Some(RecordSource::TempTable(like)) => record = like,
+                Some(RecordSource::Schema(_)) | None => return true,
+            }
+        }
+        true
+    }
+
+    /// Walk a place where the compiler has a record of each of `names`. With no
+    /// schema, a bare name there can be a field that oxabl has not read.
+    fn with_unread_records<'n>(
+        &mut self,
+        names: impl IntoIterator<Item = &'n Identifier>,
+        scope: ScopeId,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        let outer = self.in_unread_record;
+        if !self.ctx.schema_loaded {
+            for name in names {
+                self.in_unread_record |= !self.is_known_record(name, scope);
+            }
+        }
+        walk(self);
+        self.in_unread_record = outer;
     }
 
     /// The records of a `FOR` header stay in scope after its block.
@@ -8169,7 +8228,7 @@ impl<'a> ResolveWalker<'a> {
     /// any name could be a field of it. A temp-table that is `LIKE` such a one
     /// has it in scope too.
     fn under_not_known_record(&self, scope: ScopeId) -> bool {
-        if self.in_unknown_query {
+        if self.in_unread_record {
             return true;
         }
         if !self.symbols.has_not_known() {

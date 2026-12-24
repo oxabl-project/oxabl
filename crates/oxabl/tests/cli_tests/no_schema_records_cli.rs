@@ -147,14 +147,14 @@ fn with_a_schema_that_lacks_the_table_available_and_can_find_report_it() {
     }
 }
 
-/// Only the record operand is excused: a value nothing declares is still
-/// undefined without a schema.
+/// Only a record and what can be one of its fields are excused: a value nothing
+/// declares, outside a record phrase, is still undefined without a schema.
 #[test]
 fn without_a_schema_an_undefined_value_is_still_reported() {
     let source = "\
 FIND FIRST customer NO-LOCK NO-ERROR.
 IF AVAILABLE customer AND v-missing THEN RETURN.
-IF CAN-FIND(FIRST customer WHERE customer.name = v-other) THEN RETURN.
+IF CAN-FIND(FIRST customer WHERE customer.name = a-field) AND v-other THEN RETURN.
 MESSAGE STRING(v-third).
 ";
     let found = findings(CONFIG, None, source);
@@ -162,7 +162,7 @@ MESSAGE STRING(v-third).
         found,
         [
             "2:27 LINT0001 undefined symbol `v-missing`",
-            "3:50 LINT0001 undefined symbol `v-other`",
+            "3:63 LINT0001 undefined symbol `v-other`",
             "4:16 LINT0001 undefined symbol `v-third`",
         ],
     );
