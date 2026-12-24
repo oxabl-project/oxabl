@@ -360,6 +360,23 @@ impl Parser<'_> {
             && !oxabl_lexer::is_reserved_keyword(self.peek().slice(self.source))
     }
 
+    /// A class named like a statement keyword, before a static member:
+    /// `Method:Of().`. The head of a block keeps its `:`, so that a colon
+    /// against the body still reads as one error.
+    fn statement_starts_with_static_access(&self) -> bool {
+        self.is_static_access_ahead()
+            && !matches!(
+                self.peek().kind,
+                Kind::Do
+                    | Kind::KwFor
+                    | Kind::Repeat
+                    | Kind::Case
+                    | Kind::Catch
+                    | Kind::Finally
+                    | Kind::End
+            )
+    }
+
     fn parse_statement_inner(&mut self) -> ParseResult<StmtId> {
         // Skip empty statements
         if self.check(Kind::Period) {
@@ -377,6 +394,9 @@ impl Parser<'_> {
         }
         // An unreserved statement keyword that names a variable: `empty = true.`
         if self.keyword_names_assignment_target() {
+            return self.parse_expression_statement();
+        }
+        if self.statement_starts_with_static_access() {
             return self.parse_expression_statement();
         }
         // CATCH / FINALLY blocks — must be checked before the block-label heuristic because
@@ -8047,7 +8067,12 @@ impl Parser<'_> {
         // Build the type name from dotted identifiers. The whole name or its
         // first part can be quoted: `USING "ap.*".`, `USING "ap".*.`.
         let quoted = self.parse_quoted_class_name();
-        if quoted.is_none() && !Self::can_be_identifier(self.peek().kind) {
+        // A reserved word starts the name only with its period against it, so a
+        // `USING` with no name before the next statement stays an error.
+        let joined = self.is_class_word(self.peek())
+            && self.peek_at(1).kind == Kind::Period
+            && self.peek_at(1).start == self.peek().end;
+        if quoted.is_none() && !joined && !Self::can_be_identifier(self.peek().kind) {
             return Err(ParseError {
                 message: "Expected type name after USING".to_string(),
                 span: self.current_span(),

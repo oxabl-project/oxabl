@@ -670,7 +670,7 @@ impl Parser<'_> {
 
     /// Whether the cursor is at a class named like a keyword before a static
     /// member: `Map:Of()`. A literal stays a literal.
-    fn is_static_access_ahead(&self) -> bool {
+    pub(super) fn is_static_access_ahead(&self) -> bool {
         let (word, colon, member) = (self.peek(), self.peek_at(1), self.peek_at(2));
         colon.kind == Kind::Colon
             && colon.start == word.end
@@ -679,7 +679,7 @@ impl Parser<'_> {
                 word.kind,
                 Kind::Identifier | Kind::KwTrue | Kind::KwFalse | Kind::Yes | Kind::No
             )
-            && self.is_class_word(word)
+            && self.is_written_class_word(word)
             && self.is_class_word(member)
     }
 

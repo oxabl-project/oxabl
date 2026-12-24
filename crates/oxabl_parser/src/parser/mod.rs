@@ -2752,7 +2752,13 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// Whether `token` is a word that can name a class. Some words lex as
+    /// Whether `token` is a word as written that can name a class. A `{...}`
+    /// reference is none: it can stand for a primitive type or for nothing.
+    fn is_written_class_word(&self, token: &Token) -> bool {
+        self.is_class_word(token) && self.source.as_bytes().get(token.start as usize) != Some(&b'{')
+    }
+
+    /// Whether `token` can stand in a class name. Some words lex as
     /// punctuation or as a literal (`add`, `colon`, `true`).
     fn is_class_word(&self, token: &Token) -> bool {
         token.kind == Kind::Identifier
@@ -3255,7 +3261,7 @@ impl<'a> Parser<'a> {
         }
         // Any other word before the end of a parameter is a class.
         !matches!(k, Kind::KwAs | Kind::Like)
-            && self.is_class_word(self.peek())
+            && self.is_written_class_word(self.peek())
             && matches!(
                 self.peek_nth_non_comment(2).kind,
                 Kind::Comma | Kind::RightParen
@@ -3605,7 +3611,7 @@ impl<'a> Parser<'a> {
     fn keyword_names_class(&self, place: TypePlace) -> bool {
         let token = self.peek();
         // `VOID` is no class: the compiler refuses it.
-        if token.kind == Kind::Void || !self.is_class_word(token) {
+        if token.kind == Kind::Void || !self.is_written_class_word(token) {
             return false;
         }
         let next = self.peek_at(1);

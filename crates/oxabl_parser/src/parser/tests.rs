@@ -14062,6 +14062,11 @@ fn a_keyword_names_a_class_outside_a_declaration_with_options() {
         "MESSAGE Map:Of() Do:Num End:Num NO-UNDO:Num.",
         "x = Map:a.",
         "Map:Of().",
+        "USING Map.",
+        "USING Do.Thing.",
+        "Method:Num = 1.",
+        "Class:Of().",
+        "MESSAGE:Of().",
     ] {
         parse_clean(source);
     }
