@@ -156,22 +156,107 @@ fn an_escape_inside_a_name_joins_its_parts() {
 }
 
 #[test]
-fn a_reference_that_touches_a_part_of_a_name_needs_the_whole_schema() {
-    for source in [
-        "FOR EACH {&x}house",
-        "FOR EACH ware{&x}",
-        "FOR EACH {a.i}{&b}",
-        "FOR EACH ware{&nothing}house",
+fn a_part_that_touches_a_reference_brings_every_table_that_holds_it() {
+    // `warehouse` brings `region` and `carrier` with its expressions.
+    let warehouse: &[&str] = &["carrier", "region", "warehouse"];
+    for (source, expected) in [
+        ("FOR EACH {&x}house", warehouse),
+        ("FOR EACH wareh{&x}", warehouse),
+        ("FOR EACH {a.x}rehou{&b}", warehouse),
+        // A part of a field name, with the value in another file.
+        ("x = {1}eigh.", &["item"]),
+        ("x = {&arg}eigh.", &["item"]),
+        ("x = y{&x}-cod{&z}.", &["carrier", "region", "warehouse"]),
+        ("x = {&x}g.", &["carrier", "item", "itemlog", "region"]),
+        ("DEFINE BUTTON btn-{&x}.", &[]),
     ] {
-        assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source}");
+        assert_eq!(tables(source), expected, "{source}");
     }
+    let answer = used("NEXT-VALUE({&x}xt-ord{&y})").unwrap();
+    assert_eq!(answer.sequences, [(0, "next-order".into())].into());
+    assert_eq!(answer.parts, ["xt-ord".to_string()].into());
     for source in [
-        "DEFINE BUTTON btn-{&x}.",
         "{&x}.cust-num",
         "{a.i} house",
         "{&x}:Frame",
+        "ware{&x} house",
     ] {
         assert!(used(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn a_new_name_that_holds_a_part_changes_the_answer() {
+    let before = used("x = {&x}zzz.").unwrap();
+    assert!(before.tables.is_empty(), "{before:?}");
+    let mut names = database();
+    names.tables.push(table("abczzzd", &[], &[]));
+    let names = SchemaNames::new(&[names]).unwrap();
+    let after = schema_use(&names, [b"x = {&x}zzz.".as_slice()]).unwrap();
+    assert_eq!(after.tables, [(0, "abczzzd".into())].into());
+}
+
+#[test]
+fn two_references_that_touch_need_the_whole_schema() {
+    for source in ["FOR EACH {a.i}{&b}", "{&a}~{&b}", "{&a}~\n{&b}"] {
+        assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source:?}");
+    }
+}
+
+#[test]
+fn an_escape_between_a_name_and_a_reference_needs_the_whole_schema() {
+    for source in [
+        "FOR EACH {&x}~house",
+        "FOR EACH {&x}~\nhouse",
+        "FOR EACH {&x}\\\r\nhouse",
+        "FOR EACH ware~\n{&x}",
+        "FOR EACH ware~{&x}",
+        "x = {&x}~nzzz.",
+    ] {
+        assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source:?}");
+    }
+    // A line break with no escape joins nothing.
+    assert!(used("{a.i}\nFOR EACH carrier: END.\n{b.i}").is_ok());
+}
+
+/// `car~` and a line break give `carrier`, so no part of the answer is sure.
+#[test]
+fn a_value_that_can_end_in_an_escape_needs_the_whole_schema() {
+    for value in [
+        "&SCOPED-DEFINE t car~~\n&SCOPED-DEFINE u 1\n",
+        "&SCOPED-DEFINE t car~\r\r",
+        "&SCOPED-DEFINE t car~\n\n",
+        "&SCOPED-DEFINE t car;?\r\n\r\n",
+        "&SCOPED-DEFINE t car~1\n",
+        "&SCOPED-DEFINE t car~14",
+        "&SCOPED-DEFINE t car~",
+        "&SCOPED-DEFINE t car\\\\\n",
+    ] {
+        let names = SchemaNames::new(&[database()]).unwrap();
+        let answer = schema_use(&names, [value.as_bytes(), b"{&t}\nrier"]);
+        assert_eq!(answer, Err(WholeSchema::JoinedName), "{value:?}");
+        // With no reference, nothing reads the value.
+        assert!(used(value).is_ok(), "{value:?}");
+    }
+    for value in ["x = \"~012 ~\" \\ \". ", "x = car~\nrier. ", "x = a~ \n"] {
+        let source = format!("{value}{{&t}}");
+        assert!(used(&source).is_ok(), "{source:?}");
+    }
+}
+
+#[test]
+fn a_reference_to_a_built_in_name_needs_the_whole_schema() {
+    for source in [
+        "FOR EACH {&OPSYS}",
+        "x = \"{ & file-name }\".",
+        "x = \"{0}\".",
+        "x = {&Line-Number}.",
+        "x = ;(&SEQUENCE;).",
+    ] {
+        assert_eq!(used(source), Err(WholeSchema::BuiltIn), "{source:?}");
+    }
+    for source in ["x = {&opsys2}.", "x = {&my-opsys}.", "{1} {0a.i} {opsys.i}"] {
+        assert!(used(source).is_ok(), "{source:?}");
     }
 }
 
@@ -185,13 +270,16 @@ fn text_that_cannot_be_read_needs_the_whole_schema() {
         SchemaNames::new(&[names]).err(),
         Some(WholeSchema::NotAscii)
     );
-    let mut names = database();
-    names.tables.push(table("bin", &[], &["{valid.i}"]));
-    let names = SchemaNames::new(&[names]).unwrap();
-    assert_eq!(
-        schema_use(&names, [b"FOR EACH bin".as_slice()]),
-        Err(WholeSchema::Expression)
-    );
+    for expression in ["{valid.i}", ";(valid.i;)"] {
+        let mut names = database();
+        names.tables.push(table("bin", &[], &[expression]));
+        let names = SchemaNames::new(&[names]).unwrap();
+        assert_eq!(
+            schema_use(&names, [b"FOR EACH bin".as_slice()]),
+            Err(WholeSchema::Expression),
+            "{expression}"
+        );
+    }
 }
 
 #[test]
@@ -329,11 +417,12 @@ fn a_reference_that_digraphs_spell_touches_a_name() {
     for source in [
         "FOR EACH ;(&a;)house",
         "FOR EACH ;(&a}house",
-        "FOR EACH ware{&a;)",
-        "FOR EACH ;(&a;);(&b;)",
+        "FOR EACH wareh{&a;)",
     ] {
-        assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source}");
+        assert_eq!(used(source).unwrap().parts.len(), 1, "{source}");
     }
+    let source = "FOR EACH ;(&a;);(&b;)";
+    assert_eq!(used(source), Err(WholeSchema::JoinedName), "{source}");
 }
 
 /// 0 is a unit with the include 1 and the class 2. Class 2 has the include 3

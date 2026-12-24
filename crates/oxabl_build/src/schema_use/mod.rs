@@ -8,6 +8,7 @@
 
 mod comments;
 mod escapes;
+mod references;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -39,8 +40,9 @@ pub struct TableNames {
 pub enum WholeSchema {
     /// A control byte: encrypted or UTF-16 text has no words to read.
     NotText,
-    /// A preprocessor reference touches a part of a name, so the preprocessor
-    /// can make a name that no file holds.
+    /// The preprocessor can make a name that no part of the answer covers: two
+    /// references touch, an escape stands between a name and a reference, or a
+    /// value can end in an escape.
     JoinedName,
     /// A schema name is not ASCII, so the code page decides what matches it.
     NotAscii,
@@ -48,6 +50,8 @@ pub enum WholeSchema {
     Expression,
     /// An octal escape spells a part of a name, a brace or another escape.
     Escape,
+    /// A reference to a name that the compiler defines: its value is in no file.
+    BuiltIn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +70,10 @@ pub struct SchemaUse {
     /// The words that match more than one table, so that no compile resolves
     /// them. A schema change can leave one match, and then it resolves.
     pub ambiguous: BTreeSet<(usize, Namespace, String)>,
+    /// The parts of names that touch a reference. The word that the
+    /// preprocessor makes holds its part, so each table and sequence that holds
+    /// one is in `tables` or `sequences`.
+    pub parts: BTreeSet<String>,
 }
 
 /// The names of the connected databases, ready for lookups.
@@ -90,16 +98,6 @@ impl SchemaNames {
             built.push(Database::new(database)?);
         }
         Ok(SchemaNames { databases: built })
-    }
-
-    /// Whether `part` is inside a name of the schema, so that it can be a part
-    /// of a name or of an abbreviation that the preprocessor joins.
-    fn holds(&self, part: &str) -> bool {
-        self.databases.iter().any(|database| {
-            database.tables.iter().any(|(name, _)| name.contains(part))
-                || database.fields.iter().any(|(name, _)| name.contains(part))
-                || database.sequences.iter().any(|name| name.contains(part))
-        })
     }
 }
 
@@ -133,6 +131,22 @@ impl Database {
                 .map(lower)
                 .collect::<Result<_, _>>()?,
         })
+    }
+
+    /// The tables whose name or a field name holds `part`.
+    fn tables_holding<'a>(&'a self, part: &'a str) -> impl Iterator<Item = usize> + 'a {
+        let by_name = self
+            .tables
+            .iter()
+            .enumerate()
+            .filter(move |(_, (name, _))| name.contains(part))
+            .map(|(index, _)| index);
+        let by_field = self
+            .fields
+            .iter()
+            .filter(move |(name, _)| name.contains(part))
+            .map(|(_, index)| *index);
+        by_name.chain(by_field)
     }
 
     /// The table of an exact name, else every table that the word abbreviates,
@@ -195,26 +209,37 @@ impl Matches {
 }
 
 /// The part of the schema that the source files `texts` can name: the unit,
-/// every include and class file of its closure, as they are on disk, so that
+/// and every include and class of its closure that [`sources`] lists, so that
 /// each branch of an `&IF` counts. A comment counts only when a compile may
 /// read it.
 pub fn schema_use<'a>(
     names: &SchemaNames,
     texts: impl IntoIterator<Item = &'a [u8]>,
 ) -> Result<SchemaUse, WholeSchema> {
-    let mut words = BTreeSet::new();
+    let mut found = Found::default();
     for text in texts {
-        add_words(names, &without_comments(text), &mut words)?;
+        add_words(&without_comments(text), &mut found)?;
     }
+    // The value of one file can stand in the next one.
+    if found.open_value && found.references {
+        return Err(WholeSchema::JoinedName);
+    }
+    let Found {
+        mut words, parts, ..
+    } = found;
     let mut used = SchemaUse::default();
+    for part in &parts {
+        resolve_part(names, part, &mut used);
+    }
+    used.parts = parts;
     // The expressions of each new table bring words, which can bring tables.
     let mut read = BTreeSet::new();
     let mut fresh = words.clone();
-    while !fresh.is_empty() {
+    loop {
         for word in &fresh {
             resolve(names, word, &mut used);
         }
-        let mut found = BTreeSet::new();
+        let mut brought = Found::default();
         for (database, table) in &used.tables {
             if !read.insert((*database, table.clone())) {
                 continue;
@@ -223,16 +248,32 @@ pub fn schema_use<'a>(
             let index = tables.partition_point(|(name, _)| name < table);
             assert_eq!(&tables[index].0, table, "a used table is in the schema");
             for expression in &tables[index].1 {
-                if expression.contains('{') {
+                add_words(expression.as_bytes(), &mut brought)?;
+                if brought.references {
                     return Err(WholeSchema::Expression);
                 }
-                add_words(names, expression.as_bytes(), &mut found)?;
             }
         }
-        fresh = found.difference(&words).cloned().collect();
+        fresh = brought.words.difference(&words).cloned().collect();
+        if fresh.is_empty() {
+            return Ok(used);
+        }
         words.extend(fresh.iter().cloned());
     }
-    Ok(used)
+}
+
+/// A word that the preprocessor joins holds `part`, and so does the table or
+/// sequence name that the word is, or that it abbreviates.
+fn resolve_part(names: &SchemaNames, part: &str, used: &mut SchemaUse) {
+    for (database, schema) in names.databases.iter().enumerate() {
+        for table in schema.tables_holding(part) {
+            used.tables
+                .insert((database, schema.tables[table].0.clone()));
+        }
+        for sequence in schema.sequences.iter().filter(|name| name.contains(part)) {
+            used.sequences.insert((database, sequence.clone()));
+        }
+    }
 }
 
 fn resolve(names: &SchemaNames, word: &str, used: &mut SchemaUse) {
@@ -264,14 +305,22 @@ fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'#' | b'$' | b'%' | b'&')
 }
 
+/// What the files show before a schema resolves it.
+#[derive(Default)]
+struct Found {
+    words: BTreeSet<String>,
+    parts: BTreeSet<String>,
+    /// A value can end in an escape, which then joins or changes what follows
+    /// its reference.
+    open_value: bool,
+    /// A file has a reference.
+    references: bool,
+}
+
 /// Adds the words of `text`, and those that the compiler reads from its
 /// digraphs and escapes (`~`, and `\` on UNIX). An escape inside a name, also
 /// before a line break, joins the parts; `~t`, `~n` and `~r` are white space.
-fn add_words(
-    names: &SchemaNames,
-    text: &[u8],
-    words: &mut BTreeSet<String>,
-) -> Result<(), WholeSchema> {
+fn add_words(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
     if text
         .iter()
         .any(|&byte| byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r' | 0x0c))
@@ -282,18 +331,23 @@ fn add_words(
     if escapes::spells_a_byte(&plain) {
         return Err(WholeSchema::Escape);
     }
-    scan(names, text, words)?;
+    if references::names_a_built_in(&plain) {
+        return Err(WholeSchema::BuiltIn);
+    }
+    found.references |= plain.contains(&b'{');
+    found.open_value |= escapes::can_end_a_value(&plain);
+    scan(text, found)?;
     if let Cow::Owned(plain) = &plain {
-        scan(names, plain, words)?;
+        scan(plain, found)?;
     }
     if !plain.iter().copied().any(escapes::is_escape) {
         return Ok(());
     }
-    scan(names, &escapes::joined(&plain), words)?;
-    scan(names, &escapes::joined(&escapes::spaced(&plain)), words)
+    scan(&escapes::joined(&plain), found)?;
+    scan(&escapes::joined(&escapes::spaced(&plain)), found)
 }
 
-fn scan(names: &SchemaNames, text: &[u8], words: &mut BTreeSet<String>) -> Result<(), WholeSchema> {
+fn scan(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
     let mut start = 0;
     let mut lower = String::new();
     for end in 0..=text.len() {
@@ -301,7 +355,7 @@ fn scan(names: &SchemaNames, text: &[u8], words: &mut BTreeSet<String>) -> Resul
             continue;
         }
         let run = &text[start..end];
-        let before = start.checked_sub(1).map(|at| text[at]);
+        let (from, before) = (start, start.checked_sub(1).map(|at| text[at]));
         let after = text.get(end).copied();
         start = end + 1;
         // `{&a}{&b}` joins two values with no text of its own.
@@ -311,18 +365,21 @@ fn scan(names: &SchemaNames, text: &[u8], words: &mut BTreeSet<String>) -> Resul
             }
             continue;
         }
+        if references::is_behind_an_escape(text, from, end) {
+            return Err(WholeSchema::JoinedName);
+        }
         lower.clear();
         lower.extend(
             run.iter()
                 .map(|&byte| char::from(byte.to_ascii_lowercase())),
         );
-        if (before == Some(b'}') || after == Some(b'{')) && names.holds(&lower) {
-            return Err(WholeSchema::JoinedName);
+        if (before == Some(b'}') || after == Some(b'{')) && !found.parts.contains(&lower) {
+            found.parts.insert(lower.clone());
         }
         // A name starts with a letter; `-customer.number` negates a field.
         let word = lower.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
-        if !word.is_empty() && !words.contains(word) {
-            words.insert(word.to_string());
+        if !word.is_empty() && !found.words.contains(word) {
+            found.words.insert(word.to_string());
         }
     }
     Ok(())

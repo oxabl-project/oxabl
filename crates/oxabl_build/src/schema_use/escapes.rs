@@ -63,6 +63,31 @@ pub(super) fn spells_a_byte(text: &[u8]) -> bool {
     })
 }
 
+/// Whether a value that `text` gives can end in an escape or in a part of an
+/// octal escape: two escapes, a continuation before an empty line or the end of
+/// the file, an escape at the end of the file, or one or two octal digits.
+pub(super) fn can_end_a_value(text: &[u8]) -> bool {
+    let is_break = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    text.iter().enumerate().any(|(at, &byte)| {
+        if !is_escape(byte) {
+            return false;
+        }
+        let rest = &text[at + 1..];
+        let digits = rest
+            .iter()
+            .take_while(|digit| matches!(digit, b'0'..=b'7'))
+            .count();
+        let continued = rest
+            .strip_prefix(b"\r\n")
+            .or_else(|| rest.strip_prefix(b"\n"))
+            .or_else(|| rest.strip_prefix(b"\r"));
+        rest.is_empty()
+            || rest.first().copied().is_some_and(is_escape)
+            || matches!(digits, 1 | 2)
+            || continued.is_some_and(|line| line.first().is_none_or(is_break))
+    })
+}
+
 /// `text` without its escape bytes and the line breaks behind them.
 pub(super) fn joined(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());

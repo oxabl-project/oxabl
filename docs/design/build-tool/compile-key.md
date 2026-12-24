@@ -1857,18 +1857,18 @@ A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first lette
 - Each database resolves each word on its own, and a qualifier never narrows the answer: `dba.customer.name` uses the `customer` of every database that has one, because `dba` can be an alias.
 - A used table adds the words of its validation expressions and view-as phrases, and so their tables. The compiler puts them into r-code: a table validation for a `DELETE`, a field validation for an `UPDATE`.
 - The words are also read as the compiler reads [digraphs and escapes](#digraphs-and-escapes).
+- A part of a name that touches a reference adds every table and sequence whose name [holds it](#names-that-the-preprocessor-joins).
 
 | Whole schema | Condition |
 | --- | --- |
 | `NotText` | A control byte: encrypted or UTF-16 text. |
-| `JoinedName` | A preprocessor reference touches a part of a schema name, or two references touch. |
+| `JoinedName` | [Two references touch, an escape stands between a name and a reference, or a value can end in an escape](#names-that-the-preprocessor-joins). |
 | `NotAscii` | A schema name is not ASCII, so the code page decides what matches it. |
-| `Expression` | An expression of the schema holds `{`. |
+| `Expression` | An expression of the schema holds a reference, `{` or `;(`. |
 | `Escape` | An octal escape gives a byte of a name, a brace, `~`, `\` or `;`, or one or two octal digits stand before `{`. |
+| `BuiltIn` | A reference to `{0}` or to a name that the compiler defines, as `{&OPSYS}`: its value is in no file. |
 
 A key that uses the answer must also hold the `db` and `system` entries of the schema image (r-code holds the CRC of a metaschema table that the unit reads) and the ambiguous words. It must hold the whole identity for a unit whose closure is not complete or that is degraded.
-
-Limit: the value of a built-in preprocessor name (`{&OPSYS}`, `{&FILE-NAME}`) is in no file. A table that such a value spells is not found.
 
 #### Classes that the key holds by their signature
 
@@ -1877,6 +1877,16 @@ A method body of a class names tables that a user of the class does not read. So
 It takes the list of the classes that the compile key of the unit holds by their signature ([The class entry](#the-class-entry)), the same list and no other rule. Such a class gives its signature text. The signature is expanded text, so the walk goes from the class only to the classes that it reaches: its include files give no words unless the unit reaches them another way. Every other file gives its whole text, also a class that the key holds by its bytes, and each of its includes. With `[build].class_key = "source"`, or in an environment that is not proven, the list is empty.
 
 A schema change can stop a method body from compiling while the signature of the class stays. The class is a unit too and reads its own text, so it compiles again and the build fails. The users of the class do not compile again, as after a body edit with the same effect.
+
+#### Names that the preprocessor joins
+
+`FOR EACH ware{&x}` can name `warehouse`, and no file holds that name. The word that the preprocessor makes holds each literal part of it, and the name that the word is, or abbreviates, holds the word. So for a part that touches a `{` or a `}`, the unit uses every table whose name or a field name holds the part, and every sequence whose name holds it. The answer keeps the parts (`SchemaUse::parts`): a new or renamed name that holds one changes the answer. A part of one letter brings many tables.
+
+No part bounds the name in these cases, and the unit needs the whole schema:
+
+- Two references touch (`{&a}{&b}`).
+- A `~` or a `\` stands between a part and a reference, also with a line break. The escape can take a letter of the part, or join it to the value. A line break with no escape joins nothing: CR, LF and CRLF.
+- A value can end in an escape or in a part of an octal escape, and a file of the closure has a reference: two escapes in a row, a `~` before an empty line or at the end of a file, or one or two octal digits after a `~`. `car~` as a value joins the next line to `car`.
 
 #### Comments
 
