@@ -132,6 +132,11 @@ pub fn check_shared(
     out
 }
 
+/// The bit for a name of `len` bytes; the longest names share the last one.
+fn length_bit(len: usize) -> u64 {
+    1 << len.min(63)
+}
+
 /// Whether token `i` is a variable that a call receives as `OUTPUT`.
 fn is_output_argument(tokens: &[Token], i: usize) -> bool {
     i > 0
@@ -362,9 +367,21 @@ impl File<'_> {
         } else {
             self.range(cfg)
         };
+        let lengths = names
+            .keys()
+            .fold(0_u64, |mask, name| mask | length_bit(name.len()));
+        let mut name = String::new();
         for i in scanned {
-            let name = self.tokens[i].slice(self.ctx.source).to_ascii_lowercase();
-            let Some(&v) = names.get(&name) else {
+            let written = self.tokens[i].slice(self.ctx.source);
+            // Most tokens have the length of no variable: they need no copy.
+            if lengths & length_bit(written.len()) == 0 {
+                continue;
+            }
+            oxabl_common::test_tally::count("output_overwritten.name_copied");
+            name.clear();
+            name.push_str(written);
+            name.make_ascii_lowercase();
+            let Some(&v) = names.get(name.as_str()) else {
                 continue;
             };
             if self.owners[i] != cfg.id().index() {
