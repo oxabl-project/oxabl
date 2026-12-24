@@ -1634,6 +1634,18 @@ impl<'a> Walker<'a> {
                 // The first arm's declaration stands in for this one.
                 return None;
             }
+            // The compiler ignores a later variable or parameter of the name of a
+            // `NEW GLOBAL SHARED` variable, which stays the one in use.
+            if prior_kind == SymbolKind::Variable
+                && matches!(kind, SymbolKind::Variable | SymbolKind::Parameter)
+                && self
+                    .symbols
+                    .get(prior)
+                    .flags
+                    .contains(SymbolFlags::NEW_GLOBAL_SHARED)
+            {
+                return None;
+            }
             if prior_kind != SymbolKind::BuiltIn {
                 // FUNCTION prototype + definition reconciliation (#69).
                 // Methods share SymbolKind::Function but never set PROTOTYPE,

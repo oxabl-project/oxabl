@@ -611,3 +611,40 @@ fn a_bare_name_beside_an_unread_record_is_no_finding() {
         );
     }
 }
+
+/// After a `NEW GLOBAL SHARED` variable or parameter of the same name is
+/// accepted and ignored: the name stays the global one.
+#[test]
+fn a_definition_after_a_global_shared_variable_is_ignored() {
+    let global = "define new global shared variable x as character no-undo.\n";
+    for later in [
+        "define variable x as integer no-undo.\nx = \"a\".",
+        "define input parameter x as integer no-undo.\nx = \"a\".",
+        "define shared variable x as character no-undo.\nx = \"a\".",
+        "define new global shared variable x as character no-undo.\nx = \"a\".",
+        "var integer x.\nx = \"a\".",
+        "define variable x as integer no-undo.\nprocedure p: x = \"a\". end.",
+        "procedure p: define variable x as integer no-undo. x = 1. message x. end.",
+    ] {
+        no_findings(&format!("{global}{later}\nmessage x.\n"));
+    }
+    let found = findings(&format!(
+        "{global}define variable x as integer no-undo.\nx = 1.\nmessage x.\n"
+    ));
+    assert!(found.iter().any(|f| f.contains("LINT0004")), "{found:#?}");
+
+    for source in [
+        "define variable x as integer no-undo.\n\
+         define new global shared variable x as integer no-undo.",
+        "define shared variable x as integer no-undo.\ndefine variable x as integer no-undo.",
+        "define new shared variable x as integer no-undo.\ndefine variable x as integer no-undo.",
+        "define new global shared temp-table x field a as integer.\n\
+         define temp-table x field b as integer.",
+    ] {
+        let found = findings(&format!("{source}\n"));
+        assert!(
+            found.iter().any(|f| f.contains("SEM0001")),
+            "{source}\n{found:#?}"
+        );
+    }
+}
