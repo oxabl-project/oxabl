@@ -101,6 +101,16 @@ fn every_form_of_call_is_read() {
 }
 
 #[test]
+fn two_variables_with_names_of_one_length_are_both_followed() {
+    assert_eq!(
+        found(
+            "        DEFINE VARIABLE v AS LOGICAL NO-UNDO.\n        RUN a.p (OUTPUT t).\n        RUN b.p (OUTPUT v).\n        t = TRUE.\n        v = TRUE.\n        ok = t AND v."
+        ),
+        [2, 3]
+    );
+}
+
+#[test]
 fn a_second_output_argument_overwrites() {
     assert_eq!(
         found("        RUN a.p (OUTPUT t).\n        RUN b.p (OUTPUT t).\n        ok = t."),
