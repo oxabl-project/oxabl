@@ -10,7 +10,7 @@ use oxabl_lexer::{Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::comment::{finish, pick};
-use crate::declaration::Tree;
+use crate::declaration::{Tree, array};
 use crate::members::{body_doc, data_member};
 use crate::model::{
     Access, Doc, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared,
@@ -339,7 +339,7 @@ fn function_words(tree: Tree<'_>, header: Span, r: &mut Routine) {
     }
     if before.iter().any(|t| t.kind == Kind::Extent) {
         let size = word_after(tree, before, Kind::Extent).and_then(|w| w.parse().ok());
-        r.extent = Some(crate::model::Extent { size });
+        r.extent = Some(array(size));
     }
     let after = &words[closing(&words, open)..];
     r.declared_in = word_after(tree, after, Kind::KwIn);

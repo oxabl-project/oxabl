@@ -169,7 +169,7 @@ impl<'a> Tree<'a> {
 
     /// The `EXTENT` of a declaration whose size the tree holds as `size`.
     pub fn extent_word(&self, header: Span, size: Option<u32>) -> Option<Extent> {
-        (size.is_some() || self.has_word(header, Kind::Extent)).then_some(Extent { size })
+        (size.is_some() || self.has_word(header, Kind::Extent)).then(|| array(size))
     }
 
     pub fn parameters(&self, list: StmtList) -> Vec<Parameter> {
@@ -279,8 +279,15 @@ fn mode(direction: ParameterDirection) -> Mode {
 
 pub(crate) fn extent_of(extent: &ParameterExtent) -> Extent {
     match extent {
-        ParameterExtent::Fixed(size) => Extent { size: Some(*size) },
-        ParameterExtent::Indeterminate | ParameterExtent::Unresolved(_) => Extent { size: None },
+        ParameterExtent::Fixed(size) => array(Some(*size)),
+        ParameterExtent::Indeterminate | ParameterExtent::Unresolved(_) => array(None),
+    }
+}
+
+/// An array of `size` elements. The tree holds a dynamic array as size 0.
+pub(crate) fn array(size: Option<u32>) -> Extent {
+    Extent {
+        size: size.filter(|size| *size > 0),
     }
 }
 

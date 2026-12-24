@@ -21,6 +21,35 @@ fn each_name_of_one_var_statement_is_a_member() {
 }
 
 #[test]
+fn a_dynamic_array_has_an_extent_and_no_size() {
+    let model = model(&[
+        (
+            "src/acme/Order.cls",
+            "class acme.Order:\n  \
+             define public variable word as integer extent no-undo.\n  \
+             define public variable zero as integer extent 0 no-undo.\n  \
+             var public integer[] short.\n  \
+             method public void m(input p as integer extent 0):\n  end method.\n\
+             end class.\n",
+        ),
+        (
+            "src/a.p",
+            "define new shared variable s as integer extent no-undo.\n\
+             function f returns integer extent 0 () forward.\n",
+        ),
+    ]);
+    let item = type_named(&model, "acme.Order");
+    let dynamic = Some(Extent { size: None });
+    for name in ["word", "zero", "short"] {
+        assert_eq!(member(item, name).extent, dynamic, "{name}");
+    }
+    assert_eq!(member(item, "m").parameters[0].extent, dynamic);
+    let main = program(&model, "src/a.p");
+    assert_eq!(main.shared[0].extent, dynamic);
+    assert_eq!(routine(main, "f").extent, dynamic);
+}
+
+#[test]
 fn a_generic_class_has_its_type_arguments() {
     let model = class(
         "  define public variable a as HashMap<acme.Id, List<acme.Item>> no-undo.\n  \
