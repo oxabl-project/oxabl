@@ -843,6 +843,11 @@ impl CalleeFile {
                     })
                 });
                 node.unknown.extend_from_slice(&file.incomplete);
+                // Kept to the end of the run, and collected before the
+                // duplicates were removed.
+                node.effects.shrink_to_fit();
+                node.calls.shrink_to_fit();
+                targets.shrink_to_fit();
                 CalleeUnit {
                     kind: unit.kind,
                     name: unit.name.clone(),
