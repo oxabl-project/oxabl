@@ -412,7 +412,7 @@ hashes and how oxabl uses it are in [compile-key.md](compile-key.md#the-raw-dige
 ## Dump and load
 
 `DUMPDF` and `LOADDF` carry `.df` files between a database and the file system
-(`oxabl build --schema-drift` dumps, `oxabl build --check-delta` loads). `prodict/dump_df.p`
+(`oxabl build --schema-drift` dumps, `oxabl build --check-delta` and `oxabl db up` load). `prodict/dump_df.p`
 and `prodict/load_df.p` need the alias `DICTDB`, so they live in the **schema part** of the
 program ([Five parts](#five-parts)), the one part that creates an alias or runs another program.
 

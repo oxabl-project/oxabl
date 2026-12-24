@@ -246,8 +246,10 @@ create = ["prodb", "{db}", "empty"]
 command = ["_progres", "-b", "-q", "-db", "{db}", "-1", "-p", "{program}"]
 ```
 
-A scratch database is a throwaway database that one run of `oxabl build` makes, loads `.df`
-files into, and removes. `oxabl build --check-delta` is the command that uses it. Both keys are
+A scratch database is a throwaway database that oxabl makes and loads `.df` files into. Two
+commands use it: `oxabl build --check-delta` makes one and removes it when the run ends, and
+`oxabl db up` makes one that stays until `oxabl db down`
+([test-databases.md](test-databases.md); its `{db}` is below `<state>/db/<NAME>/`). Both keys are
 required to use it, and oxabl guesses neither from `[build.workers].command`. Without them a
 command that needs a scratch database stops with exit code 2 and names both keys. **Unix
 only:** on another system such a command stops with exit code 2 and says so.
@@ -257,7 +259,7 @@ only:** on another system such a command stops with exit code 2 and says so.
 | `create` | none | The argument list that makes an empty database at `{db}`. It runs on the host, in the workspace root, with the environment of oxabl plus `[build.workers].env`, and has `[build.workers].start_timeout` to end. A failure (a non-zero exit) stops the command with exit code 3 and shows the end of its output. |
 | `command` | none | The argument list that starts one worker that connects `{db}` and no other database, single-user (`-1`). Placeholders: `{db}`, `{root}` and `{program}`, as for `[build.workers].command` ([worker-protocol.md](worker-protocol.md#the-worker-command)). A literal `{` is `{{`. |
 
-`{db}` is `<state>/scratch/<id>/db`, with no `.db`, and the worker must see that path as it is
+In a run of `oxabl build`, `{db}` is `<state>/scratch/<id>/db`, with no `.db`, and the worker must see that path as it is
 (a container command mounts the state directory at the same path). `<state>/scratch/<id>/` is
 made with mode 0700 for each run. The run removes it by its name when it ends, also after a failure. A run
 that finds directories of earlier runs that no process holds lists them and removes them by name.

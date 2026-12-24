@@ -115,3 +115,21 @@ oxabl db classify
 ```
 
 `oxabl db classify` suggests the fields of the schema that hold sensitive data, from their names and descriptions. It prints a `[workspace.schema.classes]` table for `oxabl.toml` and writes nothing: check each entry before you add it. Fields that the configuration already classifies are left out. The rules of the `security` group read the table (`rules.md`). Exit codes: `0`, or `2` for a configuration error or no schema.
+
+## Test databases
+
+```sh
+oxabl db up                 # databases named `default`
+oxabl db up ci --replace    # remove `ci` and make it again
+oxabl db list
+oxabl db down               # or: oxabl db down ci, oxabl db down --all
+```
+
+`oxabl db up` makes empty databases that have the schema of the project, for tests and CI. They stay until `oxabl db down`. It needs `[build.scratch]` in `oxabl.toml` (`create` makes an empty database, `command` starts a worker that connects it) and the `.df` files of `[workspace.schema]`, and it is Unix only.
+
+- The databases are in `<state>/db/<NAME>/` (`.oxabl/build/db/default/` by default). A project whose schema files divide into databases gets one for each name of `[workspace.preprocessor] databases`.
+- `connect.pf` in that directory has the `-db` and `-ld` parameters: use `-pf <path>` in a test, and add `-1` for each database when no database server runs. `oxabl-db.json` has the logical names, the paths and a digest of the schema files; `--json` prints it.
+- A second `up` with the same schema files does nothing. With other schema files it exits 2: use `--replace`. A change of `[build.scratch]` needs `--replace` too.
+- There is no seed data: a test makes the rows that it needs.
+- `down` removes only what `up` made. A database with a `.lk` file beside it is in use and stays: disconnect first. After a crash, remove a stale `.lk` file by hand.
+- Exit codes: `0` done or nothing to do; `2` a usage or configuration error, a schema that does not load whole, other schema files without `--replace`, or a directory that `up` did not make; `3` a database cannot be made, the worker fails or the databases are in use; `130` cancelled.

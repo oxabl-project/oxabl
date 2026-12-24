@@ -31,6 +31,8 @@ Files with a "DO NOT EDIT" header are generated. Change their source and run `ca
 
 A lint rule that reports what OpenEdge does at run time rests on a program that OpenEdge 12.8.9 ran, and its test file says which rows it confirmed. A rule is silent for what it cannot see (an include that did not expand, a recovered parse, an unknown type). The `strict.access` rules DB011 to DB017 read the index facts of `oxabl_effects` (`IndexChoice`: the walked components with their direction, the fixed fields, the `BY` items, the negations); a negation (`NOT f`, `f <> c`) brackets no index. `find_not_unique::finds_one_record` says that a search finds at most one record, for DB005 and DB016; DB011 reads the `unique_match` fact that it is made of. Each new rule has the same entries as DB010, in number order: `rules/mod.rs`, `registry.rs`, the table in `lib.rs`, the registry test, `rules.md`, `docs/overview.md` and `docs/design/strict-analysis-plan.md`. The measurements behind the rules are in `docs/design/strict-analysis-open-questions.md` (sections 6.1, 8.11 to 8.18 and 11).
 
+`oxabl db up` loads `.df` files only into databases that the same run made, and `oxabl db down` removes only what `up` made (`docs/design/build-tool/test-databases.md`, "Safety"). A change to either keeps every rule of that section.
+
 ## Build and test
 
 ```bash

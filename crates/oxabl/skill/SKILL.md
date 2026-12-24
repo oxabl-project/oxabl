@@ -154,7 +154,7 @@ Only update a baseline when the person asks; it hides findings. The one exceptio
 - `references/rules.md`: every rule code, group and severity.
 - `references/explain.md`: the `explain` text and JSON fields.
 - `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback, `oxabl clean` (r-code with no source) and `oxabl run` (a session for a person).
-- `references/schema.md`: `oxabl db diff`, the changes between two `.df` schemas, and the rename file.
+- `references/schema.md`: `oxabl db diff`, the changes between two `.df` schemas, and the rename file; `oxabl db up` and `down`, test databases with the schema of the project.
 - `references/mcp.md`: register the MCP server, its tools, bounds and errors.
 - Docs: https://docs.oxabl.org/llms.txt, https://docs.oxabl.org/toolchain/configure/oxabl-toml/, https://docs.oxabl.org/toolchain/commands/check/
 - This skill ships with oxabl. Print a file of it, or refresh installed copies after an upgrade:
