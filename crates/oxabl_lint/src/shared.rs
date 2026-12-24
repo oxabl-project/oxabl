@@ -46,6 +46,13 @@ pub struct RunShared<'a> {
 /// Answers in expanded byte coordinates. Missing and partial answers are Unknown.
 pub trait CalleeSummaries {
     fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary>;
+
+    /// The calls of the file, when the pass that made the summaries extracted
+    /// them from the same expanded text. They are given once: the run that
+    /// takes them frees them with the rest of the file's analysis.
+    fn take_file_calls(&self) -> Option<FileCalls> {
+        None
+    }
 }
 
 impl<'a> RunShared<'a> {
@@ -161,8 +168,19 @@ impl<'a> RunShared<'a> {
 
     /// The calls the file makes and what each one calls, extracted once.
     pub fn calls(&self, program: StmtList, ctx: &AnalysisContext) -> &FileCalls {
-        self.calls
-            .get_or_init(|| FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx)))
+        self.calls.get_or_init(|| {
+            self.summaries
+                .and_then(|s| s.take_file_calls())
+                .unwrap_or_else(|| {
+                    FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx))
+                })
+        })
+    }
+
+    /// The calls, for a holder that keeps them after the run. `None` when
+    /// nothing asked for them.
+    pub fn into_calls(self) -> Option<FileCalls> {
+        self.calls.into_inner()
     }
 
     /// The failed finds of the file and the field references they reach,

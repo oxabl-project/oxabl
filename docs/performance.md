@@ -130,6 +130,8 @@ machine with the same toolchain.
 
 The summaries of the programs that a run calls (`LintPipeline::build_run_effect_summaries`) live for the whole run. They keep no table of line starts, which only `explain` reads. On the generated `medium` workspace with `enable = ["strict"]`, `check -j 1` (DHAT on a build with the system allocator, `--cfg oxabl_system_allocator`), the heap peak went from 91.7 MB to 80.4 MB (-12%).
 
+The lint of a file takes the calls that this pass extracted for it, so `FileCalls::extract` does not walk the file again ([`shared-unit.md`](design/shared-unit.md), "The TX004 pass"). Generated `medium` and `erp`, strict, `-j 1`: instructions fell 3.5% (123.9 G to 119.6 G, and 1,646 G to 1,588 G). The heap peak of `medium` is 81.1 MB, 0.8% more, because a list lives from the pass to the lint of its file.
+
 ### CodSpeed's Memory instrument
 
 The job `codspeed-memory` runs the benches of `oxabl_lexer`, `oxabl_parser`,

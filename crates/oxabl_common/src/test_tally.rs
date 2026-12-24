@@ -91,6 +91,10 @@ pub const XREF_LINK_BYTE: &str = "build.xref_link_byte";
 /// `oxabl_pipeline`.
 pub const SUMMARY_EFFECTS: &str = "effects.summary_analysis";
 
+/// The event of one walk of a parsed file for its calls
+/// (`oxabl_index::calls::FileCalls::extract`).
+pub const FILE_CALLS: &str = "index.file_calls";
+
 /// The event of one path that `oxabl check` resolves on disk to find the files
 /// with fixes that another root includes.
 pub const INCLUDED_ROOT_RESOLVED: &str = "check.included_root_resolved";

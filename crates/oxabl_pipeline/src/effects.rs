@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use oxabl_effects::{
     FileEffects,
@@ -11,7 +11,7 @@ use oxabl_effects::{
 use oxabl_flow::UnitKind;
 use oxabl_index::{
     BatchIndex,
-    calls::{CallTarget, Callee, FileCalls, UnknownCall},
+    calls::{CallSite, CallTarget, Callee, FileCalls, UnknownCall},
 };
 use oxabl_lint::CalleeSummaries;
 use oxabl_semantic::{AnalysisContext, SourceContext};
@@ -44,6 +44,9 @@ pub struct EffectFile {
     unit_includes: Vec<Option<(PathBuf, u32)>>,
     unknown_calls: Vec<usize>,
     callees: HashMap<u32, u32>,
+    /// The calls of the file, until the lint of the same text takes them. Only
+    /// the summaries of a lint run keep them.
+    calls: Mutex<Option<FileCalls>>,
     solved: Arc<Vec<Summary>>,
     names: Arc<Vec<String>>,
     /// Per summary node: whether it runs a program on an AppServer, itself or
@@ -233,6 +236,10 @@ impl CalleeSummaries for EffectFile {
     fn callee_summary(&self, at: u32) -> Option<&Summary> {
         self.solved.get(*self.callees.get(&at)? as usize)
     }
+
+    fn take_file_calls(&self) -> Option<FileCalls> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 /// Summaries computed once for a lint run, including reachable programs.
@@ -261,8 +268,9 @@ struct Direct {
     includes: Vec<PathBuf>,
     fingerprint: u64,
     depth: Depth,
-    /// The `RUN` sites of a [`Depth::Calls`] file; its units are not read.
-    runs: Vec<(u32, CallTarget)>,
+    /// The calls of the file, when they were extracted: kept for its lint, and
+    /// all that is read of a [`Depth::Calls`] file.
+    calls: Option<FileCalls>,
 }
 
 /// How much of a file the summary pass read.
@@ -283,8 +291,16 @@ impl Direct {
             .iter()
             .flat_map(|u| &u.calls)
             .map(|c| &c.target)
-            .chain(self.runs.iter().map(|(_, target)| target))
+            .chain(self.run_sites().map(|s| &s.target))
             .filter_map(program_of)
+    }
+
+    /// The sites of a [`Depth::Calls`] file, which has no units to hold them.
+    fn run_sites(&self) -> impl Iterator<Item = &CallSite> {
+        self.calls
+            .iter()
+            .filter(|_| self.depth == Depth::Calls)
+            .flat_map(|calls| &calls.sites)
     }
 }
 
@@ -420,10 +436,11 @@ fn direct(
         tokens,
         program,
     };
-    let effects = with_file_context(config, &file, index, |ctx| {
+    let (effects, calls) = with_file_context(config, &file, index, |ctx| {
         let shared = oxabl_lint::RunShared::default();
         shared.fields_read(detail == oxabl_effects::Detail::Fields);
-        shared.effects(program.statements, ctx).clone()
+        let effects = shared.effects(program.statements, ctx).clone();
+        (effects, shared.into_calls())
     });
     let root_units: Vec<Option<oxabl_ast::Span>> = effects
         .units()
@@ -487,7 +504,7 @@ fn direct(
     }
     Some(Direct {
         depth: Depth::Effects,
-        runs: Vec::new(),
+        calls: calls.filter(|_| detail == oxabl_effects::Detail::Tables),
         incomplete,
         includes: expansion.dependency_paths().to_vec(),
         fingerprint: fingerprint(expanded),
@@ -512,17 +529,21 @@ fn runs_only(path: &Path, expansion: &Expansion) -> Option<Direct> {
     let expanded = expansion.expanded()?;
     let text = expanded.text.as_str();
     let tokens = expanded.tokenize();
-    let mut runs = Vec::new();
+    let mut calls = None;
     if tokens.iter().any(|t| t.kind == oxabl_lexer::Kind::Run) {
         let program = oxabl_parser::Parser::new(&tokens, text)
             .without_comments()
             .parse_program();
-        let calls = FileCalls::extract(program.statements, &program.pools, text, &tokens);
-        runs.extend(calls.sites.into_iter().map(|s| (s.at.start, s.target)));
+        calls = Some(FileCalls::extract(
+            program.statements,
+            &program.pools,
+            text,
+            &tokens,
+        ));
     }
     Some(Direct {
         depth: Depth::Calls,
-        runs,
+        calls,
         path: key(path),
         fingerprint: fingerprint(expanded),
         includes: expansion.dependency_paths().to_vec(),
@@ -861,9 +882,9 @@ impl LintPipeline<'_> {
                     }
                 }
             }
-            for (at, target) in &f.runs {
-                if let Some(Callee::Node(n)) = resolve(fi, target) {
-                    callees.insert(*at, n);
+            for site in f.run_sites() {
+                if let Some(Callee::Node(n)) = resolve(fi, &site.target) {
+                    callees.insert(site.at.start, n);
                 }
             }
             (nodes, names, callees, remote)
@@ -911,6 +932,7 @@ impl LintPipeline<'_> {
                         .collect(),
                     summary_range: base..end,
                     callees,
+                    calls: Mutex::new(f.calls),
                     solved: Arc::clone(&solved),
                     names: Arc::clone(&names),
                     remote: Arc::clone(&remote),
