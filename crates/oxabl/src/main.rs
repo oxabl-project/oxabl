@@ -3491,12 +3491,17 @@ fn include_file_name(name: &str) -> String {
 /// The files that have rows with fixes and that another root of the run
 /// includes, or may include: a root reads the file, or names an include of
 /// the same file name that it did not read. The paths are compared in their
-/// canonical spelling.
+/// canonical spelling and given as `row_files` spells them.
 fn included_roots(totals: &Totals) -> HashSet<PathBuf> {
-    let canonical =
-        |path: &Path| oxabl_common::canonical_path(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = |path: &Path| {
+        oxabl_common::test_tally::within(
+            || "check".to_string(),
+            || oxabl_common::test_tally::count(oxabl_common::test_tally::INCLUDED_ROOT_RESOLVED),
+        );
+        canonical_or_self(path)
+    };
     let mut rows = totals.diagnostics.iter();
-    let with_fixes: Vec<PathBuf> = totals
+    let with_fixes: Vec<(&Path, PathBuf)> = totals
         .row_files
         .iter()
         .filter_map(|(file, count)| {
@@ -3505,7 +3510,8 @@ fn included_roots(totals: &Totals) -> HashSet<PathBuf> {
                 .by_ref()
                 .take(*count)
                 .fold(false, |found, row| found | !row.fixes.is_empty());
-            file.as_deref().filter(|_| has_fixes).map(canonical)
+            let file = file.as_deref().filter(|_| has_fixes)?;
+            Some((file, canonical(file)))
         })
         .collect();
     if with_fixes.is_empty() {
@@ -3521,7 +3527,8 @@ fn included_roots(totals: &Totals) -> HashSet<PathBuf> {
     };
     with_fixes
         .into_iter()
-        .filter(|file| included.contains(file) || named(file))
+        .filter(|(_, real)| included.contains(real) || named(real))
+        .map(|(file, _)| file.to_path_buf())
         .collect()
 }
 
@@ -3531,13 +3538,9 @@ fn drop_fixes_of(totals: &mut Totals, files: &HashSet<PathBuf>) {
     if files.is_empty() {
         return;
     }
-    let canonical =
-        |path: &Path| oxabl_common::canonical_path(path).unwrap_or_else(|_| path.to_path_buf());
     let mut rows = totals.diagnostics.iter_mut();
     for (file, count) in &totals.row_files {
-        let drop = file
-            .as_deref()
-            .is_some_and(|f| files.contains(&canonical(f)));
+        let drop = file.as_ref().is_some_and(|f| files.contains(f));
         for row in rows.by_ref().take(*count) {
             if drop {
                 row.fixes.clear();
@@ -3658,8 +3661,9 @@ struct Totals {
     includers: Option<IncludersBuilder>,
     /// The file of each run of rows of `diagnostics`, with the number of rows.
     row_files: Vec<(Option<PathBuf>, usize)>,
-    /// Every file that a root of the run read through an include.
-    included: Vec<PathBuf>,
+    /// Every file that a root of the run read through an include, once each:
+    /// most roots of a workspace read the same ones.
+    included: HashSet<PathBuf>,
     /// The file names of the includes that a root of the run did not read, in
     /// lower case.
     unread: HashSet<String>,
