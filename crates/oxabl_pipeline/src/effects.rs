@@ -404,7 +404,7 @@ fn direct(
             (unit.tokens(), unit.program())
         }
         None => {
-            let tokens = oxabl_lexer::tokenize(text);
+            let tokens = expanded.tokenize();
             let program = oxabl_parser::Parser::new(&tokens, text)
                 .without_comments()
                 .parse_program();
@@ -507,7 +507,7 @@ fn direct(
 fn runs_only(path: &Path, expansion: &Expansion) -> Option<Direct> {
     let expanded = expansion.expanded()?;
     let text = expanded.text.as_str();
-    let tokens = oxabl_lexer::tokenize(text);
+    let tokens = expanded.tokenize();
     let mut runs = Vec::new();
     if tokens.iter().any(|t| t.kind == oxabl_lexer::Kind::Run) {
         let program = oxabl_parser::Parser::new(&tokens, text)

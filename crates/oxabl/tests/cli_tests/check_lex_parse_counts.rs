@@ -13,6 +13,8 @@
 //!   its analysis, and as written, for its format check.
 //! - A file that many roots `RUN` is read, parsed and declared once for the
 //!   run, whatever the number of threads.
+//! - The text of an include that many roots read is lexed for the first two,
+//!   in place and then alone for the cache, and copied for the others.
 //!
 //! All fixtures are synthetic ABL written for this file.
 
@@ -293,5 +295,47 @@ fn a_file_that_many_roots_run_is_indexed_once_for_the_run() {
                 "{rule}, -j {jobs}: the targets must be indexed for the run: {counts:?}"
             );
         }
+    }
+}
+
+#[test]
+fn the_text_of_an_include_that_many_roots_read_is_lexed_twice_for_the_run() {
+    let roots = 10;
+    let tmp = TempDir::new().unwrap();
+    let include = program("i", 30);
+    fs::write(tmp.path().join("part.i"), &include).unwrap();
+    let mut root_bytes = 0;
+    for n in 0..roots {
+        // A text of its own around the include, so that only the include is
+        // the same in two roots.
+        let root = format!("MESSAGE \"root {n}\".\n{{part.i}}\n");
+        root_bytes += root.len();
+        fs::write(tmp.path().join(format!("root{n}.p")), root).unwrap();
+    }
+    for jobs in ["1", "4"] {
+        let (counts, stdout) = counted(
+            tmp.path(),
+            &["check", "-j", jobs, "--no-format", "-I", ".", "."],
+        );
+        assert!(
+            stdout.contains(&format!("checked {roots} files: no findings")),
+            "the fixture must be clean (-j {jobs}): {stdout}"
+        );
+        // The parse counts up to the last token, so one root less is the
+        // lower bound.
+        assert!(
+            counts.parsed > (roots - 1) * include.len(),
+            "the include must be expanded and parsed in each root (-j {jobs}): {counts:?}"
+        );
+        // Threads that meet the include at one time may each lex it: at most
+        // one for each, after the first root.
+        let lexes = 1 + jobs.parse::<usize>().unwrap();
+        let budget = lexes * include.len() + 2 * root_bytes + include.len();
+        assert!(
+            counts.lexed < budget,
+            "-j {jobs}: the include ({} bytes) that {roots} roots read was lexed more than \
+             {lexes} times: {counts:?}",
+            include.len()
+        );
     }
 }

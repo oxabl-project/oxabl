@@ -141,7 +141,7 @@ impl ExpandedUnit {
     /// [`ExpandedUnit::parse`], calling `between` as
     /// [`RawUnit::parse_between`] does.
     pub fn parse_between(expanded: Arc<ExpandedFile>, mut between: impl FnMut()) -> Self {
-        let tokens = tokenize(&expanded.text);
+        let tokens = expanded.tokenize();
         between();
         let program = Parser::new(&tokens, &expanded.text)
             .without_comments()

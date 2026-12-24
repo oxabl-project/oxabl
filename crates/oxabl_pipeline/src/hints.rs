@@ -277,7 +277,7 @@ impl LintPipeline<'_> {
         let (tokens, program) = match unit {
             Some(unit) => (unit.tokens(), unit.program()),
             None => {
-                let tokens = oxabl_lexer::tokenize(&expanded.text);
+                let tokens = expanded.tokenize();
                 let program = oxabl_parser::Parser::new(&tokens, &expanded.text)
                     .without_comments()
                     .parse_program();

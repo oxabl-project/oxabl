@@ -240,25 +240,16 @@ and the run reads them many times.
 
 ### A token cache for shared include text
 
-Include text is 90% of the lexed bytes on a real workspace, and the 10 most
-shared includes are 53%. A cache of the tokens of each include file would make
-the lex of an expanded root a copy of tokens. It does not pay yet, for these
-reasons:
+Include text is 90% of the lexed bytes on a real workspace, and the 10 most shared includes are 53%. `ExpandedFile::tokenize` copies the tokens of an include that another expansion lexed (`oxabl_lexer::TokenCache`, #914). The lexer runs on the expanded text, not on each file, and a token can start in one include and end after it (a `{&name}` in the middle of a word, an include that ends without a line end). So the tokens of the cache are always those of `tokenize` over the whole text, by these rules:
 
-- The lexer runs on the expanded text, not on each file. A token can start in
-  one chunk and end in the next (a `{&name}` in the middle of a word, an
-  include that ends without a line end). Tokens of a chunk are the tokens of
-  the expanded text only when the lexer is at a token boundary at both ends of
-  the chunk. The splice must check this, and lex again when it is not true.
-- Token offsets are offsets in the expanded text. A cached token needs a shift
-  for each place where the chunk is, and the token vector is still made for
-  each root (#503: the token vector is 18% to 27% of the peak heap).
-- The parse of the expanded text is not shared, and it costs about as much
-  as its lex.
+- A region is the text of one include expansion, a nested one too. It is found by its bytes, with a hash and a full compare, never by its path: an argument or a macro changes the text.
+- A run is the tokens of the region lexed alone, up to its last line that is not blank. No token or gap of the run reads past the region. The last line is lexed where it stands.
+- A run is copied only when the lexer has just read the first token of the run at the start of the region, and its state (a `&DEFINE` value open, an `&IF` condition open) is that of the run after its first token. The lexer goes on after the run with the state of its end.
+- A debug build compares every result with a full lex. The `lex` fuzz target and `crates/oxabl_lexer/src/regions_tests.rs` cover the edges.
 
-Measure the lex of the expanded text after the other slices. Do this slice only
-if the share of lexing of include chunks that start and end at a statement
-boundary is high.
+The cache is one for the process, behind a read-write lock. It does not look up a region under 2 KiB, keeps a text from its second sight, so a text with arguments of its own does not hide the includes inside it, and holds at most 8 MiB of text and tokens. One run takes at most a quarter of that, and a run that was used is passed over once before it is dropped.
+
+The analysis, `ExpandedUnit`, the effect summaries and the database hints use it. Navigation, references and completion lex the expanded text themselves. The token vector and the parse are still made for each root (#503: the token vector is 18% to 27% of the peak heap); only the lex of the text is saved. `docs/performance.md` has the numbers.
 
 ### The daemon
 
@@ -372,6 +363,9 @@ and fails when:
 - a root with an include is lexed or parsed more than once as expanded and once
   as written (the raw text of the root is short in the fixture, and the test
   checks that the include was expanded);
+- the text of an include that ten roots read is lexed more than two times
+  (in place for the first root, and alone for the cache), or, at `-j 4`, more
+  than one time and once for each thread;
 - a `RUN` target that many roots reach is parsed more than one time for the
   run, at `-j 1` and at `-j 4`, with the default rules and with
   `strict.calls` and arguments on the `RUN` statements.
