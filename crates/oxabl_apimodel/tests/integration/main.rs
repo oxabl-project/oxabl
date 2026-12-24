@@ -7,6 +7,7 @@ use oxabl_schema::{Schema, SchemaLoader};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem, PreprocessorConfig};
 
 mod comment_places;
+mod comment_text;
 mod completeness;
 mod conditions;
 mod declared_types;
