@@ -98,7 +98,7 @@ pub fn run(program: oxabl_ast::StmtList, sem: &Semantic, ctx: &AnalysisContext) 
     let mut v = Misuse {
         sem,
         ctx,
-        where_clause: None,
+        where_clauses: Vec::new(),
         diags: Vec::new(),
     };
     walk_block(&mut v, ctx.pools, program);
@@ -168,10 +168,11 @@ const CLOB_CONCAT: Case = Case {
 struct Misuse<'a> {
     sem: &'a Semantic,
     ctx: &'a AnalysisContext<'a>,
-    /// The `WHERE` expression of the `FOR EACH` or `FIND` being walked. The
-    /// walk is depth first and visits a statement before its expressions, so
-    /// one slot is enough: a later expression is in it only by its span.
-    where_clause: Option<Span>,
+    /// The `WHERE` expressions of the `FOR EACH`, `FIND` or `OPEN QUERY` being
+    /// walked. The walk is depth first and visits a statement before its
+    /// expressions, so one list is enough: a later expression is in one only by
+    /// its span.
+    where_clauses: Vec<Span>,
     diags: Vec<Diagnostic>,
 }
 
@@ -183,7 +184,16 @@ impl Visitor for Misuse<'_> {
             }
             StatementKind::ForEach { where_clause, .. }
             | StatementKind::Find { where_clause, .. } => {
-                self.where_clause = where_clause.map(|w| self.ctx.pools.expr(w).span);
+                self.where_clauses.clear();
+                self.where_clauses
+                    .extend(where_clause.map(|w| self.ctx.pools.expr(w).span));
+            }
+            StatementKind::OpenQuery { records, .. } => {
+                let records = self.ctx.pools.stmts.query_records(*records);
+                let wheres = records.iter().filter_map(|record| record.where_clause);
+                self.where_clauses.clear();
+                self.where_clauses
+                    .extend(wheres.map(|w| self.ctx.pools.expr(w).span));
             }
             StatementKind::Display { items, .. } => {
                 for item in items {
@@ -233,8 +243,9 @@ impl Visitor for Misuse<'_> {
 
 impl Misuse<'_> {
     fn in_where(&self, span: Span) -> bool {
-        self.where_clause
-            .is_some_and(|w| w.start <= span.start && span.end <= w.end)
+        self.where_clauses
+            .iter()
+            .any(|w| w.start <= span.start && span.end <= w.end)
     }
 
     fn node_is(&self, node: NodeId, want: PrimitiveTy) -> bool {

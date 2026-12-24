@@ -169,6 +169,8 @@ fn parser_benchmarks(c: &mut Criterion) {
         "bench_parser_query_lob_forms.abl",
     );
 
+    bench_fixture(&mut group, "open_query", "bench_parser_open_query.abl");
+
     bench_pipeline_with_includes(
         &mut group,
         "pipeline_with_includes",

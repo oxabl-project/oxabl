@@ -14,7 +14,7 @@ use oxabl_ast::{
     FrameField, HandleParamKind, HandlePassingOptions, HeaderRecord, HeaderStrength, Identifier,
     IndexField, JoinRecord, Literal, LockType, NameId, OnAction, OnEventClause, OnKind,
     ParameterDirection, ParameterType, ParentIdRelation, PersistentRunTarget, PreprocIf,
-    PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail, SortDirection, Span,
+    PropertyDef, QueryRecord, RunArgList, RunArgument, RunTarget, SkippedTail, SortDirection, Span,
     StatementKind, StmtId, StmtList, StreamDirection, StreamOperation, StreamTarget, StringLiteral,
     SubscribeTarget, TempTableDef, TempTableField, TempTableIndex, TriggerAssignParam,
     TriggerProcedureDef, TriggerReferencing, TypeArgsId, TypeArgument, TypeArguments, TypeSource,
@@ -96,6 +96,30 @@ type ArgScratch = SmallVec<[RunArgument; 8]>;
 
 /// The pairs of an `ASSIGN`, and the tail a missing `=` made the parser skip.
 type AssignPairs = (AssignList, Option<Box<SkippedTail>>);
+
+/// The statement a record phrase belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Header {
+    ForEach,
+    OpenQuery,
+}
+
+/// What follows the table name of a record phrase.
+struct RecordClauses {
+    of_relation: Option<Identifier>,
+    where_clause: Option<ExprId>,
+    lock: Option<LockType>,
+}
+
+/// An `OPEN QUERY` that parsed up to its period.
+struct OpenQueryHead {
+    query: Identifier,
+    records: SmallVec<[QueryRecord; 4]>,
+    by: SmallVec<[ExprId; 8]>,
+    max_rows: Option<ExprId>,
+    /// The token range of the `QUERY-TUNING` group.
+    tuning: Option<(usize, usize)>,
+}
 
 /// The `var = from TO to [BY by]` part of a `DO` header.
 struct DoCountingLoop {
@@ -865,16 +889,171 @@ impl Parser<'_> {
         Ok(self.skipped_table_stmt_with(names))
     }
 
-    /// `OPEN QUERY q ...` (marked as a table candidate) or bare `OPEN ...`.
+    /// `OPEN QUERY q ...` or bare `OPEN ...`. A query whose text does not parse up to
+    /// its period stays skipped, marked as a table candidate.
     fn parse_open_statement(&mut self) -> ParseResult<StmtId> {
         let is_query = self.peek_nth_non_comment(2).kind == Kind::Query;
+        let start = self.current;
         let (lo, hi) = self.skip_to_statement_end();
-        if is_query {
-            self.check_open_query_locks((lo, hi))?;
-            Ok(self.skipped_table_stmt(hi))
-        } else {
-            Ok(self.skipped_stmt(hi))
+        if !is_query {
+            return Ok(self.skipped_stmt(hi));
         }
+        self.check_open_query_locks((lo, hi))?;
+        // The head is read a second time, and only counts when it ends where the skip
+        // did: the statement boundary never moves.
+        let end = self.current;
+        let (errors, dropped) = (self.errors.len(), self.dropped.len());
+        self.seek(start);
+        if let Some(head) = self.parse_open_query_head()
+            && self.current == end
+            && self.errors.len() == errors
+        {
+            return Ok(self.open_query_stmt(head));
+        }
+        self.errors.truncate(errors);
+        self.dropped.truncate(dropped);
+        self.seek(end);
+        Ok(self.skipped_table_stmt(hi))
+    }
+
+    /// From `OPEN` to the period. `None` for text that is not this grammar.
+    #[inline(never)]
+    fn parse_open_query_head(&mut self) -> Option<OpenQueryHead> {
+        self.advance(); // consume OPEN
+        self.advance(); // consume QUERY
+        let query = self.parse_identifier().ok()?;
+        if !self.check(Kind::KwFor) && !self.check(Kind::Preselect) {
+            return None;
+        }
+        self.advance();
+
+        let mut records = SmallVec::<[QueryRecord; 4]>::new();
+        loop {
+            let qualifier = self.peek().kind;
+            let joined = !records.is_empty() && matches!(qualifier, Kind::First | Kind::Last);
+            if qualifier != Kind::Each && !joined {
+                return None;
+            }
+            let phrase_start = self.current;
+            self.advance();
+            let name = self.parse_record_name().ok()?;
+            let clauses = self.parse_record_clauses(Header::OpenQuery).ok()?;
+            records.push(QueryRecord {
+                name,
+                of: clauses.of_relation,
+                where_clause: clauses.where_clause,
+                phrase: self.token_span(phrase_start, self.current)?,
+            });
+            if !self.check(Kind::Comma) {
+                break;
+            }
+            self.advance();
+        }
+
+        let mut head = OpenQueryHead {
+            query,
+            records,
+            by: SmallVec::new(),
+            max_rows: None,
+            tuning: None,
+        };
+        self.parse_open_query_options(&mut head)?;
+        self.expect_period("Expected '.' after OPEN QUERY").ok()?;
+        Some(head)
+    }
+
+    /// The options after the record phrases, up to the period.
+    fn parse_open_query_options(&mut self, head: &mut OpenQueryHead) -> Option<()> {
+        while !self.check(Kind::Period) {
+            match self.peek().kind {
+                // Text the file does not show, such as a sort phrase.
+                Kind::Preprop | Kind::IncludeReference | Kind::IncludeArgReference => {
+                    self.advance();
+                }
+                Kind::KwBreak | Kind::Descending | Kind::Ascending => {
+                    self.advance();
+                }
+                Kind::By => {
+                    self.advance();
+                    if !self.at_collate() {
+                        head.by.push(self.parse_expression().ok()?);
+                    }
+                }
+                Kind::QueryTuning if head.tuning.is_none() => {
+                    self.advance();
+                    head.tuning = Some(self.skip_parenthesized()?);
+                }
+                _ if self.at_collate() => self.parse_collate(&mut head.by)?,
+                _ if self.peek_text_eq_ignore_ascii_case("INDEXED-REPOSITION") => {
+                    self.advance();
+                }
+                _ if head.max_rows.is_none() && self.peek_text_eq_ignore_ascii_case("MAX-ROWS") => {
+                    self.advance();
+                    head.max_rows = Some(self.parse_expression().ok()?);
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn at_collate(&self) -> bool {
+        self.peek_text_eq_ignore_ascii_case("COLLATE")
+            && self.peek_nth_non_comment(2).kind == Kind::LeftParen
+    }
+
+    /// `COLLATE ( string, strength [, collation] )`: its arguments are the sort
+    /// expressions. It is a phrase of the statement, not a function.
+    fn parse_collate(&mut self, by: &mut SmallVec<[ExprId; 8]>) -> Option<()> {
+        self.advance(); // consume COLLATE
+        self.advance(); // consume '('
+        loop {
+            by.push(self.parse_expression().ok()?);
+            if !self.check(Kind::Comma) {
+                break;
+            }
+            self.advance();
+        }
+        self.expect_kind(Kind::RightParen, "Expected ')' after COLLATE")
+            .ok()?;
+        Some(())
+    }
+
+    /// A balanced `( ... )` group. Gives its token range.
+    fn skip_parenthesized(&mut self) -> Option<(usize, usize)> {
+        if !self.check(Kind::LeftParen) {
+            return None;
+        }
+        let lo = self.current;
+        let mut depth = 0usize;
+        while !self.at_end() {
+            match self.peek().kind {
+                Kind::LeftParen => depth += 1,
+                Kind::RightParen => depth -= 1,
+                _ => {}
+            }
+            self.advance();
+            if depth == 0 {
+                return Some((lo, self.current));
+            }
+        }
+        None
+    }
+
+    fn open_query_stmt(&mut self, head: OpenQueryHead) -> StmtId {
+        // A name in `QUERY-TUNING` is not modelled, so it is credited.
+        let tail = head.tuning.and_then(|range| self.skipped_tail(range));
+        let records = self.stmts.push_query_records(&head.records);
+        let by = self.push_expr_list(&head.by);
+        self.stmt_with_tail(
+            StatementKind::OpenQuery {
+                query: head.query,
+                records,
+                by,
+                max_rows: head.max_rows,
+            },
+            tail,
+        )
     }
 
     /// `ENUM class-name: DEFINE ENUM ... END ENUM.` — skipped to `END [ENUM].`.
@@ -3329,30 +3508,12 @@ impl Parser<'_> {
         // parse_qualified_identifier → parse_identifier handles all of these: bare identifiers,
         // preprop refs, adjacent preprop+identifier compounds, and hyphenated names.
         let buffer = self.parse_qualified_identifier()?;
-        // optional FIELDS / EXCEPT phrase
-        self.skip_fields_phrase();
-
-        // optional OF clause
-        let of_relation = if self.check(Kind::Of) {
-            self.advance();
-            Some(self.parse_record_name()?)
-        } else {
-            None
-        };
-        self.skip_fields_phrase();
-
-        // The lock, USE-INDEX and NO-PREFETCH may come before or after WHERE, in any order.
-        let mut lock = None;
-        let used_index_early = self.parse_record_options(&mut lock)?;
-
-        let where_clause = self.parse_for_each_where(used_index_early)?;
-
-        self.parse_record_options(&mut lock)?;
+        let RecordClauses {
+            of_relation,
+            where_clause,
+            lock,
+        } = self.parse_record_clauses(Header::ForEach)?;
         let lock_type = lock.unwrap_or(LockType::ShareLock);
-        // Optional NO-WAIT on first table
-        if self.check(Kind::NoWait) {
-            self.advance();
-        }
 
         // Everything from here to the block opener is skipped or parsed and
         // dropped: the joined tables and the BY, WHILE and WITH clauses.
@@ -3379,6 +3540,72 @@ impl Parser<'_> {
             },
             tail,
         ))
+    }
+
+    /// The part of a record phrase after its table name, for the first table of
+    /// `FOR EACH` and for each table of `OPEN QUERY`.
+    fn parse_record_clauses(&mut self, header: Header) -> ParseResult<RecordClauses> {
+        let query = header == Header::OpenQuery;
+        // optional FIELDS / EXCEPT phrase
+        self.skip_fields_phrase();
+        if query {
+            self.skip_outer_join();
+        }
+
+        // optional OF clause
+        let of_relation = if self.check(Kind::Of) {
+            self.advance();
+            Some(self.parse_record_name()?)
+        } else {
+            None
+        };
+        self.skip_fields_phrase();
+
+        // The lock, USE-INDEX and NO-PREFETCH may come before or after WHERE, in any order.
+        let mut lock = None;
+        if query {
+            self.skip_outer_join();
+        }
+        let used_index_early = self.parse_record_options(&mut lock)?;
+        if query {
+            self.skip_outer_join();
+        }
+
+        // A query takes no implicit `WHERE`: its own option words would be one.
+        let where_clause = self.parse_for_each_where(used_index_early || query)?;
+
+        if query {
+            self.skip_outer_join();
+        }
+        self.parse_record_options(&mut lock)?;
+        if query {
+            self.skip_outer_join();
+            self.parse_record_options(&mut lock)?;
+        }
+        // Optional NO-WAIT on the table
+        if self.check(Kind::NoWait) {
+            self.advance();
+        }
+        Ok(RecordClauses {
+            of_relation,
+            where_clause,
+            lock,
+        })
+    }
+
+    /// `[LEFT] OUTER-JOIN` of a query's record phrase.
+    fn skip_outer_join(&mut self) {
+        if self.peek_text_eq_ignore_ascii_case("LEFT")
+            && self
+                .peek_nth_non_comment(2)
+                .slice(self.source)
+                .eq_ignore_ascii_case("OUTER-JOIN")
+        {
+            self.advance();
+        }
+        if self.peek_text_eq_ignore_ascii_case("OUTER-JOIN") {
+            self.advance();
+        }
     }
 
     /// Skip zero or more `USE-INDEX [name]` clauses.
@@ -3441,8 +3668,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `OPEN QUERY` stays a skipped statement, so its table phrases are not parsed: read the
-    /// tokens of one and refuse a second lock in a phrase. A phrase ends at a comma outside
+    /// Read the tokens of an `OPEN QUERY`, modelled or not, and refuse a second lock in
+    /// a record phrase. A phrase ends at a comma outside
     /// parentheses; the phrases of a `CAN-FIND` in a `WHERE` sit inside them.
     fn check_open_query_locks(&self, (lo, hi): (usize, usize)) -> ParseResult<()> {
         let mut depth = 0u32;

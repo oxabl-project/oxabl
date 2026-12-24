@@ -289,7 +289,10 @@ pub(crate) fn skipped_statements(program: StmtList, pools: &AstPools) -> Vec<Spa
     struct Skipped(Vec<Span>);
     impl Visitor for Skipped {
         fn statement(&mut self, stmt: &Statement) -> bool {
-            if matches!(stmt.kind, StatementKind::Skipped { .. }) {
+            if matches!(
+                stmt.kind,
+                StatementKind::Skipped { .. } | StatementKind::OpenQuery { .. }
+            ) {
                 self.0.push(stmt.span);
             }
             true

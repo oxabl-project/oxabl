@@ -220,6 +220,18 @@ impl Visitor<'_> {
                 self.walk_exprs(*on_actions);
                 self.walk_block(*body);
             }
+            StatementKind::OpenQuery {
+                records,
+                by,
+                max_rows,
+                ..
+            } => {
+                for record in self.ctx.pools.stmts.query_records(*records) {
+                    self.walk_opt_expr(record.where_clause);
+                }
+                self.walk_exprs(*by);
+                self.walk_opt_expr(*max_rows);
+            }
             StatementKind::Find {
                 key_value,
                 where_clause,

@@ -1,6 +1,6 @@
 use crate::{
     Annotation, AssignList, ExprId, ExprList, HeaderRecordList, Identifier, JoinRecordList, NameId,
-    NodeId, RunArgList, Span, StmtId, StmtList, TypeArgsId,
+    NodeId, QueryRecordList, RunArgList, Span, StmtId, StmtList, TypeArgsId,
 };
 
 /// Preprocessor conditional block, generic over the content type.
@@ -147,6 +147,16 @@ pub enum StatementKind {
         /// The records after the first one: `, EACH t2 ...`.
         joins: JoinRecordList,
         body: StmtList,
+    },
+
+    /// `OPEN QUERY q FOR EACH a ... [BY x] [MAX-ROWS n]`. A head that the
+    /// parser does not model is [`StatementKind::Skipped`].
+    OpenQuery {
+        query: Identifier,
+        records: QueryRecordList,
+        /// The sort expressions of the `BY` and `COLLATE` clauses.
+        by: ExprList,
+        max_rows: Option<ExprId>,
     },
 
     /// FIND statement
@@ -1718,6 +1728,18 @@ pub struct HeaderRecord {
 pub struct JoinRecord {
     /// The name whole, with the span of its text.
     pub name: Identifier,
+    /// The record phrase, from its `EACH`, `FIRST` or `LAST`.
+    pub phrase: Span,
+}
+
+/// One buffer of an `OPEN QUERY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryRecord {
+    /// The name whole, with the span of its text.
+    pub name: Identifier,
+    /// The table of `OF table`.
+    pub of: Option<Identifier>,
+    pub where_clause: Option<ExprId>,
     /// The record phrase, from its `EACH`, `FIRST` or `LAST`.
     pub phrase: Span,
 }

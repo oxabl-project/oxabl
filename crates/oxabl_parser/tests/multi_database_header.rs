@@ -142,7 +142,10 @@ fn a_skipped_statement_keeps_its_first_two_words() {
             "DEFINE NEW SHARED QUERY q FOR acct.",
             [Lead::Define, Lead::Other],
         ),
-        ("OPEN QUERY q FOR EACH acct.", [Lead::Open, Lead::Query]),
+        (
+            "OPEN QUERY q FOR EACH acct SOMETHING-NEW.",
+            [Lead::Open, Lead::Query],
+        ),
         ("INSERT acct.", [Lead::Insert, Lead::Other]),
         (
             "INSERT INTO acct (k) VALUES (1).",

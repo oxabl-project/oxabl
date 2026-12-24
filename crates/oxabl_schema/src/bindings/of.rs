@@ -20,6 +20,7 @@ impl StatementForm {
         match &stmt.kind {
             K::Find { .. } => Find,
             K::ForEach { .. } => ForEach,
+            K::OpenQuery { .. } => OpenQuery,
             K::Create { target: CreateTarget::Handle(_), .. } => CreateHandle,
             K::Create { .. } => Create,
             K::Delete { .. } => Delete,

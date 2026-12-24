@@ -248,7 +248,8 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   it through a path that records nothing (see `lookup_statement_ident` in
   `oxabl_semantic::resolve`) and must not emit a diagnostic for a name that fails to resolve.
 - `may_reference_tables` is `false` on every ordinary unmodelled form. Only the three forms
-  whose grammar names a table set it: `DEFINE QUERY`, `OPEN QUERY`, and `EMPTY TEMP-TABLE`.
+  whose grammar names a table set it: `DEFINE QUERY`, an `OPEN QUERY` head that is not
+  modelled, and `EMPTY TEMP-TABLE`.
   `EMPTY TEMP-TABLE` is the exception to the lexical-harvest rule above: the parser walks its
   grammar token by token, so it contributes exactly the one identifier it knows to be the
   table — never the `TEMP-TABLE` keyword or a trailing `NO-ERROR`. It emitted a recovery
@@ -266,6 +267,12 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
 - The statement's full extent is `Statement.span`; there is no companion `raw_span`.
 - The variant is scaffolding with a scheduled successor (#136): each form that gets
   head-parsed stops emitting `Skipped`.
+
+**`OPEN QUERY` is modelled** as `StatementKind::OpenQuery { query, records, by, max_rows }`. Each `QueryRecord` has the record name, the `OF` table, the `WHERE` expression and the span of its phrase. The record phrase parser is the one of `FOR EACH`, but a query takes no `WHERE` without the keyword. `QUERY-TUNING (...)` is a `skipped_tail`, and the arguments of a `COLLATE` sort phrase are in `by`.
+
+- **Invariant:** a head is modelled only when the parser reads it to the period with no new error. Else the statement is `Skipped`. It ends at the same token in both cases.
+- `oxabl_scope` and the schema bindings read both kinds from their tokens, so a lock or a binding fact does not depend on the kind.
+- The query name declares nothing: `DEFINE QUERY` is still `Skipped`. A query name that does not resolve makes no diagnostic. While a record of the query is a table that oxabl does not know, a bare name that does not resolve makes none either.
 
 **Two forms have left the `Skipped` population, and they left in opposite directions.**
 
@@ -353,7 +360,7 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
 
 **Why `TOUCHED_BY_UNMODELLED_STATEMENT` stays.** #136 asked to remove the flag when nothing sets it. Three sources still set it, so it stays, and each sets it only on the names that it passed over:
 
-- A `Skipped` node: `CHOOSE`, `CALL`, `NEXT-PROMPT`, `UNDERLINE`, `RAW-TRANSFER`, `SYSTEM-DIALOG`, `SYSTEM-HELP`, `DISABLE TRIGGERS`, `LOAD`, `UNLOAD`, `USE`, embedded SQL, `DEFINE QUERY`, `OPEN QUERY`, `EMPTY TEMP-TABLE`, and a head that a head-parsed form cannot read.
+- A `Skipped` node: `CHOOSE`, `CALL`, `NEXT-PROMPT`, `UNDERLINE`, `RAW-TRANSFER`, `SYSTEM-DIALOG`, `SYSTEM-HELP`, `DISABLE TRIGGERS`, `LOAD`, `UNLOAD`, `USE`, embedded SQL, `DEFINE QUERY`, `EMPTY TEMP-TABLE`, and a head that a head-parsed form or `OPEN QUERY` cannot read.
 - `Statement::skipped_tail`: the options of the head-parsed statements.
 - Text of a modelled node that has no expression, such as the options of a `FIND` or `CAN-FIND` and the body of a `DEFINE FRAME`.
 
