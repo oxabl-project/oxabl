@@ -6026,6 +6026,14 @@ impl<'a> ResolveWalker<'a> {
                     &[NamespaceId::Values, NamespaceId::Buffers],
                     mode,
                 );
+                // `BUFFER t` names a record, wherever it stands.
+                if matches!(
+                    self.references.get(expr.id),
+                    Some(Resolution::Unresolved { .. })
+                ) && self.is_buffer_phrase(expr_id)
+                {
+                    self.soften_record_miss_without_schema(expr.id);
+                }
                 // `THIS-OBJECT` in a class body is a value of that class.
                 if self
                     .ctx
@@ -6510,10 +6518,13 @@ impl<'a> ResolveWalker<'a> {
         ) {
             return false;
         }
-        let text = &self.ctx.source.as_bytes()[expr.span.start as usize..expr.span.end as usize];
-        text.get(..6)
-            .is_some_and(|word| word.eq_ignore_ascii_case(b"buffer"))
-            && text.get(6).is_some_and(u8::is_ascii_whitespace)
+        // A tree built by hand can come with no source.
+        let range = expr.span.start as usize..expr.span.end as usize;
+        self.ctx.source.as_bytes().get(range).is_some_and(|text| {
+            text.get(..6)
+                .is_some_and(|word| word.eq_ignore_ascii_case(b"buffer"))
+                && text.get(6).is_some_and(u8::is_ascii_whitespace)
+        })
     }
 
     // ------------------------------------------------------------------

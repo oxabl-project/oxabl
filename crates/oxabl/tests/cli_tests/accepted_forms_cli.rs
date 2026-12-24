@@ -915,3 +915,28 @@ fn an_assign_trigger_defines_its_values() {
     );
     assert_eq!(found, ["2 LINT0001 undefined symbol `m`"]);
 }
+
+/// `BUFFER t` names a record, so with no schema an unknown name there may be a
+/// table, as in `FIND`.
+#[test]
+fn a_buffer_argument_needs_no_schema() {
+    no_findings(
+        "procedure p:\n\
+         \x20 define parameter buffer b for customer.\n\
+         end procedure.\n\
+         function f returns logical (buffer b for customer):\n\
+         \x20 return available b.\n\
+         end function.\n\
+         run p (buffer customer).\n\
+         message f(buffer customer) buffer customer:name buffer db.customer:name.\n",
+    );
+    assert_eq!(
+        findings(
+            "function f returns logical (input c as character):\n\
+             \x20 return c = \"\".\n\
+             end function.\n\
+             message f(customer).\n"
+        ),
+        ["4 LINT0001 undefined symbol `customer`"]
+    );
+}
