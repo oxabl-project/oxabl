@@ -8,6 +8,7 @@ use oxabl_workspace::{FileSystem, InMemoryFileSystem, PreprocessorConfig};
 
 mod comment_places;
 mod completeness;
+mod conditions;
 mod determinism;
 mod doc_comments;
 mod include;
@@ -17,6 +18,7 @@ mod scaling;
 mod schema;
 mod surface;
 mod tables;
+mod units;
 
 const ROOT: &str = if cfg!(windows) { "C:\\w" } else { "/w" };
 

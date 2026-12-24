@@ -85,10 +85,7 @@ fn a_comment_after_a_parameter_list_documents_no_parameter() {
 
 #[test]
 fn a_comment_directly_after_the_colon_is_first_in_the_body() {
-    let model = model(&[(
-        "src/p.p",
-        "procedure p:/* Does p. */\nend procedure.\n",
-    )]);
+    let model = model(&[("src/p.p", "procedure p:/* Does p. */\nend procedure.\n")]);
     let doc = &routine(program(&model, "src/p.p"), "p").doc;
     assert_eq!(summary(doc), Some("Does p."));
 }
