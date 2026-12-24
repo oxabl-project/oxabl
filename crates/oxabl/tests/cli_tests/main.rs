@@ -28,7 +28,6 @@ mod check_include_spelling;
 mod check_lex_parse_counts;
 mod check_producer_prefilter;
 mod check_producer_scan;
-mod check_read_counts;
 #[cfg(debug_assertions)]
 mod check_scope_search;
 mod check_sem0001;
@@ -117,6 +116,7 @@ mod quick_fix_using_cli;
 mod quick_fixes_json_cli;
 mod quoted_class_name_cli;
 mod rcode_cli;
+mod read_counts;
 mod related_cli;
 // The scripts need a POSIX shell.
 #[cfg(unix)]

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use oxabl_pipeline::usage::{FileUsage, UsageIndex};
 use oxabl_pipeline::{AnalysedPart, LintPipeline, PipelineConfig, ReverseGraph, SharedFacts};
+use oxabl_workspace::{CachedFileSystem, FileSystem};
 
 /// What a walk gives: the usage rows, and the dependency graph of the same
 /// analyses (the sequence edges and the dependents of each table).
@@ -24,13 +25,14 @@ struct Analysed {
 /// The usage index of `files`: each file is analysed once, on `jobs` threads,
 /// and a file that gave no rows is a gap of every table.
 pub fn build_index(config: &PipelineConfig, files: &[PathBuf], jobs: usize) -> UsageIndex {
-    index_of(&analyse(config, files, jobs))
+    let fs = CachedFileSystem::new(config.file_system());
+    index_of(&analyse(config, &fs, files, jobs))
 }
 
 /// [`build_index`], and the dependency graph of the same analyses.
 pub fn build_walk(config: &PipelineConfig, files: &[PathBuf], jobs: usize) -> Walk {
-    let analysed = analyse(config, files, jobs);
-    let fs = config.file_system();
+    let fs = CachedFileSystem::new(config.file_system());
+    let analysed = analyse(config, &fs, files, jobs);
     let graph = ReverseGraph::from_parts(
         &LintPipeline::new(config, &fs),
         &analysed.files,
@@ -42,19 +44,23 @@ pub fn build_walk(config: &PipelineConfig, files: &[PathBuf], jobs: usize) -> Wa
     }
 }
 
-fn analyse(config: &PipelineConfig, files: &[PathBuf], jobs: usize) -> Analysed {
+fn analyse(
+    config: &PipelineConfig,
+    fs: &dyn FileSystem,
+    files: &[PathBuf],
+    jobs: usize,
+) -> Analysed {
     let files: Vec<PathBuf> = files
         .iter()
         .map(|file| std::path::absolute(file).unwrap_or_else(|_| file.clone()))
         .collect();
-    let fs = config.file_system();
-    let producers = LintPipeline::new(config, &fs).deferred_producers(&files, jobs);
+    let producers = LintPipeline::new(config, fs).deferred_producers(&files, jobs);
     let facts = SharedFacts::default();
     let parts = ReverseGraph::analyse_parts(
         &files,
         jobs,
         || {
-            LintPipeline::new(config, &fs)
+            LintPipeline::new(config, fs)
                 .with_deferred_producers(&producers)
                 .with_shared_facts(&facts)
                 .with_usage(true)

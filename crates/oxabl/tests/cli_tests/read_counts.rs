@@ -58,6 +58,28 @@ fn workspace(dir: &Path) {
 }
 
 #[test]
+fn effects_reads_an_include_of_many_programs_once() {
+    let tmp = TempDir::new().unwrap();
+    workspace(tmp.path());
+    fs::write(tmp.path().join("app.df"), "ADD TABLE \"item\"\n").unwrap();
+    let args = [
+        "effects",
+        "--index-report",
+        "--schema",
+        "app.df",
+        "-j",
+        "8",
+        "src",
+    ];
+    let (reads, stdout) = counted(tmp.path(), &args, "fs.read", "shared.i");
+    assert!(
+        !stdout.is_empty(),
+        "the fixture must give a report: {stdout}"
+    );
+    assert_eq!(reads, 1, "reads of the include");
+}
+
+#[test]
 fn check_reads_an_include_of_many_programs_once() {
     let tmp = TempDir::new().unwrap();
     workspace(tmp.path());
