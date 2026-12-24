@@ -56,6 +56,7 @@ comes from who wrote it (the oxabl-cache design), not from a comparison.
 | Compile key | `oxabl 2026-12 compile key v2` |
 | Environment identity | `oxabl 2026-12 compile environment v2` |
 | Schema identity | `oxabl 2026-11 schema image v3` |
+| Digest of the stored names of a schema (no key holds it) | `oxabl 2026-12 schema names v1` |
 | Class signature | `oxabl 2026-12 class signature v1` |
 
 A change to this specification that changes any encoded byte uses new context strings.
@@ -1420,7 +1421,7 @@ program, the context string of the schema identity, the form of the digest (piec
 framing version) and the first line of `$DLC/version`. A stored image whose binding differs
 in any field is void. A change between the two passes stores nothing, so the next build
 images again. The file holds the entries of each image, and oxabl hashes them again on load:
-an entry that does not give the stored identity voids the image.
+an entry that does not give the stored identity voids the image. It also holds the [names](worker-protocol.md#schema-image) of each table with their digest, which the identity does not hold: names that do not give the stored digest void the image too.
 
 **At the start.** A raw pass over every database. A database whose digest and binding equal
 the stored ones takes the stored image and identity. Every other database is imaged: no

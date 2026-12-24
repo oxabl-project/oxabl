@@ -24,9 +24,30 @@ mod drift;
 mod multi_database;
 #[path = "multi_database_changes.rs"]
 mod multi_database_changes;
+#[path = "names.rs"]
+mod names;
 #[path = "print.rs"]
 mod print;
 #[path = "test_databases.rs"]
 mod test_databases;
 #[path = "workers.rs"]
 pub(crate) mod workers;
+
+/// The `[build.scratch]` section of the two scratch commands.
+fn scratch_section() -> String {
+    let list = |name: &str| {
+        let value = crate::var(name);
+        let items: Vec<String> = serde_json::from_str(&value)
+            .unwrap_or_else(|error| panic!("{name} is a JSON array of strings: {error}"));
+        items
+            .iter()
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "[build.scratch]\ncreate = [{}]\ncommand = [{}]\n",
+        list("OXABL_OPENEDGE_SCRATCH_CREATE"),
+        list("OXABL_OPENEDGE_SCRATCH_COMMAND"),
+    )
+}

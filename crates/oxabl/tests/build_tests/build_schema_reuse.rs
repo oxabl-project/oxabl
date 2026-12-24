@@ -218,6 +218,76 @@ fn a_stored_image_whose_entries_do_not_give_its_identity_is_void() {
     assert!(!reused(&report(&workspace)));
 }
 
+/// The store keeps what a source file can call a part of the schema: the names
+/// of the tables, fields and sequences, and the ABL texts of the schema. A
+/// long text comes from the worker in pieces.
+#[test]
+fn the_stored_image_keeps_the_names_and_texts_of_the_schema() {
+    let long = format!(
+        "CAN-FIND(country WHERE country.code = \"{}\")",
+        "x".repeat(4500)
+    );
+    let mut records = records();
+    records[1].push("_valexp=name <> \"\"".to_string());
+    records[2].push(format!("_valexp={long}"));
+    records[2].push("_view-as=view-as fill-in".to_string());
+    records[2].push("_help=no name of anything".to_string());
+    let more: Vec<Vec<String>> = serde_json::from_str(
+        r#"[["table","zone"],["field","zone","code","_valexp=?","_view-as="],["sequence","next-num"]]"#,
+    )
+    .unwrap();
+    records.extend(more);
+    let workspace = workspace(2);
+    workspace.set_environment(&env_with_schema(records));
+
+    report(&workspace);
+
+    let stored: Value = serde_json::from_str(&workspace.read(STORE)).unwrap();
+    let image = &stored["databases"][0];
+    assert_eq!(
+        image["tables"],
+        serde_json::json!([
+            {
+                "name": "customer",
+                "fields": ["name"],
+                "expressions": ["name <> \"\"", long, "view-as fill-in"],
+            },
+            { "name": "zone", "fields": ["code"], "expressions": [] },
+        ])
+    );
+    let sequences: Vec<&str> = image["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "sequence")
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(sequences, ["next-num"]);
+    assert!(reused(&report(&workspace)), "the names read back as stored");
+}
+
+/// The identity does not hold the names, so their own digest guards them.
+#[test]
+fn a_stored_image_whose_names_were_changed_is_void() {
+    for change in ["name", "field", "expression"] {
+        let mut records = records();
+        records[1].push("_valexp=name <> \"\"".to_string());
+        let workspace = workspace(1);
+        workspace.set_environment(&env_with_schema(records));
+        report(&workspace);
+        let mut stored: Value = serde_json::from_str(&workspace.read(STORE)).unwrap();
+        let table = &mut stored["databases"][0]["tables"][0];
+        match change {
+            "name" => table["name"] = Value::from("custome"),
+            "field" => table["fields"] = serde_json::json!([]),
+            _ => table["expressions"] = serde_json::json!([]),
+        }
+        workspace.write(STORE, &stored.to_string());
+
+        assert!(!reused(&report(&workspace)), "another {change}");
+    }
+}
+
 #[test]
 fn another_connection_or_openedge_version_images_again() {
     for (name, value) in [("guid", "guid-other"), ("physical", "/elsewhere/ledger")] {

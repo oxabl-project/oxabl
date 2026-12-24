@@ -8,10 +8,11 @@ use serde_json::{Value, json};
 use super::encode::SCHEMA_CONTEXT;
 use super::raw_digest::form;
 use super::schema_image::{SchemaEntry, SchemaImage};
+use crate::schema_use::TableNames;
 
 /// The file in the state directory.
 pub const FILE: &str = "schema-images.json";
-const FORMAT: u64 = 1;
+const FORMAT: u64 = 2;
 
 /// What a stored image is bound to. A stored image whose binding differs in
 /// any field from the build's is void.
@@ -59,6 +60,15 @@ fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value.get(name)?.as_str()
 }
 
+fn texts(value: &Value, name: &str) -> Option<Vec<String>> {
+    value
+        .get(name)?
+        .as_array()?
+        .iter()
+        .map(|text| Some(text.as_str()?.to_string()))
+        .collect()
+}
+
 fn parse(value: &Value) -> Option<StoredImage> {
     let binding = Binding {
         ldb: text(value, "ldb")?.to_string(),
@@ -82,9 +92,24 @@ fn parse(value: &Value) -> Option<StoredImage> {
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    let image = SchemaImage::new(binding.ldb.clone(), entries);
-    // A file that was changed by hand or cut short gives another identity.
-    if image.identity().to_hex().as_str() != text(value, "identity")? {
+    let tables = value
+        .get("tables")?
+        .as_array()?
+        .iter()
+        .map(|table| {
+            Some(TableNames {
+                name: text(table, "name")?.to_string(),
+                fields: texts(table, "fields")?,
+                expressions: texts(table, "expressions")?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let image = SchemaImage::new(binding.ldb.clone(), entries, tables);
+    // A file that was changed by hand or cut short gives another identity, or
+    // another digest of the names.
+    if image.identity().to_hex().as_str() != text(value, "identity")?
+        || image.names_digest().to_hex().as_str() != text(value, "names_digest")?
+    {
         return None;
     }
     Some(StoredImage {
@@ -95,7 +120,7 @@ fn parse(value: &Value) -> Option<StoredImage> {
 }
 
 /// The stored images; none when the file is absent, unreadable or of
-/// another format, or an entry does not parse or hash to its identity.
+/// another format, or an image does not parse or hash to its digests.
 pub fn load(path: &Path) -> Vec<StoredImage> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
@@ -137,6 +162,12 @@ pub fn save(path: &Path, images: &[StoredImage]) -> std::io::Result<()> {
                 "openedge": b.openedge,
                 "raw": stored.raw,
                 "identity": stored.image.identity().to_hex().to_string(),
+                "names_digest": stored.image.names_digest().to_hex().to_string(),
+                "tables": stored.image.names.tables.iter().map(|table| json!({
+                    "name": table.name,
+                    "fields": table.fields,
+                    "expressions": table.expressions,
+                })).collect::<Vec<_>>(),
                 "entries": stored.image.entries.iter().map(|entry| json!({
                     "kind": entry.kind,
                     "name": entry.name,

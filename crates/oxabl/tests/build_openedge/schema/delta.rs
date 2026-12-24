@@ -29,7 +29,7 @@ use oxabl_schema::{
 
 use crate::common::openedge::Target;
 use crate::common::openedge::compile::{Compile, Options, compile_workspace_with};
-use crate::{setup, var};
+use crate::setup;
 
 /// Long enough for a load of a small schema and a dump.
 const TIMEOUT: Duration = Duration::from_secs(600);
@@ -38,28 +38,11 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 /// not load.
 const CODEPAGE: &str = "iso8859-1";
 
-fn json_list(name: &str) -> Vec<String> {
-    serde_json::from_str(&var(name))
-        .unwrap_or_else(|error| panic!("{name} is a JSON array of strings: {error}"))
-}
-
 fn scratch_workspace(target: &Target) -> Compile {
-    let quote = |items: Vec<String>| {
-        items
-            .iter()
-            .map(|item| format!("{item:?}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let extra = format!(
-        "[build.scratch]\ncreate = [{}]\ncommand = [{}]\n",
-        quote(json_list("OXABL_OPENEDGE_SCRATCH_CREATE")),
-        quote(json_list("OXABL_OPENEDGE_SCRATCH_COMMAND")),
-    );
     compile_workspace_with(
         target,
         Options {
-            extra,
+            extra: super::scratch_section(),
             workers: 1,
             ..Options::default()
         },

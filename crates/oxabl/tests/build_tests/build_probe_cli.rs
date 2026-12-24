@@ -553,8 +553,15 @@ fn a_share_without_the_system_entry_fails_the_build() {
 
 #[test]
 fn a_bad_schema_entry_or_a_wrong_schema_end_loses_the_worker() {
-    let records = vec![vec!["db".to_string(), "_db-type=PROGRESS".to_string()]];
+    let records = [
+        vec!["db", "_db-type=PROGRESS"],
+        vec!["table", "customer"],
+        vec!["field", "customer", "name"],
+    ]
+    .map(|record| record.into_iter().map(str::to_string).collect::<Vec<_>>())
+    .to_vec();
     for (fault, expected) in [
+        ("lost-name", "says 1 names; oxabl read 0"),
         ("duplicate-entry", "appears twice"),
         ("bad-hash", "bad hash"),
         ("bad-count", "SCHEMA-END"),

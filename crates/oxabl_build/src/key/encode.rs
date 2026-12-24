@@ -6,6 +6,8 @@ pub const ENVIRONMENT_CONTEXT: &str = "oxabl 2026-12 compile environment v2";
 pub const KEY_CONTEXT: &str = "oxabl 2026-12 compile key v2";
 /// Context string of the schema identity.
 pub const SCHEMA_CONTEXT: &str = "oxabl 2026-11 schema image v3";
+/// Context string of the digest that guards the stored names of a schema.
+pub const SCHEMA_NAMES_CONTEXT: &str = "oxabl 2026-12 schema names v1";
 
 /// Builds a byte string from length-prefixed primitives.
 #[derive(Default)]

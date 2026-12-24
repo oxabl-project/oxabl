@@ -15,6 +15,7 @@ DEFINE VARIABLE gcSafe     AS CHARACTER NO-UNDO.
 DEFINE VARIABLE giCount    AS INTEGER   NO-UNDO.
 DEFINE VARIABLE giEntries  AS INTEGER   NO-UNDO.
 DEFINE VARIABLE giTables   AS INTEGER   NO-UNDO.
+DEFINE VARIABLE giNames    AS INTEGER   NO-UNDO.
 DEFINE VARIABLE giPart     AS INTEGER   NO-UNDO.
 DEFINE VARIABLE giParts    AS INTEGER   NO-UNDO.
 DEFINE VARIABLE glQuit     AS LOGICAL   NO-UNDO.
@@ -645,8 +646,9 @@ PROCEDURE finishEntry:
     RUN appendLong(INPUT-OUTPUT glcText, INPUT-OUTPUT giLong, gcBuf).
     cSha = LOWER(HEX-ENCODE(MESSAGE-DIGEST("SHA-256", glcText))).
     RUN sendLine("SENT" + gcTab + toWire(gcLdb) + gcTab + pcKind + gcTab + toWire(pcName)
-                 + gcTab + intText(giRecords) + gcTab + cSha).
+                 + gcTab + intText(giRecords) + gcTab + cSha + gcTab + intText(giNames)).
     giEntries = giEntries + 1.
+    giNames = 0.
     glcText = "".
     giLong = 0.
     gcBuf = "".
@@ -779,8 +781,37 @@ PROCEDURE ptrIndex:
     RUN addPtr(ghBuf[3], "index/" + bv(ghBuf[1], "_File-Name") + "/" + bv(ghBuf[3], "_Index-Name")).
 END PROCEDURE.
 
+/* One name or one ABL text of the table being imaged, which the compile key
+   needs as text: its hash says only that it changed. A long text goes in
+   pieces, and pcMore is 1 while the next line goes on with it. */
+PROCEDURE sendName:
+    DEFINE INPUT PARAMETER pcKind AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER phBuf  AS HANDLE    NO-UNDO.
+    DEFINE INPUT PARAMETER pcName AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE lcValue AS LONGCHAR  NO-UNDO.
+    DEFINE VARIABLE cText   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE iLen    AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iPos    AS INTEGER   NO-UNDO INITIAL 1.
+
+    lcValue = phBuf:BUFFER-FIELD(pcName):BUFFER-VALUE.
+    IF lcValue = ? THEN RETURN.
+    iLen = LENGTH(lcValue, "CHARACTER").
+    DO WHILE iPos <= iLen:
+        cText = SUBSTRING(lcValue, iPos, 2000, "CHARACTER").
+        iPos = iPos + 2000.
+        RUN sendLine("NAME" + gcTab + toWire(gcLdb) + gcTab + toWire(bv(ghBuf[1], "_File-Name"))
+                     + gcTab + pcKind + gcTab + (IF iPos <= iLen THEN "1" ELSE "0")
+                     + gcTab + toWire(cText)).
+        giNames = giNames + 1.
+    END.
+END PROCEDURE.
+
 PROCEDURE textField:
     RUN putRecord("field", bv(ghBuf[1], "_File-Name") + CHR(1) + bv(ghBuf[2], "_Field-Name"), 2).
+    RUN sendName("field", ghBuf[2], "_Field-Name").
+    RUN sendName("text", ghBuf[2], "_Valexp").
+    RUN sendName("text", ghBuf[2], "_View-As").
 END PROCEDURE.
 
 PROCEDURE textIndexField:
@@ -829,6 +860,7 @@ PROCEDURE imageTable:
     RUN scanKind(2, "WHERE bK2._File-Recid" + cWhere, "", "ptrField").
     RUN scanKind(3, "WHERE bK3._File-Recid" + cWhere, "", "ptrIndex").
     RUN putRecord("table", bv(ghBuf[1], "_File-Name"), 1).
+    RUN sendName("text", ghBuf[1], "_Valexp").
     RUN scanKind(2, "WHERE bK2._File-Recid" + cWhere, "BY bK2._Field-Name", "textField").
     RUN scanKind(3, "WHERE bK3._File-Recid" + cWhere, "BY bK3._Index-Name", "textIndex").
     RUN scanKind(5, "WHERE bK5._File-Recid" + cWhere, "BY bK5._Event", "textTableTrigger").
@@ -887,6 +919,7 @@ PROCEDURE schemaImage:
     giParts = piParts.
     giEntries = 0.
     giTables = 0.
+    giNames = 0.
     glcText = "".
     giLong = 0.
     gcBuf = "".

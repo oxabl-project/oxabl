@@ -395,6 +395,17 @@ pub enum Reply {
         name: Vec<u8>,
         records: String,
         sha256: String,
+        /// The number of `NAME` lines that came for this entry.
+        names: String,
+    },
+    /// A piece of one name or ABL text of a table, before the table's `SENT`.
+    Name {
+        ldb: Vec<u8>,
+        table: Vec<u8>,
+        kind: String,
+        /// `1` while the next line goes on with the same text.
+        more: String,
+        text: Vec<u8>,
     },
     /// One time stamp of an answer to `STAMPS`.
     Stamp {
@@ -587,14 +598,25 @@ impl Reply {
                     stamp: take(&mut fields),
                 })
             }
-            "SENT" => {
+            "NAME" => {
                 expect(5, &fields)?;
+                Ok(Reply::Name {
+                    ldb: take(&mut fields),
+                    table: take(&mut fields),
+                    kind: ascii(&take(&mut fields))?,
+                    more: ascii(&take(&mut fields))?,
+                    text: take(&mut fields),
+                })
+            }
+            "SENT" => {
+                expect(6, &fields)?;
                 Ok(Reply::Sent {
                     ldb: take(&mut fields),
                     kind: ascii(&take(&mut fields))?,
                     name: take(&mut fields),
                     records: ascii(&take(&mut fields))?,
                     sha256: ascii(&take(&mut fields))?,
+                    names: ascii(&take(&mut fields))?,
                 })
             }
             "STAMP" => {

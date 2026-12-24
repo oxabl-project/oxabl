@@ -22,13 +22,13 @@ pub use files::{FileUse, FileWords, ValueEnds, file_words};
 pub use sources::{Sources, sources};
 
 /// The names of one connected database.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DatabaseNames {
     pub tables: Vec<TableNames>,
     pub sequences: Vec<String>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TableNames {
     pub name: String,
     pub fields: Vec<String>,
