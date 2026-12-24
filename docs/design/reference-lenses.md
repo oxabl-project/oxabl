@@ -314,6 +314,8 @@ A table that the search keeps for the files it has analysed has the last two cos
 
 The units of one search share the outlines of the files that they name (`SearchOutlines`). An outline is kept by the path and by the text that it was made of: a unit that reads another text (an open buffer, an edit during the search, another expansion of the file) makes its own. Only the outlines are shared. Each unit still reads and expands a declaring file itself and places the declarations with its own source map. The outlines go away with the search, and one search keeps outlines of at most 32 MiB of text.
 
+A unit that many names are searched in scans its text for the first of them only. Then it builds a table of its words, once: one for the places of a name, which the search of a name that is always written whole asks (after 12 names), and one for the statements that the parser skips (after 4 names). Building a table costs about as much as those scans, so a search of few names builds none. A name that is not one word (a program path) always scans. The tables answer as the scans do (`references/words.rs` compares them over many short texts).
+
 ## The client asks again
 
 A client asks again for the lenses of a file only when that file changes. A

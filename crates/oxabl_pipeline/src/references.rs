@@ -34,6 +34,7 @@ use crate::rename::without_comments;
 use crate::schema_document::{SchemaObject, object_sequence, object_table};
 
 mod builtin;
+mod words;
 use crate::{
     BlockingFile, GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject,
     Target, format_blocking_files,
@@ -1290,6 +1291,8 @@ pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
 pub struct ReferenceMemo {
     /// By site, once resolved.
     pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
+    /// Where names are written in the text of the unit.
+    words: words::UnitWords,
     /// By site, the last letter of its text ([`last_letter`]).
     last_letters: Vec<u8>,
     /// The sites that a built-in type or member resolves, once asked for.
@@ -1722,7 +1725,7 @@ impl Navigation<'_, '_> {
         if let Some(gap) = self.recovered_gap() {
             gaps.push(gap);
         }
-        let unmodelled = self.named_in_unmodelled_text(referent).or_else(|| {
+        let unmodelled = self.named_in_unmodelled_text(referent, memo).or_else(|| {
             self.named_by_unmodelled_statement(referent)
                 .then(|| root.clone())
         });
@@ -1843,17 +1846,20 @@ impl Navigation<'_, '_> {
     /// not always written whole (a field, a table, a buffer), a word that is a
     /// prefix of the name, three letters or more, counts: a field can be
     /// abbreviated.
-    fn named_in_unmodelled_text(&self, referent: &Referent) -> Option<PathBuf> {
-        self.model
-            .semantic
-            .symbols
-            .unmodelled_spans()
-            .iter()
-            .find(|span| {
-                self.text(**span)
-                    .is_some_and(|text| holds_name(text, &referent.name, !referent.whole_name))
-            })
-            .map(|span| self.file_of_text(*span))
+    fn named_in_unmodelled_text(
+        &self,
+        referent: &Referent,
+        memo: &mut ReferenceMemo,
+    ) -> Option<PathBuf> {
+        let spans = self.model.semantic.symbols.unmodelled_spans();
+        if spans.is_empty() {
+            return None;
+        }
+        let texts = spans.iter().map(|span| self.text(*span));
+        let first = memo
+            .words
+            .first_skipped(texts, &referent.name, !referent.whole_name)?;
+        Some(self.file_of_text(spans[first]))
     }
 
     /// The occurrences of `referent`, how many sites named it in text that
@@ -1893,7 +1899,7 @@ impl Navigation<'_, '_> {
         // A site whose text does not hold the name cannot name a referent
         // that is always written whole: no resolution needed.
         let written = (referent.whole_name && !referent.name.is_empty())
-            .then(|| Written::of(&self.expanded.text, &referent.name));
+            .then(|| memo.words.written(&self.expanded.text, &referent.name));
         for (at, site) in symbols.sites().iter().enumerate() {
             if written
                 .as_ref()
@@ -3051,12 +3057,11 @@ impl Written {
 /// name with a character that no word holds (a program path) is looked for as
 /// text.
 fn holds_name(text: &str, name: &str, abbreviated: bool) -> bool {
-    let word_char = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '#' | '$' | '%' | '&');
-    if !name.chars().all(word_char) {
+    if !name.chars().all(words::is_word_char) {
         return contains_folded(text, name);
     }
     code_outside_strings(text).any(|code| {
-        code.split(|c: char| !word_char(c)).any(|word| {
+        code.split(|c: char| !words::is_word_char(c)).any(|word| {
             word.eq_ignore_ascii_case(name)
                 || (abbreviated
                     && word.len() >= 3

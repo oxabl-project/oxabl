@@ -87,6 +87,10 @@ pub const SUMMARY_EFFECTS: &str = "effects.summary_analysis";
 /// with fixes that another root includes.
 pub const INCLUDED_ROOT_RESOLVED: &str = "check.included_root_resolved";
 
+/// The event of one scan of a text of a unit for one name, in a references
+/// search of `oxabl_pipeline`.
+pub const NAME_SCAN: &str = "references.name_scan";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;
