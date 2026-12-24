@@ -1311,8 +1311,8 @@ uri = "/api/{name}/{id}"
 methods = ["PUT", "GET", "PUT"]
 
 [[routes.convention]]
-program = "web/{path}.p"
-uri = "/legacy/{path}"
+program = "web/{file_path}.p"
+uri = "/legacy/{file_path}"
 "#;
         let routes = WorkspaceConfig::from_toml(toml).unwrap().routes;
         assert_eq!(routes.handlers, [PathBuf::from("web")]);
@@ -1348,6 +1348,7 @@ uri = "/legacy/{path}"
             ("class = \"a.{n}*\"\nuri = \"/{n}\"", "not understood"),
             ("class = \"a.{n}{m}\"\nuri = \"/{n}\"", "not understood"),
             ("class = \"a.{}\"\nuri = \"/{n}\"", "not understood"),
+            ("class = \"a.{n-m}\"\nuri = \"/{n-m}\"", "not understood"),
             ("class = \"a.{n}\"\nuri = \"/x\"", "once"),
             ("class = \"a.{n}\"\nuri = \"/{n}/{n}\"", "once"),
             ("class = \"a.{n}\"\nuri = \"x/{n}\"", "start with `/`"),

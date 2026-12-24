@@ -80,8 +80,9 @@ mod tests {
         let dir = held.path();
         let file = dir.join("a.txt");
         std::fs::write(&file, "héllo").unwrap();
-        assert_eq!(read_bytes(&file, 100).unwrap(), "héllo".as_bytes());
-        assert!(read_bytes(&file, 3).unwrap_err().contains("longer"));
+        // Six bytes: the limit itself is read and one byte over it is not.
+        assert_eq!(read_bytes(&file, 6).unwrap(), "héllo".as_bytes());
+        assert!(read_bytes(&file, 5).unwrap_err().contains("longer"));
         // A directory is refused on every system. Unix opens it and finds it is not a regular
         // file; Windows does not open a directory as a file at all.
         let why = read_bytes(dir, 100).unwrap_err();
@@ -104,5 +105,37 @@ mod tests {
             std::os::unix::fs::symlink(&file, &link).unwrap();
             assert!(read_bytes(&link, 100).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_open_refuses_a_link() {
+        let held = tempfile::tempdir().unwrap();
+        let file = held.path().join("a.txt");
+        let link = held.path().join("link");
+        std::fs::write(&file, "x").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(open_for_check(&file).is_ok());
+        assert!(open_for_check(&link).is_err());
+    }
+
+    // A FIFO does not exist on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_with_no_writer_is_refused_and_not_waited_for() {
+        let held = tempfile::tempdir().unwrap();
+        let fifo = held.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        // An open that waits for a writer never returns, so the read runs on a thread that is
+        // left behind when it fails.
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let asked = fifo.clone();
+        std::thread::spawn(move || {
+            let _sent = sender.send(read_bytes(&asked, 100));
+        });
+        let answer = receiver.recv_timeout(std::time::Duration::from_secs(60));
+        let why = answer.expect("the open waited for a writer").unwrap_err();
+        assert!(why.contains("not a regular file"), "{why}");
     }
 }
