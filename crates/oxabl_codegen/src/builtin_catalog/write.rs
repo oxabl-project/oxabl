@@ -3,8 +3,10 @@
 use super::dump::{
     Access, Data, Extent, Flags, MemberKind, Mode, Node, Param, Reflected, Ty, fail, fold,
 };
+use super::merge::Release;
+use oxabl_codegen::is_net_name;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const INDENT_ITEM: &str = "      ";
 const INDENT_KEY: &str = "     ";
@@ -14,6 +16,8 @@ const INDENT_KEY: &str = "     ";
 pub struct Context<'a> {
     pub names: &'a HashMap<String, String>,
     pub type_params: &'a [String],
+    /// The other installation that the dump is of.
+    pub source: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -113,6 +117,8 @@ struct EnumJson<'a> {
 #[derive(Serialize)]
 struct HeadJson {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
     kind: &'static str,
     documented: bool,
     complete: bool,
@@ -132,6 +138,8 @@ struct NotLoadedJson<'a> {
     name: &'a str,
     not_loaded: u32,
     complete: bool,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    tried: &'a [String],
 }
 
 /// One item of a section with the key it sorts by.
@@ -141,12 +149,14 @@ struct Item {
     json: String,
 }
 
-pub fn not_loaded_text(name: &str, number: u32) -> Result<String, String> {
+/// `tried` names the other installations on which the type does not load either.
+pub fn not_loaded_text(name: &str, number: u32, tried: &[String]) -> Result<String, String> {
     json(&NotLoadedJson {
         name,
         not_loaded: number,
         // The members of a type that does not load are unknown.
         complete: false,
+        tried,
     })
     .map(|text| format!("    {text}"))
 }
@@ -168,6 +178,7 @@ pub fn type_text(ctx: &Context, head: Head, t: &Reflected) -> Result<String, Str
     let line = t.line;
     let head = HeadJson {
         name: spelled(ctx, line, &t.name)?,
+        source: ctx.source.map(str::to_string),
         kind: t.kind.word(),
         documented: head.documented,
         complete: head.complete,
@@ -345,10 +356,12 @@ fn sorted_texts(
     Ok(texts)
 }
 
-/// The catalog spelling of a class name; a name with no catalog type is an error.
+/// The catalog spelling of a class name. A .NET type is not in the catalog and is written as the
+/// runtime gives it; any other name with no catalog type is an error.
 fn spelled(ctx: &Context, line: usize, name: &str) -> Result<String, String> {
     match ctx.names.get(&fold(name)) {
         Some(spelling) => Ok(spelling.clone()),
+        None if is_net_name(name) => Ok(name.to_string()),
         None => fail(
             line,
             format!("the class name `{name}` names no catalog type"),
@@ -395,14 +408,24 @@ fn ty_text(ctx: &Context, line: usize, ty: &Ty) -> Result<String, String> {
 }
 
 /// The whole file.
-pub fn file_text(openedge: &str, proversion: &str, types: &[String]) -> Result<String, String> {
+pub fn file_text(
+    openedge: &str,
+    proversion: &str,
+    sources: &BTreeMap<String, Release>,
+    types: &[String],
+) -> Result<String, String> {
     let list = if types.is_empty() {
         "[]".to_string()
     } else {
         format!("[\n{}\n  ]", types.join(",\n"))
     };
+    let sources = if sources.is_empty() {
+        String::new()
+    } else {
+        format!("\n  \"sources\": {},", json(sources)?)
+    };
     Ok(format!(
-        "{{\n  \"format\": 1,\n  \"openedge\": {},\n  \"proversion\": {},\n  \"types\": {list}\n}}\n",
+        "{{\n  \"format\": 1,\n  \"openedge\": {},\n  \"proversion\": {},{sources}\n  \"types\": {list}\n}}\n",
         json(&openedge)?,
         json(&proversion)?,
     ))

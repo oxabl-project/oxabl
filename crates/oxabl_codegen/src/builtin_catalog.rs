@@ -9,11 +9,13 @@
 mod dump;
 mod filter;
 mod generic;
+mod merge;
 mod write;
 
 pub(crate) use dump::MAX_DUMP_BYTES;
 use dump::{Form, Group, Outcome, Reflected, base_of, fail, fold};
 use filter::{Dropped, Filtered, Pages};
+use oxabl_codegen::is_net_name;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ pub fn run_builtin_catalog(args: &[String]) -> Result<(), String> {
     let mut dump_path = None;
     let mut out_path = PathBuf::from(CATALOG_PATH);
     let mut crawl_path = PathBuf::from(crate::progress_docs::BUILTIN_CLASSES_JSON);
+    let mut source = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -37,6 +40,10 @@ pub fn run_builtin_catalog(args: &[String]) -> Result<(), String> {
             "--crawl" => {
                 i += 1;
                 crawl_path = PathBuf::from(args.get(i).ok_or("`--crawl` needs a value")?);
+            }
+            "--source" => {
+                i += 1;
+                source = Some(args.get(i).ok_or("`--source` needs a value")?.as_str());
             }
             other if other.starts_with("--") => return Err(format!("unknown option `{other}`")),
             other if dump_path.is_none() => dump_path = Some(PathBuf::from(other)),
@@ -53,6 +60,7 @@ pub fn run_builtin_catalog(args: &[String]) -> Result<(), String> {
         &dump_path.display().to_string(),
         &root.join(&out_path),
         &root.join(&crawl_path),
+        source,
     )
 }
 
@@ -66,34 +74,66 @@ pub(crate) fn check_dump(text: &str) -> Result<(), String> {
 pub(crate) fn import(text: &str, label: &str, out: &Path) -> Result<(), String> {
     let crawl =
         crate::progress_docs::workspace_root().join(crate::progress_docs::BUILTIN_CLASSES_JSON);
-    import_with(text, label, out, &crawl)
+    import_with(text, label, out, &crawl, None)
 }
 
-fn import_with(text: &str, label: &str, out: &Path, crawl: &Path) -> Result<(), String> {
+fn import_with(
+    text: &str,
+    label: &str,
+    out: &Path,
+    crawl: &Path,
+    source: Option<&str>,
+) -> Result<(), String> {
+    if let Some(name) = source.filter(|name| !is_source_name(name)) {
+        return Err(format!(
+            "the source `{name}` is not a word of letters, digits and `-`"
+        ));
+    }
     let pages = Pages::read(crawl)?;
-    let catalog = build(text, &pages).map_err(|e| format!("{label}: {e}"))?;
-    fs::write(out, &catalog.text).map_err(|e| format!("writing {}: {e}", out.display()))?;
+    let catalog = build(text, &pages, source).map_err(|e| format!("{label}: {e}"))?;
+    let old = match fs::read_to_string(out) {
+        Ok(text) => Some(merge::read(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("reading {}: {e}", out.display())),
+    };
+    let old = old
+        .transpose()
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    let document = match (source, old) {
+        (Some(name), Some(old)) => old.add_source(catalog.document, name)?,
+        (Some(name), None) => {
+            return Err(format!(
+                "`--source {name}` adds to a catalog, and {} does not exist",
+                out.display()
+            ));
+        }
+        (None, Some(old)) => catalog.document.keep_sources(old)?,
+        (None, None) => catalog.document,
+    };
+    let loaded = document.types.iter().filter(|t| t.is_loaded()).count();
+    let not_loaded = document.types.len() - loaded;
+    fs::write(out, document.text()?).map_err(|e| format!("writing {}: {e}", out.display()))?;
     eprintln!(
-        "wrote {} ({} types, {} not loaded)",
+        "wrote {} ({loaded} types, {not_loaded} not loaded)",
         out.display(),
-        catalog.loaded,
-        catalog.not_loaded
     );
     println!(
         "dropped {} public or protected members that no page lists and {} private or package \
          members; {} of {} types are not complete",
-        catalog.dropped.unlisted,
-        catalog.dropped.hidden,
-        catalog.incomplete,
-        catalog.loaded + catalog.not_loaded,
+        catalog.dropped.unlisted, catalog.dropped.hidden, catalog.incomplete, catalog.total,
     );
     Ok(())
 }
 
+/// A name that the catalog and the messages can hold as it is.
+fn is_source_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The catalog of one dump.
 struct Catalog {
-    text: String,
-    loaded: usize,
-    not_loaded: usize,
+    document: merge::Document,
+    total: usize,
     dropped: Dropped,
     incomplete: usize,
 }
@@ -114,7 +154,7 @@ enum Source {
     },
 }
 
-fn build(text: &str, pages: &Pages) -> Result<Catalog, String> {
+fn build(text: &str, pages: &Pages, source: Option<&str>) -> Result<Catalog, String> {
     let dump = dump::read(text)?;
     let entries = collect(&dump.groups)?;
     let mut names: HashMap<String, String> = HashMap::with_capacity(entries.len());
@@ -131,21 +171,19 @@ fn build(text: &str, pages: &Pages) -> Result<Catalog, String> {
     }
     let kept = filter_all(&entries, &slots, pages);
     let complete = completeness(&entries, &slots, &kept);
-    let mut rendered: Vec<(String, String)> = Vec::with_capacity(entries.len());
-    let mut not_loaded = 0;
+    let mut types = Vec::with_capacity(entries.len());
+    let tried: Vec<String> = source.iter().map(|name| name.to_string()).collect();
     let mut dropped = Dropped::default();
     for (slot, entry) in entries.iter().enumerate() {
         let text = match (&entry.source, &kept[slot]) {
-            (Source::NotLoaded(number), _) => {
-                not_loaded += 1;
-                write::not_loaded_text(&entry.name, *number)?
-            }
+            (Source::NotLoaded(number), _) => write::not_loaded_text(&entry.name, *number, &tried)?,
             (Source::Loaded { type_params, .. }, Some(kept)) => {
                 dropped.unlisted += kept.filtered.dropped.unlisted;
                 dropped.hidden += kept.filtered.dropped.hidden;
                 let ctx = write::Context {
                     names: &names,
                     type_params,
+                    source,
                 };
                 let head = write::Head {
                     documented: kept.documented,
@@ -155,14 +193,23 @@ fn build(text: &str, pages: &Pages) -> Result<Catalog, String> {
             }
             (Source::Loaded { .. }, None) => unreachable!("every loaded type is filtered"),
         };
-        rendered.push((fold(&entry.name), text));
+        types.push(merge::Chunk::new(text)?);
     }
-    rendered.sort();
-    let texts: Vec<String> = rendered.into_iter().map(|(_, text)| text).collect();
+    let release = merge::Release {
+        openedge: dump.openedge.clone(),
+        proversion: dump.proversion.clone(),
+    };
     Ok(Catalog {
-        text: write::file_text(&dump.openedge, &dump.proversion, &texts)?,
-        loaded: entries.len() - not_loaded,
-        not_loaded,
+        document: merge::Document {
+            openedge: dump.openedge,
+            proversion: dump.proversion,
+            sources: source
+                .map(|name| (name.to_string(), release))
+                .into_iter()
+                .collect(),
+            types,
+        },
+        total: entries.len(),
         dropped,
         incomplete: complete.iter().filter(|done| !**done).count(),
     })
@@ -230,8 +277,8 @@ fn supertypes(entries: &[Entry], slots: &HashMap<String, usize>, slot: usize) ->
     found
 }
 
-/// `complete` for each type: the type and every type its surface reaches load, have a page and
-/// lost no public or protected member to the filter. Then an absence finding never comes from a
+/// `complete` for each type: the type and every type its surface reaches load, have a page,
+/// lost no public or protected member to the filter and have no .NET supertype. Then an absence finding never comes from a
 /// member that the catalog does not ship.
 fn completeness(
     entries: &[Entry],
@@ -241,8 +288,12 @@ fn completeness(
     let clean: Vec<bool> = kept
         .iter()
         .map(|kept| {
-            kept.as_ref()
-                .is_some_and(|kept| kept.documented && kept.filtered.dropped.unlisted == 0)
+            kept.as_ref().is_some_and(|kept| {
+                let net = filter::direct_supertypes(&kept.filtered.reflected)
+                    .iter()
+                    .any(|name| is_net_name(name));
+                kept.documented && kept.filtered.dropped.unlisted == 0 && !net
+            })
         })
         .collect();
     (0..entries.len())

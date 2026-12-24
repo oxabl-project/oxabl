@@ -331,6 +331,8 @@ pub fn read(text: &str) -> Result<Dump, String> {
     let mut line_count = 0;
     for (index, raw) in body.split('\n').enumerate() {
         line_count = index + 1;
+        // A client on Windows ends its lines with CR LF.
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
         let fields: Vec<&str> = raw.split('\t').collect();
         if index == 0 {
             if fields != ["OXABL-REFLECT", "1"] {

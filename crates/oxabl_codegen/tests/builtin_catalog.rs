@@ -1220,3 +1220,194 @@ fn a_private_member_and_an_unlisted_one_are_counted_and_never_written() {
         assert!(!run.stdout.contains(name) && !run.stderr.contains(name));
     }
 }
+
+#[test]
+fn a_net_supertype_and_net_types_are_written_and_the_type_is_not_complete() {
+    let dump = dump_of(&[
+        "REQUEST\tP.Form\tplain\n\
+         TYPE\tP.Form\tclass\tinstantiable\tSystem.Windows.Forms.Form\n\
+         IMPLEMENTS\tSystem.IDisposable\n\
+         IMPLEMENTS\tSystem.Windows.Forms.UnsafeNativeMethods+IOleControl\n\
+         METHOD\tShow\tPublic\t-\tObject:System.Type:0\t\
+         Input:sizes:Object:System.Int32[]:0",
+        "REQUEST\tP.Kid\tplain\n\
+         TYPE\tP.Kid\tclass\tinstantiable\tP.Form",
+        "REQUEST\tP.Plain\tplain\n\
+         TYPE\tP.Plain\tclass\tinstantiable\tProgress.Lang.Object",
+    ]);
+    let crawl = crawl_of(&[
+        OBJECT_PAGE,
+        ("P.Form", &["Show"]),
+        ("P.Kid", &[]),
+        ("P.Plain", &[]),
+    ]);
+    let run = import_with("net-super", &dump, &crawl);
+    assert!(run.ok(), "{}", run.stderr);
+    let catalog = run.json();
+    let form = type_of(&catalog, "P.Form");
+    assert_eq!(form["inherits"], "System.Windows.Forms.Form");
+    assert_eq!(
+        strings(&form["implements"]),
+        [
+            "System.IDisposable",
+            "System.Windows.Forms.UnsafeNativeMethods+IOleControl"
+        ]
+    );
+    assert_eq!(form["methods"][0]["returns"], "System.Type");
+    assert_eq!(form["methods"][0]["params"][0]["type"], "System.Int32[]");
+    assert_eq!(form["complete"], false, "the .NET members are not shipped");
+    assert_eq!(type_of(&catalog, "P.Kid")["complete"], false);
+    assert_eq!(type_of(&catalog, "P.Plain")["complete"], true);
+}
+
+/// Run the import again on the catalog of `first`, with the extra arguments.
+fn import_into(first: &Run, dump: &str, crawl: &Value, extra: &[&str]) -> Run {
+    let dir = first.out.parent().expect("a directory");
+    let input = dir.join("dump-again.txt");
+    let crawl_path = dir.join("crawl-again.json");
+    fs::write(&input, dump).expect("write the dump");
+    fs::write(&crawl_path, crawl.to_string()).expect("write the crawl");
+    let result = Command::new(BIN)
+        .arg("builtin-catalog")
+        .arg(&input)
+        .arg("--out")
+        .arg(&first.out)
+        .arg("--crawl")
+        .arg(&crawl_path)
+        .args(extra)
+        .output()
+        .expect("run oxabl-codegen");
+    Run {
+        code: result.status.code(),
+        stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
+        out: first.out.clone(),
+    }
+}
+
+const HERE_BASE: &str = "REQUEST\tP.Here\tplain\n\
+     TYPE\tP.Here\tclass\tinstantiable\tProgress.Lang.Object\n\
+     METHOD\tFromBase\tPublic\t-\tVoid:-:0\t-";
+const HERE_OTHER: &str = "REQUEST\tP.Here\tplain\n\
+     TYPE\tP.Here\tclass\tinstantiable\tProgress.Lang.Object\n\
+     METHOD\tFromOther\tPublic\t-\tVoid:-:0\t-";
+const GUI_ABSENT: &str = "REQUEST\tP.Gui\tplain\nNOTLOADED\tP.Gui\t15287";
+const GUI_LOADED: &str = "REQUEST\tP.Gui\tplain\n\
+     TYPE\tP.Gui\tclass\tinstantiable\tP.Helper\n\
+     METHOD\tShow\tPublic\t-\tVoid:-:0\t-";
+const HELPER: &str = "REQUEST\tP.Helper\tclosure\n\
+     TYPE\tP.Helper\tclass\tinstantiable\tProgress.Lang.Object";
+const NOWHERE: &str = "REQUEST\tP.Nowhere\tplain\nNOTLOADED\tP.Nowhere\t15287";
+
+fn source_crawl() -> Value {
+    crawl_of(&[
+        OBJECT_PAGE,
+        ("P.Here", &["FromBase", "FromOther"]),
+        ("P.Gui", &["Show"]),
+        ("P.Nowhere", &[]),
+    ])
+}
+
+/// The release of the other installation.
+fn other_dump(groups: &[&str]) -> String {
+    dump_of(groups).replace(
+        "OpenEdge Release 12.8.9 as of Mon Aug 11 16:51:41 EDT 2025",
+        "OpenEdge Release 12.8 as of Thu Dec 21 10:17:00 EST 2023",
+    )
+}
+
+#[test]
+fn a_named_source_adds_what_it_loads_and_keeps_the_types_of_the_base() {
+    let crawl = source_crawl();
+    let base = import_with(
+        "source-add",
+        &dump_of(&[HERE_BASE, GUI_ABSENT, NOWHERE]),
+        &crawl,
+    );
+    assert!(base.ok(), "{}", base.stderr);
+    let other = other_dump(&[HERE_OTHER, GUI_LOADED, NOWHERE, HELPER]);
+    let merged = import_into(&base, &other, &crawl, &["--source", "windows-gui"]);
+    assert!(merged.ok(), "{}", merged.stderr);
+    let catalog = merged.json();
+    assert_eq!(catalog["openedge"], "12.8.9");
+    assert_eq!(catalog["sources"]["windows-gui"]["openedge"], "12.8");
+    let here = type_of(&catalog, "P.Here");
+    assert_eq!(member_names(here, "methods"), ["FromBase"]);
+    assert!(here.get("source").is_none());
+    let gui = type_of(&catalog, "P.Gui");
+    assert_eq!(gui["source"], "windows-gui");
+    assert_eq!(member_names(gui, "methods"), ["Show"]);
+    assert_eq!(type_of(&catalog, "P.Helper")["source"], "windows-gui");
+    let nowhere = type_of(&catalog, "P.Nowhere");
+    assert_eq!(nowhere["not_loaded"], 15287);
+    assert_eq!(strings(&nowhere["tried"]), ["windows-gui"]);
+
+    // The merge of the same dump again changes nothing.
+    let text = merged.text();
+    let again = import_into(&merged, &other, &crawl, &["--source", "windows-gui"]);
+    assert!(again.ok(), "{}", again.stderr);
+    assert_eq!(again.text(), text);
+}
+
+#[test]
+fn a_base_run_keeps_the_types_of_the_other_sources_that_it_does_not_load() {
+    let crawl = source_crawl();
+    let dump = dump_of(&[HERE_BASE, GUI_ABSENT, NOWHERE]);
+    let base = import_with("source-keep", &dump, &crawl);
+    assert!(base.ok(), "{}", base.stderr);
+    let other = other_dump(&[HERE_OTHER, GUI_LOADED, NOWHERE, HELPER]);
+    let merged = import_into(&base, &other, &crawl, &["--source", "windows-gui"]);
+    assert!(merged.ok(), "{}", merged.stderr);
+    let text = merged.text();
+
+    let again = import_into(&merged, &dump, &crawl, &[]);
+    assert!(again.ok(), "{}", again.stderr);
+    assert_eq!(again.text(), text);
+
+    // A type that the base now loads has the facts of the base.
+    let loads = dump_of(&[HERE_BASE, GUI_LOADED, NOWHERE, HELPER]);
+    let newer = import_into(&merged, &loads, &crawl, &[]);
+    assert!(newer.ok(), "{}", newer.stderr);
+    let catalog = newer.json();
+    assert!(type_of(&catalog, "P.Gui").get("source").is_none());
+    assert!(type_of(&catalog, "P.Helper").get("source").is_none());
+    assert_eq!(
+        strings(&type_of(&catalog, "P.Nowhere")["tried"]),
+        ["windows-gui"]
+    );
+}
+
+#[test]
+fn a_named_source_needs_a_catalog_of_the_same_version() {
+    let crawl = source_crawl();
+    let dump = dump_of(&[HERE_BASE, GUI_ABSENT, NOWHERE]);
+    let base = import_with("source-version", &dump, &crawl);
+    assert!(base.ok(), "{}", base.stderr);
+    let text = base.text();
+
+    let other = other_dump(&[HERE_OTHER, GUI_LOADED, NOWHERE, HELPER])
+        .replace("PROVERSION\t12.8", "PROVERSION\t13.0");
+    let refused = import_into(&base, &other, &crawl, &["--source", "windows-gui"]);
+    assert_eq!(refused.code, Some(1));
+    assert!(refused.stderr.contains("13.0"), "{}", refused.stderr);
+    assert_eq!(refused.text(), text);
+
+    let bad_name = import_into(&base, &dump, &crawl, &["--source", "a b"]);
+    assert_eq!(bad_name.code, Some(1));
+    assert!(bad_name.stderr.contains("`a b`"), "{}", bad_name.stderr);
+
+    fs::remove_file(&base.out).expect("remove the catalog");
+    let missing = import_into(&base, &dump, &crawl, &["--source", "windows-gui"]);
+    assert_eq!(missing.code, Some(1));
+    assert!(!missing.out.exists());
+}
+
+#[test]
+fn a_dump_with_windows_line_ends_gives_the_same_bytes() {
+    let crawl = source_crawl();
+    let dump = dump_of(&[HERE_BASE, GUI_ABSENT, NOWHERE]);
+    let unix = import_with("line-ends-lf", &dump, &crawl);
+    let windows = import_with("line-ends-crlf", &dump.replace('\n', "\r\n"), &crawl);
+    assert!(unix.ok() && windows.ok(), "{}", windows.stderr);
+    assert_eq!(windows.text(), unix.text());
+}

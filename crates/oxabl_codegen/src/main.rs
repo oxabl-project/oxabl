@@ -1784,7 +1784,7 @@ fn main() {
             eprintln!("                --names <a,b,c> --no-member-details --out <path>");
             eprintln!("  builtin-catalog <dump> - Write resources/progress_builtin_reflected.json");
             eprintln!("      from a reflection dump (docs/design/builtin-catalog.md)");
-            eprintln!("      Options: --out <path>");
+            eprintln!("      Options: --out <path> --crawl <path> --source <name>");
             eprintln!("  builtin-reflect - Run the reflection program on an OpenEdge installation");
             eprintln!(
                 "      (DLC, or OXABL_OPENEDGE_EXEC with OXABL_OPENEDGE_SCRATCH) and write the"
