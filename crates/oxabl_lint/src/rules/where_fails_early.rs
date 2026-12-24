@@ -100,8 +100,8 @@
 //! - a test on the right of the call: the call is computed before it, as before
 //!   any other side.
 //!
-//! The parser skips `OPEN QUERY` and `PRESELECT`, which raised too; the rule
-//! does not read them. A name that the file does not resolve to a variable (an
+//! `OPEN QUERY` raised the same in each of its record phrases. The parser skips
+//! `PRESELECT`, which raised too; the rule does not read it. A name that the file does not resolve to a variable (an
 //! abbreviated field, an unread base class member) makes the call a call that
 //! reads a field, and gives no finding.
 
@@ -143,7 +143,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
     statements.out
 }
 
-/// The `WHERE` of each `FOR` and `FIND`.
+/// The `WHERE` of each `FOR`, `FIND` and record phrase of an `OPEN QUERY`.
 struct Statements<'a> {
     model: Model<'a>,
     /// The counted `DO` blocks met so far.
@@ -177,32 +177,43 @@ impl Visitor for Statements<'_> {
                 list,
             });
         }
-        let where_clause = match &stmt.kind {
+        let pools = self.model.ctx.pools;
+        match &stmt.kind {
             StatementKind::ForEach { where_clause, .. }
-            | StatementKind::Find { where_clause, .. } => *where_clause,
-            _ => None,
-        };
-        if let Some(where_clause) = where_clause {
-            let counted: Vec<(&str, &str)> = self
-                .counted
-                .iter()
-                .filter(|c| c.span.start <= stmt.span.start && stmt.span.end <= c.span.end)
-                .map(|c| (c.var.as_str(), c.list.as_str()))
-                .collect();
-            let mut pairs = Pairs {
-                model: self.model,
-                counted: &counted,
-                reported: Vec::new(),
-                can_finds: Vec::new(),
-                out: &mut self.out,
-            };
-            walk_expression(&mut pairs, self.model.ctx.pools, where_clause);
+            | StatementKind::Find { where_clause, .. } => self.read(stmt.span, *where_clause),
+            StatementKind::OpenQuery { records, .. } => {
+                for record in pools.stmts.query_records(*records) {
+                    self.read(stmt.span, record.where_clause);
+                }
+            }
+            _ => {}
         }
         true
     }
 }
 
 impl Statements<'_> {
+    /// Reports the calls of `where_clause`, of the statement at `span`.
+    fn read(&mut self, span: Span, where_clause: Option<ExprId>) {
+        let Some(where_clause) = where_clause else {
+            return;
+        };
+        let counted: Vec<(&str, &str)> = self
+            .counted
+            .iter()
+            .filter(|c| c.span.start <= span.start && span.end <= c.span.end)
+            .map(|c| (c.var.as_str(), c.list.as_str()))
+            .collect();
+        let mut pairs = Pairs {
+            model: self.model,
+            counted: &counted,
+            reported: Vec::new(),
+            can_finds: Vec::new(),
+            out: &mut self.out,
+        };
+        walk_expression(&mut pairs, self.model.ctx.pools, where_clause);
+    }
+
     /// The list, folded, of a counter that runs from a literal of 1 or more to
     /// `NUM-ENTRIES(list)` with no step.
     fn counted_list(&self, from: ExprId, to: ExprId, by: Option<ExprId>) -> Option<String> {

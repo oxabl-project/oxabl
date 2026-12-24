@@ -1363,7 +1363,7 @@ A term of a `WHERE` that reads no field is computed once, before the search star
 | a handle field: `VALID-HANDLE(tt.h) AND tt.h:PRIVATE-DATA` | 3135, 3140 |
 | `tt.a = INTEGER(c) OR c = "abc"` (the test on the right of the call) | 76, not reported |
 
-`FOR EACH`, `FOR` and `FIND` raised in the same way. `OPEN QUERY` and `DO PRESELECT` raised error 76 too. A database table raised error 76 for `FOR EACH Rec WHERE c = "abc" OR Rec.a = INTEGER(c)`. These did not raise:
+`FOR EACH`, `FOR` and `FIND` raised in the same way. `DO PRESELECT` raised error 76 too. `OPEN QUERY` raised the error of each call in its record phrases, the second phrase also when the first one found no record. A database table raised error 76 for `FOR EACH Rec WHERE c = "abc" OR Rec.a = INTEGER(c)`. These did not raise:
 
 | Term | Result |
 |---|---|
@@ -1384,7 +1384,7 @@ A test for a blank value (`c = ""`, `c <> ""`, `c = ?`) does not guard `INTEGER`
 
 It stays silent for what the second table shows, for a call that reads a field, and for a counted `DO` from a literal of 1 or more to `NUM-ENTRIES` of the same list with no step around the statement, as the `ENTRY(i, c)` row shows.
 
-The rule does not read `OPEN QUERY`, `PRESELECT` and the second and later phrases of a `FOR`, because the parser keeps their `WHERE` as text. The message for a handle field says that the `WHERE` computes both sides, not that the call is computed once. It reads a handle field only behind `VALID-HANDLE`: a test `tt.h <> ?` raised the same and is not read. It does not decide whether the call raises for the data of the program.
+The rule reads each record phrase of an `OPEN QUERY`. It does not read `PRESELECT` and the second and later phrases of a `FOR`, because the parser keeps their `WHERE` as text. The message for a handle field says that the `WHERE` computes both sides, not that the call is computed once. It reads a handle field only behind `VALID-HANDLE`: a test `tt.h <> ?` raised the same and is not read. It does not decide whether the call raises for the data of the program.
 
 ### 8.14 A `PRESELECT` loop that does not end (DB014)
 

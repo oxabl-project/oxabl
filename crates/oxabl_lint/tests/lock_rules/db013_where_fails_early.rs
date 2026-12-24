@@ -51,6 +51,27 @@ fn a_conversion_behind_a_test_of_the_same_variable_is_reported() {
 }
 
 #[test]
+fn each_record_phrase_of_an_open_query_is_read() {
+    // Each raised at the OPEN QUERY, the second phrase also when the first one
+    // finds no record. The plain test opened the query.
+    const QUERIES: &str = "DEFINE QUERY q FOR tt.\nDEFINE QUERY q2 FOR tt, uu.\n";
+    for (query, count) in [
+        ("q FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(c)", 1),
+        ("q FOR EACH tt WHERE c = \"abc\" OR tt.lg = LOGICAL(c)", 1),
+        ("q FOR EACH tt WHERE n > 3 OR tt.s = ENTRY(n, \"a,b\")", 1),
+        ("q FOR EACH tt WHERE n = 0 OR tt.a = ex[n]", 1),
+        (
+            "q2 FOR EACH tt WHERE tt.a = 99, EACH uu WHERE c = \"abc\" OR uu.a = INTEGER(c)",
+            1,
+        ),
+        ("q FOR EACH tt WHERE c = \"abc\" OR tt.a = 1", 0),
+    ] {
+        let body = format!("{QUERIES}OPEN QUERY {query}.");
+        assert_eq!(lines_of(&body), vec![3; count], "{body}");
+    }
+}
+
+#[test]
 fn the_message_names_the_call_the_test_and_the_error() {
     let src = format!("{HEAD}FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(c):\nEND.\n");
     let diags = check(run, &src);
