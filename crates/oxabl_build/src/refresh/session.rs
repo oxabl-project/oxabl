@@ -44,11 +44,6 @@ pub fn run(
     let config = &workspace.config;
     let observed_ns = now_ns();
     let paths = PathMap::new(&settings.root, settings.dlc.as_deref());
-    let loaded = match reading {
-        Some(reading) => reading.load()?,
-        None => Loaded::empty(),
-    };
-    let generation = loaded.generation + 1;
     // The build already resolved `OXABL_DLC_SOURCES` into its settings; the
     // analysis uses the same directory.
     let overrides = ConfigOverrides {
@@ -74,6 +69,24 @@ pub fn run(
         .chain(&schema_warnings)
         .map(ToString::to_string)
         .collect();
+    // The walk needs the configuration only, so it runs while the store loads.
+    let (loaded, units) = std::thread::scope(|scope| {
+        let walk = oxabl_common::stack::builder()
+            .spawn_scoped(scope, || {
+                walk_units(settings, &paths, &pipeline.root_extensions)
+            })
+            .expect("the walk thread starts");
+        let loaded = match reading {
+            Some(reading) => reading.load(),
+            None => Ok(Loaded::empty()),
+        };
+        let units = walk
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (loaded, units)
+    });
+    let loaded = loaded?;
+    let generation = loaded.generation + 1;
     let (binary, binary_row) = executable_hash(loaded.binary.as_ref(), observed_ns);
     let layout = &pipeline.schema_layout;
     let identity = analysis_identity(&binary, config, settings, &schema_files, layout);
@@ -87,7 +100,7 @@ pub fn run(
         .map(|(id, _)| *id)
         .collect();
 
-    let units = walk_units(settings, &paths, &pipeline.root_extensions)?;
+    let units = units?;
     let unit_ids: Vec<u32> = units
         .iter()
         .map(|u| interner.intern(&u.canonical))
