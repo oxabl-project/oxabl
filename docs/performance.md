@@ -126,6 +126,10 @@ are the same on a loaded machine. They can differ by a few hundred between
 machines, libc versions and Rust toolchains: compare two commits on the same
 machine with the same toolchain.
 
+### The heap of a strict check
+
+The summaries of the programs that a run calls (`LintPipeline::build_run_effect_summaries`) live for the whole run. They keep no table of line starts, which only `explain` reads. On the generated `medium` workspace with `enable = ["strict"]`, `check -j 1` (DHAT on a build with the system allocator, `--cfg oxabl_system_allocator`), the heap peak went from 91.7 MB to 80.4 MB (-12%).
+
 ### CodSpeed's Memory instrument
 
 The job `codspeed-memory` runs the benches of `oxabl_lexer`, `oxabl_parser`,

@@ -1,5 +1,6 @@
 //! A run of `oxabl check` pays nothing for the field facts of the database
-//! effects when no enabled rule reads them.
+//! effects when no enabled rule reads them, and keeps nothing for each line of
+//! a file it reaches.
 //!
 //! The field uses, the record uses, the joins and the fields of each effect
 //! cost time in every file and, in the summaries that a run keeps for each
@@ -11,7 +12,9 @@
 //! - the allocations of the lint run of one file for each field it names, with
 //!   a strict rule that reads database effects enabled.
 //!
-//! Both are measured as a slope between two sizes, so the cost of the first
+//! The kept bytes are measured again with empty lines added to each file.
+//!
+//! These two are measured as a slope between two sizes, so the cost of the first
 //! file and of the lazy statics is not counted. All input is synthetic.
 
 use std::path::PathBuf;
@@ -37,6 +40,11 @@ const STATEMENTS: usize = 12;
 /// their solved summaries, about 2,900. With the effects kept it is 24,500, and
 /// with the field facts 48,500.
 const MAX_RETAINED_BYTES_PER_FILE: f64 = 3_300.0;
+/// The empty lines that are added to each file.
+const PADDING_LINES: usize = 4_000;
+/// The bytes that the added lines may add to what is kept for each file. A
+/// table of line starts for each file adds four for each line.
+const MAX_BYTES_OF_PADDING_PER_FILE: f64 = 1_000.0;
 /// The allocations of the lint run for each field that a file names. The
 /// scope analysis, the semantic pass and the rules take 17; the field facts of
 /// the effects add 15.
@@ -99,14 +107,14 @@ fn program(at: usize, next: Option<usize>) -> String {
     text
 }
 
-fn workspace(files: usize) -> (InMemoryFileSystem, Vec<PathBuf>) {
+fn workspace(files: usize, padding: usize) -> (InMemoryFileSystem, Vec<PathBuf>) {
     let mut fs = InMemoryFileSystem::new();
     let mut known = Vec::new();
     for at in 0..files {
         let path = PathBuf::from(format!("/w/p{at}.p"));
         fs.insert(
             path.clone(),
-            program(at, (at + 1 < files).then_some(at + 1)),
+            program(at, (at + 1 < files).then_some(at + 1)) + &"\n".repeat(padding),
         );
         known.push(path);
     }
@@ -115,8 +123,8 @@ fn workspace(files: usize) -> (InMemoryFileSystem, Vec<PathBuf>) {
 
 /// The bytes that the summaries of `files` files keep, and how many files they
 /// reached.
-fn retained(files: usize) -> (u64, usize) {
-    let (fs, known) = workspace(files);
+fn retained(files: usize, padding: usize) -> (u64, usize) {
+    let (fs, known) = workspace(files, padding);
     let config = config();
     let pipeline = LintPipeline::new(&config, &fs);
     // One build first, so the lazy statics are not counted.
@@ -159,8 +167,8 @@ fn allocations(uses: usize) -> u64 {
 /// after the other.
 #[test]
 fn field_facts_cost_nothing_when_no_rule_reads_them() {
-    let (few, few_reached) = retained(FEW_FILES);
-    let (many, many_reached) = retained(MANY_FILES);
+    let (few, few_reached) = retained(FEW_FILES, 0);
+    let (many, many_reached) = retained(MANY_FILES, 0);
     assert_eq!(
         (few_reached, many_reached),
         (FEW_FILES, MANY_FILES),
@@ -170,6 +178,14 @@ fn field_facts_cost_nothing_when_no_rule_reads_them() {
     eprintln!(
         "retained: {few} bytes for {FEW_FILES} files, {many} for {MANY_FILES}: {per_file} each"
     );
+
+    let (padded, padded_reached) = retained(MANY_FILES, PADDING_LINES);
+    assert_eq!(
+        padded_reached, MANY_FILES,
+        "the summaries reached every file"
+    );
+    let padding = padded.saturating_sub(many) as f64 / MANY_FILES as f64;
+    eprintln!("retained with {PADDING_LINES} more lines: {padded}, {padding} more each");
 
     let few = allocations(FEW_USES);
     let many = allocations(MANY_USES);
@@ -182,6 +198,13 @@ fn field_facts_cost_nothing_when_no_rule_reads_them() {
             "the summaries keep {per_file} bytes for each file, over \
              {MAX_RETAINED_BYTES_PER_FILE}: the effects of each file are kept for a run that \
              reads none of them"
+        ));
+    }
+    if padding > MAX_BYTES_OF_PADDING_PER_FILE {
+        problems.push(format!(
+            "{PADDING_LINES} more lines in a file add {padding} bytes to what the summaries \
+             keep for it, over {MAX_BYTES_OF_PADDING_PER_FILE}: a table for each line of each \
+             file is kept for the whole run"
         ));
     }
     if per_use > MAX_ALLOCATIONS_PER_FIELD_USE {

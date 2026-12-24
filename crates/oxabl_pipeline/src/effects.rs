@@ -33,8 +33,9 @@ fn key(path: &Path) -> PathBuf {
 pub struct EffectFile {
     pub effects: FileEffects,
     summary_range: std::ops::Range<usize>,
-    /// Expanded line starts. All effect positions use expanded coordinates.
-    pub lines: Vec<u32>,
+    /// Expanded line starts, for the lines that `explain` reports. Empty in the
+    /// summaries of a lint run, which reports no line.
+    pub(crate) lines: Vec<u32>,
     /// Each unit's span mapped to root coordinates, if possible.
     pub root_units: Vec<Option<oxabl_ast::Span>>,
     root_headers: Vec<Option<u32>>,
@@ -495,9 +496,12 @@ fn direct(
         root_units,
         root_headers,
         unit_includes,
-        lines: std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| (i + 1) as u32))
-            .collect(),
+        lines: match detail {
+            oxabl_effects::Detail::Fields => std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| (i + 1) as u32))
+                .collect(),
+            oxabl_effects::Detail::Tables => Vec::new(),
+        },
     })
 }
 
