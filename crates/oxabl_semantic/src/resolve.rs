@@ -181,6 +181,10 @@ pub enum Resolution {
     },
 }
 
+// A file has one slot for each AST node in the reference table.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Option<Resolution>>() <= 16);
+
 /// Reason a reference did not resolve. See plan §Resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnresolvedReason {

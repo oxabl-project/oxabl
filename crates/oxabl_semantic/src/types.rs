@@ -35,6 +35,10 @@ pub enum ResolvedType {
     Error,
 }
 
+// A file has one slot for each AST node in the type table.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Option<ResolvedType>>() <= 16);
+
 /// ABL primitive types. `WIDGET-HANDLE` is folded into `Handle` per plan
 /// §Coercion catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
