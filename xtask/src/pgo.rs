@@ -15,12 +15,15 @@ use std::process::{Command, ExitCode, Stdio};
 
 pub const USAGE: &str = "\
 usage: cargo xtask build-pgo [--out <dir>] [--features <list>] [--preset ci|medium|erp]
+                             [--use-profile <file>]
 
 Builds target/pgo/oxabl-pgo: an instrumented dist build, a training run, llvm-profdata merge
 and a dist build that uses the profile. --out changes the work directory (default target/pgo; it must be new, empty or made by an
 earlier run, which leaves a .build-pgo file in it, because a run removes raw/ and work/ in it),
 --features the features of the `oxabl` crate (default remote-cache,self-update, as the
 release binary), --preset the generated workspace that trains the binary (default ci).
+--use-profile builds with the merged.profdata of an earlier run and trains nothing: the same
+profile, compiler and paths give the same bytes.
 LLVM_PROFDATA names the llvm-profdata to use; its LLVM major version must be the one of rustc.";
 
 const DEFAULT_FEATURES: &str = "remote-cache,self-update";
@@ -112,6 +115,7 @@ struct Options {
     out: PathBuf,
     features: String,
     preset: String,
+    use_profile: Option<PathBuf>,
 }
 
 pub fn run(arguments: &[String]) -> ExitCode {
@@ -144,6 +148,7 @@ fn parse(arguments: &[String], root: &Path) -> Result<Option<Options>, String> {
         out: root.join("target/pgo"),
         features: DEFAULT_FEATURES.to_owned(),
         preset: DEFAULT_PRESET.to_owned(),
+        use_profile: None,
     };
     let mut iterator = arguments.iter();
     while let Some(argument) = iterator.next() {
@@ -158,6 +163,9 @@ fn parse(arguments: &[String], root: &Path) -> Result<Option<Options>, String> {
             "--out" => options.out = root.join(value("--out")?),
             "--features" => options.features = value("--features")?,
             "--preset" => options.preset = value("--preset")?,
+            "--use-profile" => {
+                options.use_profile = Some(root.join(value("--use-profile")?));
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -173,10 +181,32 @@ fn workspace_root() -> PathBuf {
 }
 
 fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
+    let out = &options.out;
+    claim_out(out)?;
+    let merged = out.join("merged.profdata");
+    match &options.use_profile {
+        Some(profile) => copy_profile(profile, &merged)?,
+        None => train_profile(root, options, &merged)?,
+    }
+    let used = cargo_oxabl(
+        root,
+        &out.join("target-use"),
+        &options.features,
+        &format!(
+            "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
+            merged.display()
+        ),
+    )?;
+    let binary = out.join("oxabl-pgo");
+    fs::copy(&used, &binary).map_err(|error| format!("cannot copy {}: {error}", used.display()))?;
+    Ok(binary)
+}
+
+/// An instrumented build and a training run, merged into `merged`.
+fn train_profile(root: &Path, options: &Options, merged: &Path) -> Result<(), String> {
     let profdata = find_profdata()?;
     println!("build-pgo: llvm-profdata {}", profdata.display());
     let out = &options.out;
-    claim_out(out)?;
     let raw = out.join("raw");
     // A profile left by an earlier run would train the binary on another commit.
     remove_dir(&raw)?;
@@ -197,20 +227,14 @@ fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
         &format!("-Cprofile-generate={}", raw.display()),
     )?;
     train(&instrumented, &places, &raw)?;
-    let merged = out.join("merged.profdata");
-    merge(&profdata, &raw, &merged)?;
-    let used = cargo_oxabl(
-        root,
-        &out.join("target-use"),
-        &options.features,
-        &format!(
-            "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
-            merged.display()
-        ),
-    )?;
-    let binary = out.join("oxabl-pgo");
-    fs::copy(&used, &binary).map_err(|error| format!("cannot copy {}: {error}", used.display()))?;
-    Ok(binary)
+    merge(&profdata, &raw, merged)
+}
+
+/// Read and write, not `fs::copy`: the file can be `merged` itself, which a copy would empty.
+fn copy_profile(profile: &Path, merged: &Path) -> Result<(), String> {
+    let bytes =
+        fs::read(profile).map_err(|error| format!("cannot read {}: {error}", profile.display()))?;
+    fs::write(merged, bytes).map_err(|error| format!("cannot write {}: {error}", merged.display()))
 }
 
 /// The file that `build-pgo` writes in its work directory. A run removes `raw` and `work` below
@@ -590,6 +614,27 @@ mod tests {
         assert_eq!(options.out, Path::new("/r/x"));
         assert_eq!(options.features, "self-update");
         assert_eq!(options.preset, "erp");
+    }
+
+    /// A released profile is used again: no training, and the path that the release built with,
+    /// because the path of the profile is in the flags that the compiler sees.
+    #[test]
+    fn a_given_profile_goes_where_the_training_writes_its_own() {
+        let out = scratch("given");
+        let given = scratch("given-profile");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(&given, b"profile").unwrap();
+        let merged = out.join("merged.profdata");
+        copy_profile(&given, &merged).unwrap();
+        assert_eq!(fs::read(&merged).unwrap(), b"profile");
+        // The file of an earlier run can be given itself.
+        copy_profile(&merged, &merged).unwrap();
+        assert_eq!(fs::read(&merged).unwrap(), b"profile");
+        let missing = out.join("none.profdata");
+        let message = copy_profile(&missing, &merged).unwrap_err();
+        assert!(message.contains("none.profdata"), "{message}");
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_file(&given).unwrap();
     }
 
     #[test]

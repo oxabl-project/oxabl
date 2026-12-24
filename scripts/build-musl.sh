@@ -15,6 +15,9 @@
 # "Profile-guided build"): `xtask build-pgo` runs in the same container, with the
 # llvm-profdata of its compiler, and also writes the merged profile to
 # <out dir>/<name>.profdata. It always builds with the dist profile.
+#
+# OXABL_PGO_PROFDATA names the .profdata file of a release: with OXABL_PGO=1 the
+# build uses it and trains nothing, and so gives the bytes of that release.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,6 +33,15 @@ if [ "$pgo" = 1 ] && [ "$profile" != dist ]; then
   echo "OXABL_PGO builds with the dist profile only, not $profile" >&2
   exit 2
 fi
+given=${OXABL_PGO_PROFDATA:-}
+profile_mount=()
+if [ -n "$given" ]; then
+  if [ "$pgo" != 1 ] || [ ! -f "$given" ]; then
+    echo "OXABL_PGO_PROFDATA needs OXABL_PGO=1 and an existing file: $given" >&2
+    exit 2
+  fi
+  profile_mount=(-v "$(cd "$(dirname "$given")" && pwd)/$(basename "$given"):/given.profdata:ro")
+fi
 
 # musl-dev, perl, make and cmake build jemalloc and the crypto crates. The
 # container user is root, so the script gives the files back at the end.
@@ -38,6 +50,7 @@ docker run --rm \
   -v "$cache/registry:/usr/local/cargo/registry" \
   -v "$cache/target:/target" \
   -v "$out:/out" \
+  "${profile_mount[@]}" \
   -e CARGO_TARGET_DIR=/target \
   -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" \
   -e CARGO_TERM_COLOR=always \
@@ -45,6 +58,7 @@ docker run --rm \
   -e "NAME=$name" \
   -e "PROFILE=$profile" \
   -e "PGO=$pgo" \
+  -e "GIVEN=${given:+1}" \
   -w /src \
   rust:1.100.1-alpine \
   sh -euc '
@@ -53,7 +67,9 @@ docker run --rm \
       # python3 drives the training session; llvm-tools has the llvm-profdata of this rustc.
       apk add --no-cache python3
       rustup component add llvm-tools
-      cargo run --locked -p xtask -- build-pgo --out /target/pgo
+      # Unquoted, so that an unset GIVEN gives no argument.
+      cargo run --locked -p xtask -- build-pgo --out /target/pgo \
+        ${GIVEN:+--use-profile /given.profdata}
       cp /target/pgo/oxabl-pgo "/out/$NAME"
       cp /target/pgo/merged.profdata "/out/$NAME.profdata"
     else
