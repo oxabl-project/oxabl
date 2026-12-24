@@ -19,7 +19,9 @@ fn read(comment: &str) -> Doc {
 }
 
 fn body(comment: &str) -> String {
-    read(comment).body.expect("a body")
+    read(comment)
+        .body
+        .unwrap_or_else(|| panic!("no body of {comment}"))
 }
 
 fn tags(doc: &Doc) -> Vec<(&str, &str)> {
