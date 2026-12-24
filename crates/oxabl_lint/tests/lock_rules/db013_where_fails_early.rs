@@ -18,6 +18,8 @@ DEFINE VARIABLE i AS INTEGER NO-UNDO.
 DEFINE VARIABLE d AS CHARACTER NO-UNDO.
 DEFINE VARIABLE ex AS INTEGER EXTENT 3 NO-UNDO.
 DEFINE VARIABLE hv AS HANDLE NO-UNDO.
+DEFINE VARIABLE dec AS DECIMAL NO-UNDO.
+DEFINE VARIABLE lf AS LOGICAL NO-UNDO.
 DEFINE VARIABLE o AS Progress.Json.ObjectModel.JsonObject NO-UNDO.
 ";
 
@@ -64,7 +66,7 @@ fn the_message_names_the_call_the_test_and_the_error() {
     );
     assert_eq!(
         labels(&src, &diags[0]),
-        [(11, "`c` is tested here".to_string())]
+        [(13, "`c` is tested here".to_string())]
     );
     let at = diags[0].span.span;
     assert_eq!(&src[at.start as usize..at.end as usize], "INTEGER(c)");
@@ -131,7 +133,6 @@ fn the_call_may_be_nested_in_the_term() {
     // computed before the search wherever it stands in the term.
     for term in [
         "tt.a = INTEGER(c) + 1",
-        "tt.a = INTEGER(TRIM(c))",
         "tt.s = c + STRING(INTEGER(c))",
         "INTEGER(c) * tt.a = 5",
         "SUBSTRING(tt.s, 1, INTEGER(c)) = \"x\"",
@@ -301,7 +302,6 @@ fn a_position_is_guarded_by_a_test_that_names_it_or_the_list_blank() {
         "i = 0",
         "c = \"\"",
         "c <> \"\"",
-        "c = ?",
         "NUM-ENTRIES(c) = 0",
         "NUM-ENTRIES(c) < i",
     ] {
@@ -357,4 +357,64 @@ fn a_subscript_needs_a_test_that_names_it() {
     );
     assert!(lines_of("FOR EACH tt WHERE c = \"x\" OR tt.a = ex[n]:\nEND.").is_empty());
     assert!(lines_of("FOR EACH tt WHERE i = 1 OR tt.a = ex[n]:\nEND.").is_empty());
+}
+
+#[test]
+fn a_conversion_of_a_value_that_is_not_text_raises_nothing() {
+    // OpenEdge 12.8.9: `INTEGER(d)` of a DECIMAL 3.7, `DECIMAL(n)` of an INTEGER
+    // and `LOGICAL(lf)` of a LOGICAL raised nothing.
+    for body in [
+        "FOR EACH tt WHERE dec = 0 OR tt.a <= INTEGER(dec):\nEND.",
+        "FOR EACH tt WHERE n = 0 OR tt.a <= DECIMAL(n):\nEND.",
+        "FOR EACH tt WHERE lf = ? OR tt.lg = LOGICAL(lf):\nEND.",
+    ] {
+        assert!(lines_of(body).is_empty(), "{body}");
+    }
+    // The model gives no type to the result of a built-in function, so a
+    // conversion of one is not judged.
+    assert!(lines_of("FOR EACH tt WHERE c = \"abc\" OR tt.a = INTEGER(TRIM(c)):\nEND.").is_empty());
+    // The controls: the same shapes over text.
+    for body in [
+        "FOR EACH tt WHERE c = \"x\" OR tt.a <= INTEGER(c):\nEND.",
+        "FOR EACH tt WHERE c = \"x\" OR tt.a <= DECIMAL(c):\nEND.",
+        "FOR EACH tt WHERE c = \"x\" OR tt.lg = LOGICAL(c):\nEND.",
+    ] {
+        assert_eq!(lines_of(body), [1], "{body}");
+    }
+}
+
+#[test]
+fn the_first_entry_of_a_blank_or_unknown_list_raises_nothing() {
+    // OpenEdge 12.8.9: `ENTRY(1, c)` with a blank `c` raised nothing, and
+    // `ENTRY(1, c)` and `ENTRY(2, c)` with `c = ?` raised nothing.
+    for body in [
+        "FOR EACH tt WHERE c = \"\" OR tt.s = ENTRY(1, c):\nEND.",
+        "FOR EACH tt WHERE c <> \"\" AND tt.s = ENTRY(1, c):\nEND.",
+        "FOR EACH tt WHERE NUM-ENTRIES(c) = 0 OR tt.s = ENTRY(1, c):\nEND.",
+        "FOR EACH tt WHERE c = ? OR tt.s = ENTRY(1, c):\nEND.",
+        "FOR EACH tt WHERE c = ? OR tt.s = ENTRY(2, c):\nEND.",
+    ] {
+        assert!(lines_of(body).is_empty(), "{body}");
+    }
+    // The controls: the second entry of a blank list raised error 560.
+    for body in [
+        "FOR EACH tt WHERE c = \"\" OR tt.s = ENTRY(2, c):\nEND.",
+        "FOR EACH tt WHERE NUM-ENTRIES(c) = 0 OR tt.s = ENTRY(2, c):\nEND.",
+    ] {
+        assert_eq!(lines_of(body), [1], "{body}");
+    }
+}
+
+#[test]
+fn a_handle_field_is_not_said_to_be_computed_once() {
+    // The call reads a field of the table: it is computed for each record, and
+    // both sides of the `AND` are computed.
+    let found = found("FOR EACH tt WHERE VALID-HANDLE(tt.h) AND tt.h:PRIVATE-DATA = \"x\":\nEND.");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].1,
+        "`tt.h:PRIVATE-DATA` is computed even when the test of `tt.h` before it fails: a \
+         `WHERE` computes both sides, and it raises error 3135 when the handle is not valid"
+    );
+    assert!(!found[0].1.contains("once"));
 }

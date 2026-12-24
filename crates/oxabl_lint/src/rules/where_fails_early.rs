@@ -8,7 +8,10 @@
 //!
 //! A term of a `WHERE` that reads no field of the query is computed once,
 //! before the search starts, whatever the other side of the `OR` or `AND` says.
-//! The test on its left does not guard it. OpenEdge 12.8.9 raised error 76 for
+//! The test on its left does not guard it. A term that reads a field is
+//! computed for each record, and it is computed in the same way: a `WHERE`
+//! computes both sides of an `AND` and an `OR`, so `VALID-HANDLE(tt.h)` does not
+//! guard `tt.h:PRIVATE-DATA`. OpenEdge 12.8.9 raised error 76 for
 //! `WHERE c = "abc" OR tt.a = INTEGER(c)` with `c` set to `"abc"`, with one
 //! record in the table and with none. The same expression in an `IF` is guarded.
 //!
@@ -54,7 +57,7 @@
 //! | --- | --- |
 //! | `INTEGER(c)`, `INT64(c)`, `DECIMAL(c)` | 76 |
 //! | `LOGICAL(c)` (also for a blank `c`) | 87 |
-//! | `ENTRY(n, "a,b")`, `ENTRY(2, c)` with a list of one entry | 560 |
+//! | `ENTRY(n, "a,b")`, `ENTRY(2, c)` with a blank list or a list of one entry | 560 |
 //! | `ex[n]` for an array `ex` of 3 elements | 26 |
 //! | `o:GetInteger("x")` for an object that is not valid | 3135 |
 //! | `tt.h:PRIVATE-DATA` for a handle field `tt.h`, guarded by `VALID-HANDLE(tt.h)` | 3135, 3140 |
@@ -65,6 +68,15 @@
 //! too. These did not raise, and are not reported:
 //!
 //! - an unguarded call: `INTEGER(c)` alone in a `WHERE` is a normal program;
+//! - a conversion of a value that is not text: `INTEGER(d)` of a DECIMAL 3.7,
+//!   `DECIMAL(n)` of an INTEGER and `LOGICAL(lf)` of a LOGICAL raised nothing.
+//!   The subject must be `CHARACTER` or `LONGCHAR` for sure: a variable, a
+//!   parameter, a property or a field of that type, or an expression of it. The
+//!   result of a built-in function has no type in the model (`INTEGER(TRIM(c))`),
+//!   so it is not judged;
+//! - `ENTRY(1, c)`: with a blank `c` it raised nothing. `ENTRY(1, c)` and
+//!   `ENTRY(2, c)` with `c = ?` raised nothing either, so a test of the list
+//!   for `?` guards nothing and gives no finding;
 //! - a call that reads a field (`INTEGER(c + STRING(tt.a))`), which is
 //!   computed for each record;
 //! - `INTEGER("")`, `DECIMAL("")` and `DATE("abc")`, and a test of a blank
@@ -98,7 +110,9 @@ use oxabl_ast::{
     StmtList,
 };
 use oxabl_common::{Diagnostic, Label, Severity};
-use oxabl_semantic::{AnalysisContext, Resolution, ResolvedType, Semantic, SymbolId, SymbolKind};
+use oxabl_semantic::{
+    AnalysisContext, PrimitiveTy, Resolution, ResolvedType, Semantic, SymbolId, SymbolKind,
+};
 use rustc_hash::FxHashSet;
 
 use super::DB013;
@@ -294,6 +308,17 @@ impl Model<'_> {
         reader.reads
     }
 
+    /// Whether the value of `expr` is `CHARACTER` or `LONGCHAR` for sure.
+    fn is_text(&self, expr: ExprId) -> bool {
+        let id = self.pools().expr(expr).id;
+        matches!(
+            self.sem.types.get(id),
+            Some(ResolvedType::Primitive(
+                PrimitiveTy::Character | PrimitiveTy::Longchar
+            ))
+        )
+    }
+
     /// Whether `expr` names an object variable: a variable of a class type.
     fn is_object(&self, expr: ExprId) -> bool {
         let expr = self.pools().expr(expr);
@@ -349,6 +374,17 @@ impl Raises {
             Raises::HandleField => "3135 when the handle is not valid",
         }
     }
+}
+
+/// Whether the position of `ENTRY(position, list)` is the literal 1: the first
+/// entry of a blank or an unknown list is not an error.
+fn first_position(pools: &AstPools, args: &[ExprId]) -> bool {
+    args.first().is_some_and(|&a| {
+        matches!(
+            pools.expr(a).kind,
+            ExpressionKind::Literal(Literal::Integer(n)) if n.value == 1
+        )
+    })
 }
 
 /// How the function `name` can raise, when it can.
@@ -426,17 +462,30 @@ impl Pairs<'_> {
         let ctx = self.model.ctx;
         let call = quote(ctx.source, found.call);
         let name = quote(ctx.source, found.named);
-        let mut d = warning(
-            ctx,
-            DB013,
-            format!(
-                "`{call}` is computed once, before the search, whatever the test of `{name}` \
-                 before it says: it raises error {}",
-                found.raises.error()
-            ),
-            format!("Compute the value before the query, or test `{name}` in the block with `IF`."),
-            found.call,
-        );
+        let (message, help) = if found.raises == Raises::HandleField {
+            // The call reads a field, so it is computed for each record, and
+            // a `WHERE` computes both sides of an `AND` and an `OR`.
+            (
+                format!(
+                    "`{call}` is computed even when the test of `{name}` before it fails: a \
+                     `WHERE` computes both sides, and it raises error {}",
+                    found.raises.error()
+                ),
+                format!("Test `{name}` in the block with `IF`, after the search."),
+            )
+        } else {
+            (
+                format!(
+                    "`{call}` is computed once, before the search, whatever the test of `{name}` \
+                     before it says: it raises error {}",
+                    found.raises.error()
+                ),
+                format!(
+                    "Compute the value before the query, or test `{name}` in the block with `IF`."
+                ),
+            )
+        };
+        let mut d = warning(ctx, DB013, message, help, found.call);
         d.labels.push(Label {
             span: file_span(ctx, found.test),
             message: format!("`{name}` is tested here"),
@@ -523,7 +572,15 @@ impl Visitor for Calls<'_> {
                     Raises::Entry => args.iter().take(1).copied().collect(),
                     _ => args.clone(),
                 };
-                if raises == Raises::Entry && self.walks_the_list(&args) {
+                if raises == Raises::Entry
+                    && (self.walks_the_list(&args) || first_position(pools, &args))
+                {
+                    return;
+                }
+                // A conversion of a value that is not text raises nothing.
+                if matches!(raises, Raises::Number | Raises::Logical)
+                    && !args.first().is_some_and(|&a| model.is_text(a))
+                {
                     return;
                 }
                 (raises, args, subjects)
@@ -615,10 +672,11 @@ impl Calls<'_> {
                     .then_some(expr.span)
             }
 
+            /// `""`. A test for `?` guards nothing: `ENTRY` of an unknown list
+            /// is unknown, with no error.
             fn blank(&self, id: ExprId) -> bool {
                 let pools = self.model.pools();
                 match pools.expr(id).kind {
-                    ExpressionKind::Literal(Literal::Unknown(_)) => true,
                     ExpressionKind::Literal(Literal::String(s)) => {
                         pools.names.get(s.value).is_empty()
                     }
