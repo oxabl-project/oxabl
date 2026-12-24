@@ -302,7 +302,7 @@ off by default.
 
 A batch analyses each other file again: it expands, parses and resolves it, works out what each navigation site names and reads the calls of the file. One analysis of a file gives all of that once: the parse serves the semantic model, the calls and the outline of the routines, and the keys of one symbol are worked out once for all the sites that name it (`crates/oxabl_pipeline/tests/integration/navigation_cost.rs` counts both).
 
-On the workspace of `gen-workspace --preset erp`, with 24 threads, the eight lenses of a class that 905 files name take 0.9 s on a warm daemon and about 12.5 s of CPU, about 14 ms for each file. The workspace pass takes about 4 ms of CPU for each file.
+On the workspace of `gen-workspace --preset erp`, with 24 threads, the eight lenses of a class that 905 files name take about 1 s on a warm daemon and about 10 s of CPU, about 11 ms for each file. With eight lenses most of that is the analysis of the files; what a file costs for each further lens is small beside it. The workspace pass takes about 4 ms of CPU for each file.
 
 A batch could analyse no other file if the pass kept, for each file, a table of its sites. Three facts rule that out:
 
