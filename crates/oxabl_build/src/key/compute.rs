@@ -6,9 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::class_key::{self, Signatures};
 use super::closure;
-use super::compile_key::{
-    Algorithm, ClosureFile, ClosureSource, EntryDigest, Material, compile_key, components,
-};
+use super::compile_key::{Algorithm, ClosureFile, ClosureSource, EntryDigest, Material, identity};
 use super::digest::{FileDigest, sha256_bytes, sha256_hex};
 use super::dlc_tree;
 use super::encrypted;
@@ -130,7 +128,8 @@ impl KeyBase {
             settings: &self.settings,
             worker: self.worker,
         };
-        (*compile_key(&material).as_bytes(), components(&material))
+        let (key, components) = identity(&material);
+        (*key.as_bytes(), components)
     }
 }
 

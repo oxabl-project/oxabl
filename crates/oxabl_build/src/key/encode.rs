@@ -18,6 +18,22 @@ impl Encoder {
         Encoder::default()
     }
 
+    /// An encoder with room for `capacity` bytes.
+    pub fn with_capacity(capacity: usize) -> Encoder {
+        Encoder {
+            bytes: Vec::with_capacity(capacity),
+        }
+    }
+
+    /// The number of bytes encoded so far.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
     /// Eight bytes, little-endian.
     pub fn u64(&mut self, value: u64) -> &mut Self {
         self.bytes.extend_from_slice(&value.to_le_bytes());
