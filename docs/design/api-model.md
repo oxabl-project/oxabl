@@ -43,7 +43,7 @@ A type, a member, an enum value, a field of a temp-table, a parameter, a routine
 | Field | Holds |
 | --- | --- |
 | `raw` | The comment with its delimiters, or the run of comments. Lines end with `\n`. |
-| `summary` | The first paragraph of `body`. |
+| `summary` | The first paragraph of `body` whose first line is no copyright notice (it has `copyright`, `all rights reserved` or `©`). Absent when there is none. |
 | `body` | The text without delimiters, frame, common indentation and tags, as Markdown (CommonMark). |
 | `params`, `returns`, `throws` | `@param`, `@return` (or `@returns`) and `@throws` (or `@exception`). A mode word, a parameter kind (`TABLE`, `BUFFER`, `DATASET` and their like), `[in]` or `{type}` before the name of a `@param` is dropped. |
 | `deprecated` | `since` and `message`, from the `@Deprecated` annotation or the `@deprecated` tag. The annotation wins; an annotation with no comment gives a `doc` with only this. |

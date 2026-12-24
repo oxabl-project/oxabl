@@ -618,7 +618,7 @@ pub struct Doc {
     /// The comment as written, with its delimiters. Lines end with `\n`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
-    /// The first paragraph.
+    /// The first paragraph that is no copyright notice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// The text without its tags, as Markdown; the summary is its start.

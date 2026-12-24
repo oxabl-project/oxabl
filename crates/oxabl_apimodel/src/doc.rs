@@ -445,13 +445,24 @@ fn tag_texts(doc: &Doc) -> Vec<String> {
         .collect()
 }
 
-/// The first paragraph of the Markdown `body`, as written.
+/// The first paragraph of the Markdown `body`, as written. A copyright notice
+/// says nothing about the item, and most old files open with one.
 fn first_paragraph(body: &str) -> Option<String> {
     Parser::new(body)
         .into_offset_iter()
-        .find_map(|(event, at)| {
-            matches!(event, Event::Start(Tag::Paragraph)).then(|| body[at].trim_end().to_string())
-        })
+        .filter(|(event, _)| matches!(event, Event::Start(Tag::Paragraph)))
+        .map(|(_, at)| body[at].trim_end())
+        .find(|paragraph| !is_copyright_notice(paragraph))
+        .map(str::to_string)
+}
+
+/// Whether the first line of the paragraph is a copyright notice.
+fn is_copyright_notice(paragraph: &str) -> bool {
+    let line = paragraph.lines().next().unwrap_or_default();
+    let line = line.to_ascii_lowercase();
+    ["copyright", "all rights reserved", "\u{a9}"]
+        .iter()
+        .any(|sign| line.contains(sign))
 }
 
 /// Add the links of `text` that `links` does not have: `[name]` with no URL,

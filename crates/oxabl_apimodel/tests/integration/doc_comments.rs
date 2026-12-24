@@ -636,3 +636,37 @@ fn a_direction_or_a_kind_before_a_parameter_is_not_its_name() {
     assert_eq!(found.findings, []);
     assert_eq!(found.links, []);
 }
+
+#[test]
+fn a_copyright_notice_is_no_summary() {
+    let model = model(&[
+        (
+            "src/order.p",
+            "/* Copyright 2001 Acme. All rights reserved.\n   Do not copy. */\n\
+             /*------------------*/\n/* Prints the orders. */\n\nMESSAGE 1.\n",
+        ),
+        (
+            "src/only.p",
+            "/* (c) 2001 Acme, ALL RIGHTS RESERVED */\n\nMESSAGE 1.\n",
+        ),
+        (
+            "src/after.p",
+            "/* Prints the prices.\n   Copyright 2001 Acme. */\n\nMESSAGE 1.\n",
+        ),
+    ]);
+    let summary = |unit: &str| doc(&program(&model, unit).doc).summary.clone();
+    assert_eq!(
+        summary("src/order.p").as_deref(),
+        Some("Prints the orders.")
+    );
+    let only = doc(&program(&model, "src/only.p").doc);
+    assert_eq!(only.summary, None);
+    assert_eq!(
+        only.body.as_deref(),
+        Some("(c) 2001 Acme, ALL RIGHTS RESERVED")
+    );
+    assert_eq!(
+        summary("src/after.p").as_deref(),
+        Some("Prints the prices.\nCopyright 2001 Acme.")
+    );
+}

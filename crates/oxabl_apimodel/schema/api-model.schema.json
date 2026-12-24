@@ -247,7 +247,7 @@
           ]
         },
         "summary": {
-          "description": "The first paragraph.",
+          "description": "The first paragraph that is no copyright notice.",
           "type": [
             "string",
             "null"
