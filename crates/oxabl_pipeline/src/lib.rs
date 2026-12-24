@@ -101,7 +101,7 @@ mod effects;
 mod explain;
 pub mod fix;
 pub use call_map::CallMap;
-pub use effects::{EffectFile, Elsewhere, Routine, TableUse, WorkspaceEffects};
+pub use effects::{EffectFile, Elsewhere, Routine, RunSummaries, TableUse, WorkspaceEffects};
 pub mod completion;
 mod config;
 mod declared;

@@ -110,11 +110,7 @@ pub fn check_shared(
 ) -> Vec<Diagnostic> {
     judge(shared.scopes(program, ctx), program, ctx, shared)
         .into_iter()
-        .filter(|d| {
-            !shared
-                .callee_summary(d.span.span.start)
-                .is_some_and(|s| s.known_no_writes())
-        })
+        .filter(|d| !shared.callee_writes_nothing(d.span.span.start, program, ctx))
         .collect()
 }
 

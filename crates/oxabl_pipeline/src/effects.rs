@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use oxabl_effects::{
     FileEffects,
@@ -11,7 +11,7 @@ use oxabl_effects::{
 use oxabl_flow::UnitKind;
 use oxabl_index::{
     BatchIndex,
-    calls::{CallSite, CallTarget, Callee, FileCalls, UnknownCall},
+    calls::{CallTarget, Callee, FileCalls, UnknownCall},
 };
 use oxabl_lint::CalleeSummaries;
 use oxabl_semantic::{AnalysisContext, SourceContext};
@@ -44,9 +44,6 @@ pub struct EffectFile {
     unit_includes: Vec<Option<(PathBuf, u32)>>,
     unknown_calls: Vec<usize>,
     callees: HashMap<u32, u32>,
-    /// The calls of a file that a lint run lints, until the lint of the same
-    /// text takes them.
-    calls: Mutex<Option<FileCalls>>,
     solved: Arc<Vec<Summary>>,
     names: Arc<Vec<String>>,
     /// Per summary node: whether it runs a program on an AppServer, itself or
@@ -233,22 +230,21 @@ fn names_table(summary: &str, table: &str) -> bool {
 }
 
 impl CalleeSummaries for EffectFile {
-    fn callee_summary(&self, at: u32) -> Option<&Summary> {
-        self.solved.get(*self.callees.get(&at)? as usize)
-    }
-
-    fn take_file_calls(&self) -> Option<FileCalls> {
-        self.calls.lock().unwrap_or_else(|e| e.into_inner()).take()
+    fn callee_writes_nothing(&self, at: u32, _: &FileCalls) -> bool {
+        self.callees
+            .get(&at)
+            .and_then(|&node| self.solved.get(node as usize))
+            .is_some_and(Summary::known_no_writes)
     }
 }
 
-/// Summaries computed once for a lint run, including reachable programs.
+/// Summaries of a set of files, with the programs that they reach.
 #[derive(Debug, Default)]
 pub struct WorkspaceEffects {
     files: BTreeMap<PathBuf, EffectFile>,
     /// [`Self::sources`] in the caller's spelling, built on the first
     /// [`Self::reads`].
-    read_index: std::sync::OnceLock<HashSet<PathBuf>>,
+    read_index: OnceLock<HashSet<PathBuf>>,
 }
 
 impl WorkspaceEffects {
@@ -267,20 +263,6 @@ struct Direct {
     incomplete: Vec<oxabl_effects::EffectUnknown>,
     includes: Vec<PathBuf>,
     fingerprint: u64,
-    depth: Depth,
-    /// The calls of the file, when they were extracted: kept for its lint, and
-    /// all that is read of a [`Depth::Calls`] file.
-    calls: Option<FileCalls>,
-}
-
-/// How much of a file the summary pass read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Depth {
-    /// The effects and the calls of each unit.
-    Effects,
-    /// The targets of the `RUN`s only. No file runs this one, so no one asks
-    /// for its effects.
-    Calls,
 }
 
 impl Direct {
@@ -290,17 +272,7 @@ impl Direct {
             .units()
             .iter()
             .flat_map(|u| &u.calls)
-            .map(|c| &c.target)
-            .chain(self.run_sites().map(|s| &s.target))
-            .filter_map(program_of)
-    }
-
-    /// The sites of a [`Depth::Calls`] file, which has no units to hold them.
-    fn run_sites(&self) -> impl Iterator<Item = &CallSite> {
-        self.calls
-            .iter()
-            .filter(|_| self.depth == Depth::Calls)
-            .flat_map(|calls| &calls.sites)
+            .filter_map(|c| program_of(&c.target))
     }
 }
 
@@ -325,9 +297,9 @@ struct Walk<'a, 'i> {
     index: &'a BatchIndex<'i>,
 }
 
-/// Read `path` as far as `depth` asks, or `None` for a file that cannot be
-/// read or analysed.
-fn load(walk: &Walk<'_, '_>, path: &Path, depth: Depth) -> Option<Direct> {
+/// Read and analyse `path`, or `None` for a file that cannot be read or
+/// analysed.
+fn load(walk: &Walk<'_, '_>, path: &Path) -> Option<Direct> {
     let Walk {
         config,
         fs,
@@ -343,9 +315,6 @@ fn load(walk: &Walk<'_, '_>, path: &Path, depth: Depth) -> Option<Direct> {
         let text = fs.read(path).ok()?;
         let run = LintPipeline::new(config, fs).with_preprocess(preprocess);
         let expansion = run.with_file(path).expand(&text);
-        if depth == Depth::Calls {
-            return runs_only(path, &expansion);
-        }
         let text = Text {
             expansion: &expansion,
             unit: None,
@@ -430,8 +399,8 @@ fn direct(
         }
     };
     oxabl_common::test_tally::count(oxabl_common::test_tally::SUMMARY_EFFECTS);
-    // Only the pass of a lint run reads at table level: its other files are
-    // the `RUN` targets, whose lists `strict.calls` asks the index for.
+    // Only a lint run reads at table level: its files here are `RUN` targets,
+    // whose lists `strict.calls` asks the index for.
     if detail == oxabl_effects::Detail::Tables {
         index.offer_expanded_signatures(text, program);
     }
@@ -441,11 +410,10 @@ fn direct(
         tokens,
         program,
     };
-    let (effects, calls) = with_file_context(config, &file, index, |ctx| {
+    let effects = with_file_context(config, &file, index, |ctx| {
         let shared = oxabl_lint::RunShared::default();
         shared.fields_read(detail == oxabl_effects::Detail::Fields);
-        let effects = shared.effects(program.statements, ctx).clone();
-        (effects, shared.into_calls())
+        shared.effects(program.statements, ctx).clone()
     });
     let root_units: Vec<Option<oxabl_ast::Span>> = effects
         .units()
@@ -508,8 +476,6 @@ fn direct(
         incomplete.push(oxabl_effects::EffectUnknown::UnexpandedInclude);
     }
     Some(Direct {
-        depth: Depth::Effects,
-        calls: calls.filter(|_| detail == oxabl_effects::Detail::Tables),
         incomplete,
         includes: expansion.dependency_paths().to_vec(),
         fingerprint: fingerprint(expanded),
@@ -524,53 +490,6 @@ fn direct(
                 .collect(),
             oxabl_effects::Detail::Tables => Vec::new(),
         },
-    })
-}
-
-/// [`direct`] for a file that no file runs: the targets of its `RUN`s, which
-/// [`CalleeSummaries`] answers from. Only a `RUN` names a program, so a file
-/// without one is not parsed.
-fn runs_only(path: &Path, expansion: &Expansion) -> Option<Direct> {
-    let expanded = expansion.expanded()?;
-    let text = expanded.text.as_str();
-    let tokens = expanded.tokenize();
-    let mut calls = None;
-    if tokens.iter().any(|t| t.kind == oxabl_lexer::Kind::Run) {
-        let program = oxabl_parser::Parser::new(&tokens, text)
-            .without_comments()
-            .parse_program();
-        calls = Some(FileCalls::extract(
-            program.statements,
-            &program.pools,
-            text,
-            &tokens,
-        ));
-    }
-    Some(Direct {
-        depth: Depth::Calls,
-        calls,
-        path: key(path),
-        fingerprint: fingerprint(expanded),
-        includes: expansion.dependency_paths().to_vec(),
-        effects: FileEffects::default(),
-        lines: Vec::new(),
-        root_units: Vec::new(),
-        root_headers: Vec::new(),
-        unit_includes: Vec::new(),
-        incomplete: Vec::new(),
-    })
-}
-
-/// The word after each `RUN` of `text`, comments and strings included. It only
-/// picks how deep a file is read first: a name that it misses or invents
-/// changes the cost of a pass and no answer of it.
-fn words_after_run(text: &str) -> impl Iterator<Item = &str> {
-    let mut words = text.split_ascii_whitespace();
-    std::iter::from_fn(move || {
-        words.find(|w| w.eq_ignore_ascii_case("run"))?;
-        let name = words.next()?;
-        let name = name.split('(').next().unwrap_or(name);
-        Some(name.trim_end_matches(['.', ':']))
     })
 }
 
@@ -637,24 +556,6 @@ impl LintPipeline<'_> {
         self.summaries_from(None, known, threads, oxabl_effects::Detail::Fields)
     }
 
-    /// The summaries that one lint run (`oxabl check`, `oxabl check --watch`)
-    /// hands to each of its files, built on up to `threads` threads. The files
-    /// keep the units and their solved summaries only: the effects are freed
-    /// after the summaries are built ([`oxabl_effects::FileEffects::drop_effects`]).
-    /// A file that no file runs keeps the callees of its `RUN`s only: it has
-    /// no units and no summaries. The run holds every reachable file for its
-    /// whole length, and [`WorkspaceEffects::file`] answers `callee_summary`,
-    /// `summaries` and `matches`. `effect_lenses` and `routine_markdown` read the effects and
-    /// panic on such a file: hover, lenses and `explain` build the other
-    /// summaries.
-    pub fn build_run_effect_summaries(
-        &self,
-        known: &[PathBuf],
-        threads: usize,
-    ) -> WorkspaceEffects {
-        self.summaries_from(None, known, threads, oxabl_effects::Detail::Tables)
-    }
-
     /// A run index over the search path of this pipeline.
     pub(crate) fn batch_index(&self) -> BatchIndex<'_> {
         let config = self.config();
@@ -667,17 +568,7 @@ impl LintPipeline<'_> {
     /// Read the root, `known` and every program they call, breadth-first on
     /// up to `threads` threads.
     fn reach(&self, walk: Walk<'_, '_>, known: &[PathBuf], threads: usize) -> Reached {
-        let Walk {
-            root,
-            detail,
-            index,
-            ..
-        } = walk;
-        let load = |path: &PathBuf, depth: Depth| load(&walk, path, depth);
-        // A lint run asks only for the callee of a `RUN`, so a file that no
-        // file runs needs no effects.
-        let run_targets = (root.is_none() && detail == oxabl_effects::Detail::Tables)
-            .then(|| self.seeming_run_targets(known, threads, index));
+        let Walk { root, index, .. } = walk;
         let mut out = Reached {
             files: Vec::new(),
             by_path: HashMap::new(),
@@ -690,9 +581,6 @@ impl LintPipeline<'_> {
                 .filter(|p| !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("i")))
                 .cloned(),
         );
-        // Only the files of the first frontier can be read before a call to
-        // them is seen.
-        let mut unrun = run_targets.as_ref();
         // One frontier at a time: the files of a frontier are analysed in
         // parallel, then taken in discovery order, so node ids do not depend
         // on the thread count.
@@ -705,14 +593,7 @@ impl LintPipeline<'_> {
                     frontier.push(path);
                 }
             }
-            let targets = unrun.take();
-            let loaded = map_in_order(threads, &frontier, &|path: &PathBuf| {
-                let depth = match targets {
-                    Some(targets) if !targets.contains(path) => Depth::Calls,
-                    _ => Depth::Effects,
-                };
-                load(path, depth)
-            });
+            let loaded = map_in_order(threads, &frontier, &|path: &PathBuf| load(&walk, path));
             let mut names = Vec::new();
             for name in loaded.iter().flatten().flat_map(Direct::program_names) {
                 if !out.programs.contains_key(name) {
@@ -738,38 +619,8 @@ impl LintPipeline<'_> {
                 out.by_path.insert(path, Some(out.files.len()));
                 out.files.push(item);
             }
-            read_effects_of(&mut out, &pending, threads, &load);
         }
         out
-    }
-
-    /// The paths of the programs that the text of the files of `known` seems
-    /// to run.
-    fn seeming_run_targets(
-        &self,
-        known: &[PathBuf],
-        threads: usize,
-        index: &BatchIndex<'_>,
-    ) -> HashSet<PathBuf> {
-        let fs = self.file_system();
-        let names = map_in_order(threads, known, &|path: &PathBuf| {
-            fs.read(path).ok().map_or_else(Vec::new, |text| {
-                let mut names: Vec<String> = words_after_run(&text).map(str::to_string).collect();
-                names.sort_unstable();
-                names.dedup();
-                names
-            })
-        });
-        let mut names: Vec<String> = names.into_iter().flatten().collect();
-        names.sort_unstable();
-        names.dedup();
-        map_in_order(threads, &names, &|name: &String| {
-            LintPipeline::effect_program_path(index, name).ok()
-        })
-        .into_iter()
-        .flatten()
-        .map(|p| key(&p))
-        .collect()
     }
 
     fn summaries_from(
@@ -825,16 +676,11 @@ impl LintPipeline<'_> {
                 .ok_or(UnknownCall::NotFound)?
                 .as_ref()
                 .map_err(|u| *u)?;
-            let at = by_path
+            by_path
                 .get(p)
                 .copied()
                 .flatten()
-                .ok_or(UnknownCall::Unusable)?;
-            assert!(
-                files[at].depth == Depth::Effects,
-                "a program that is called was read for its effects"
-            );
-            Ok(at)
+                .ok_or(UnknownCall::Unusable)
         };
         let resolve = |fi, target: &CallTarget| -> Option<Callee> {
             Some(match target {
@@ -887,11 +733,6 @@ impl LintPipeline<'_> {
                     }
                 }
             }
-            for site in f.run_sites() {
-                if let Some(Callee::Node(n)) = resolve(fi, &site.target) {
-                    callees.insert(site.at.start, n);
-                }
-            }
             (nodes, names, callees, remote)
         });
         if detail == oxabl_effects::Detail::Tables {
@@ -914,13 +755,10 @@ impl LintPipeline<'_> {
         let solved = Arc::new(summary::summarize(&nodes, &summary::graph_of(&nodes)));
         let names = Arc::new(names);
         let remote = Arc::new(reaches(&nodes, remote));
-        let linted: HashSet<PathBuf> = known.iter().map(|p| key(p)).collect();
         let mut out = WorkspaceEffects::default();
         for (fi, (f, callees)) in files.into_iter().zip(callees_by_file).enumerate() {
             let base = bases[fi] as usize;
             let end = base + f.effects.units().len();
-            // No one takes the calls of a file that the run does not lint.
-            let calls = f.calls.filter(|_| linted.contains(&f.path));
             out.files.insert(
                 f.path,
                 EffectFile {
@@ -940,7 +778,6 @@ impl LintPipeline<'_> {
                         .collect(),
                     summary_range: base..end,
                     callees,
-                    calls: Mutex::new(calls),
                     solved: Arc::clone(&solved),
                     names: Arc::clone(&names),
                     remote: Arc::clone(&remote),
@@ -953,32 +790,216 @@ impl LintPipeline<'_> {
     }
 }
 
-/// Read again, with its effects, each file of `called` that was read for its
-/// calls alone.
-fn read_effects_of(
-    reached: &mut Reached,
-    called: &[PathBuf],
-    threads: usize,
-    load: &(impl Fn(&PathBuf, Depth) -> Option<Direct> + Sync),
-) {
-    let mut shallow: Vec<(PathBuf, usize)> = called
-        .iter()
-        .filter_map(|path| {
-            let path = key(path);
-            let at = reached.by_path.get(&path).copied().flatten()?;
-            (reached.files[at].depth == Depth::Calls).then_some((path, at))
+/// What a lint run (`oxabl check`, one cycle of `oxabl check --watch`) knows
+/// of the programs that its files run. Nothing is read until a finding asks
+/// whether a callee writes a record, so a run with no such finding reads no
+/// callee. The handles of a run share one of these
+/// ([`LintPipeline::with_run_summaries`]).
+///
+/// An answer depends on the callee and each program that it reaches, as they
+/// are on disk, and on the configuration of the run. It does not depend on who
+/// asks or in which order, so the thread count changes no finding.
+#[derive(Debug, Default)]
+pub struct RunSummaries {
+    files: Mutex<HashMap<PathBuf, FileSlot>>,
+    /// Per asked routine: whether it is known to write no database record.
+    answers: Mutex<HashMap<RoutineKey, bool>>,
+}
+
+/// A file that a thread reads once; `None` when it cannot be read.
+type FileSlot = Arc<OnceLock<Option<Arc<CalleeFile>>>>;
+
+/// A file and the place of one of its units.
+type RoutineKey = (PathBuf, usize);
+
+/// What the summaries read of one file that a run reaches.
+#[derive(Debug)]
+struct CalleeFile {
+    units: Vec<CalleeUnit>,
+}
+
+#[derive(Debug)]
+struct CalleeUnit {
+    kind: UnitKind,
+    name: Option<String>,
+    /// The direct facts. A call of it names its target by place in `targets`.
+    node: Node,
+    targets: Vec<CallTarget>,
+}
+
+impl CalleeFile {
+    fn of(file: Direct) -> CalleeFile {
+        let units = file
+            .effects
+            .units()
+            .iter()
+            .map(|unit| {
+                let mut targets = Vec::new();
+                let mut node = Node::of_unit(&file.effects, unit, |call| {
+                    // A call that runs in another session is left out.
+                    (call.kind != oxabl_index::calls::CallKind::Remote).then(|| {
+                        targets.push(call.target.clone());
+                        Callee::Node(targets.len() as u32 - 1)
+                    })
+                });
+                node.unknown.extend_from_slice(&file.incomplete);
+                CalleeUnit {
+                    kind: unit.kind,
+                    name: unit.name.clone(),
+                    node,
+                    targets,
+                }
+            })
+            .collect();
+        CalleeFile { units }
+    }
+
+    fn procedure(&self, kind: UnitKind, name: &str) -> Option<usize> {
+        self.units.iter().position(|u| {
+            u.kind == kind
+                && u.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
         })
-        .collect();
-    shallow.sort_unstable();
-    shallow.dedup();
-    let again = map_in_order(threads, &shallow, &|(path, _)| load(path, Depth::Effects));
-    for ((path, at), item) in shallow.into_iter().zip(again) {
-        match item {
-            Some(item) => reached.files[at] = item,
-            None => {
-                reached.by_path.insert(path, None);
+    }
+}
+
+/// The answers of a [`RunSummaries`] for the calls of one file.
+pub(crate) struct RunCallees<'a, 'f> {
+    pub(crate) summaries: &'a RunSummaries,
+    pub(crate) pipeline: &'a LintPipeline<'f>,
+}
+
+impl CalleeSummaries for RunCallees<'_, '_> {
+    fn callee_writes_nothing(&self, at: u32, calls: &FileCalls) -> bool {
+        // A `RUN` that a finding reports names no routine of its own file, so
+        // only a call of another program can have a summary.
+        calls
+            .sites
+            .iter()
+            .filter(|site| site.at.start == at)
+            .any(|site| {
+                program_of(&site.target).is_some()
+                    && self.summaries.writes_nothing(self.pipeline, &site.target)
+            })
+    }
+}
+
+impl RunSummaries {
+    fn file(&self, walk: &Walk<'_, '_>, path: &Path) -> Option<Arc<CalleeFile>> {
+        let cell = {
+            let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(files.entry(path.to_path_buf()).or_default())
+        };
+        // Outside the lock of the map: threads read different files at once.
+        cell.get_or_init(|| load(walk, path).map(|file| Arc::new(CalleeFile::of(file))))
+            .clone()
+    }
+
+    /// The routine that `target`, a call of `from`, names: `Ok(None)` for a
+    /// call that the summaries leave out, `Err` for one that is not known.
+    fn routine(
+        &self,
+        walk: &Walk<'_, '_>,
+        from: Option<(&Path, &CalleeFile)>,
+        target: &CallTarget,
+    ) -> Result<Option<(PathBuf, Arc<CalleeFile>, usize)>, UnknownCall> {
+        let program = |name: &str| {
+            let path = key(&LintPipeline::effect_program_path(walk.index, name)?);
+            let file = self.file(walk, &path).ok_or(UnknownCall::Unusable)?;
+            Ok((path, file))
+        };
+        let own = |kind, name: &str| {
+            let (path, file) = from.ok_or(UnknownCall::NoRoutine)?;
+            let unit = file.procedure(kind, name).ok_or(UnknownCall::NoRoutine)?;
+            let file = self.file(walk, path).ok_or(UnknownCall::Unusable)?;
+            Ok(Some((path.to_path_buf(), file, unit)))
+        };
+        match target {
+            CallTarget::Procedure(n) => own(UnitKind::Procedure, n),
+            CallTarget::Function(n) => own(UnitKind::Function, n),
+            CallTarget::Method(n) => own(UnitKind::Method, n),
+            // The main block is the first unit of a file.
+            CallTarget::Program(n) => program(n).map(|(path, file)| Some((path, file, 0))),
+            CallTarget::InProgram {
+                program: p,
+                procedure,
+            } => {
+                let (path, file) = program(p)?;
+                let unit = file
+                    .procedure(UnitKind::Procedure, procedure)
+                    .ok_or(UnknownCall::NoRoutine)?;
+                Ok(Some((path, file, unit)))
             }
+            CallTarget::Unknown { reason, .. } => Err(*reason),
+            CallTarget::Library(_) => Ok(None),
         }
+    }
+
+    /// Whether the routine that `target` names is known to write no record.
+    fn writes_nothing(&self, pipeline: &LintPipeline<'_>, target: &CallTarget) -> bool {
+        let fallback = pipeline.batch_index();
+        let walk = Walk {
+            config: pipeline.config(),
+            fs: pipeline.file_system(),
+            preprocess: pipeline.preprocess(),
+            root: None,
+            detail: oxabl_effects::Detail::Tables,
+            index: pipeline.effect_index(&fallback),
+        };
+        let Ok(Some(asked)) = self.routine(&walk, None, target) else {
+            return false;
+        };
+        let asked_key = (asked.0.clone(), asked.2);
+        let answers = || self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&answer) = answers().get(&asked_key) {
+            return answer;
+        }
+        let answer = self.solve(&walk, asked);
+        answers().insert(asked_key, answer);
+        answer
+    }
+
+    /// Solve the summary of `asked` over the routines that it reaches. It
+    /// stops at the first that writes or is not all known: that fact reaches
+    /// each caller.
+    fn solve(&self, walk: &Walk<'_, '_>, asked: (PathBuf, Arc<CalleeFile>, usize)) -> bool {
+        let mut ids: HashMap<RoutineKey, u32> = HashMap::new();
+        ids.insert((asked.0.clone(), asked.2), 0);
+        let mut pending = vec![asked];
+        let mut nodes: Vec<Node> = Vec::new();
+        // A routine gets its id when it is first seen and its node in that order.
+        while nodes.len() < pending.len() {
+            let (path, file, unit) = pending[nodes.len()].clone();
+            let unit = &file.units[unit];
+            if !unit.node.unknown.is_empty() || unit.node.effects.iter().any(|e| e.op.writes()) {
+                return false;
+            }
+            let mut calls = Vec::with_capacity(unit.node.calls.len());
+            for &(callee, depth) in &unit.node.calls {
+                let Callee::Node(target) = callee else {
+                    return false;
+                };
+                let target = &unit.targets[target as usize];
+                match self.routine(walk, Some((&path, &file)), target) {
+                    Err(_) => return false,
+                    Ok(None) => {}
+                    Ok(Some(next)) => {
+                        let id = *ids.entry((next.0.clone(), next.2)).or_insert_with(|| {
+                            pending.push(next);
+                            pending.len() as u32 - 1
+                        });
+                        calls.push((Callee::Node(id), depth));
+                    }
+                }
+            }
+            nodes.push(Node {
+                effects: unit.node.effects.clone(),
+                calls,
+                unknown: Vec::new(),
+            });
+        }
+        summary::summarize(&nodes, &summary::graph_of(&nodes))[0].known_no_writes()
     }
 }
 

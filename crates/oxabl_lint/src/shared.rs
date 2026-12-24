@@ -47,16 +47,11 @@ pub struct RunShared<'a> {
     null_fields: OnceCell<FileNulls>,
 }
 
-/// Answers in expanded byte coordinates. Missing and partial answers are Unknown.
+/// What a lint run knows of the programs that a file runs.
 pub trait CalleeSummaries {
-    fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary>;
-
-    /// The calls of the file, when the pass that made the summaries extracted
-    /// them from the same expanded text. They are given once: the run that
-    /// takes them frees them with the rest of the file's analysis.
-    fn take_file_calls(&self) -> Option<FileCalls> {
-        None
-    }
+    /// Whether the callee of the call at `at`, one of `calls` of the file, is
+    /// known to write no database record.
+    fn callee_writes_nothing(&self, at: u32, calls: &FileCalls) -> bool;
 }
 
 impl<'a> RunShared<'a> {
@@ -80,9 +75,11 @@ impl<'a> RunShared<'a> {
         self.share_flow.set(scopes);
     }
 
-    /// The complete or partial summary of the callee at this call site.
-    pub fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary> {
-        self.summaries?.callee_summary(at)
+    /// Whether the callee of the call at this site is known to write no
+    /// database record. `false` with no summaries.
+    pub fn callee_writes_nothing(&self, at: u32, program: StmtList, ctx: &AnalysisContext) -> bool {
+        self.summaries
+            .is_some_and(|s| s.callee_writes_nothing(at, self.calls(program, ctx)))
     }
 
     /// The expressions of the file by kind, from one walk.
@@ -191,19 +188,8 @@ impl<'a> RunShared<'a> {
 
     /// The calls the file makes and what each one calls, extracted once.
     pub fn calls(&self, program: StmtList, ctx: &AnalysisContext) -> &FileCalls {
-        self.calls.get_or_init(|| {
-            self.summaries
-                .and_then(|s| s.take_file_calls())
-                .unwrap_or_else(|| {
-                    FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx))
-                })
-        })
-    }
-
-    /// The calls, for a holder that keeps them after the run. `None` when
-    /// nothing asked for them.
-    pub fn into_calls(self) -> Option<FileCalls> {
-        self.calls.into_inner()
+        self.calls
+            .get_or_init(|| FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx)))
     }
 
     /// The failed finds of the file and the field references they reach,

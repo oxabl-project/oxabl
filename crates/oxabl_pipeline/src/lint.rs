@@ -709,6 +709,8 @@ pub struct LintPipeline<'a> {
     /// See [`LintPipeline::with_search_outlines`].
     search_outlines: SearchOutlines,
     summaries: Arc<Mutex<Option<Arc<crate::WorkspaceEffects>>>>,
+    /// Set by a lint run, which reads a callee only when a finding asks.
+    run_summaries: Option<Arc<crate::RunSummaries>>,
     known_files: &'a [PathBuf],
     /// The analyses of conditional include targets, kept across the files of a
     /// [`SharedRun`]; `None` for any other handle, which analyses each target
@@ -804,6 +806,7 @@ impl<'a> SharedRun<'a> {
             include_runs: IncludeRuns::default(),
             search_outlines: SearchOutlines::default(),
             summaries: Arc::default(),
+            run_summaries: None,
             known_files: self.known_files,
             closures: Some(&self.closures),
             class_catalog: None,
@@ -1010,6 +1013,7 @@ impl<'a> LintPipeline<'a> {
             include_runs: IncludeRuns::default(),
             search_outlines: SearchOutlines::default(),
             summaries: Arc::default(),
+            run_summaries: None,
             known_files: &[],
             closures: None,
             class_catalog: None,
@@ -1310,6 +1314,7 @@ impl<'a> LintPipeline<'a> {
             include_runs: self.include_runs.clone(),
             search_outlines: self.search_outlines.clone(),
             summaries: Arc::clone(&self.summaries),
+            run_summaries: self.run_summaries.clone(),
             known_files: self.known_files,
             closures: self.closures,
             class_catalog: self.class_catalog,
@@ -1333,6 +1338,13 @@ impl<'a> LintPipeline<'a> {
 
     pub(crate) fn search_outlines(&self) -> &SearchOutlines {
         &self.search_outlines
+    }
+
+    /// Share the summaries of a lint run with each of its handles. They read
+    /// a callee from disk when a finding first asks for it.
+    pub fn with_run_summaries(mut self, summaries: Arc<crate::RunSummaries>) -> Self {
+        self.run_summaries = Some(summaries);
+        self
     }
 
     /// Supply an incremental client's cached summaries.
@@ -2200,13 +2212,28 @@ impl<'a> LintPipeline<'a> {
                     Some(path) => Cow::Owned(self.config.lint_severities.for_path(path)),
                     None => Cow::Borrowed(&self.config.lint_severities),
                 };
-                let summaries = self
-                    .callee_summaries_enabled()
+                let enabled = self.callee_summaries_enabled();
+                // An include checked alone has no summaries: its bare names
+                // may be routines of its includer.
+                let of_run = self
+                    .run_summaries
+                    .as_deref()
+                    .filter(|_| enabled && source_context != SourceContext::IncludeFragment)
+                    .map(|summaries| crate::effects::RunCallees {
+                        summaries,
+                        pipeline: self,
+                    });
+                let summaries = (enabled && self.run_summaries.is_none())
                     .then(|| self.effect_summaries(expansion));
-                let provider = summaries
+                let provider = of_run
                     .as_ref()
-                    .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
-                    .map(|f| f as &dyn oxabl_lint::CalleeSummaries);
+                    .map(|run| run as &dyn oxabl_lint::CalleeSummaries)
+                    .or_else(|| {
+                        summaries
+                            .as_ref()
+                            .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
+                            .map(|f| f as &dyn oxabl_lint::CalleeSummaries)
+                    });
                 let usage_slot = self.usage_slot(expanded);
                 let class_file = self.file().and_then(|file| self.config.class_file(file));
                 let settings = CollectSettings {

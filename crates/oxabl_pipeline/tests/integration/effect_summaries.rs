@@ -1,7 +1,8 @@
-use oxabl_pipeline::{LintPipeline, PipelineConfig, WorkspaceEffects};
+use oxabl_pipeline::{LintPipeline, PipelineConfig, RunSummaries};
 use oxabl_schema::test_support::customer_schema;
 use oxabl_workspace::InMemoryFileSystem;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn config() -> PipelineConfig {
     let mut config = PipelineConfig {
@@ -22,9 +23,23 @@ fn findings(files: &[(&str, &str)], source: &str) -> Vec<u32> {
     for (name, text) in files {
         fs.insert(PathBuf::from("/src").join(name), *text);
     }
+    fs.insert(PathBuf::from("/src/main.p"), source);
     let config = config();
-    let run = LintPipeline::new(&config, &fs);
-    let result = run.with_file("/src/main.p").run(source);
+    let lint = LintPipeline::new(&config, &fs);
+    let run = lint.with_file("/src/main.p");
+    let whole = tx004(&run, source);
+    let on_demand = run.with_run_summaries(Arc::default());
+    assert_eq!(
+        tx004(&on_demand, source),
+        whole,
+        "the summaries of a lint run answer as whole summaries do"
+    );
+    whole
+}
+
+/// Where TX004 is reported in `source`.
+fn tx004(run: &LintPipeline<'_>, source: &str) -> Vec<u32> {
+    let result = run.run(source);
     assert!(!result.failed_run());
     result
         .all()
@@ -278,7 +293,7 @@ fn the_thread_count_changes_no_summary() {
     let run = LintPipeline::new(&config, &fs);
     let mut paths = known.clone();
     paths.extend(["m0", "m4", "l0", "l1", "deep", "lib"].map(|p| format!("/src/{p}.p").into()));
-    let report = |effects: WorkspaceEffects| {
+    let report = |effects: oxabl_pipeline::WorkspaceEffects| {
         let files: Vec<_> = paths
             .iter()
             .map(|p| {
@@ -442,31 +457,43 @@ fn run_workspace() -> (InMemoryFileSystem, Vec<PathBuf>) {
     (fs, known.into())
 }
 
-/// The summaries of a lint run read a file that nothing runs for its calls
-/// alone. They give each file the findings that summaries of every effect
-/// give.
+/// A lint run reads a callee when a finding first asks for it. It gives each
+/// file the findings that summaries of every file give, on one thread or many.
 #[test]
-fn a_file_that_nothing_runs_keeps_the_answers_of_its_calls() {
+fn a_lint_run_gives_the_findings_of_whole_summaries() {
     let (fs, known) = run_workspace();
     let config = config();
     let run = LintPipeline::new(&config, &fs);
-    let findings = |summaries: WorkspaceEffects| {
-        let summaries = std::sync::Arc::new(summaries);
-        RUN_WORKSPACE.map(|(name, text)| {
-            let handle = run.with_file(Path::new("/src").join(name));
-            let result = handle
-                .with_effect_summaries(std::sync::Arc::clone(&summaries))
-                .run(text);
-            result
-                .all()
-                .filter(|d| d.diagnostic.code.0 == "TX004")
-                .map(|d| d.diagnostic.span.span.start)
+    let whole = Arc::new(run.build_workspace_effect_summaries(&known));
+    let every = RUN_WORKSPACE.map(|(name, text)| {
+        let handle = run.with_file(Path::new("/src").join(name));
+        tx004(&handle.with_effect_summaries(Arc::clone(&whole)), text)
+    });
+    for threads in [1, 4] {
+        let summaries = Arc::new(RunSummaries::default());
+        let shared = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    let summaries = Arc::clone(&summaries);
+                    let (fs, config) = (&fs, &config);
+                    scope.spawn(move || {
+                        RUN_WORKSPACE.map(|(name, text)| {
+                            let lint = LintPipeline::new(config, fs);
+                            let handle = lint
+                                .with_file(Path::new("/src").join(name))
+                                .with_run_summaries(Arc::clone(&summaries));
+                            tx004(&handle, text)
+                        })
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("a worker lints every file"))
                 .collect::<Vec<_>>()
-        })
-    };
-    let every = findings(run.build_workspace_effect_summaries(&known));
-    assert_eq!(findings(run.build_run_effect_summaries(&known, 1)), every);
-    assert_eq!(findings(run.build_run_effect_summaries(&known, 4)), every);
+        });
+        assert_eq!(shared, vec![every.clone(); threads]);
+    }
     // `writes.p` in `main.p`, then `writes.p` and `RUN VALUE` in `top.p`.
     assert_eq!(
         every.iter().map(Vec::len).collect::<Vec<_>>(),
@@ -474,90 +501,40 @@ fn a_file_that_nothing_runs_keeps_the_answers_of_its_calls() {
     );
 }
 
-#[test]
-fn a_lint_run_analyses_the_effects_of_the_run_programs_alone() {
+/// The callees whose effects a lint of `files` analyses.
+fn analysed(label: &'static str, files: &[(&str, &str)]) -> usize {
     use oxabl_common::test_tally;
-    let (fs, known) = run_workspace();
+    let (fs, _) = run_workspace();
     let config = config();
-    let run = LintPipeline::new(&config, &fs);
+    let summaries = Arc::new(RunSummaries::default());
     test_tally::within(
-        || "summaries of a lint run".to_string(),
-        || drop(run.build_run_effect_summaries(&known, 1)),
+        || label.to_string(),
+        || {
+            for (name, text) in files {
+                let lint = LintPipeline::new(&config, &fs);
+                let run = lint
+                    .with_file(Path::new("/src").join(name))
+                    .with_run_summaries(Arc::clone(&summaries));
+                tx004(&run, text);
+            }
+        },
     );
     let counts = test_tally::counts().expect("a test build counts");
-    let analysed = counts
+    counts
         .iter()
-        .find(|(label, event, _)| {
-            label == "summaries of a lint run" && *event == test_tally::SUMMARY_EFFECTS
-        })
-        .map(|(_, _, count)| *count);
-    // `a.p`, `b.p`, `writes.p` and `lib.p`: not `main.p`, `top.p` or `quiet.p`.
-    assert_eq!(analysed, Some(4));
+        .find(|(of, event, _)| of == label && *event == test_tally::SUMMARY_EFFECTS)
+        .map_or(0, |(_, _, count)| *count)
 }
 
-/// The summaries of a lint run keep the calls of each file they parsed, so the
-/// lint of the file does not walk it for its calls again. The lint takes them:
-/// the summaries do not hold them to the end of the run.
+/// A file whose `RUN`s are outside every transaction asks for no summary, so
+/// its callees are not read. The files that do ask share what they read.
 #[test]
-fn a_lint_run_extracts_the_calls_of_each_file_once() {
-    use oxabl_common::test_tally;
-    let (fs, known) = run_workspace();
-    let mut config = config();
-    config.lint_severities.base_mut().enable_group("strict");
-    let run = LintPipeline::new(&config, &fs);
-    let summaries = std::sync::Arc::new(test_tally::within(
-        || "calls: the pass".to_string(),
-        || run.build_run_effect_summaries(&known, 1),
-    ));
-    let lint_each = |label: &'static str| {
-        test_tally::within(
-            || label.to_string(),
-            || {
-                for (name, text) in RUN_WORKSPACE {
-                    let handle = run.with_file(Path::new("/src").join(name));
-                    let result = handle
-                        .with_effect_summaries(std::sync::Arc::clone(&summaries))
-                        .run(text);
-                    assert!(!result.failed_run(), "{name}");
-                }
-            },
-        )
-    };
-    lint_each("calls: the files");
-    lint_each("calls: the files again");
-    let counts = test_tally::counts().expect("a test build counts");
-    let extracted = |of: &str| {
-        counts
-            .iter()
-            .find(|(label, event, _)| label == of && *event == test_tally::FILE_CALLS)
-            .map_or(0, |(_, _, count)| *count)
-    };
-    // The pass parses every file but `quiet.p`, which has no `RUN` and which
-    // nothing runs: only its lint extracts its calls.
-    assert_eq!(
-        (
-            extracted("calls: the pass"),
-            extracted("calls: the files"),
-            extracted("calls: the files again")
-        ),
-        (6, 1, 7)
-    );
-}
-
-/// Only the files of the run are linted, so no one takes the calls of a file
-/// that is read because another one runs it.
-#[test]
-fn a_lint_run_keeps_no_calls_of_a_file_that_it_does_not_lint() {
-    use oxabl_lint::CalleeSummaries;
-    let (fs, files) = run_workspace();
-    let config = config();
-    let run = LintPipeline::new(&config, &fs);
-    // `main.p` alone, which reaches `a.p`, `b.p`, `writes.p` and `lib.p`.
-    let summaries = run.build_run_effect_summaries(&files[..1], 1);
-    let kept: Vec<bool> = files
-        .iter()
-        .filter_map(|path| summaries.file(path))
-        .map(|file| file.take_file_calls().is_some())
+fn a_lint_run_analyses_the_callees_of_its_findings_alone() {
+    let quiet: Vec<_> = RUN_WORKSPACE
+        .into_iter()
+        .filter(|(name, _)| !matches!(*name, "main.p" | "top.p"))
         .collect();
-    assert_eq!(kept, [true, false, false, false, false]);
+    assert_eq!(analysed("no finding asks", &quiet), 0);
+    // `a.p`, `b.p`, `writes.p` and `lib.p`, each once for both askers.
+    assert_eq!(analysed("two files ask", &RUN_WORKSPACE), 4);
 }
