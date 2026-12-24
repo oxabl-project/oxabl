@@ -1862,6 +1862,8 @@ Every compile key holds the whole schema identity, so any change of the schema r
 
 `oxabl_build::schema_use::schema_use` reads the sources of a unit, as they are on disk or as [a class signature](#classes-that-the-key-holds-by-their-signature), and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
 
+The answer has two steps. `file_words` reads one file with no schema, so a store can keep the result. `SchemaNames::unit_use` joins the files of one unit, after each file was resolved against the names once. `schema_use` does both.
+
 A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, strings, both branches of an `&IF`, include arguments and each [comment](#comments) that a compile may read. The rules are what OpenEdge 12.8.9 showed:
 
 - A word names the table of that name, else the only table that it abbreviates.

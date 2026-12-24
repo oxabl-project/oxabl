@@ -8,6 +8,7 @@
 
 mod comments;
 mod escapes;
+mod files;
 mod references;
 mod sources;
 #[cfg(test)]
@@ -16,7 +17,8 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use comments::without_comments;
+use files::Hits;
+pub use files::{FileUse, FileWords, ValueEnds, file_words};
 pub use sources::{Sources, sources};
 
 /// The names of one connected database.
@@ -84,8 +86,10 @@ pub struct SchemaNames {
 
 #[derive(Debug)]
 struct Database {
-    /// Table names in lower case with their expressions, sorted by name.
-    tables: Vec<(String, Vec<String>)>,
+    /// Table names in lower case, sorted.
+    tables: Vec<String>,
+    /// What the expressions of each table name, in the order of `tables`.
+    expressions: Vec<Result<Hits, WholeSchema>>,
     /// Each field name in lower case with the index of its table, sorted.
     fields: Vec<(String, usize)>,
     sequences: BTreeSet<String>,
@@ -94,15 +98,25 @@ struct Database {
 impl SchemaNames {
     pub fn new(databases: &[DatabaseNames]) -> Result<SchemaNames, WholeSchema> {
         let mut built = Vec::with_capacity(databases.len());
+        let mut texts = Vec::with_capacity(databases.len());
         for database in databases {
-            built.push(Database::new(database)?);
+            let (names, expressions) = Database::new(database)?;
+            built.push(names);
+            texts.push(expressions);
         }
-        Ok(SchemaNames { databases: built })
+        let mut names = SchemaNames { databases: built };
+        // An expression can name a table of any database.
+        for (database, tables) in texts.iter().enumerate() {
+            let hits = tables.iter().map(|texts| expression_hits(&names, texts));
+            names.databases[database].expressions = hits.collect();
+        }
+        Ok(names)
     }
 }
 
 impl Database {
-    fn new(names: &DatabaseNames) -> Result<Database, WholeSchema> {
+    /// The names, and the expressions of each table in the order of `tables`.
+    fn new(names: &DatabaseNames) -> Result<(Database, Vec<&[String]>), WholeSchema> {
         let lower = |name: &String| match name.is_ascii() {
             true => Ok(name.to_ascii_lowercase()),
             false => Err(WholeSchema::NotAscii),
@@ -119,18 +133,21 @@ impl Database {
             }
         }
         fields.sort();
-        Ok(Database {
-            tables: tables
-                .into_iter()
-                .map(|(name, table)| (name, table.expressions.clone()))
-                .collect(),
+        let expressions = tables
+            .iter()
+            .map(|(_, table)| table.expressions.as_slice())
+            .collect();
+        let database = Database {
+            tables: tables.into_iter().map(|(name, _)| name).collect(),
+            expressions: Vec::new(),
             fields,
             sequences: names
                 .sequences
                 .iter()
                 .map(lower)
                 .collect::<Result<_, _>>()?,
-        })
+        };
+        Ok((database, expressions))
     }
 
     /// The tables whose name or a field name holds `part`.
@@ -139,7 +156,7 @@ impl Database {
             .tables
             .iter()
             .enumerate()
-            .filter(move |(_, (name, _))| name.contains(part))
+            .filter(move |(_, name)| name.contains(part))
             .map(|(index, _)| index);
         let by_field = self
             .fields
@@ -152,11 +169,9 @@ impl Database {
     /// The table of an exact name, else every table that the word abbreviates,
     /// at most two.
     fn tables_of(&self, word: &str) -> Matches {
-        let first = self
-            .tables
-            .partition_point(|(name, _)| name.as_str() < word);
+        let first = self.tables.partition_point(|name| name.as_str() < word);
         let mut matches = Matches::None;
-        for (index, (name, _)) in self.tables.iter().enumerate().skip(first) {
+        for (index, name) in self.tables.iter().enumerate().skip(first) {
             if !name.starts_with(word) {
                 break;
             }
@@ -211,74 +226,40 @@ impl Matches {
 /// The part of the schema that the source files `texts` can name: the unit,
 /// and every include and class of its closure that [`sources`] lists, so that
 /// each branch of an `&IF` counts. A comment counts only when a compile may
-/// read it.
+/// read it. A caller with many units takes the two steps itself
+/// ([`file_words`], [`SchemaNames::unit_use`]).
 pub fn schema_use<'a>(
     names: &SchemaNames,
     texts: impl IntoIterator<Item = &'a [u8]>,
 ) -> Result<SchemaUse, WholeSchema> {
-    let mut found = Found::default();
+    let mut files = Vec::new();
     for text in texts {
-        add_words(&without_comments(text), &mut found)?;
-        // A comment in a value takes no place in it: the text as it is.
-        add_value_ends(&escapes::without_digraphs(text), &mut found);
+        files.push(names.file_use(&file_words(text)?));
     }
-    let Found {
-        mut words,
-        mut parts,
-        value_ends,
-        references,
-    } = found;
-    // The value of one file can stand in another one.
-    if let Some(ends) = value_ends.filter(|_| references) {
-        // A value that is only an escape makes a letter of the digits after it.
-        let octal = |part: &String| part.starts_with(|c| matches!(c, '0'..='7'));
-        if ends.from_a_reference || parts.iter().any(octal) {
-            return Err(WholeSchema::JoinedName);
+    names.unit_use(&files)
+}
+
+fn expression_hits(names: &SchemaNames, texts: &[String]) -> Result<Hits, WholeSchema> {
+    let mut found = FileWords::default();
+    for text in texts {
+        add_words(text.as_bytes(), &mut found)?;
+        if found.references {
+            return Err(WholeSchema::Expression);
         }
-        parts.extend(ends.names);
     }
-    let mut used = SchemaUse::default();
-    for part in &parts {
-        resolve_part(names, part, &mut used);
+    let mut hits = Hits::default();
+    for word in &found.words {
+        resolve(names, word, &mut hits);
     }
-    used.parts = parts;
-    // The expressions of each new table bring words, which can bring tables.
-    let mut read = BTreeSet::new();
-    let mut fresh = words.clone();
-    loop {
-        for word in &fresh {
-            resolve(names, word, &mut used);
-        }
-        let mut brought = Found::default();
-        for (database, table) in &used.tables {
-            if !read.insert((*database, table.clone())) {
-                continue;
-            }
-            let tables = &names.databases[*database].tables;
-            let index = tables.partition_point(|(name, _)| name < table);
-            assert_eq!(&tables[index].0, table, "a used table is in the schema");
-            for expression in &tables[index].1 {
-                add_words(expression.as_bytes(), &mut brought)?;
-                if brought.references {
-                    return Err(WholeSchema::Expression);
-                }
-            }
-        }
-        fresh = brought.words.difference(&words).cloned().collect();
-        if fresh.is_empty() {
-            return Ok(used);
-        }
-        words.extend(fresh.iter().cloned());
-    }
+    Ok(hits)
 }
 
 /// A word that the preprocessor joins holds `part`, and so does the table or
 /// sequence name that the word is, or that it abbreviates.
-fn resolve_part(names: &SchemaNames, part: &str, used: &mut SchemaUse) {
+fn resolve_part(names: &SchemaNames, part: &str, used: &mut Hits) {
     for (database, schema) in names.databases.iter().enumerate() {
         for table in schema.tables_holding(part) {
-            used.tables
-                .insert((database, schema.tables[table].0.clone()));
+            used.tables.insert((database, table));
         }
         for sequence in schema.sequences.iter().filter(|name| name.contains(part)) {
             used.sequences.insert((database, sequence.clone()));
@@ -286,7 +267,7 @@ fn resolve_part(names: &SchemaNames, part: &str, used: &mut SchemaUse) {
     }
 }
 
-fn resolve(names: &SchemaNames, word: &str, used: &mut SchemaUse) {
+fn resolve(names: &SchemaNames, word: &str, used: &mut Hits) {
     for (database, schema) in names.databases.iter().enumerate() {
         for (namespace, matches) in [
             (Namespace::Table, schema.tables_of(word)),
@@ -295,8 +276,7 @@ fn resolve(names: &SchemaNames, word: &str, used: &mut SchemaUse) {
             match matches {
                 Matches::None => {}
                 Matches::One(table) => {
-                    used.tables
-                        .insert((database, schema.tables[table].0.clone()));
+                    used.tables.insert((database, table));
                 }
                 Matches::Many => {
                     used.ambiguous
@@ -315,29 +295,10 @@ fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'#' | b'$' | b'%' | b'&')
 }
 
-/// What the files show before a schema resolves it.
-#[derive(Default)]
-struct Found {
-    words: BTreeSet<String>,
-    parts: BTreeSet<String>,
-    /// Set when a value can end in an escape, which then joins or changes what
-    /// follows its reference.
-    value_ends: Option<ValueEnds>,
-    /// A file has a reference.
-    references: bool,
-}
-
-#[derive(Default)]
-struct ValueEnds {
-    /// The names that stand right before such an escape.
-    names: BTreeSet<String>,
-    from_a_reference: bool,
-}
-
 /// Adds the words of `text`, and those that the compiler reads from its
 /// digraphs and escapes (`~`, and `\` on UNIX). An escape inside a name, also
 /// before a line break, joins the parts; `~t`, `~n` and `~r` are white space.
-fn add_words(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
+fn add_words(text: &[u8], found: &mut FileWords) -> Result<(), WholeSchema> {
     if text
         .iter()
         .any(|&byte| byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r' | 0x0c))
@@ -363,7 +324,7 @@ fn add_words(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
     scan(&escapes::joined(&escapes::spaced(&plain)), found)
 }
 
-fn add_value_ends(text: &[u8], found: &mut Found) {
+fn add_value_ends(text: &[u8], found: &mut FileWords) {
     for name in escapes::value_ends(text) {
         let ends = found.value_ends.get_or_insert_default();
         match name {
@@ -377,7 +338,7 @@ fn add_value_ends(text: &[u8], found: &mut Found) {
     }
 }
 
-fn scan(text: &[u8], found: &mut Found) -> Result<(), WholeSchema> {
+fn scan(text: &[u8], found: &mut FileWords) -> Result<(), WholeSchema> {
     let mut start = 0;
     let mut lower = String::new();
     for end in 0..=text.len() {

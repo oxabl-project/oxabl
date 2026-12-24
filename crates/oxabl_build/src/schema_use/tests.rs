@@ -250,6 +250,11 @@ fn a_name_before_an_escape_that_can_end_a_value_is_a_part() {
         assert!(answer.parts.contains("car"), "{value:?}: {answer:?}");
         assert!(answer.tables.contains(&(0, "carrier".into())), "{value:?}");
     }
+    // The middle of a name is no abbreviation, so only the part brings the
+    // table. The reference stands in a file that is read before the value.
+    let texts: [&[u8]; 2] = [b"{&t}\n", b"&SCOPED-DEFINE t rrie~~\n"];
+    let answer = schema_use(&names, texts).unwrap();
+    assert_eq!(answer.tables, [(0, "carrier".into())].into());
     // With no reference, nothing reads the value.
     assert!(used("x = car~~\n").unwrap().parts.is_empty());
     // The value does not end here, or no name stands before the escape.
