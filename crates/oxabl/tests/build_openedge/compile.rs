@@ -322,8 +322,10 @@ fn finished_before_started(events: &[Value], first: &str, then: &str) -> bool {
     at("unit-finished", first) < at("unit-started", then)
 }
 
-/// The hierarchy and the cycle compile; after an edit of the base class,
-/// each class compiles after the class it inherits and before its users.
+/// The hierarchy and the cycle compile. An edit of a body of the base class
+/// reaches the user although a class signature can keep it, and after an edit
+/// of a declaration each class compiles after the class it inherits and before
+/// its users.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn class_order() {
@@ -341,7 +343,20 @@ fn class_order() {
     );
 
     let base = workspace.read("src/pkg/Base.cls");
-    workspace.write("src/pkg/Base.cls", &base.replace("\"base\"", "\"basis\""));
+    let base = base.replace("\"base\"", "\"basis\"");
+    workspace.write("src/pkg/Base.cls", &base);
+    workspace.build(&[], 0);
+    let printed = workspace.run_program(&target, &run_from_rcode("useleaf.p"));
+    assert!(
+        printed.contains("leaf of mid of basis"),
+        "the user did not follow the body of the base class: {printed}"
+    );
+
+    let member = "END METHOD.\n    METHOD PUBLIC VOID More():\n    END METHOD.";
+    let base = base
+        .replace("\"basis\"", "\"root\"")
+        .replacen("END METHOD.", member, 1);
+    workspace.write("src/pkg/Base.cls", &base);
     let output = workspace.build(&["--events"], 0);
 
     let events: Vec<Value> = String::from_utf8_lossy(&output.stdout)
@@ -360,7 +375,7 @@ fn class_order() {
     }
     let printed = workspace.run_program(&target, &run_from_rcode("useleaf.p"));
     assert!(
-        printed.contains("leaf of mid of basis"),
+        printed.contains("leaf of mid of root"),
         "the user did not follow the base class: {printed}"
     );
 }
