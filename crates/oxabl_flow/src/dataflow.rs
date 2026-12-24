@@ -534,3 +534,26 @@ impl BitSet {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::BitSet;
+
+    #[test]
+    fn the_first_member_from_a_place_is_never_one_before_it() {
+        let mut set = BitSet::new_empty(200);
+        for member in [3, 70, 130] {
+            set.insert(member);
+        }
+        for (from, first) in [
+            (0, Some(3)),
+            (3, Some(3)),
+            (4, Some(70)),
+            (70, Some(70)),
+            (71, Some(130)),
+            (131, None),
+        ] {
+            assert_eq!(set.first_from(from), first, "from {from}");
+        }
+    }
+}

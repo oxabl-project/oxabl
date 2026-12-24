@@ -501,6 +501,30 @@ fn j14_not_offered_for_a_p_file_another_checked_file_includes() {
     assert!(row.get("fixes").is_none(), "{row}");
 }
 
+#[test]
+fn j14_no_row_of_an_included_file_keeps_its_fix() {
+    let project = Project::new(CONF_TX_INCLUDE);
+    project.write(
+        "shared.p",
+        "DEFINE VARIABLE iOne AS INTEGER.\nDEFINE VARIABLE iTwo AS INTEGER.\nDISPLAY iOne iTwo.\n",
+    );
+    project.write("main.p", "{shared.p}\n");
+    let report = project.check_json(&["."]);
+    let rows: Vec<_> = tx006(&report)
+        .into_iter()
+        .filter(|row| {
+            row["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("shared.p"))
+        })
+        .collect();
+    assert_eq!(rows.len(), 2, "{report}");
+    assert!(
+        rows.iter().all(|row| row.get("fixes").is_none()),
+        "{rows:?}"
+    );
+}
+
 // J17: a root checked before the included file has two rows, the first with a
 // fix. The run must still give each file its own rows.
 #[test]

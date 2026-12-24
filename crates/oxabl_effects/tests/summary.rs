@@ -145,3 +145,19 @@ fn a_table_name_is_made_once_for_each_effect_of_a_summary() {
         .sum();
     assert_eq!(made, 6);
 }
+
+#[test]
+fn a_summary_at_the_bound_is_whole_and_one_over_it_is_partial() {
+    for (count, partial) in [
+        (summary::MAX_EFFECTS, vec![]),
+        (summary::MAX_EFFECTS + 1, vec![Partial::Bound]),
+    ] {
+        let effects = (0..count)
+            .map(|i| effect(&format!("t{i:04}"), Op::Read, 0))
+            .collect();
+        let nodes = vec![node(effects, Vec::new())];
+        let s = summary::summarize(&nodes, &summary::graph_of(&nodes));
+        assert_eq!(s[0].effects.len(), summary::MAX_EFFECTS, "{count} effects");
+        assert_eq!(s[0].partial, partial, "{count} effects");
+    }
+}
