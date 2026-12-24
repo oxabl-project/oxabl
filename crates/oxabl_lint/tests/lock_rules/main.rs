@@ -59,7 +59,7 @@ use oxabl_common::{Diagnostic, FileId};
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
 use oxabl_schema::Schema;
-use oxabl_semantic::{AnalysisContext, SourceContext, analyze_file};
+use oxabl_semantic::{AnalysisContext, BuildChoices, SourceContext, analyze_file};
 
 type RuleFn =
     fn(oxabl_ast::StmtList, &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
@@ -177,28 +177,26 @@ pub fn check_with(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
 /// offset.
 pub fn check_lost_include(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
     let (text, at) = elide(source);
-    run_with(
+    run_setup(
         rule,
         &text,
-        Some(&oxabl_schema::test_support::schema_from_df(df)),
-        false,
-        SourceContext::CompilationUnit,
-        &at,
-        false,
+        Setup {
+            elided_includes: &at,
+            ..setup(Some(&oxabl_schema::test_support::schema_from_df(df)))
+        },
     )
 }
 
 /// [`check_with`] for a class file, with a workspace index that holds no
 /// class: the base class is not read.
 pub fn check_indexed(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
-    run_with(
+    run_setup(
         rule,
         source,
-        Some(&oxabl_schema::test_support::schema_from_df(df)),
-        false,
-        SourceContext::CompilationUnit,
-        &[],
-        true,
+        Setup {
+            indexed: true,
+            ..setup(Some(&oxabl_schema::test_support::schema_from_df(df)))
+        },
     )
 }
 
@@ -258,6 +256,74 @@ pub fn check_recovered(rule: RuleFn, source: &str) -> Vec<Diagnostic> {
     )
 }
 
+/// What a test says about the file besides its text.
+struct Setup<'a> {
+    schema: Option<&'a Schema>,
+    recovered: bool,
+    context: SourceContext,
+    /// Where an include did not arrive.
+    elided_includes: &'a [u32],
+    /// Where a reference gave no text.
+    elided: &'a [u32],
+    /// A workspace index that holds no class.
+    indexed: bool,
+    /// An `&IF` chain starts or ends at this offset.
+    chain: Option<&'a ChainAt>,
+}
+
+/// The preprocessor's record of an `&IF` chain that starts at one offset.
+struct ChainAt(u32);
+
+impl BuildChoices for ChainAt {
+    fn chosen(&self, _offset: u32) -> bool {
+        false
+    }
+
+    fn chain_between(&self, after: u32, before: u32) -> bool {
+        after < self.0 && self.0 <= before
+    }
+}
+
+/// [`check_with`] for a file where a reference gave no text at the `@` marker.
+pub fn check_elided_reference(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
+    let (text, at) = elide(source);
+    run_setup(
+        rule,
+        &text,
+        Setup {
+            elided: &at,
+            ..setup(Some(&oxabl_schema::test_support::schema_from_df(df)))
+        },
+    )
+}
+
+/// [`check_with`] for a file where an `&IF` chain starts at the `@` marker, so
+/// that another build can have other text there.
+pub fn check_with_chain(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
+    let (text, at) = elide(source);
+    let chain = ChainAt(at[0]);
+    run_setup(
+        rule,
+        &text,
+        Setup {
+            chain: Some(&chain),
+            ..setup(Some(&oxabl_schema::test_support::schema_from_df(df)))
+        },
+    )
+}
+
+fn setup(schema: Option<&Schema>) -> Setup<'_> {
+    Setup {
+        schema,
+        recovered: false,
+        context: SourceContext::CompilationUnit,
+        elided_includes: &[],
+        elided: &[],
+        indexed: false,
+        chain: None,
+    }
+}
+
 fn run(
     rule: RuleFn,
     source: &str,
@@ -265,18 +331,24 @@ fn run(
     recovered: bool,
     context: SourceContext,
 ) -> Vec<Diagnostic> {
-    run_with(rule, source, schema, recovered, context, &[], false)
+    let case = Setup {
+        recovered,
+        context,
+        ..setup(schema)
+    };
+    run_setup(rule, source, case)
 }
 
-fn run_with(
-    rule: RuleFn,
-    source: &str,
-    schema: Option<&Schema>,
-    recovered: bool,
-    context: SourceContext,
-    elided: &[u32],
-    indexed: bool,
-) -> Vec<Diagnostic> {
+fn run_setup(rule: RuleFn, source: &str, case: Setup) -> Vec<Diagnostic> {
+    let Setup {
+        schema,
+        recovered,
+        context,
+        elided_includes,
+        elided,
+        indexed,
+        chain,
+    } = case;
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
     assert_eq!(
@@ -298,7 +370,11 @@ fn run_with(
     .with_parse_recovered(recovered)
     .with_source_context(context);
     ctx.schema_loaded = schema.is_some();
-    ctx.elided_includes = elided;
+    ctx.elided_includes = elided_includes;
+    ctx.elided = elided;
+    if let Some(chain) = chain {
+        ctx = ctx.with_build_choices(chain);
+    }
     if indexed {
         ctx = ctx.with_index(&index);
     }

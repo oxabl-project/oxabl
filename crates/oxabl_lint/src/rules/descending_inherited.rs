@@ -33,10 +33,11 @@
 //!
 //! # What is and is not reported
 //!
-//! One finding for each index: its first component with no direction that
+//! One finding for each index, on its first component with no direction that
 //! follows a `DESCENDING` one, directly or through other components with no
-//! direction. The fix writes `DESCENDING` after the component, which keeps the
-//! order that the index has. OpenEdge 12.8.9 gave these `INDEX-INFORMATION`
+//! direction. The fix writes `DESCENDING` after each component of the index that
+//! takes its direction from one before it, which keeps the order that the index
+//! has and leaves nothing for a second run. OpenEdge 12.8.9 gave these `INDEX-INFORMATION`
 //! rows:
 //!
 //! | Index | Directions of a, b, c, d |
@@ -55,6 +56,9 @@
 //! - a component after `ASCENDING`, which is ascending;
 //! - an index of a database table, which the schema file writes with a
 //!   direction on every component;
+//! - a definition in which an `&IF` chain starts or ends, or a reference gave no
+//!   text: another build can have other words there, and a fix would write
+//!   `DESCENDING` into all of them;
 //! - a file the parser recovered from, or where an include did not arrive.
 //!
 //! The fix is offered for a definition that the file itself writes. It is not
@@ -65,6 +69,7 @@ use oxabl_common::{Diagnostic, Edit, Fix, Label, Severity};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::DB015;
+use super::pitfall_support::may_differ;
 use super::syntactic::{Visitor, file_span, walk_block};
 
 /// Kebab-case rule name.
@@ -104,18 +109,29 @@ impl Visitor for Definitions<'_> {
             return true;
         };
         let pools = self.ctx.pools;
+        // An `&IF` chain or a lost reference can change the directions that
+        // the compiler reads, and a fix could write a word into the wrong
+        // build.
+        if may_differ(self.ctx, stmt.span) {
+            return true;
+        }
         for index in &def.indexes {
             let mut from: Option<&Identifier> = None;
+            let mut inherited: Vec<&Identifier> = Vec::new();
+            let mut first_from = None;
             for field in &index.fields {
                 match field.direction {
                     Some(SortDirection::Descending) => from = Some(&field.name),
                     Some(SortDirection::Ascending) => from = None,
                     None if from.is_some() => {
-                        self.report(stmt, pools.ident(index.name), &field.name, from);
-                        break;
+                        first_from = first_from.or(from);
+                        inherited.push(&field.name);
                     }
                     None => {}
                 }
+            }
+            if !inherited.is_empty() {
+                self.report(stmt, pools.ident(index.name), &inherited, first_from);
             }
         }
         true
@@ -127,10 +143,11 @@ impl Definitions<'_> {
         &mut self,
         stmt: &Statement,
         index: &str,
-        field: &Identifier,
+        inherited: &[&Identifier],
         from: Option<&Identifier>,
     ) {
         let pools = self.ctx.pools;
+        let field = inherited[0];
         let name = pools.ident(*field);
         let mut d = Diagnostic::info(
             DB015,
@@ -146,32 +163,33 @@ impl Definitions<'_> {
                 message: format!("`{}` is DESCENDING", pools.ident(*from)),
             });
         }
-        if let Some(fix) = self.fix(stmt, field.span) {
+        if let Some(fix) = self.fix(stmt, inherited) {
             d = d.with_fix(fix);
         }
         self.diags.push(d);
     }
 
-    /// The `Add DESCENDING` fix, or `None` when the place is not certain.
-    fn fix(&self, stmt: &Statement, name: Span) -> Option<Fix> {
+    /// The `Add DESCENDING` fix, with one insertion after each inherited
+    /// component of the index, or `None` when the place is not certain.
+    fn fix(&self, stmt: &Statement, inherited: &[&Identifier]) -> Option<Fix> {
         // The collector never keeps a fix in an include: no work for it.
         if self.ctx.in_include(stmt.span) {
             return None;
         }
-        Some(Fix::new(
-            FIX_TITLE,
-            Edit {
-                span: file_span(
-                    self.ctx,
-                    Span {
-                        start: name.end,
-                        end: name.end,
-                    },
-                ),
-                new_text: " DESCENDING".to_string(),
-                statement: file_span(self.ctx, stmt.span),
-            },
-            true,
-        ))
+        let edit = |name: &Identifier| Edit {
+            span: file_span(
+                self.ctx,
+                Span {
+                    start: name.span.end,
+                    end: name.span.end,
+                },
+            ),
+            new_text: " DESCENDING".to_string(),
+            statement: file_span(self.ctx, stmt.span),
+        };
+        let mut fix = Fix::new(FIX_TITLE, edit(inherited[0]), true);
+        fix.edits
+            .extend(inherited[1..].iter().map(|name| edit(name)));
+        Some(fix)
     }
 }

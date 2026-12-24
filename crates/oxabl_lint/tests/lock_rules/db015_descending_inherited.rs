@@ -7,7 +7,10 @@
 use oxabl_common::Severity;
 use oxabl_lint::descending_inherited::run;
 
-use super::{check, check_lost_include, check_with_recovered, help, labels, lines};
+use super::{
+    ACCESS_SCHEMA, check, check_elided_reference, check_lost_include, check_with_chain,
+    check_with_recovered, help, labels, lines,
+};
 
 fn table(index: &str) -> String {
     format!(
@@ -141,4 +144,58 @@ fn nothing_is_reported_after_a_recovered_parse_or_a_lost_include() {
     let broken = format!("{src}DEFINE .\n");
     assert!(check_with_recovered(run, super::ACCESS_SCHEMA, &broken).is_empty());
     assert!(check_lost_include(run, super::ACCESS_SCHEMA, &format!("@\n{src}")).is_empty());
+}
+
+/// `src` with every edit of the first fix of `diag` applied.
+fn applied(src: &str, diag: &oxabl_common::Diagnostic) -> String {
+    let mut out = src.to_string();
+    let mut edits: Vec<_> = diag.fixes[0].edits.iter().collect();
+    edits.sort_by_key(|e| std::cmp::Reverse(e.span.span.start));
+    for edit in edits {
+        let at = edit.span.span.start as usize;
+        out.insert_str(at, &edit.new_text);
+    }
+    out
+}
+
+#[test]
+fn one_fix_writes_descending_after_each_inherited_component_and_leaves_nothing() {
+    for (index, edits, fixed) in [
+        (
+            "INDEX i a DESCENDING b c d",
+            3,
+            "INDEX i a DESCENDING b DESCENDING c DESCENDING d DESCENDING.",
+        ),
+        (
+            "INDEX i a DESCENDING b ASCENDING c DESCENDING d",
+            1,
+            "INDEX i a DESCENDING b ASCENDING c DESCENDING d DESCENDING.",
+        ),
+        (
+            "INDEX i a DESC b c d ASCENDING",
+            2,
+            "INDEX i a DESC b DESCENDING c DESCENDING d ASCENDING.",
+        ),
+    ] {
+        let src = table(index);
+        let diags = check(run, &src);
+        assert_eq!(diags.len(), 1, "{index}: {diags:?}");
+        assert_eq!(diags[0].fixes[0].edits.len(), edits, "{index}");
+        let fixed_src = applied(&src, &diags[0]);
+        assert!(fixed_src.contains(fixed), "{fixed_src}");
+        // A second `--fix` run has nothing to fix.
+        assert!(check(run, &fixed_src).is_empty(), "{fixed_src}");
+    }
+}
+
+#[test]
+fn a_definition_that_another_build_can_write_differently_has_no_finding_and_no_fix() {
+    let control = table("INDEX i a DESCENDING b");
+    assert_eq!(check(run, &control).len(), 1);
+    // An `&IF` chain that follows the field and a reference that gave no text
+    // can both put a word after it.
+    let chain = table("INDEX i a DESCENDING b @");
+    assert!(check_with_chain(run, ACCESS_SCHEMA, &chain).is_empty());
+    let reference = table("INDEX i a DESCENDING b @");
+    assert!(check_elided_reference(run, ACCESS_SCHEMA, &reference).is_empty());
 }
