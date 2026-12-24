@@ -1597,6 +1597,7 @@ fn build_workspace_from(
         &disk,
     )?;
     let discovered_files = kept.files().len();
+    crate::references::report_file_reads();
     report_pass_counts(analysed, discovered_files, &kept, list_kept);
 
     let files = snapshot_stamps(&graph, &kept, quiet);
