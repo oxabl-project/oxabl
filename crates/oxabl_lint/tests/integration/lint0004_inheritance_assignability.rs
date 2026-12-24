@@ -111,15 +111,15 @@ fn value_type(program: &oxabl_parser::Program, sem: &Semantic) -> ResolvedType {
 #[test]
 fn an_unresolved_overload_set_does_not_lend_a_call_an_arbitrary_return_type() {
     let source = r#"CLASS c:
-        METHOD PUBLIC INTEGER label(INPUT value AS INTEGER):
+        METHOD PUBLIC INTEGER pick(INPUT given AS INTEGER):
             RETURN 1.
         END METHOD.
-        METHOD PUBLIC CHARACTER label(INPUT value AS CHARACTER):
+        METHOD PUBLIC CHARACTER pick(INPUT given AS CHARACTER):
             RETURN "".
         END METHOD.
         METHOD PUBLIC VOID exercise():
             DEFINE VARIABLE target AS LOGICAL NO-UNDO.
-            target = label(?).
+            target = pick(?).
         END METHOD.
     END CLASS."#;
     let (_stmts, sem, diags) = lint(source);
@@ -134,7 +134,7 @@ fn an_unresolved_overload_set_does_not_lend_a_call_an_arbitrary_return_type() {
     );
 
     // An argument that picks one overload gives the call its return type.
-    let (_, _, picked) = lint(&source.replace("label(?)", "label(1)"));
+    let (_, _, picked) = lint(&source.replace("pick(?)", "pick(1)"));
     assert_eq!(
         picked.len(),
         1,
@@ -147,7 +147,7 @@ fn an_unresolved_overload_set_does_not_lend_a_call_an_arbitrary_return_type() {
     );
 
     let control = source.replace(
-        r#"        METHOD PUBLIC CHARACTER label(INPUT value AS CHARACTER):
+        r#"        METHOD PUBLIC CHARACTER pick(INPUT given AS CHARACTER):
             RETURN "".
         END METHOD.
 "#,

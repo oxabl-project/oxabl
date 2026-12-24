@@ -743,3 +743,142 @@ fn a_lock_mode_of_two_words_is_reported() {
         );
     }
 }
+
+/// The lines where `check` of `file` reports a reserved word as a name.
+fn refused_names(file: &str, source: &str) -> Vec<String> {
+    findings_of(file, source)
+        .into_iter()
+        .filter_map(|finding| {
+            let (line, rest) = finding.split_once(' ')?;
+            let name = rest.strip_prefix("SEM0005 `")?.split('`').next()?;
+            Some(format!("{line} {name}"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_reserved_word_is_no_name_of_a_definition() {
+    let table = "define temp-table t field k as integer.\n";
+    let query = format!("{table}define query q for t.\n");
+    for (source, expected) in [
+        (
+            "define variable create as integer no-undo.\n".into(),
+            "1 create",
+        ),
+        ("var integer Index.\n".into(), "1 Index"),
+        (
+            "define input parameter avail as integer no-undo.\n".into(),
+            "1 avail",
+        ),
+        (
+            "define temp-table first field k as integer.\n".into(),
+            "1 first",
+        ),
+        (
+            "define temp-table t field session as integer.\n".into(),
+            "1 session",
+        ),
+        (
+            format!("{table}define buffer transaction for t.\n"),
+            "2 transaction",
+        ),
+        (
+            format!("{table}procedure p:\n  define parameter buffer user for t.\nend procedure.\n"),
+            "3 user",
+        ),
+        ("define stream today.\n".into(), "1 today"),
+        ("define frame column with 1 column.\n".into(), "1 column"),
+        ("define button param.\n".into(), "1 param"),
+        ("define rectangle super size 1 by 1.\n".into(), "1 super"),
+        (
+            format!("{table}define dataset publish for t.\n"),
+            "2 publish",
+        ),
+        (
+            format!("{query}define data-source desc for query q.\n"),
+            "3 desc",
+        ),
+        (
+            "function trim returns integer ():\n  return 1.\nend function.\n".into(),
+            "1 trim",
+        ),
+        (
+            "function f returns integer (input col as integer):\n  return 1.\nend function.\n"
+                .into(),
+            "1 col",
+        ),
+    ] {
+        let source: String = source;
+        assert_eq!(refused_names("t.p", &source), [expected], "{source}");
+    }
+    for (member, expected) in [
+        ("define public event create signature void ().", "2 create"),
+        (
+            "define private temp-table first field k as integer.",
+            "2 first",
+        ),
+        (
+            "method public void g(input avail as integer):\n  end method.",
+            "2 avail",
+        ),
+        (
+            "method public void g():\n    define variable index as integer no-undo.\n  end method.",
+            "3 index",
+        ),
+    ] {
+        let source = format!("class m:\n  {member}\nend class.\n");
+        assert_eq!(refused_names("m.cls", &source), [expected], "{source}");
+    }
+}
+
+#[test]
+fn a_reserved_word_names_a_routine_and_a_class_member() {
+    for source in [
+        "procedure create:\nend procedure.\nrun create.\n",
+        "function f returns integer (input character, logical) forward.\n\
+         function f returns integer (input a as character, b as logical):\n\
+         \x20 return 1.\n\
+         end function.\n",
+    ] {
+        assert!(refused_names("t.p", source).is_empty(), "{source}");
+    }
+    for member in [
+        "define private variable create as integer no-undo.",
+        "define public property session as integer no-undo get. set.",
+        "method public void delete():\n  end method.",
+    ] {
+        let source = format!("class m:\n  {member}\nend class.\n");
+        assert!(refused_names("m.cls", &source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_reserved_name_is_not_judged_where_the_text_is_not_certain() {
+    for (file, source) in [
+        // A preprocessor value writes the name, or a part of it is gone.
+        (
+            "t.p",
+            "&scoped-define name create\ndefine variable {&name} as integer no-undo.\n",
+        ),
+        (
+            "t.p",
+            "define variable {&prefix}create as integer no-undo.\n",
+        ),
+        (
+            "t.p",
+            "&if opsys = \"x\" &then\ndefine variable create as integer no-undo.\n&endif\n",
+        ),
+        // An include that did not arrive can hold the `class` statement.
+        (
+            "t.p",
+            "{missing.i}\ndefine variable create as integer no-undo.\n",
+        ),
+        // The includer of a fragment can be a class.
+        (
+            "t.i",
+            "define private variable create as integer no-undo.\n",
+        ),
+    ] {
+        assert!(refused_names(file, source).is_empty(), "{source}");
+    }
+}

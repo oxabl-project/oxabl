@@ -1137,25 +1137,7 @@ pub fn generate_reserved_rs(compiler_names: &str) -> String {
     for name in &names {
         output.push_str(&format!("    \"{name}\",\n"));
     }
-    output.push_str("];\n\n");
-    output.push_str(
-        "/// Returns `true` if `word` is a reserved ABL word or abbreviation, in any\n\
-         /// ASCII case.\n\
-         pub fn is_reserved_keyword(word: &str) -> bool {\n\
-         \x20   const MAX_KEYWORD_LEN: usize = 64;\n\
-         \x20   let bytes = word.as_bytes();\n\
-         \x20   if bytes.is_empty() || bytes.len() > MAX_KEYWORD_LEN || !word.is_ascii() {\n\
-         \x20       return false;\n\
-         \x20   }\n\
-         \x20   let mut folded = [0_u8; MAX_KEYWORD_LEN];\n\
-         \x20   for (slot, byte) in folded.iter_mut().zip(bytes) {\n\
-         \x20       *slot = byte.to_ascii_lowercase();\n\
-         \x20   }\n\
-         \x20   RESERVED_KEYWORDS\n\
-         \x20       .binary_search_by(|entry| entry.as_bytes().cmp(&folded[..bytes.len()]))\n\
-         \x20       .is_ok()\n\
-         }\n",
-    );
+    output.push_str("];\n");
     output
 }
 

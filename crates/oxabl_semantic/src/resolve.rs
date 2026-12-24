@@ -339,6 +339,29 @@ fn is_lock_option(word: &str) -> bool {
         || abbreviates("exclusive-lock", "exclusive")
 }
 
+/// Whether `stmt` itself writes the name of a `kind` symbol, so that the name
+/// is judged by `SEM0005`. `member` says that the scope is a class body.
+fn defines_name(stmt: &StatementKind, kind: SymbolKind, flags: SymbolFlags, member: bool) -> bool {
+    // A symbol that only refers to a name has no statement of its own here.
+    match stmt {
+        StatementKind::VariableDeclaration { .. } => kind == SymbolKind::Variable && !member,
+        StatementKind::DefineParameter { .. } => {
+            matches!(kind, SymbolKind::Parameter | SymbolKind::Buffer)
+                && !flags.contains(SymbolFlags::PARAM_TABLE_LIKE)
+        }
+        StatementKind::DefineFrame { .. } => kind == SymbolKind::Frame,
+        StatementKind::DefineTempTable { .. }
+        | StatementKind::DefineBuffer { .. }
+        | StatementKind::DefineStream { .. }
+        | StatementKind::DefineWidget { .. }
+        | StatementKind::DefineEvent { .. }
+        | StatementKind::DefineDataset { .. }
+        | StatementKind::DefineDataSource { .. }
+        | StatementKind::Function { .. } => true,
+        _ => false,
+    }
+}
+
 /// Whether two arm paths sit in different arms of one `&IF`, so only one of
 /// them compiles.
 fn exclusive(a: &ArmPath, b: &ArmPath) -> bool {
@@ -1621,6 +1644,9 @@ impl<'a> Walker<'a> {
         let raw_name = self.ctx.pools.ident(*name);
         let (folded, is_lower) = self.declare_fid(name, raw_name);
         let name_span = VirtualSpan::new(name.span.start, name.span.end);
+        if defines_name(&stmt.kind, kind, flags, self.in_type_body(scope)) {
+            self.report_reserved_name(raw_name, name_span);
+        }
 
         // Duplicate check — same scope + same namespace only. Shadowing
         // across scope boundaries is legal. We check `Scope::get_in`
@@ -1698,6 +1724,42 @@ impl<'a> Walker<'a> {
             self.decl_arms.insert(id, self.arm_path.clone());
         }
         Some(id)
+    }
+
+    fn in_type_body(&self, scope: ScopeId) -> bool {
+        matches!(
+            self.tree.get(scope).kind(),
+            ScopeKind::Class | ScopeKind::Interface
+        )
+    }
+
+    /// `SEM0005`. Silent where the word or its statement can be other text than
+    /// the compiler reads.
+    fn report_reserved_name(&mut self, name: &str, span: VirtualSpan) {
+        if !oxabl_lexer::is_reserved_keyword(name)
+            || self.ctx.parse_recovered
+            || self.text_is_uncertain(span)
+        {
+            return;
+        }
+        self.diagnostics.push(Diagnostic::error(
+            diagnostics::SEM0005,
+            format!("`{name}` is a reserved word of ABL, so it cannot be a name"),
+            resolve_span(self.ctx, span),
+        ));
+    }
+
+    /// Whether the compiler can read other text than this at `span`.
+    fn text_is_uncertain(&self, span: VirtualSpan) -> bool {
+        let chosen = self.ctx.build_choices.is_some_and(|choices| {
+            choices.chosen(span.start) || choices.chosen(span.end.saturating_sub(1))
+        });
+        let first = self.ctx.elided.partition_point(|&at| at < span.start);
+        let touched = self.ctx.elided.get(first).is_some_and(|&at| at <= span.end);
+        chosen
+            || touched
+            || !self.ctx.elided_includes.is_empty()
+            || self.ctx.source_context.is_include_fragment()
     }
 
     /// Keep the parameter modes of a function that writes back an argument, for the calls that
@@ -15364,10 +15426,11 @@ mod tests {
 
     #[test]
     fn builtin_name_can_be_redeclared_without_sem0001() {
-        // `session` is seeded as a builtin; shadowing it with a user
-        // variable is legal in ABL and must not trigger SEM0001.
+        // `session` is seeded as a builtin. A variable of that name is no
+        // duplicate; the compiler refuses it as a reserved word.
         let (_tree, _symbols, diags) = run(vec![var_stmt("session", DataType::Integer)]);
-        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+        let codes: Vec<&str> = diags.iter().map(|d| d.code.0).collect();
+        assert_eq!(codes, [diagnostics::SEM0005], "{diags:?}");
     }
 
     #[test]

@@ -18,3 +18,8 @@ pub const SEM0003: &str = "SEM0003";
 /// of it, does not declare. Reported only when the catalog holds the whole
 /// chain.
 pub const SEM0004: &str = "SEM0004";
+
+/// A reserved word as the name of a definition. The compiler refuses it for
+/// each definition but a procedure, a method, a property and a variable member
+/// of a class.
+pub const SEM0005: &str = "SEM0005";

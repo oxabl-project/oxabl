@@ -24,12 +24,14 @@ mod keyword_table_tests;
 mod keywords;
 mod kind;
 mod reserved;
+mod reserved_lookup;
 mod scan;
 use crate::keywords::match_keyword;
 pub use builtins::{BUILTIN_FUNCTIONS, is_builtin_function};
 pub use callable::{CALLABLE_FUNCTION_KINDS, is_callable_kind};
 pub use kind::Kind;
-pub use reserved::{RESERVED_KEYWORDS, is_reserved_keyword};
+pub use reserved::RESERVED_KEYWORDS;
+pub use reserved_lookup::is_reserved_keyword;
 
 /// Lookup table for ASCII bytes that may continue an ABL identifier or keyword
 /// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`, `%`, `&`). `%` and `&` never start

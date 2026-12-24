@@ -693,20 +693,3 @@ pub static RESERVED_KEYWORDS: &[&str] = &[
     "xref-xml",
     "yes",
 ];
-
-/// Returns `true` if `word` is a reserved ABL word or abbreviation, in any
-/// ASCII case.
-pub fn is_reserved_keyword(word: &str) -> bool {
-    const MAX_KEYWORD_LEN: usize = 64;
-    let bytes = word.as_bytes();
-    if bytes.is_empty() || bytes.len() > MAX_KEYWORD_LEN || !word.is_ascii() {
-        return false;
-    }
-    let mut folded = [0_u8; MAX_KEYWORD_LEN];
-    for (slot, byte) in folded.iter_mut().zip(bytes) {
-        *slot = byte.to_ascii_lowercase();
-    }
-    RESERVED_KEYWORDS
-        .binary_search_by(|entry| entry.as_bytes().cmp(&folded[..bytes.len()]))
-        .is_ok()
-}
