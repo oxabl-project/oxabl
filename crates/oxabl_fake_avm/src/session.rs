@@ -36,6 +36,7 @@ const ENV_FIELDS: &[&str] = &[
     "window_system",
     "batch_mode",
     "process_architecture",
+    "binary_format",
     "cpinternal",
     "cpstream",
     "cpcoll",
@@ -312,6 +313,19 @@ impl Session {
                         None => emit(out, "ERROR", &[format!("no database {ldb}").as_bytes()])?,
                     }
                 }
+                "STAMPS" if handshook => {
+                    let ldb = Self::text(&line, 0);
+                    match self.database(&ldb) {
+                        Some(database) => {
+                            for stamp in &database.stamps {
+                                emit(out, "STAMP", &[stamp.to_string().as_bytes()])?;
+                            }
+                            let count = database.stamps.len().to_string();
+                            emit(out, "STAMPS-END", &[ldb.as_bytes(), count.as_bytes()])?;
+                        }
+                        None => emit(out, "ERROR", &[format!("no database {ldb}").as_bytes()])?,
+                    }
+                }
                 "SCHEMA" if handshook => {
                     let ldb = Self::text(&line, 0);
                     match self.database(&ldb) {
@@ -460,6 +474,13 @@ impl Session {
                 "OPTIONS" if handshook => Compiler::define_options(out, &line)?,
                 "COMPILE" if handshook => {
                     let dlc = self.dlc();
+                    self.compiler.binary = (self.model.rcode == "binary").then(|| {
+                        let databases = self.model.databases.iter();
+                        let stamps = databases.flat_map(|db| &db.stamps);
+                        let mut held = self.model.rcode_salt.clone().into_bytes();
+                        held.extend(stamps.flat_map(|stamp| stamp.to_le_bytes()));
+                        held
+                    });
                     self.compiler
                         .request(input, out, &line, &self.faults, &dlc)?
                 }

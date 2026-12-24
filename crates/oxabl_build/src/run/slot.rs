@@ -105,10 +105,6 @@ fn run_task(worker: &mut Worker, shared: &Shared<'_>, tx: &Sender<Msg>, task: Ta
 /// The passes over a job of more than one unit at most.
 const PASSES: usize = 3;
 
-/// The id of the empty PROPATH that makes a session bind its classes again.
-/// The ids of unit PROPATHs start at 1.
-const REBIND: u64 = 0;
-
 /// How a pass over the units of a job reports.
 #[derive(Debug, Clone, Copy)]
 enum Pass {
@@ -241,23 +237,10 @@ fn run_pass(
     Ok(all_ok)
 }
 
-/// Makes the session bind every class again: a request with no unit on the
-/// empty PROPATH changes the PROPATH, and the next request sets it back.
+/// Makes the session bind every class again.
 fn rebind_session(worker: &mut Worker, shared: &Shared<'_>) -> Result<(), WorkerError> {
-    let request = Job {
-        req: shared.next_request.fetch_add(1, Ordering::SeqCst),
-        definitions: Definitions {
-            propath: REBIND,
-            entries: &[],
-            options: 1,
-            pairs: shared.options,
-        },
-        xref: shared.xref,
-        debug_list: false,
-        listing: false,
-        units: &[],
-    };
-    worker.run(&request, shared.limits, &mut |_| {})
+    let req = shared.next_request.fetch_add(1, Ordering::SeqCst);
+    worker.rebind(req, shared.options, shared.xref, shared.limits)
 }
 
 /// Why a unit cannot be sent to this worker: its name or the entries of its

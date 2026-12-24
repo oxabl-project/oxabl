@@ -33,6 +33,11 @@ pub struct Compiler {
     pub compiled: usize,
     /// Whether `-cpstream` is ISO8859-1 (`env.json`): see `Context::latin1`.
     pub latin1: bool,
+    /// Binary r-code, with these bytes of the environment in it: the salt and
+    /// the table time stamps.
+    pub binary: Option<Vec<u8>>,
+    /// Whether this process has compiled a `FAKE-RCODE-HISTORY` unit.
+    warmed: bool,
     /// The shapes (`<options>-<kind>`) of the views whose viewer program this
     /// session has written below a stage: the real worker writes it once, in
     /// the stage of the first request, and runs that file for every later one.
@@ -93,6 +98,8 @@ impl Compiler {
                 units.push(text(&unit, 1));
             }
         }
+        let binary = self.binary.clone();
+        let warmed = std::cell::Cell::new(self.warmed);
         let context = Context {
             propath: &propath,
             stage: &stage,
@@ -104,6 +111,8 @@ impl Compiler {
             save_strays: true,
             request: &units,
             latin1: false,
+            binary: binary.as_deref(),
+            warmed: &warmed,
         };
         for name in units.clone() {
             let started = Instant::now();
@@ -118,6 +127,7 @@ impl Compiler {
             }
             let result = self.compile_unit(&context, &name)?;
             self.compiled += 1;
+            self.warmed = warmed.get();
             let sent = if faults.drop_msg {
                 result.messages.len().saturating_sub(1)
             } else {

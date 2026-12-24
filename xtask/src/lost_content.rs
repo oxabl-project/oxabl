@@ -133,12 +133,27 @@ struct Removed {
     totals: BTreeMap<String, BTreeMap<String, u32>>,
 }
 
+/// The text is the same with any Git setting of the person: `removed` reads the file names behind
+/// `a/` and `b/`.
+fn diff_since_merge_base(head: &str, base: &str) -> Result<String, String> {
+    let merge_base = git(&["merge-base", base, head])?.trim().to_string();
+    let range = format!("{merge_base}..{head}");
+    git(&[
+        "diff",
+        "--no-renames",
+        "--no-color",
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "-U0",
+        &range,
+    ])
+}
+
 /// The words that `head` removes against its merge-base with `base`. In one hunk a word that the
 /// added lines bring back is not removed (an edit of a line keeps its other words).
 fn removed(head: &str, base: &str) -> Result<Removed, String> {
-    let merge_base = git(&["merge-base", base, head])?.trim().to_string();
-    let range = format!("{merge_base}..{head}");
-    let diff = git(&["diff", "--no-renames", "--no-color", "-U0", &range])?;
+    let diff = diff_since_merge_base(head, base)?;
     let mut result = Removed::default();
     let mut file = String::new();
     let mut gone: Vec<Hunk> = Vec::new();

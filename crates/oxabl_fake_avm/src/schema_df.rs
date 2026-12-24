@@ -68,6 +68,7 @@ pub fn connect_scratch(
                 schema: Vec::new(),
                 guid: None,
                 stamp: None,
+                stamps: Vec::new(),
                 physical: Some(path.clone()),
                 df: None,
                 dump_error: None,

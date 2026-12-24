@@ -581,9 +581,9 @@ enum Cli {
     ///
     /// The place is `FILE:LINE:COLUMN`, counted from 1. The edits are those of
     /// the language server's rename: they cover a variable, a parameter, a
-    /// buffer, a temp-table and its fields, a procedure, a function, a method or
-    /// a property with its overrides, and a name declared in an include. A
-    /// file that oxabl cannot read in full (encrypted source, or an include that
+    /// buffer, a temp-table and its fields, a procedure, a function, a method,
+    /// property or event with its overrides, and a name declared in an include.
+    /// A class, an interface or a program is renamed with its file. A file that oxabl cannot read in full (encrypted source, or an include that
     /// is encrypted or that no include path holds) is skipped and named on
     /// stderr. When a use may hide in a file that oxabl reads, the new name is
     /// not a name or is a keyword, or it clashes with a declared name, nothing is
@@ -3328,8 +3328,9 @@ fn run_check(
         }
         let plural = if drifted.len() == 1 { "file" } else { "files" };
         println!(
-            "{} {plural} would be reformatted — run `oxabl format` to fix.",
-            drifted.len()
+            "{} {plural} would be reformatted — run `oxabl format {}` to fix.",
+            drifted.len(),
+            project::command_argument(path)
         );
     }
 

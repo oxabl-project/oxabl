@@ -6,7 +6,8 @@
 //! `oxabl build` (`docs/design/build-tool/store.md`, "Token hashes") and the
 //! kept parts of the daemon's workspace pass (`docs/design/workspace-pass.md`,
 //! "Token-equal edits"). The hash covers the kind and the bytes of each token,
-//! the number of line ends between two tokens and whether they touch. It drops
+//! the number of line ends between two tokens and whether they touch, and
+//! whether the text holds a character that [`is_not_text`]. It drops
 //! a comment only where the preprocessor and the lexer cannot read its text,
 //! and it keeps every byte of a directive line. A text that the preprocessor
 //! could read differently from its tokens has no token hash: [`token_hash`]
@@ -44,6 +45,14 @@ impl TokenKey {
 pub fn may_hide_text(raw: &[u8]) -> bool {
     raw.iter()
         .any(|&byte| byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r'))
+}
+
+/// Whether `c` in a decoded text is not source text: a byte that did not
+/// decode, or a control character that no layout uses. The class signature of
+/// `oxabl build` refuses a text that holds one, also in a comment.
+pub fn is_not_text(c: char) -> bool {
+    c == char::REPLACEMENT_CHARACTER
+        || (c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c'))
 }
 
 /// The token hash of `text`, the decoded text of a file, or `None` when its
@@ -340,7 +349,9 @@ fn hash_tokens(key: &TokenKey, text: &str, tokens: &[Token]) -> Option<[u8; 32]>
         let slice = core(token.slice(text));
         if token.kind == Kind::Eof {
             gaps.close_gap(token.start as usize, true);
-            gaps.feed.push(&[TAG_END]);
+            // A dropped comment can hold one, so its presence is hashed apart.
+            gaps.feed
+                .push(&[TAG_END, u8::from(text.contains(is_not_text))]);
             return Some(gaps.feed.finish());
         }
         if slice.starts_with('&') {
@@ -590,6 +601,17 @@ mod tests {
         assert!(!same("x = 1. /* {a.i} */\n", "x = 1. /* {b.i} */\n"));
         assert!(!same("x = 1. // a */\n", "x = 1. // b */\n"));
         assert!(same("x = 1. // a\n", "x = 1. // b\n"));
+    }
+
+    #[test]
+    fn a_comment_that_gains_no_text_changes_the_hash() {
+        for mark in ['\u{fffd}', '\u{7f}'] {
+            assert!(!same("x = 1. /* a */\n", &format!("x = 1. /* {mark} */\n")));
+            assert!(same(
+                &format!("x = 1. /* a {mark} */\n"),
+                &format!("x = 1. /* b {mark} */\n")
+            ));
+        }
     }
 
     #[test]

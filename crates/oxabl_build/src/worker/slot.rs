@@ -34,6 +34,10 @@ pub struct Definitions<'a> {
     pub pairs: &'a [(String, String)],
 }
 
+/// The id of the empty PROPATH that makes a session bind its classes again.
+/// The ids of unit PROPATHs start at 1.
+const REBIND: u64 = 0;
+
 /// What one request compiles.
 pub struct Job<'a> {
     pub req: u64,
@@ -187,6 +191,44 @@ impl Worker {
     /// A worker that is not a scratch worker gets no request.
     pub fn load_df(&mut self, ldb: &str, file: &str, timeout: Duration) -> Result<Load, DfError> {
         schema_dump::load(&mut self.session, ldb, file, Instant::now() + timeout)
+    }
+
+    /// The time stamps of the tables of every database in `databases`.
+    pub fn stamps(
+        &mut self,
+        databases: &[String],
+        timeout: Duration,
+    ) -> Result<Vec<i32>, WorkerError> {
+        let mut stamps = Vec::new();
+        for ldb in databases {
+            stamps.extend(self.session.stamps(ldb, Instant::now() + timeout)?);
+        }
+        Ok(stamps)
+    }
+
+    /// Makes the session bind every class again: a request with no unit on an
+    /// empty PROPATH changes the PROPATH, and the next request sets it back.
+    pub fn rebind(
+        &mut self,
+        req: u64,
+        pairs: &[(String, String)],
+        xref: &str,
+        limits: Limits,
+    ) -> Result<(), WorkerError> {
+        let request = Job {
+            req,
+            definitions: Definitions {
+                propath: REBIND,
+                entries: &[],
+                options: 1,
+                pairs,
+            },
+            xref,
+            debug_list: false,
+            listing: false,
+            units: &[],
+        };
+        self.run(&request, limits, &mut |_| {})
     }
 
     /// Images share `part` of `parts` of every database in `databases`, one

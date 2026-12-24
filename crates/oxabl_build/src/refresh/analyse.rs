@@ -1,6 +1,7 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use oxabl_pipeline::{ObservedEdges, PipelineConfig, SharedRun};
+use oxabl_pipeline::{ExpandedUnit, Expansion, ObservedEdges, PipelineConfig, SharedRun};
 use oxabl_workspace::{Observations, ObservingFileSystem};
 
 use super::convert::Converter;
@@ -8,6 +9,8 @@ use super::intern::Interner;
 use super::parallel;
 use super::snapshot::SnapshotFs;
 use crate::paths::PathMap;
+use crate::paths::propath::is_class_unit;
+use crate::signature::{ClassSignature, signature};
 use crate::store::Analysis;
 
 /// What the analysis of a batch of nodes reads through.
@@ -23,6 +26,11 @@ pub struct Analyser<'a> {
 pub struct Node {
     pub id: u32,
     pub path: PathBuf,
+}
+
+fn class_signature(expansion: &Expansion) -> Option<ClassSignature> {
+    let unit = ExpandedUnit::parse(Arc::new(expansion.expanded()?.clone()));
+    Some(signature(&unit).map(|signature| signature.digest()))
 }
 
 impl Analyser<'_> {
@@ -49,11 +57,20 @@ impl Analyser<'_> {
                         .with_conditional_include_closure(true)
                         .with_branch_tracking(true);
                     let pipeline = handle.with_file(node.path.clone());
-                    match pipeline.edges_of_observed(&text) {
+                    let mut signature = None;
+                    let inspect = |expansion: &Expansion| {
+                        if is_class_unit(&label()) {
+                            signature = class_signature(expansion);
+                        }
+                    };
+                    match pipeline.edges_of_observed_with(&text, inspect) {
                         Ok(ObservedEdges {
                             edges,
                             observations,
-                        }) => converter.analysis(self.generation, hash, edges, &observations),
+                        }) => Analysis {
+                            signature,
+                            ..converter.analysis(self.generation, hash, edges, &observations)
+                        },
                         Err(not_observing) => converter.analysis(
                             self.generation,
                             hash,

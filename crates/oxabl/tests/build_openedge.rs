@@ -41,6 +41,8 @@ mod rename_shapes;
 mod runtime;
 #[path = "build_openedge/schema/mod.rs"]
 mod schema;
+#[path = "build_openedge/signature_build.rs"]
+mod signature_build;
 #[path = "build_openedge/signature_campaign.rs"]
 mod signature_campaign;
 #[path = "build_openedge/startup.rs"]

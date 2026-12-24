@@ -180,7 +180,7 @@ impl Reading<'_> {
         let mut out = Vec::new();
         let mut statement = self.tx.prepare(
             "SELECT path_id, analysed_gen, content_hash, completeness, unmodelled, edges,
-                    unresolved, observations FROM analyses",
+                    unresolved, observations, signature FROM analyses",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -194,6 +194,7 @@ impl Reading<'_> {
                     edges: row.get(5)?,
                     unresolved: row.get(6)?,
                     observations: row.get(7)?,
+                    signature: row.get(8)?,
                 },
             ));
         }

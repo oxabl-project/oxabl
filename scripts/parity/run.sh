@@ -54,7 +54,7 @@ for name in "${scenarios[@]}"; do
     (cd "$root" && bash "$dir/edit.sh")
     (cd "$root" && "$oxabl" build --plan --json --root "$root" >"$work/$name.json")
     echo "== $name"
-    "$parity" "$work/$name.json" "$dir/expected.txt" || failed=1
+    bash "$parity" "$work/$name.json" "$dir/expected.txt" || failed=1
     if [ -f "$dir/reasons.txt" ]; then
         while read -r path kind; do
             [ -n "$path" ] || continue

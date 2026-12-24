@@ -198,7 +198,17 @@ fn write_branch_diff(root: &Path, base: &str) -> Result<Option<PathBuf>, String>
     if merge_base.is_empty() {
         return Err(format!("no merge base of {base} and HEAD"));
     }
-    let diff = git(root, &["diff", "--no-color", merge_base])?;
+    let diff = git(
+        root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            merge_base,
+        ],
+    )?;
     if diff.trim().is_empty() {
         return Ok(None);
     }
@@ -249,6 +259,35 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// cargo-mutants reads the paths behind `a/` and `b/` only. With another
+    /// prefix it finds no mutant and the run looks like a pass.
+    #[test]
+    fn the_branch_diff_has_the_prefixes_that_cargo_mutants_reads() {
+        let root = std::env::temp_dir().join(format!("xtask-mutants-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create the repository");
+        let run = |arguments: &[&str]| git(&root, arguments).expect("git runs");
+        run(&["init", "-q", "-b", "master"]);
+        for (key, value) in [
+            ("user.email", "t@example.com"),
+            ("user.name", "t"),
+            ("commit.gpgsign", "false"),
+            ("diff.mnemonicPrefix", "true"),
+        ] {
+            run(&["config", key, value]);
+        }
+        let file = root.join("lib.rs");
+        std::fs::write(&file, "fn one() {}\n").expect("write the file");
+        run(&["add", "lib.rs"]);
+        run(&["commit", "-q", "-m", "one"]);
+        std::fs::write(&file, "fn two() {}\n").expect("write the file");
+
+        let path = write_branch_diff(&root, "HEAD").expect("the diff is written");
+        let diff = std::fs::read_to_string(path.expect("the diff is not empty"));
+        std::fs::remove_dir_all(&root).expect("remove the repository");
+        let diff = diff.expect("the diff is readable");
+        assert!(diff.contains("\n--- a/lib.rs\n+++ b/lib.rs\n"), "{diff}");
     }
 
     #[test]

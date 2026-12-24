@@ -194,7 +194,8 @@ afterEach(async () => {
     (run.child as Child).end(130);
   }
   await controller?.dispose().catch(() => undefined);
-  fs.rmSync(storage, { recursive: true, force: true });
+  // A build that was about to start can still make its report folder below `storage`.
+  await fs.promises.rm(storage, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 describe("a tool call that waits for the build of the loop", () => {

@@ -31,6 +31,10 @@ exit: 0
       "source": "default",
       "value": null
     },
+    "build.class_key": {
+      "source": "default",
+      "value": "signature"
+    },
     "build.compile.attr_space": {
       "source": "default",
       "value": false
@@ -143,6 +147,10 @@ exit: 0
       "source": "default",
       "value": true
     },
+    "build.verify.sample": {
+      "source": "default",
+      "value": 0.02
+    },
     "build.workers.cancel_grace": {
       "source": "default",
       "value": "30s"
@@ -174,6 +182,12 @@ exit: 0
     "build.workers.unit_timeout": {
       "source": "default",
       "value": "10m"
+    },
+    "class_key.proven_environments": {
+      "source": "default",
+      "value": [
+        "OpenEdge 12.8 on Linux x86-64"
+      ]
     },
     "verification.mode": {
       "source": "default",
@@ -314,6 +328,10 @@ exit: 0
       "source": "default",
       "value": null
     },
+    "build.class_key": {
+      "source": "default",
+      "value": "signature"
+    },
     "build.compile.attr_space": {
       "source": "default",
       "value": false
@@ -437,6 +455,10 @@ exit: 0
       "source": "default",
       "value": true
     },
+    "build.verify.sample": {
+      "source": "default",
+      "value": 0.02
+    },
     "build.workers.cancel_grace": {
       "source": "default",
       "value": "30s"
@@ -473,6 +495,12 @@ exit: 0
     "build.workers.unit_timeout": {
       "source": "default",
       "value": "10m"
+    },
+    "class_key.proven_environments": {
+      "source": "default",
+      "value": [
+        "OpenEdge 12.8 on Linux x86-64"
+      ]
     },
     "verification.mode": {
       "source": "default",

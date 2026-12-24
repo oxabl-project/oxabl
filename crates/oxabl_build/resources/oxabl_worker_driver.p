@@ -323,6 +323,27 @@ PROCEDURE startup:
     plOk = TRUE.
 END PROCEDURE.
 
+/* The format of the compiler's own binary, from its header: OPSYS is UNIX on
+   every Unix. Empty for anything but a 64-bit x86-64 ELF file. */
+PROCEDURE binaryFormat:
+    DEFINE INPUT  PARAMETER pcDlc    AS CHARACTER NO-UNDO.
+    DEFINE OUTPUT PARAMETER pcFormat AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE mHead AS MEMPTR NO-UNDO.
+
+    pcFormat = "".
+    FILE-INFO:FILE-NAME = pcDlc + "/bin/_progres".
+    IF pcDlc = "" OR FILE-INFO:FULL-PATHNAME = ? THEN RETURN.
+    COPY-LOB FROM FILE FILE-INFO:FULL-PATHNAME FOR 20 TO mHead NO-CONVERT NO-ERROR.
+    IF NOT ERROR-STATUS:ERROR AND GET-SIZE(mHead) = 20 THEN
+        IF GET-BYTE(mHead, 1) = 127 AND GET-BYTE(mHead, 2) = 69
+           AND GET-BYTE(mHead, 3) = 76 AND GET-BYTE(mHead, 4) = 70
+           AND GET-BYTE(mHead, 5) = 2 AND GET-BYTE(mHead, 6) = 1
+           AND GET-BYTE(mHead, 19) = 62 AND GET-BYTE(mHead, 20) = 0
+        THEN pcFormat = "elf64-x86-64".
+    SET-SIZE(mHead) = 0.
+END PROCEDURE.
+
 PROCEDURE hello:
     DEFINE INPUT PARAMETER pcToken   AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER pcStartup AS CHARACTER NO-UNDO.
@@ -332,6 +353,7 @@ PROCEDURE hello:
     DEFINE VARIABLE cDlc     AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cVersion AS CHARACTER NO-UNDO INITIAL "".
     DEFINE VARIABLE cReal    AS CHARACTER NO-UNDO INITIAL "".
+    DEFINE VARIABLE cFormat  AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cAliases AS CHARACTER NO-UNDO.
     DEFINE VARIABLE i        AS INTEGER   NO-UNDO.
     DEFINE VARIABLE j        AS INTEGER   NO-UNDO.
@@ -368,6 +390,8 @@ PROCEDURE hello:
     RUN putEnv("window_system", SESSION:WINDOW-SYSTEM).
     RUN putEnv("batch_mode", STRING(SESSION:BATCH-MODE, "yes/no")).
     RUN putEnv("process_architecture", intText(PROCESS-ARCHITECTURE)).
+    RUN binaryFormat(cDlc, OUTPUT cFormat).
+    RUN putEnv("binary_format", cFormat).
     RUN putEnv("cpinternal", SESSION:CPINTERNAL).
     RUN putEnv("cpstream", SESSION:CPSTREAM).
     RUN putEnv("cpcoll", SESSION:CPCOLL).
@@ -883,6 +907,43 @@ PROCEDURE schemaImage:
                      + gcTab + intText(giTables)).
 END PROCEDURE.
 
+/* The time stamp of each table of one connected database, each value once:
+   r-code holds the stamp of each table it reads, and a database that was
+   loaded again has other stamps for the same schema. */
+PROCEDURE tableStamps:
+    DEFINE INPUT PARAMETER pcLdb AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE hFile  AS HANDLE    NO-UNDO.
+    DEFINE VARIABLE hQuery AS HANDLE    NO-UNDO.
+    DEFINE VARIABLE cStamp AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cLast  AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE iSent  AS INTEGER   NO-UNDO.
+
+    IF NOT CONNECTED(pcLdb) THEN DO:
+        RUN failWith("database " + pcLdb + " is not connected").
+        RETURN.
+    END.
+    CREATE BUFFER hFile FOR TABLE pcLdb + "._File".
+    CREATE QUERY hQuery.
+    hQuery:SET-BUFFERS(hFile).
+    hQuery:QUERY-PREPARE("FOR EACH " + pcLdb + "._File NO-LOCK BY _File._Last-change").
+    hQuery:QUERY-OPEN().
+    hQuery:GET-FIRST().
+    DO WHILE NOT hQuery:QUERY-OFF-END:
+        cStamp = STRING(hFile:BUFFER-FIELD("_Last-change"):BUFFER-VALUE).
+        IF cStamp <> ? AND cStamp <> cLast THEN DO:
+            RUN sendLine("STAMP" + gcTab + toWire(cStamp)).
+            cLast = cStamp.
+            iSent = iSent + 1.
+        END.
+        hQuery:GET-NEXT().
+    END.
+    hQuery:QUERY-CLOSE().
+    DELETE OBJECT hQuery.
+    DELETE OBJECT hFile.
+    RUN sendLine("STAMPS-END" + gcTab + toWire(pcLdb) + gcTab + intText(iSent)).
+END PROCEDURE.
+
 /* Ends a chunk of the raw digest: the SHA-256 of its used bytes becomes the
    first bytes of the next chunk. */
 PROCEDURE rawFlush:
@@ -905,19 +966,31 @@ END PROCEDURE.
    (4 bytes) and the bytes of the record as the database stores it, big-endian.
    With plCut it also notes the record id in ttCut; with plRaw false it only
    does that. LENGTH(x, "RAW") counts bytes; LENGTH(x) counts characters in a
-   UTF-8 session and would cut records. */
+   UTF-8 session and would cut records. With -RO, OpenEdge 12.8 ends the session
+   with error 1500 on a RAW-TRANSFER from _File-Trig or _Field-Trig (kinds 5
+   and 6), so for them the bytes are those of a temp-table copy of the record,
+   on every connection, to make one digest. */
 PROCEDURE rawScan:
     DEFINE INPUT PARAMETER piKind  AS INTEGER   NO-UNDO.
     DEFINE INPUT PARAMETER pcWhere AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER plRaw   AS LOGICAL   NO-UNDO.
     DEFINE INPUT PARAMETER plCut   AS LOGICAL   NO-UNDO.
 
-    DEFINE VARIABLE hBuf AS HANDLE  NO-UNDO.
-    DEFINE VARIABLE rRec AS RAW     NO-UNDO.
-    DEFINE VARIABLE iLen AS INTEGER NO-UNDO.
-    DEFINE VARIABLE lOk  AS LOGICAL NO-UNDO.
+    DEFINE VARIABLE hBuf  AS HANDLE  NO-UNDO.
+    DEFINE VARIABLE hCopy AS HANDLE  NO-UNDO.
+    DEFINE VARIABLE hFrom AS HANDLE  NO-UNDO.
+    DEFINE VARIABLE rRec  AS RAW     NO-UNDO.
+    DEFINE VARIABLE iLen  AS INTEGER NO-UNDO.
+    DEFINE VARIABLE lOk   AS LOGICAL NO-UNDO.
 
     hBuf = ghBuf[piKind].
+    hFrom = hBuf.
+    IF plRaw AND (piKind = 5 OR piKind = 6) THEN DO:
+        CREATE TEMP-TABLE hCopy.
+        hCopy:CREATE-LIKE(hBuf).
+        hCopy:TEMP-TABLE-PREPARE("ttTrigger").
+        hFrom = hCopy:DEFAULT-BUFFER-HANDLE.
+    END.
     ghQuery[piKind]:QUERY-PREPARE("FOR EACH bK" + STRING(piKind) + " " + pcWhere + " NO-LOCK").
     ghQuery[piKind]:QUERY-OPEN().
     REPEAT:
@@ -928,7 +1001,16 @@ PROCEDURE rawScan:
             ttCut.iRecid = INT64(hBuf:RECID).
         END.
         IF NOT plRaw THEN NEXT.
-        lOk = hBuf:RAW-TRANSFER(TRUE, ghRawFld) NO-ERROR.
+        IF VALID-HANDLE(hCopy) THEN DO:
+            hFrom:EMPTY-TEMP-TABLE().
+            hFrom:BUFFER-CREATE().
+            lOk = hFrom:BUFFER-COPY(hBuf) NO-ERROR.
+            IF ERROR-STATUS:ERROR OR lOk <> TRUE THEN DO:
+                RUN failWith("cannot copy a record of " + hBuf:TABLE).
+                LEAVE.
+            END.
+        END.
+        lOk = hFrom:RAW-TRANSFER(TRUE, ghRawFld) NO-ERROR.
         IF ERROR-STATUS:ERROR OR lOk <> TRUE THEN DO:
             RUN failWith("cannot read a record of " + hBuf:TABLE + " as raw bytes").
             LEAVE.
@@ -944,6 +1026,7 @@ PROCEDURE rawScan:
         giRawRows = giRawRows + 1.
     END.
     ghQuery[piKind]:QUERY-CLOSE().
+    IF VALID-HANDLE(hCopy) THEN DELETE OBJECT hCopy.
 END PROCEDURE.
 
 /* Ends one piece of the raw digest with a RAW line. */
@@ -1585,6 +1668,7 @@ PROCEDURE dispatch:
                           INTEGER(fromWire(ENTRY(5, pcLine, gcTab))),
                           INTEGER(fromWire(ENTRY(6, pcLine, gcTab)))).
         WHEN "FINGERPRINT" THEN RUN fingerprint(fromWire(ENTRY(3, pcLine, gcTab))).
+        WHEN "STAMPS" THEN RUN tableStamps(fromWire(ENTRY(3, pcLine, gcTab))).
         WHEN "HASH" THEN RUN hashOne(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab))).
         WHEN "HASHSET" THEN RUN hashSet(fromWire(ENTRY(3, pcLine, gcTab)), INTEGER(fromWire(ENTRY(4, pcLine, gcTab)))).
         WHEN "HASHTREE" THEN RUN hashTree(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab)), INT64(fromWire(ENTRY(5, pcLine, gcTab))), INT64(fromWire(ENTRY(6, pcLine, gcTab)))).

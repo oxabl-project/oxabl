@@ -113,7 +113,7 @@ exit: 1
 
 Files that would be reformatted:
   ./app/Orders.cls
-1 file would be reformatted — run `oxabl format` to fix.
+1 file would be reformatted — run `oxabl format .` to fix.
 
 --- stderr
 

@@ -1,5 +1,5 @@
 use super::decide::Plan;
-use super::reasons::Reason;
+use super::reasons::{Reason, list};
 
 fn thousands(count: usize) -> String {
     let digits = count.to_string();
@@ -52,11 +52,12 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
             .map(|(path, reason)| ("skip", path.as_str(), reason.clone())),
     );
     if all {
-        lines.extend(
-            plan.unchanged
-                .iter()
-                .map(|path| ("unchanged", path.as_str(), String::new())),
-        );
+        lines.extend(plan.unchanged.iter().map(|path| {
+            let reason = plan.kept.get(path).map_or_else(String::new, |classes| {
+                format!("same class signature: {}", list(classes))
+            });
+            ("unchanged", path.as_str(), reason)
+        }));
     }
     lines.sort_by(|a, b| a.1.cmp(b.1));
     let lines: Vec<(&str, String, &String)> = lines
@@ -98,6 +99,12 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
         thousands(plan.rebuild.len()),
         thousands(plan.unchanged.len()),
     ));
+    if !plan.kept.is_empty() {
+        out.push_str(&format!(
+            " ({} with a changed class of the same signature)",
+            thousands(plan.kept.len())
+        ));
+    }
     if !plan.skipped.is_empty() {
         out.push_str(&format!(", {} skipped", thousands(plan.skipped.len())));
     }
@@ -107,6 +114,13 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
     out.push_str(&format!(", store generation {}", plan.generation));
     if let Some(stored) = &plan.stored_environment {
         out.push_str(&format!(", environment from build at {}", stored.at));
+    }
+    if let Some(reason) = plan
+        .keys
+        .as_ref()
+        .and_then(|keys| keys.keyed.class_key_reason.as_deref())
+    {
+        out.push_str(&format!(", {reason}"));
     }
     if !committed {
         out.push_str(" (not committed)");

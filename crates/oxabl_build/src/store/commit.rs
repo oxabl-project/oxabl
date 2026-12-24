@@ -125,8 +125,8 @@ impl Store {
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT OR REPLACE INTO analyses (path_id, analysed_gen, content_hash,
-                    completeness, unmodelled, edges, unresolved, observations)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    completeness, unmodelled, edges, unresolved, observations, signature)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for (id, analysis) in &changes.analyses {
                 upsert.execute(params![
@@ -138,6 +138,7 @@ impl Store {
                     analysis.edges,
                     analysis.unresolved,
                     analysis.observations,
+                    analysis.signature,
                 ])?;
             }
             let mut delete = tx.prepare_cached("DELETE FROM analyses WHERE path_id = ?1")?;

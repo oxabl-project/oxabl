@@ -12,6 +12,7 @@ use crate::common::openedge::Target;
 use crate::common::openedge::compile::{
     Compile, Options, compile_workspace, compile_workspace_with,
 };
+use crate::common::openedge::oracle::{Oracle, Verdict};
 use crate::common::openedge::worker::live_workers;
 use crate::setup;
 
@@ -51,6 +52,62 @@ const USER: &str = "DEFINE VARIABLE o AS pkg.Greeter NO-UNDO.
 o = NEW pkg.Greeter().
 PUT UNFORMATTED o:Greeting() SKIP.
 ";
+
+/// A unit with a generic type of each family whose r-code grows in a process
+/// that has not met it: a list, a set, a map and an iterator of a map.
+const GENERIC_USER: &str = "USING Progress.Collections.*.
+DEFINE VARIABLE oList AS List<Progress.Lang.Object> NO-UNDO.
+DEFINE VARIABLE oSet AS SortedSet<Progress.Lang.Object> NO-UNDO.
+DEFINE VARIABLE oMap AS HashMap<Progress.Lang.Object, Progress.Lang.Object> NO-UNDO.
+DEFINE VARIABLE oNext AS HashMapIterator<Progress.Lang.Object, Progress.Lang.Object> NO-UNDO.
+MESSAGE VALID-OBJECT(oList) VALID-OBJECT(oSet) VALID-OBJECT(oMap) VALID-OBJECT(oNext).
+";
+
+/// Compiles of a unit alone before its difference counts.
+const ALONE: usize = 8;
+
+/// Two units use the same generic types and one worker compiles both, so one
+/// of them compiles first in its process and the other does not. Each has the
+/// r-code of a compile of it alone, the first compile of a process.
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn a_unit_has_one_form_of_rcode_whatever_its_process_compiled_before() {
+    let target = setup();
+    let options = Options {
+        workers: 1,
+        ..Options::default()
+    };
+    let workspace = compile_workspace_with(&target, options);
+    workspace.write("src/first.p", GENERIC_USER);
+    workspace.write("src/second.p", GENERIC_USER);
+    workspace.build(&["--json"], 0);
+    let together = workspace.rcode();
+
+    for name in ["first.r", "second.r"] {
+        let path = format!("build/r/{name}");
+        let mut alone: Vec<Vec<u8>> = Vec::new();
+        let mut last = String::new();
+        // Two compiles do not always show which bytes hold an address.
+        let equal = (0..ALONE).any(|_| {
+            workspace.remove(&path);
+            workspace.build(&["--json"], 0);
+            alone.push(workspace.bytes(&path));
+            if alone.len() < 2 {
+                return false;
+            }
+            let samples: Vec<&[u8]> = alone.iter().map(Vec::as_slice).collect();
+            let verdict = Oracle::new(&samples).map(|oracle| oracle.verdict(&together[name]));
+            last = format!("{verdict:?}");
+            verdict == Ok(Verdict::Equal)
+        });
+        assert!(
+            equal,
+            "{name}: {} bytes after the other unit, {} alone: {last}",
+            together[name].len(),
+            alone[0].len()
+        );
+    }
+}
 
 /// Reads the CRC of each r-code file and runs the user from r-code alone.
 const LOAD: &str = "FILE-INFO:FILE-NAME = \".\".
@@ -265,8 +322,10 @@ fn finished_before_started(events: &[Value], first: &str, then: &str) -> bool {
     at("unit-finished", first) < at("unit-started", then)
 }
 
-/// The hierarchy and the cycle compile; after an edit of the base class,
-/// each class compiles after the class it inherits and before its users.
+/// The hierarchy and the cycle compile. An edit of a body of the base class
+/// reaches the user although a class signature can keep it, and after an edit
+/// of a declaration each class compiles after the class it inherits and before
+/// its users.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn class_order() {
@@ -284,7 +343,20 @@ fn class_order() {
     );
 
     let base = workspace.read("src/pkg/Base.cls");
-    workspace.write("src/pkg/Base.cls", &base.replace("\"base\"", "\"basis\""));
+    let base = base.replace("\"base\"", "\"basis\"");
+    workspace.write("src/pkg/Base.cls", &base);
+    workspace.build(&[], 0);
+    let printed = workspace.run_program(&target, &run_from_rcode("useleaf.p"));
+    assert!(
+        printed.contains("leaf of mid of basis"),
+        "the user did not follow the body of the base class: {printed}"
+    );
+
+    let member = "END METHOD.\n    METHOD PUBLIC VOID More():\n    END METHOD.";
+    let base = base
+        .replace("\"basis\"", "\"root\"")
+        .replacen("END METHOD.", member, 1);
+    workspace.write("src/pkg/Base.cls", &base);
     let output = workspace.build(&["--events"], 0);
 
     let events: Vec<Value> = String::from_utf8_lossy(&output.stdout)
@@ -303,7 +375,7 @@ fn class_order() {
     }
     let printed = workspace.run_program(&target, &run_from_rcode("useleaf.p"));
     assert!(
-        printed.contains("leaf of mid of basis"),
+        printed.contains("leaf of mid of root"),
         "the user did not follow the base class: {printed}"
     );
 }

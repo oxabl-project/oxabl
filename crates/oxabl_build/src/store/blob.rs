@@ -10,6 +10,7 @@ use super::rows::{
     Analysis, Edge, Observation, ObservedClosure, StoredAnalysis, UnmodelledPlace, Unresolved,
 };
 use crate::kinds::{EdgeKind, ObservationKind};
+use crate::signature::{ClassSignature, NoSignature};
 use crate::worker::compile::CompilerMessage;
 
 const VERSION: u8 = 1;
@@ -322,6 +323,23 @@ pub fn decode_observed(bytes: &[u8]) -> Result<ObservedClosure, StoreError> {
     Ok(closure)
 }
 
+/// A digest behind a 0, or the code of why there is none.
+fn encode_signature(signature: ClassSignature) -> Vec<u8> {
+    match signature {
+        Ok(digest) => std::iter::once(0).chain(digest).collect(),
+        Err(why) => vec![why.code()],
+    }
+}
+
+fn decode_signature(bytes: &[u8]) -> Result<ClassSignature, StoreError> {
+    let signature = match bytes {
+        [0, digest @ ..] => <[u8; 32]>::try_from(digest).ok().map(Ok),
+        [code] => NoSignature::from_code(*code).map(Err),
+        _ => None,
+    };
+    signature.ok_or_else(|| corrupt("class signature"))
+}
+
 impl Analysis {
     pub fn encode(&self) -> StoredAnalysis {
         StoredAnalysis {
@@ -332,6 +350,7 @@ impl Analysis {
             edges: encode_edges(&self.edges),
             unresolved: encode_unresolved(&self.unresolved),
             observations: encode_observations(&self.observations),
+            signature: self.signature.map(encode_signature),
         }
     }
 }
@@ -346,6 +365,11 @@ impl StoredAnalysis {
             edges: decode_edges(&self.edges)?,
             unresolved: decode_unresolved(&self.unresolved)?,
             observations: decode_observations(&self.observations)?,
+            signature: self
+                .signature
+                .as_deref()
+                .map(decode_signature)
+                .transpose()?,
         })
     }
 }

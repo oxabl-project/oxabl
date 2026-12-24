@@ -1541,8 +1541,26 @@ impl<'a> LintPipeline<'a> {
     /// outermost of any wrappers, and every handle of a [`SharedRun`] must
     /// share it. Any other file system is [`NotObserving`].
     pub fn edges_of_observed(&self, source: &str) -> Result<ObservedEdges, NotObserving> {
+        self.edges_of_observed_with(source, |_| ())
+    }
+
+    /// [`edges_of_observed`](Self::edges_of_observed), and `inspect` sees the
+    /// expansion that the analysis ran on, inside the same panic guard.
+    pub fn edges_of_observed_with(
+        &self,
+        source: &str,
+        inspect: impl FnOnce(&Expansion),
+    ) -> Result<ObservedEdges, NotObserving> {
+        let mut inspect = Some(inspect);
         let mut edges = None;
-        let observations = self.fs.observe(&mut || edges = Some(self.edge_set(source)));
+        let observations = self.fs.observe(&mut || {
+            let inspect = inspect.take();
+            edges = Some(self.edge_set_with(source, |expansion, _| {
+                if let Some(inspect) = inspect {
+                    inspect(expansion);
+                }
+            }));
+        });
         match (edges, observations) {
             (Some(edges), Some(observations)) => Ok(ObservedEdges {
                 edges,

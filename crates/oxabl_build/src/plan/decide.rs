@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rustc_hash::FxHashSet;
 
@@ -49,6 +49,9 @@ pub struct Plan {
     /// The units that compile from their own directory, when the plan has no
     /// keys to say so, sorted by path.
     pub own_directory: Vec<String>,
+    /// The units of `unchanged` that did not compile again although a class
+    /// changed, each with those classes: its signature did not.
+    pub kept: BTreeMap<String, Vec<String>>,
 }
 
 impl Plan {
@@ -184,6 +187,7 @@ pub fn decide(
     let mut restat = Vec::new();
     let mut rebuild = Vec::new();
     let mut unchanged = Vec::new();
+    let mut kept = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut skip_reasons = Vec::new();
     for (position, &unit) in outcome.units.iter().enumerate() {
@@ -238,6 +242,12 @@ pub fn decide(
             reasons.insert(leading, Reason::Unkeyable(key.unkeyable.clone()));
         }
         if reasons.is_empty() {
+            if let Some((judge, key)) = judge.as_ref().zip(key) {
+                let classes = judge.changed_behind_signature(unit, key);
+                if !classes.is_empty() {
+                    kept.insert(name.clone(), classes);
+                }
+            }
             unchanged.push(name);
         } else {
             rebuild.push(Entry {
@@ -281,6 +291,7 @@ pub fn decide(
         generation: outcome.generation,
         restat,
         stored_environment,
+        kept,
     }
 }
 

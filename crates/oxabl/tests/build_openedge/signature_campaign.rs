@@ -36,10 +36,11 @@ use crate::common::openedge::oracle::{Oracle, Verdict};
 use crate::setup;
 
 /// Every unit, each class before the units that use it.
-const UNITS: [&str; 14] = [
+pub(super) const UNITS: [&str; 15] = [
     "pkg/IShape.cls",
     "pkg/Colour.cls",
     "pkg/Style.cls",
+    "pkg/Words.cls",
     "pkg/Base.cls",
     "pkg/Mid.cls",
     "pkg/Leaf.cls",
@@ -56,10 +57,11 @@ const INCLUDE: &str = "pkg/leaf-members.i";
 
 /// The files an edit changes, each with the class unit that holds its text,
 /// and how often an edit takes it: most where a class has the most members.
-const TARGETS: [(&str, &str, usize); 11] = [
+const TARGETS: [(&str, &str, usize); 12] = [
     ("pkg/IShape.cls", "pkg/IShape.cls", 1),
     ("pkg/Colour.cls", "pkg/Colour.cls", 1),
     ("pkg/Style.cls", "pkg/Style.cls", 1),
+    ("pkg/Words.cls", "pkg/Words.cls", 2),
     ("pkg/Base.cls", "pkg/Base.cls", 5),
     ("pkg/Mid.cls", "pkg/Mid.cls", 4),
     ("pkg/Leaf.cls", "pkg/Leaf.cls", 4),
@@ -71,7 +73,7 @@ const TARGETS: [(&str, &str, usize); 11] = [
 ];
 
 /// Statements for a body, `#` standing for a number that no other one has.
-const STATEMENTS: [&str; 22] = [
+const STATEMENTS: [&str; 23] = [
     "DEFINE VARIABLE v# AS INTEGER NO-UNDO. v# = #.",
     "DEFINE VARIABLE c# AS CHARACTER NO-UNDO. c# = SUBSTITUTE(\"&1\", #).",
     "MESSAGE \"m#\".",
@@ -94,6 +96,7 @@ const STATEMENTS: [&str; 22] = [
     "DEFINE QUERY q# FOR _file. OPEN QUERY q# FOR EACH _file NO-LOCK.",
     "IF TRUE THEN MESSAGE \"a#\". ELSE MESSAGE \"b#\".",
     "ASSIGN SESSION:DATE-FORMAT = SESSION:DATE-FORMAT.",
+    "DEFINE VARIABLE w# AS pkg.Words NO-UNDO. w# = NEW pkg.Words(). w#:method = w#:private + STRING(w#:constructor + pkg.Words:abstract). w#:Keep().",
 ];
 
 /// Statements for a body of one class that name its private members, or members
@@ -240,7 +243,7 @@ const REPLACEMENTS: &[(&str, &str, &str)] = &[
 ];
 
 /// SplitMix64: the edits of a seed are the same on every machine.
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -251,7 +254,7 @@ impl Random {
         mixed ^ (mixed >> 31)
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub(super) fn below(&mut self, limit: usize) -> usize {
         assert!(limit > 0);
         (self.next() % limit as u64) as usize
     }
@@ -261,13 +264,13 @@ impl Random {
     }
 }
 
-struct Edit {
-    file: &'static str,
-    class: &'static str,
-    text: String,
-    operations: Vec<&'static str>,
+pub(super) struct Edit {
+    pub(super) file: &'static str,
+    pub(super) class: &'static str,
+    pub(super) text: String,
+    pub(super) operations: Vec<&'static str>,
     /// It changes a declaration, so the signature must differ.
-    changes: bool,
+    pub(super) changes: bool,
 }
 
 /// The lines of `lines` that hold `marker`.
@@ -477,7 +480,7 @@ fn changing(
 
 /// Edit `index` of `seed`: one edit in five changes a declaration, the others
 /// are up to three edits that keep them all.
-fn edit(seed: u64, index: usize, sources: &BTreeMap<String, String>) -> Option<Edit> {
+pub(super) fn edit(seed: u64, index: usize, sources: &BTreeMap<String, String>) -> Option<Edit> {
     let mut random = Random(seed ^ (index as u64).wrapping_mul(0xd6e8_feb8_6659_fd93));
     let mut ticket = random.below(TARGETS.iter().map(|&(.., weight)| weight).sum());
     let &(file, class, _) = TARGETS
@@ -534,7 +537,7 @@ fn signature_of(sources: &BTreeMap<String, String>, class: &str) -> Result<Strin
     signature(&unit).map(|signature| signature.text().to_owned())
 }
 
-fn corpus() -> BTreeMap<String, String> {
+pub(super) fn corpus() -> BTreeMap<String, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signature");
     UNITS
         .iter()
@@ -753,7 +756,7 @@ impl<'a> Slot<'a> {
     }
 }
 
-fn number(name: &str, default: u64) -> u64 {
+pub(super) fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| {
         value.parse().unwrap_or_else(|_| panic!("{name}={value}"))
     })

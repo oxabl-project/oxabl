@@ -29,9 +29,10 @@ fn a_failure_deletes_the_old_output_and_taints_the_users_that_compile() {
     let workspace = class_chain();
     workspace.build().succeeded();
     assert!(workspace.exists("build/r/pkg/Base.r"));
+    // The new member changes the signature, so the users compile again.
     workspace.write(
         "src/pkg/Base.cls",
-        "/* FAKE-FAIL */\nCLASS pkg.Base:\nEND CLASS.\n",
+        "/* FAKE-FAIL */\nCLASS pkg.Base:\n    DEFINE PUBLIC VARIABLE n AS INTEGER NO-UNDO.\nEND CLASS.\n",
     );
     workspace.clear_log();
 

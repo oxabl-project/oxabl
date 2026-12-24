@@ -2,7 +2,7 @@
 //! (`common::openedge::oracle`).
 
 use crate::common::built::unit;
-use crate::common::openedge::oracle::{Oracles, Verdict};
+use crate::common::openedge::oracle::{Oracles, Verdict, checked_offset};
 use std::sync::OnceLock;
 
 use crate::common::openedge::Target;
@@ -37,7 +37,7 @@ fn portable_rcode() {
     oracles.assert_equal(&second.rcode(), "another root");
     let main = &oracles.units["main.r"];
     let mut tampered = second.rcode()["main.r"].clone();
-    tampered[main.checked_offset()] ^= 0xff;
+    tampered[checked_offset(main)] ^= 0xff;
     assert!(
         matches!(main.verdict(&tampered), Verdict::Different(_)),
         "the oracle accepts a changed byte"

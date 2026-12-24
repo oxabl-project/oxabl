@@ -305,9 +305,9 @@ fn keys(workspace: &Built) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The keys that oxabl 5.6.0 printed for this project in `directory` mode,
-/// before the r-code could go beside the source: that mode's keys, and so
-/// every cache entry made with them, stay valid.
+/// The keys of this project in `directory` mode under the `v2` contexts. A
+/// change that is meant for r-code beside the source moves none of them, so
+/// the cache entries made with them stay valid.
 #[test]
 fn keys_of_directory_mode_do_not_move() {
     let workspace = Built::new();
@@ -315,28 +315,28 @@ fn keys_of_directory_mode_do_not_move() {
 
     let keys = keys(&workspace);
 
-    let released: BTreeMap<String, String> = [
+    let pinned: BTreeMap<String, String> = [
         (
             "src/greet.p",
-            "f4183898842693a8d0a3f7515a412ecc0a448b780b641499f70ff3fd634a573f",
+            "c98c250671769af9e7bc8e8351995bc2c8e1b0d6072119e089b283fc7cb93caa",
         ),
         (
             "src/hello.p",
-            "15163eb3b840babc6134677bf2dcf0edbe5eb4fc2d027d9bc16d226eb66478fd",
+            "ea6cdad53575caf693329ca5a63fca02ea9311d774dc79d80a5f0d98b60ad72e",
         ),
         (
             "src/pkg/Greet.cls",
-            "3c01b3f3260acd11359e8ecf23ae977962b887393f67b52d49164487cebf618e",
+            "e0a0c551a2033053afbfcef88045ff303c10a7e618a7132e23d7660d7ff7db83",
         ),
         (
             "src/withinc.p",
-            "f2ecd6d21795f623f8784897d66645fd43bebdb38fa71b4b0cb5f71d3424b285",
+            "a66b4468cc1ca191b671a77ef5b0a4d82bfbf3b59d891b32ce1b9966feb265b3",
         ),
     ]
     .into_iter()
     .map(|(path, key)| (path.to_string(), key.to_string()))
     .collect();
-    assert_eq!(keys, released);
+    assert_eq!(keys, pinned);
 }
 
 /// The unit PROPATH of the two modes differs, so no key of one mode is a

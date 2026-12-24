@@ -97,6 +97,7 @@ fn probe_fields() {
         names,
         [
             "batch_mode",
+            "binary_format",
             "cpcase",
             "cpcoll",
             "cpinternal",
@@ -119,7 +120,10 @@ fn probe_fields() {
     );
     let text = |name: &str| fields[name].as_str().unwrap();
     for (name, value) in fields {
-        assert!(!value.as_str().unwrap().is_empty(), "{name} is empty");
+        assert!(
+            name == "binary_format" || !value.as_str().unwrap().is_empty(),
+            "{name} is empty"
+        );
     }
     assert_eq!(text("batch_mode"), "yes");
     assert!(text("proversion").starts_with(&target.proversion));
@@ -135,6 +139,11 @@ fn probe_fields() {
     assert!(text("dlc_version").starts_with("OpenEdge Release"));
     assert!(["UNIX", "WIN32"].contains(&text("opsys")));
     assert!(["32", "64"].contains(&text("process_architecture")));
+    let linux = text("opsys") == "UNIX";
+    assert_eq!(
+        text("binary_format"),
+        if linux { "elf64-x86-64" } else { "" }
+    );
     assert!(
         text("date_format").len() == 3 && text("date_format").chars().all(|c| "dmy".contains(c)),
         "{}",

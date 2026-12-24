@@ -7,12 +7,13 @@ use serde_json::Value;
 use super::environment::Environment;
 
 /// The facts that enter the environment identity, by the name the record shows.
-const FACTS: [&str; 14] = [
+const FACTS: [&str; 15] = [
     "proversion",
     "opsys",
     "window_system",
     "batch_mode",
     "process_architecture",
+    "binary_format",
     "cpinternal",
     "cpstream",
     "cpcoll",

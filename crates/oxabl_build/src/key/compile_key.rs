@@ -37,6 +37,8 @@ pub enum Algorithm {
     Blake3,
     /// SHA-256 of the bytes a worker read, for a file under `$DLC`.
     Sha256,
+    /// The digest of the signature of a class that the unit only uses.
+    Signature,
 }
 
 impl Algorithm {
@@ -44,6 +46,7 @@ impl Algorithm {
         match self {
             Algorithm::Blake3 => "blake3",
             Algorithm::Sha256 => "sha256",
+            Algorithm::Signature => "signature",
         }
     }
 }

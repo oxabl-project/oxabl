@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 /// (`docs/design/build-tool/compile-key.md`), taken from the document and not
 /// from this code. `example_environment` holds the document's inputs.
 const EXAMPLE_ENVIRONMENT_IDENTITY: &str =
-    "34547a66f9075660bd5e6e6985e9299a0bd03a1902e386fb2d63957cd8bbf6ad";
+    "2cbe941d1d6f3ec05f1d1a4e712d7b3b09af39935df59e08f0827118e7c9b383";
 const EXAMPLE_SCHEMA_IDENTITY: &str =
     "2bfdee56efffdb1bf4d2a592a2e875372e1c2f2373993480cc16030af2c0d05c";
 

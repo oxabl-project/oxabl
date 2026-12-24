@@ -37,16 +37,6 @@ pub const SCHEMA_PART: &str = include_str!("../../resources/oxabl_worker_schema.
 /// The driver part of the program.
 pub const DRIVER_PART: &str = include_str!("../../resources/oxabl_worker_driver.p");
 
-/// The digest of the compile part that the split of the worker program made,
-/// in hex.
-const SPLIT_COMPILE_DIGEST: &str =
-    "aaff9bcafe00f377f5b7610f549adfe348fac37d1cf6b0eec1009ce10e49c999";
-
-/// The digest of the whole program of release 5.3.2, in hex. The compile part
-/// of that program is the compile part above.
-const RELEASED_PROGRAM_DIGEST: &str =
-    "cdd13b1ffca241532b7ab473551f2f6d3b31a9680baf30b7dbd363603bc9f019";
-
 /// The ABL source of the worker program: the header, the compile part, the
 /// view part, the startup part, the schema part and the driver part.
 pub fn source() -> &'static str {
@@ -62,27 +52,10 @@ pub fn hash() -> blake3::Hash {
     blake3::hash(source().as_bytes())
 }
 
-/// The BLAKE3 hash of the compile part.
+/// The BLAKE3 hash of the compile part: the digest of the worker section of
+/// the compile key.
 pub fn compile_digest() -> blake3::Hash {
     blake3::hash(COMPILE_PART.as_bytes())
-}
-
-/// The digest the worker section of the compile key holds for a compile part
-/// with digest `compile`. The compile part of the split is the compile part
-/// of release 5.3.2, so for exactly that digest the key keeps the whole-program
-/// digest of that release and no key moves. Any other compile part stands for
-/// itself.
-pub fn key_digest_of(compile: blake3::Hash) -> blake3::Hash {
-    if compile.to_hex().as_str() == SPLIT_COMPILE_DIGEST {
-        return blake3::Hash::from_hex(RELEASED_PROGRAM_DIGEST)
-            .expect("the released digest is 64 hex digits");
-    }
-    compile
-}
-
-/// The digest of the worker section of the compile key.
-pub fn key_digest() -> blake3::Hash {
-    key_digest_of(compile_digest())
 }
 
 /// Where the program sits, on the host and as the worker sees it.

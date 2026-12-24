@@ -59,11 +59,35 @@ PROCEDURE ensureDir:
     END.
 END PROCEDURE.
 
+/* Loads one type. A name that this OpenEdge does not have raises an error
+   that NO-ERROR keeps in ERROR-STATUS; the second statement clears it. */
+PROCEDURE loadType:
+    DEFINE INPUT PARAMETER pcName AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE oType AS CLASS Progress.Lang.Class NO-UNDO.
+
+    oType = Progress.Lang.Class:GetClass(pcName) NO-ERROR.
+    oType = ? NO-ERROR.
+END PROCEDURE.
+
+/* The first compile of a process that meets a built-in generic type puts in
+   the r-code also the types that one builds on, and a later compile does not.
+   These four bring them before the first compile, so that the r-code of a
+   unit does not depend on what its process compiled before (compile-key.md,
+   "R-code that depends on earlier compiles"). */
+PROCEDURE loadGenericTypes:
+    RUN loadType("Progress.Collections.IList<Progress.Lang.Object>").
+    RUN loadType("Progress.Collections.ISet<Progress.Lang.Object>").
+    RUN loadType("Progress.Collections.IMap<Progress.Lang.Object,Progress.Lang.Object>").
+    RUN loadType("Progress.Collections.IIterator<Progress.Collections.KeyValuePair<Progress.Lang.Object,Progress.Lang.Object>>").
+END PROCEDURE.
+
 /* Sets up the session for the compiles of this process. */
 PROCEDURE setupCompile:
     FILE-INFO:FILE-NAME = ".".
     gcCwd = FILE-INFO:FULL-PATHNAME.
     COMPILER:MULTI-COMPILE = TRUE.
+    RUN loadGenericTypes.
 END PROCEDURE.
 
 /* Remembers a PROPATH under its id. pcList holds the entries, separated by a

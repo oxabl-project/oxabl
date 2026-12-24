@@ -160,6 +160,14 @@ fn propaths(plan: &Plan) -> Vec<Value> {
         .collect()
 }
 
+fn up_to_date(plan: &Plan, path: &str) -> Value {
+    let mut unit = unit(plan, path, "up-to-date", Vec::new());
+    if let Some(classes) = plan.kept.get(path) {
+        unit["same_signature"] = json!(classes);
+    }
+    unit
+}
+
 /// The plan as one JSON document, units sorted by path. Up-to-date units are
 /// listed only with `all`.
 pub fn render_json(plan: &Plan, committed: bool, all: bool) -> String {
@@ -188,7 +196,7 @@ pub fn render_json(plan: &Plan, committed: bool, all: bool) -> String {
         units.extend(
             plan.unchanged
                 .iter()
-                .map(|path| (path.as_str(), unit(plan, path, "up-to-date", Vec::new()))),
+                .map(|path| (path.as_str(), up_to_date(plan, path))),
         );
     }
     units.sort_by(|a, b| a.0.cmp(b.0));
@@ -218,6 +226,9 @@ pub fn render_json(plan: &Plan, committed: bool, all: bool) -> String {
         },
     });
     if let Some(keys) = &plan.keys {
+        if let Some(reason) = &keys.keyed.class_key_reason {
+            document["class_key_reason"] = json!(reason);
+        }
         document["propaths"] = Value::Array(propaths(plan));
         if let Some(summary) = &keys.keyed.class_resolution {
             document["class_resolution"] = json!({

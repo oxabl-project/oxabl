@@ -890,7 +890,7 @@ fn the_report_and_print_config_say_which_verification_runs() {
 
     assert_eq!(
         report["cache"]["verification"],
-        json!({ "mode": "developer", "reads": true, "imaging_budget": 7 })
+        json!({ "mode": "developer", "reads": true, "imaging_budget": 7, "sample": 0.02 })
     );
     let config = workspace.build_with(&["--print-config"]);
     config.succeeded();

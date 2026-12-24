@@ -84,6 +84,20 @@ impl Stored<'_> {
         verdict
     }
 
+    /// The classes that `key` holds by their signature and that changed since
+    /// the last compile of `unit`.
+    pub fn changed_behind_signature(&self, unit: u32, key: &UnitKey) -> Vec<String> {
+        let Some(result) = self.results.by_unit.get(&unit) else {
+            return Vec::new();
+        };
+        let changed = key
+            .by_signature
+            .iter()
+            .copied()
+            .filter(|class| self.outcome.changed_gen_of(*class) > result.compiled_gen);
+        names(self.outcome, changed)
+    }
+
     /// Whether the unit changed since `result`, and the files of its closure
     /// that did, the closure its compiler last reported included.
     fn changed_since(

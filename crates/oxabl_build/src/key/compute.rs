@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::class_key::{self, Signatures};
 use super::closure;
 use super::compile_key::{
     Algorithm, ClosureFile, ClosureSource, EntryDigest, Material, compile_key, components,
@@ -28,6 +29,7 @@ use crate::paths::{Declared, PathMap};
 use crate::refresh::{Content, Observed, Outcome, parallel};
 use crate::store::Components;
 use crate::worker::{Pool, PoolError, program};
+use oxabl_workspace::ClassKey;
 
 /// The key of one unit, or why it has none.
 #[derive(Debug, Clone, Default)]
@@ -58,6 +60,8 @@ pub struct UnitKey {
     /// The unit reaches encrypted source: the key holds the files that it
     /// could read ([`Keyed::read_sets`]), in place of a closure.
     pub reads: Option<ReadsKind>,
+    /// The files of the closure that the key holds by their signature.
+    pub by_signature: Vec<u32>,
     /// With `reads`: the index of the set in [`Keyed::read_sets`].
     pub read_set: Option<usize>,
     /// The compile can read class r-code from `$OUT`, so it starts after
@@ -141,6 +145,9 @@ pub struct Keyed {
     /// The readable record of the environment, as the store keeps it.
     pub environment_record: Option<String>,
     pub warnings: Vec<String>,
+    /// Why no key holds a class by its signature, when the project asks for
+    /// signatures and the environment is not proven.
+    pub class_key_reason: Option<String>,
     /// The SHA-256 of each `$DLC/...` closure file as the workers hashed it.
     pub dlc: FxHashMap<String, [u8; 32]>,
     pub base: Option<KeyBase>,
@@ -391,6 +398,11 @@ pub fn compute(
         mirror_mismatch: &mirror_mismatch,
         class_sources: &class_sources,
     };
+    let class_key_reason = class_key::source_reason(build.class_key, &environment.facts);
+    let signatures = match (build.class_key, &class_key_reason) {
+        (ClassKey::Signature, None) => Signatures::new(outcome),
+        _ => Signatures::default(),
+    };
     let positions: Vec<usize> = (0..active.len()).collect();
     let mut verdicts = parallel::map(&positions, |k| {
         let placed = &layout.units[active[*k]];
@@ -541,7 +553,7 @@ pub fn compute(
     let base = KeyBase {
         environment: startup.fold(environment.identity()),
         settings: CompileSettings::lower(build),
-        worker: program::key_digest(),
+        worker: program::compile_digest(),
         propaths: propath_digests,
     };
 
@@ -595,17 +607,23 @@ pub fn compute(
             let part = class_parts.get(&propath);
             let unit = (outcome.name(unit), name.as_str(), unit_content);
             let (made, ids) = reads.key(unit, (&closures[*k], part), index, propath)?;
-            return Ok((made, Made::Reads(index), ids));
+            return Ok((made, Made::Reads(index), ids, Vec::new()));
         }
         let mut ids = Vec::new();
+        let mut by_signature = Vec::new();
         let (files, source) = if verdict.is_keyable() {
+            let held = signatures.of(unit, &closures[*k]);
             let mut files = Vec::with_capacity(closures[*k].len());
             for id in &closures[*k] {
                 let path = outcome.name(*id);
                 let (algorithm, hash) = match dlc_sha.get(path) {
                     Some(sha) => (Algorithm::Sha256, *sha),
-                    None => match outcome.content_of(*id) {
-                        Content::Hash(hash) => (Algorithm::Blake3, hash),
+                    None => match (outcome.content_of(*id), held.get(id)) {
+                        (Content::Hash(_), Some(signature)) => {
+                            by_signature.push(*id);
+                            (Algorithm::Signature, *signature)
+                        }
+                        (Content::Hash(hash), None) => (Algorithm::Blake3, hash),
                         _ => return Err(Vec::new()),
                     },
                 };
@@ -641,6 +659,7 @@ pub fn compute(
             base.key_in(unit, *mode, (&files, source), propath),
             made,
             ids,
+            by_signature,
         ))
     });
 
@@ -672,7 +691,8 @@ pub fn compute(
         unit.after_classes = observable[k] || routed[k].0.is_some();
         let reasons = verdict.into_reasons();
         match key {
-            Ok(((key, parts), made, closure)) => {
+            Ok(((key, parts), made, closure, by_signature)) => {
+                unit.by_signature = by_signature;
                 unit.key = Some(key);
                 unit.components = Some(parts);
                 unit.observed = made == Made::Observed;
@@ -736,6 +756,7 @@ pub fn compute(
         environment: Some(base.environment),
         environment_record: Some(super::record::record(environment, &startup.record_fields())),
         warnings,
+        class_key_reason,
         dlc: dlc_sha,
         base: Some(base),
         classes: class_parts,

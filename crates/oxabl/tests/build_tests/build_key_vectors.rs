@@ -5,8 +5,9 @@
 //! checked against the files and against an encoder written from the
 //! specification (`common::key_spec`). The key that `oxabl build --plan
 //! --probe --json` prints must equal the key over that material and the
-//! worker digest that release 5.3.2 put in every key, so no release since has
-//! moved a key.
+//! digest of the compile part, so a change of another part of the worker
+//! program moves no key. A vector moves only with a context string or with the
+//! fields of a section.
 
 use crate::common;
 
@@ -27,15 +28,14 @@ fn document() -> Value {
     serde_json::from_str(&fs::read_to_string(path).expect("key_vectors.json")).unwrap()
 }
 
-/// What the worker section of every key of release 5.3.2 held: the BLAKE3
-/// hash of its whole worker program. The vectors pin that release's keys, so
-/// the value is a literal here and not read from the worker program in the
-/// tree: a worker program that moved a key would fail this file.
-const RELEASED_WORKER_DIGEST: &str =
-    "cdd13b1ffca241532b7ab473551f2f6d3b31a9680baf30b7dbd363603bc9f019";
+/// What the worker section of every key holds: the BLAKE3 hash of the compile
+/// part of the worker program. It is a literal here and not read from the
+/// worker program in the tree: a worker program that moved a key would fail
+/// this file.
+const WORKER_DIGEST: &str = "de6f450b35f7bad489aec290a204bb9ecd32f78bf5470545772fb5474fc73d84";
 
 fn worker_program_hash() -> [u8; 32] {
-    unhex(RELEASED_WORKER_DIGEST).try_into().unwrap()
+    unhex(WORKER_DIGEST).try_into().unwrap()
 }
 
 fn schema_identity(records: &Value) -> String {
@@ -120,6 +120,10 @@ fn the_vector_material_is_what_the_files_and_the_specification_give() {
             let computed = match algorithm {
                 "sha256" => hex(&Sha256::digest(bytes)),
                 "blake3" => hex(blake3::hash(bytes).as_bytes()),
+                "signature" => {
+                    let text = vector["signature_text"][path].as_str().unwrap();
+                    hex(&derive("oxabl 2026-12 class signature v1", text.as_bytes()))
+                }
                 other => panic!("{name}: algorithm {other}"),
             };
             assert_eq!(computed, hash, "{name}: the hash of {path}");
@@ -209,7 +213,7 @@ fn the_key_is_the_derive_key_hash_of_the_material() {
     full.extend_from_slice(b"worker");
     full.extend_from_slice(&worker_program_hash());
     let plain = blake3::hash(&full);
-    let keyed = derive("oxabl 2026-11 compile key v1", &full);
+    let keyed = derive("oxabl 2026-12 compile key v2", &full);
     assert_ne!(plain.as_bytes(), &keyed, "a plain hash is not the key");
     assert_eq!(
         hex(&keyed),

@@ -86,6 +86,7 @@ acme-util = "/opt/libs/acme-util.pl"
 | `store` | `""` (in `state`) | Host directory for `state.db` only, for a root on a network filesystem. Absolute or relative. |
 | `exclude` | `[]` | Glob patterns (root-relative, `**` allowed) of root files that are not units. |
 | `entry_classes` | `[]` | Classes that the runtime loads from its configuration (a PASOE web handler, for example), so that no code names them. Each entry is the exact path of a `.cls` file relative to the root, written with `/`; there is no glob. A listed class whose `CLASS` statement names no package, in a directory that is not on the PROPATH, compiles by its file name with its own directory first on its PROPATH; an unlisted class of that kind stays skipped with `package-root-not-on-propath`. The list is your word that no code names the class. The lint rule `class-missing-package` (LINT0010) is silent for a listed class, in `oxabl check` and in the editor. An entry that cannot compile this way (no such file, excluded, not a class file, a name with a package, a name that is not the file name, a computed or conditional name, a class that compiles by its path already, the same path twice, another unit with the same r-code path) is exit code 2 with a message that names the entry and the reason, in every plan and in a build. A plan with `--probe` and a build also stop with exit code 2 when an analysis contradicts the word: a class edge to the class, an unresolved class name equal to one of its names, or, with the r-code in `output`, another unit whose r-code lands at `$OUT/<name>.r`. An overlay may set it. See [compile-key.md](compile-key.md#a-class-that-buildentry_classes-lists). |
+| `class_key` | `signature` | What a compile key holds of a class that a unit only uses. `signature`: the signature of the class, so an edit of a method body, a comment or the layout compiles the class and none of its users, where that is proven (OpenEdge 12.8 on Linux x86-64; `--print-config` lists it as `class_key.proven_environments`); elsewhere the key holds the source. `source`: the bytes everywhere. An overlay may set it. See [compile-key.md](compile-key.md#the-class-entry). |
 | `[build.libraries]` | `{}` | Procedure libraries outside the root and outside `$DLC`: a logical name and the library's path **as the worker sees it**. `include_paths` names them as `$LIB:<name>`. The worker reports the SHA-256 of each library's bytes, and the key holds it ([compile-key.md](compile-key.md#the-unit-propath-and-the-compile-name)). A `$LIB:` entry that is a directory (a folder of r-code) has no such hash: every unit with it on its PROPATH is unkeyable (K6). |
 | `[build.encrypted_reads]` | `{}` | For an XCODE-encrypted file (root-relative path), the files it reads (root-relative paths), or `[]` when it reads none. The key of a unit that reaches only declared encrypted files holds those files (and the classes of the PROPATH) in place of every file of the tree. A declared file that is encrypted needs its own entry, and so does an encrypted file that a declared file includes; the include closure of a declared file that is not encrypted is in the key too, and a declared file whose includes oxabl cannot read (arguments, preprocessor names, a computed or missing name) takes the tree. The set under such a key is never shared with a remote cache. The build trusts the list, and an overlay cannot set it ([compile-key.md](compile-key.md#declared-reads)). |
 | `[build.external_packages]` | `{ "OpenEdge." = ["$DLC"], "Progress." = ["$DLC"] }` | Class name prefix to the library entries that supply it. `"$DLC"` means any `.pl` library under `$DLC` on the unit PROPATH with a `sha256:` digest; directory entries do not count. An unresolved class under a prefix keeps the unit keyable only when one of the listed libraries is on the unit PROPATH (so its bytes are in the key); any other unresolved class makes the unit unkeyable ([compile-key.md](compile-key.md#the-fail-closed-rule)). |
@@ -124,6 +125,8 @@ options = ["require-full-names", "require-field-qualifiers"]
 These map to the `COMPILE` phrases and to the options of the key
 ([compile-key.md](compile-key.md#compile-options)). An `options` entry that the AVM
 rejects makes each compile fail with the AVM's message.
+
+`generate_md5` adds `GENERATE-MD5`. OpenEdge 12 accepts the phrase and ignores it: each r-code holds a signature (`RCODE-INFO:SIGNATURE-VALUE`), and `MD5-VALUE` is `?`.
 
 ### `[build.workers]`
 
@@ -392,7 +395,10 @@ extension reads that document and starts the command in its own terminal
 [build.verify]
 reads = true
 imaging_budget = 30
+sample = 0.02
 ```
+
+`sample` is the part of the units that a [class signature](compile-key.md#the-class-entry) keeps which a build compiles all the same, to compare the r-code (the [sample check](compile-key.md#verification)): from `0` to `1`, rounded up to whole units. `0` turns the check off. A `ci` build refuses a value below the default with exit code 2.
 
 `reads` turns on the private XREF and the read check ([cache.md](cache.md#verification)).
 With `reads = false`, no cache write happens, in every mode. `imaging_budget` paces the

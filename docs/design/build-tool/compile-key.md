@@ -23,8 +23,8 @@ exact values to check against.
    paths on different machines get the same keys.
 3. **Canonical.** Every input has one encoding. Field boundaries are explicit.
 4. **Conservative first.** A dependency counts by its full bytes, and a database counts by
-   its full schema image. [Signature-aware keys](#follow-up-signature-aware-keys) are a
-   follow-up.
+   its full schema image. One exception: a class that a unit only uses counts by its
+   signature, where that is [proven](#the-class-entry).
 
 A key maps to *any valid output* of its inputs. r-code is not byte-deterministic: two
 compiles of one source differ in a header timestamp and other fields. So a cache never
@@ -53,12 +53,13 @@ comes from who wrote it (the oxabl-cache design), not from a comparison.
 
 | Value | Context string |
 | --- | --- |
-| Compile key | `oxabl 2026-11 compile key v1` |
-| Environment identity | `oxabl 2026-11 compile environment v1` |
+| Compile key | `oxabl 2026-12 compile key v2` |
+| Environment identity | `oxabl 2026-12 compile environment v2` |
 | Schema identity | `oxabl 2026-11 schema image v3` |
+| Class signature | `oxabl 2026-12 class signature v1` |
 
-A change to this specification that changes any encoded byte uses new context strings
-(`v2`). Old and new keys can then never be equal.
+A change to this specification that changes any encoded byte uses new context strings.
+Old and new keys can then never be equal.
 
 Rejected: SHA-256 (about 5 times slower than BLAKE3 on one core, and BLAKE3 also runs on
 many cores); a plain hash with a prefix (derive-key mode gives the same separation by
@@ -1156,7 +1157,7 @@ Material, in this order:
 
 ```text
 section("openedge")    str(dlc_version) str(proversion)
-section("platform")    str(opsys) str(window_system) str(batch_mode) str(process_architecture)
+section("platform")    str(opsys) str(window_system) str(batch_mode) str(process_architecture) str(binary_format)
 section("session")     str(cpinternal) str(cpstream) str(cpcoll) str(cpcase)
                        str(date_format) str(year_offset)
                        str(numeric_decimal_point) str(numeric_separator)
@@ -1173,6 +1174,7 @@ section("databases")   list(database, databases)      database = str(logical_nam
 | `opsys`, `window_system` | `OPSYS`, `SESSION:WINDOW-SYSTEM` | As reported. |
 | `batch_mode` | `SESSION:BATCH-MODE` | `yes` or `no`. |
 | `process_architecture` | `PROCESS-ARCHITECTURE` | Decimal. |
+| `binary_format` | The header of `$DLC/bin/_progres` | `elf64-x86-64` or empty. |
 | `cpinternal` ... `cpcase` | `SESSION:CPINTERNAL`, `CPSTREAM`, `CPCOLL`, `CPCASE` | As reported. |
 | `date_format`, `year_offset` | `SESSION:DATE-FORMAT`, `SESSION:YEAR-OFFSET` | As reported; offset in decimal. |
 | `numeric_decimal_point`, `numeric_separator` | `SESSION:NUMERIC-DECIMAL-POINT`, `SESSION:NUMERIC-SEPARATOR` | As reported. |
@@ -1400,6 +1402,8 @@ bytes, big-endian. The worker puts these into a 1 MB buffer; the SHA-256 of a fu
 starts the next one. The lengths are `LENGTH(x, "RAW")`: `LENGTH(x)` counts characters in a
 `-cpinternal UTF-8` session, which cuts records and makes the digest depend on the code page.
 
+**The trigger tables.** On OpenEdge 12.8.9, a `-RO` session that does a `RAW-TRANSFER` from a `_File-Trig` or `_Field-Trig` record ends with `Read only databases cannot be modified. (1500)`, so the worker was lost in every pass over a schema with a trigger. The other six tables have no such limit. For the two trigger tables the worker copies each record into a temp-table with `BUFFER-COPY` and transfers that record. It does so on every connection, so a `-RO` and a writable connection give one digest.
+
 **Pieces.** The rows of `_File`, `_Sequence` and `_Db` are the piece `head`. The other rows
 go into 16 pieces by the record id of the `_File` row (for `_Index-Field`, the `_Index` row)
 they belong to; the bounds are record ids of `_File` rows, so a piece does not depend on
@@ -1478,22 +1482,43 @@ A change to the driver part (the protocol, the schema image, the messages), to t
 project's startup program, which the environment identity holds) or to the schema part (it
 dumps and loads `.df` files and runs in no compile) changes none.
 
-**The alias.** Before the split, the section held the BLAKE3 hash of the whole program of
-release 5.3.2. The compile part of the split is, statement for statement, what compiled in
-that release. So, for exactly that one compile-part digest, the section holds the old
-whole-program digest, and no key of any user moves in the release that made the split. Any
-other compile part stands for its own digest. The alias is one constant and one comparison
-(`crates/oxabl_build/src/worker/program.rs`). The first edit of the compile part ends it,
-because the digest then differs, and that edit moves every key once, as a change to the
-compile should.
+**The digest changed once.** Up to release 5.3.2 the section held the BLAKE3 hash of the whole worker program, and the split of the program kept that value for the unchanged compile text, so no key moved. The load of the built-in generic types ([R-code that depends on earlier compiles](#r-code-that-depends-on-earlier-compiles)) is the first change of the compile part since. The alias for the old digest is gone, the section holds the digest of the compile part, and every key moves once.
 
-**The guards.** The golden digest of the compile part and the lint of the driver part
-(`crates/oxabl_build/tests/worker_program.rs`) are described in
-[worker-protocol.md](worker-protocol.md#five-parts). The golden vectors pin the digest that
-release 5.3.2 put in the keys, so a worker program that moves a key fails them.
+**The guards.** The golden digest of the compile part and the lint of the driver part (`crates/oxabl_build/tests/worker_program.rs`) are described in [worker-protocol.md](worker-protocol.md#five-parts). The golden vectors (`crates/oxabl/tests/build_tests/build_key_vectors.rs`) hold the digest of the compile part as a literal, so a worker program that moves a key fails them.
 
 The stored schema images stay bound to the hash of the whole program, because the driver part
 makes them: a new driver images the schema once again, and no unit rebuilds for it.
+
+## The class entry
+
+A closure entry of a class source holds the algorithm `signature` and, as its hash, `derive_key("oxabl 2026-12 class signature v1", signature)` of its [signature](#the-signature-extractor) when all of these hold. Otherwise it holds `blake3` and the bytes, as every other file does.
+
+- `[build].class_key` is `signature`, the default.
+- The environment is [proven](#a-proven-environment).
+- The file is not the unit. A unit is never in its own closure.
+- Each edge of the unit and of its closure that reaches the file is a class edge. A `.cls` that a file includes is text.
+- The class has a signature.
+- The closure comes from the analysis. An [observed closure](#the-observed-closure), a PROPATH tree and declared reads hold the bytes of each file.
+
+Include files hold their bytes, also the include files of a class. The order of the compiles does not change: a user compiles after its classes.
+
+An edit of a method body, of a comment or of the layout of a class then compiles the class and none of its users. An edit of a declaration, also a private one, compiles the users too. `--plan --probe --all` says `same class signature: <class>` for a user that stays unchanged although its class changed (`same_signature` in the JSON).
+
+A body edit can make the class fail to compile. The build fails and the users do not compile again, although a clean build can report errors for them too. The r-code of a user stays the one of each version of the class with that signature, so it holds again when the class compiles.
+
+[Verification V1](#verification-and-the-cache) compares the bytes of the files a worker read, also of a class that the key holds by its signature.
+
+### A proven environment
+
+A key holds a signature only where the [mutation campaign](#the-mutation-campaign) showed that it is enough. Everywhere else it holds the bytes, and `--plan` says so (`class_key_reason` in the JSON). `--print-config` lists the proven environments as `class_key.proven_environments`.
+
+| `PROVERSION` | `OPSYS` | `binary_format` | Proven |
+| --- | --- | --- | --- |
+| 12.8 and 12.8.x | `UNIX` | `elf64-x86-64` | OpenEdge 12.8.9 on Linux x86-64 |
+
+To add a row, run the campaign on that environment with 1,000 edits that keep the signature (`OXABL_SIGNATURE_EDITS=1000`). With no counterexample, add the row here and to `PROVEN` in `crates/oxabl_build/src/key/class_key.rs`.
+
+`[build].class_key = "source"` holds the bytes everywhere.
 
 ## The key
 
@@ -1504,6 +1529,8 @@ material =
                              [an entry class compiled from its own directory](#a-class-that-buildentry_classes-lists))
     section("closure")      list(entry, closure sorted by path bytes)
                             entry = str(path) str(algorithm) hash(content(path))
+                            (str("signature") and the digest of the signature for
+                             [a class that the unit only uses](#the-class-entry))
                             (section("observed-closure") for the observed closure,
                              section("propath-tree") and section("declared-reads") for
                              [encrypted source](#encrypted-source-the-propath-tree))
@@ -1514,7 +1541,7 @@ material =
     section("outputs")      list(str, output kinds)
     section("worker")       hash(content(compile part of the worker program))
 
-compile_key = derive_key("oxabl 2026-11 compile key v1", material)
+compile_key = derive_key("oxabl 2026-12 compile key v2", material)
 ```
 
 `unit_path` and each closure path are canonical paths. The unit path is in the key, because
@@ -1662,7 +1689,7 @@ Environment:
 
 ```text
 openedge     "OpenEdge Release 12.8.9", "12.8"
-platform     "UNIX", "TTY", "yes", "64"
+platform     "UNIX", "TTY", "yes", "64", "elf64-x86-64"
 session      "UTF-8", "UTF-8", "ICU-UCA", "BASIC", "mdy", "1950", ".", ","
 parameters   [("-cpinternal","UTF-8"), ("-cpstream","UTF-8"), ("-d","mdy"), ("-inp","32000")]
 databases    [("ledger", "PROGRESS", ["dictdb"], <schema identity>)]
@@ -1686,33 +1713,66 @@ options. Outputs: `rcode`. Worker program bytes: `/* oxabl worker */\n`.
 | Value | Hex |
 | --- | --- |
 | schema identity | `2bfdee56efffdb1bf4d2a592a2e875372e1c2f2373993480cc16030af2c0d05c` |
-| environment identity | `34547a66f9075660bd5e6e6985e9299a0bd03a1902e386fb2d63957cd8bbf6ad` |
+| environment identity | `2cbe941d1d6f3ec05f1d1a4e712d7b3b09af39935df59e08f0827118e7c9b383` |
 | content of the unit | `46fc37de67aabc0750c364e9958c080394046a163ac10ffa9f2f482e811d3b9a` |
 | content of the worker program | `c90f59b20862aa76cdd3a16915d2662583c01e49f381d7db0810e5d9bc397fb8` |
 | key material length | 817 bytes |
-| compile key | `651bcd1456028b791da95fbe6dec163e10126c459bfe6955427eadad24bb7bf2` |
+| compile key | `43a90cd0f3b505cd81cff2d84f849c4e950014a5ece1f343861938706bcbd148` |
 
 Slice 5 adds `crates/oxabl_build/tests/key_vectors.json` with this example and one vector
 per rule of the encoding (an empty closure, two databases, a parameter that appears twice,
-a value with a comma). The test drives `oxabl build --plan --json` with the fake AVM and
+a value with a comma, a class held by its signature). The test drives `oxabl build --plan --json` with the fake AVM and
 compares every key.
 
-## Follow-up: signature-aware keys
+## R-code that depends on earlier compiles
+
+One source can give two different r-code files. Which one depends on the built-in generic types that the compiler process already holds. The worker loads these types before its first compile, so that a unit has one form, except in [one case](#what-is-left-of-two-forms). Measured on OpenEdge 12.8.9, Linux x86-64.
+
+**The bytes.** The action code segment has a table of the types that the unit refers to: 40 bytes for each type (the offset of its name in the text segment, 32 bytes, 4 bytes of flags). A unit that names `Progress.Collections.IList<Progress.Lang.Object>` and is compiled by a process that has not met it also lists the super-interfaces `ICollection<Progress.Lang.Object>` and `IIterable<Progress.Lang.Object>`, with their generic definitions. A later compile of the same process does not list them. `List<Progress.Lang.Object>` and `IMap<Progress.Lang.Object, Progress.Lang.Object>` (with `KeyValuePair`) do the same. What follows from the table differs too: the names in the text segment, the type index that the e-code and the debug segment hold where it moves, the sizes and offsets in the header, the segment table and the initial value segment, and the 32-byte signature of the file in that segment.
+
+**When.** A process has met a type when anything it compiled used it: the unit itself, an include, a class, also a compile that failed. Another instance of the same generic type counts: after a unit with `IList<Progress.Json.ObjectModel.JsonObject>`, a unit with `IList<Progress.Lang.Object>` has the short form. A process that met some of the types gives a form between the two, as after a unit with `IIterable<Progress.Lang.Object>`. A program that uses a class with a property of such a type, and does not use the property, does not load the type. A unit that names only `IIterable<Progress.Lang.Object>`, only `IList<Progress.Json.ObjectModel.JsonObject>`, only built-in types that are not generic or only the classes of a workspace had one form.
+
+**What a program sees.** `RCODE-INFO:SIGNATURE-VALUE` and the size of the file differ. `CRC-VALUE` is equal. `MD5-VALUE` is `?` for every r-code of OpenEdge 12, and `GENERATE-MD5` changes nothing. No difference showed in behaviour: output, the reflection of the types, `TYPE-OF`, `CAST`, an error text, the line in a call stack, `DYNAMIC-NEW`, `DYNAMIC-INVOKE` and a `RUN` with a parameter of a super-interface. This includes the shorter r-code in a new session that never loaded the types, both forms in one session in either order, and a program of one form with a class of the other. A class gives a dependent the same r-code from either form.
+
+So a key stays correct: the two forms of an entry behave the same. What differs is the signature and the size of a file, which a tool that compares deployed r-code reports as a change.
+
+**The load.** `loadGenericTypes` of the compile part gives four names to `Progress.Lang.Class:GetClass`, once in each worker process, before the worker reads its first request and so before the startup program and the first compile. Together they take about a millisecond. All are in `Progress.Collections`, and each type argument is `Progress.Lang.Object`:
+
+| Load | Without it, these differ between the first and a later compile |
+| --- | --- |
+| `IList<...>` | `List` |
+| `ISet<...>` | `SortedSet`, `KeySet` |
+| `IMap<..., ...>` | `HashMap`, `IMap` |
+| `IIterator<KeyValuePair<..., ...>>` | `HashMapIterator`, `KeySetIterator`, `ListIterator`, `SortedSetIterator` |
+
+OpenEdge 12.8.9 has these generic types: `HashMap`, `HashMapIterator`, `ICollection`, `IComparable`, `IComparer`, `IEqualityComparer`, `IIterable`, `IIterator`, `IList`, `IMap`, `ISet`, `KeySet`, `KeySetIterator`, `KeyValuePair`, `List`, `ListIterator`, `SortedSet` and `SortedSetIterator`. It has no `LinkedList`, `HashSet`, `IOrderedMap` or `IListIterator`. With the four loads, a unit for each type, units that create and iterate the collections, and classes that declare, implement or return them were equal in both compile orders, except for the case below. The opt-in real-AVM test `a_unit_has_one_form_of_rcode_whatever_its_process_compiled_before` fails when any one of the four loads is missing.
+
+A name that the OpenEdge does not have raises an error that `NO-ERROR` catches. The next statement clears `ERROR-STATUS`, and nothing is printed; measured on 12.8.9 with names that it does not have. An OpenEdge without generic types (11.7, 12.2) is expected to do the same, but no such version was run.
+
+### What is left of two forms
+
+One case still has two forms. A unit that names `HashMapIterator<pkg.Item, pkg.Item>`, with a class of the workspace as the type argument, is 363 bytes shorter after a unit of the same process that creates a `HashMap<pkg.Item, pkg.Item>` and iterates it. The loads cannot cover a type over a class of the workspace. No compile of the unit alone gives the shorter form. The shorter r-code differs by the names that it leaves out (`IIterator<KeyValuePair<pkg.Item,pkg.Item>>`, `KeyValuePair<pkg.Item,pkg.Item>` and their definitions), so the sample check calls a unit not comparable, and compiles it again, when the kept r-code and a compile name other types of `Progress.Collections`.
+
+The oracle does not treat two forms as equal. The type index is inside e-code, whose format is not known, so a rule that accepts it could hide a real change. The [sample check](#verification) still compiles both the first and a later form, because a newer OpenEdge can have a generic type that the four loads do not bring.
+
+## Signature-aware keys
 
 The downstream tool keys a class's dependents on the class **signature** (its name,
 inheritance, and visible members), so a method body edit rebuilds only that class. Oxabl
-will do the same, as a `v2` key, only with this proof:
+does the same ([The class entry](#the-class-entry)). The key changed only with this proof:
 
 1. **A signature extractor** that keeps everything the compiler reads from a class when it
    compiles a user of it: the header, `USING`, every non-private member and its full
    declaration, temp-table and dataset definitions of any access, members from includes,
    preprocessor text, and any text the parser could not structure. It errs towards keeping
-   text. It exists ([The signature extractor](#the-signature-extractor)); no key reads it.
+   text ([The signature extractor](#the-signature-extractor)).
 2. **An r-code equivalence oracle.** A normaliser that removes the known non-deterministic
    fields from r-code, proven on the corpus: compiling one source twice gives equal
    normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
    AVM"): the compile time and the memory addresses that a compiler process writes are
-   the only bytes that vary, measured on OpenEdge 12.8.9 on Linux x86-64.
+   the only bytes that vary between processes that compile the same units in the
+   same order ([R-code that depends on earlier
+   compiles](#r-code-that-depends-on-earlier-compiles)), measured on OpenEdge 12.8.9 on Linux x86-64.
 3. **A mutation campaign.** For a sample of at least 1,000 class edits that leave the
    signature unchanged (body, comment and white space edits), recompile every dependent
    with a real AVM and show equal normalised r-code. Zero counterexamples. It exists
@@ -1720,11 +1780,9 @@ will do the same, as a `v2` key, only with this proof:
 4. **Order still holds.** Dependents compile against the class's new r-code, so the
    scheduler order does not change.
 
-Until all four exist, the closure counts each class by its full bytes.
-
 ### The signature extractor
 
-`oxabl_build::signature::signature` reads one expanded and parsed class, interface or enum (`oxabl_pipeline::ExpandedUnit`, expanded with `PreprocessMode::TrackBranches`) and gives its signature as text, or the reason it has none. No compile key reads it yet. It is in `oxabl_build` because only the compile key will read it, and `oxabl_index` is below the pipeline and part of the WASM bundle.
+`oxabl_build::signature::signature` reads one expanded and parsed class, interface or enum (`oxabl_pipeline::ExpandedUnit`, expanded with `PreprocessMode::TrackBranches`) and gives its signature as text, or the reason it has none. The refresh stores its digest for each class source, and the compile key holds that digest. It is in `oxabl_build` because only the compile key reads it, and `oxabl_index` is below the pipeline and part of the WASM bundle.
 
 **What the signature holds.** The tokens of the expanded text in order, with one space where the source does not write two tokens together. It leaves out only comments, the amount of white space and the statements of each method, constructor, destructor, `GET` and `SET` body. The header, the `END` and the accessor with its access mode stay.
 
@@ -1746,20 +1804,40 @@ A first version left out private members. A mutation campaign and probes on 12.8
 | `NotText` | A control byte or a character that did not decode. |
 | `Unparsed` | A parse error, an unclosed block or a skipped statement in the main block. |
 | `NotAClass` | The text is not one class, interface or enum. |
-| `Body` | A body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR` or an access mode, so the parser may have read past its `END`. |
+| `Body` | The parser may have read past the `END` of a body: the body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR`, an access mode, `STATIC`, `ABSTRACT`, `OVERRIDE`, or a definition of a property or an event; or `END` with `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR`, `GET`, `SET` or a period does not follow it. |
+
+**A member word that is a name.** `ttRow.method` and `obj:private` do not take the signature away. On OpenEdge 12.8.9 a period or a colon with no white space behind it ends no statement and no block header (`MESSAGE 1.MESSAGE 2.`, `DO:MESSAGE 1.` and `END METHOD.METHOD` do not compile), so such a word declares nothing. The guard accepts it only when a name, a `)` or a `]` stands directly before the period or the colon. A name here is not `END`, `GET`, `SET` or a member word. Every other member word in a body stays in doubt, also one that a space separates from its `.` or `:`.
 
 ### The mutation campaign
 
 `crates/oxabl/tests/build_openedge/signature_campaign.rs` (opt-in) edits one class of the corpus `crates/oxabl/tests/fixtures/signature`, compiles every unit and compares the r-code of the other units with the oracle. An edit that keeps the signature must leave each of them equal and able to compile. One edit in five changes a declaration; its signature must differ.
 
-One AVM process compiles the corpus, and the r-code of a unit can depend on what that process compiled before it: a generic type that an unrelated class declares is enough. The campaign therefore compiles a unit that differs again, alone, and counts it only when it still differs. A test of a key must do the same, or compile each dependent in a new process.
+One AVM process compiles the corpus, and the r-code of a unit can [depend on what that process compiled before it](#r-code-that-depends-on-earlier-compiles): a generic type that an unrelated class declares is enough. The campaign therefore compiles a unit that differs again, alone, and counts it only when it still differs. A test of a key must do the same, or compile each dependent in a new process.
 
 Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
 
 - 1,001 edits keep the signature and compile: no counterexample. 4 units differed from the compile history alone.
 - 257 edits change the signature, and another unit saw 121 of them: a declaration changed (46 of 66), a visible member added (56 of 56), a private method added (9 of 46), a private member removed (4 of 18), a private variable or property added (6 of 28). No unit saw a changed type, a `VAR` statement or a new order of private members (43 edits), which is not a proof that none can.
 
-The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
+Seeds 2 and 3, 500 edits that keep the signature each: no counterexample.
+
+The corpus later got `pkg/Words.cls`, whose bodies use member words as names behind a `.` or a `:` ([the body guard](#when-there-is-no-signature)). Seeds 1 and 2 on this corpus, 500 edits that keep the signature each: no counterexample.
+
+The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type, member words as names and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
+
+### Builds compared with clean builds
+
+`crates/oxabl/tests/build_openedge/signature_build.rs` (opt-in) runs `oxabl build` over a chain of classes, with one worker and `[build.verify].sample = 1.0`, and compares each r-code file with the one of a clean build. One test edits a method body at the foot of the chain. The other makes a series of random edits, some that keep a signature, some that change or remove it and some that do not compile, and builds after each: `OXABL_SIGNATURE_BUILD_EDITS` (default 100), `OXABL_SIGNATURE_BUILD_EVERY` (default 10, the edits between two comparisons) and `OXABL_SIGNATURE_SEED` (default 1).
+
+On OpenEdge 12.8.9, Linux x86-64, seeds 1 and 2 with 100 edits each and a comparison after every fifth: 560 r-code files compared, no difference. The sample check compared all 586 units that a signature kept: none differed.
+
+### Measured: what a class signature saves
+
+One application of a large real-world codebase kept outside the repository: 2,329 units, of them 493 classes.
+
+- 485 classes have a signature. Of the 8 without one, 5 have conditional code, 2 do not parse and 1 had a body that the body guard refused for the word `METHOD` as the name of a field. The guard now accepts such a name; this measurement was not run again.
+- One body edit in each of the 20 classes with the most users (a class with no method body is passed over): 2,121 units compiled and 2,679 kept by a signature (56%). 14 of the 20 classes kept units. The other 6 have no signature, and two of them are among the four with the most users.
+- The signatures take under 1% of the CPU time of a refresh that reads every file.
 
 
 ## Follow-up: a schema key per unit
@@ -1812,23 +1890,9 @@ The corpus is synthetic: 9 tables, one database, 27 units with full and abbrevia
 
 ## Design: the compile key v2
 
-**Proposed. Not implemented: the key is v1.** It has two independent parts, a class entry by signature and a schema section per unit. Each can ship alone. A part that ships later changes the context strings again.
+The `v2` key has two independent parts. [The class entry](#the-class-entry) by signature is implemented. The schema section per unit is **proposed, not implemented**: the environment identity holds the schema identity.
 
-### Contexts and sharing
-
-The key context is `oxabl 2026-12 compile key v2`. The environment identity no longer holds the schema identity, so it gets a `v2` context too. A `v1` key and a `v2` key are never equal, so no cache entry is shared across the change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string.
-
-### The class entry
-
-The closure section keeps its form, `str(path) str(algorithm) hash`. A class source gets the algorithm `signature` and the hash of its [signature](#the-signature-extractor) when all of these hold; otherwise it keeps its bytes:
-
-- The file is not the unit, and every edge of the unit's closure that reaches it is a class edge. A `.cls` that a file includes is text.
-- The class has a signature.
-- The closure of the unit is not observed.
-
-Include files keep their bytes, also those of a class. The order of the compiles does not change.
-
-A signature entry saves the compile of a user after a body, comment or layout edit of a class. It saves nothing after an edit of a declaration, also a private one.
+A `v1` key and a `v2` key are never equal, so no cache entry is shared across the change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string. The schema section takes the schema identity out of the environment identity, so it changes both context strings again.
 
 ### The schema section
 
@@ -1854,9 +1918,8 @@ The worker protocol changes: a schema image reports, for each table, its field n
 
 ### The store
 
-`STORE_FORMAT` goes up by one, so a store of the old format is replaced and the next refresh analyses every file. `analyses` gains:
+`analyses` holds, for a class source, the signature digest or the reason for none, from an expansion that tracks its branches ([store.md](store.md)). The schema section needs another `STORE_FORMAT`, and `analyses` gains:
 
-- for a class source, the signature hash or the reason for none, from an expansion that tracks its branches;
 - for every file, what `schema_use` reads: the words, the runs that touch a preprocessor reference, and whether the file has no readable text or two references that touch. The check that a run is a part of a schema name moves to the plan, which has the names.
 
 `results.components` gains the digest of the schema section.
@@ -1865,7 +1928,25 @@ The worker protocol changes: a schema image reports, for each table, its field n
 
 V1 does not change: it compares the bytes of every closure file, also of a class that the key holds by its signature, with the bytes that the refresh read.
 
-`[build.verify].sample` (proposed, default `0.02`, at least 20 units) checks the new key against the compiler. The candidates are the units that `v2` calls unchanged and that `v1` would compile. A build compiles a sample of them into a scratch directory, each twice in two AVM processes, and compares the kept r-code with the r-code oracle, which moves from the tests to `oxabl_build`. The time stamps of the tables are blanked, as in [the schema campaign](#the-schema-campaign). A unit that differs is compiled once more alone, because r-code can depend on what its process compiled before. A unit that still differs fails the build, names itself and its saved entries, and gets its new r-code. A `ci` build may raise the sample and may not lower it.
+Implemented for the class signature. A unit that stays unchanged although a class of its closure changed, because the signature of the class did not, is a candidate of the sample check (`Plan.kept`, `same_signature` in the plan). `[build.verify].sample` (default `0.02`) is the part of the candidates that a build compiles, rounded up to whole units, so one body edit of a class with 5 users costs one unit. The build id picks the units, so builds over time pick every candidate. `0` turns the check off. A `ci` build may raise the sample and may not lower it (exit code 2).
+
+The check runs after the compiles of the build:
+
+1. A candidate whose closure holds a class that failed is left out: a compile would bind it. A later build checks it.
+2. Each sampled unit is compiled twice, in two AVM processes (with one worker, a new process for the second), into the stage. Nothing is installed.
+3. The two compiles and the installed r-code go to the r-code oracle (`oxabl_build::verify::oracle`, which the tests of the real AVM use too). R-code holds the time stamp of each table it reads, which a schema that was loaded again changes and no key holds. The worker reports the stamps of each database (`STAMPS`), and each place where the first compile holds one is blanked in all three files.
+4. A unit that is not equal is compiled again, each time in a new process, because r-code can depend on what its process compiled before. These cold compiles are the baseline, from 2 and up to 8 of them: two compiles do not always show that an address of the compiler varies.
+5. A unit that the cold compiles leave different is compiled in up to 8 more new processes, each twice; the second compile counts (the warm form). The first compile in a process that meets a built-in generic type writes entries that a later one does not. The worker loads the types of OpenEdge 12.8.9 first ([R-code that depends on earlier compiles](#r-code-that-depends-on-earlier-compiles)); the warm form covers a type that the loads do not bring. A unit that equals a warm compile is equal. A unit that equals neither form, and whose two forms differ from each other, is not comparable: a process that met some of its types can give r-code between the two. So is a unit whose kept r-code names other types of `Progress.Collections` than its compiles do ([one case](#what-is-left-of-two-forms)). A unit with one form that stays different is different.
+
+The result for each sampled unit is one of three.
+
+- **Equal.** The unit stays as it is.
+- **Different** (a unit that does not compile is different too). The signature missed something, so no candidate can be trusted: the build removes the r-code of every candidate, compiles each, installs the new r-code and prints `error[class-signature-mismatch]` with the unit, the classes and a request to report it. No set of these units reaches a cache, and none is taken from one. A `ci` build then exits 1; another build exits as its compiles say. The check ends at the first difference.
+- **Not comparable** (the compiles differ outside the parts that always differ, the r-code has another format, a worker was lost, or step 5). The unit compiles, and the report says so (`warning: <unit>: the sample check cannot compare its r-code`). It is no pass and no failure.
+
+A build that is cancelled, or ends before the check, does not record the candidates as current, so the next build has them as candidates again. The report has one line (`sample check: 1 of 3 kept units compared, none differs`) and `sample` in the JSON (`candidates`, `compared`, `different`, `not_comparable`).
+
+The check does not remove an entry that an earlier build stored in a cache under the key of a unit that differs.
 
 ### Before a key changes
 

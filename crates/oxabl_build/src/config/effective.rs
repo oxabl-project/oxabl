@@ -197,6 +197,17 @@ pub fn verification(
     }
 }
 
+/// The environments where `[build].class_key = "signature"` takes effect:
+/// not a setting, but what the setting depends on.
+pub fn proven_class_keys() -> Entry {
+    let proven: Vec<&str> = crate::key::class_key::proven_environments().collect();
+    Entry {
+        key: "class_key.proven_environments".to_string(),
+        value: json!(proven),
+        source: Source::Default,
+    }
+}
+
 /// The entries as one JSON object: the keys are the dotted names and each
 /// value holds `value` and `source`.
 pub fn as_json(entries: &[Entry]) -> Value {

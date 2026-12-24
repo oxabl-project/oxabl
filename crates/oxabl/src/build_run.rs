@@ -100,6 +100,9 @@ pub fn run(workspace: &BuildWorkspace, options: Options<'_>) -> ExitCode {
     for note in &report.notes {
         eprintln!("warning: {note}");
     }
+    if let Some(error) = report.sample.as_ref().and_then(|sample| sample.error()) {
+        eprintln!("{error}");
+    }
     if let Some(path) = options.report
         && let Err(error) = write_report(path, &report)
     {

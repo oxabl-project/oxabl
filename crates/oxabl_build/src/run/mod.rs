@@ -15,6 +15,7 @@ mod record;
 mod release;
 pub mod report;
 pub mod request;
+mod sample;
 mod shared;
 mod slot;
 mod types;
@@ -35,7 +36,8 @@ use self::pass::PassEnd;
 use self::prepare::{Prepared, prepare};
 use self::record::Recorder;
 pub use self::report::{
-    BuildReport, Listing, SchemaImages, Setup, Summary, UnitReport, UnitStatus,
+    BuildReport, Difference, Listing, SampleReport, SchemaImages, Setup, Summary, UnitReport,
+    UnitStatus,
 };
 pub use self::request::BuildRequest;
 use self::types::UnitInfo;
@@ -161,12 +163,15 @@ pub fn build(
     }
     setup.prune_ms = pruning.elapsed_ms();
 
-    let mut infos: FxHashMap<u32, UnitInfo> = FxHashMap::default();
-    for entry in &plan.rebuild {
-        let unit = id_of[entry.path.as_str()];
-        let key = keys.get(&entry.path).expect("every unit has a key state");
-        infos.insert(unit, info(&layout, &entry.path, key));
-    }
+    let info_of = |path: &str| {
+        let key = keys.get(path).expect("every unit has a key state");
+        info(&layout, path, key)
+    };
+    let mut infos: FxHashMap<u32, UnitInfo> = plan
+        .rebuild
+        .iter()
+        .map(|entry| (id_of[entry.path.as_str()], info_of(&entry.path)))
+        .collect();
     if layout.beside_source()
         && let Err(error) = clear_in_place(root, &plan, &outcome, &infos)
     {
@@ -249,6 +254,18 @@ pub fn build(
         .collect();
     cache.keep_local(&declared);
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
+    // The sample check compiles some units that a signature kept, so they
+    // need what a compile needs, but no lookup, no first pass and, beside the
+    // source, their r-code stays.
+    let candidates: Vec<(u32, &[String])> = plan
+        .kept
+        .iter()
+        .map(|(path, classes)| (id_of[path.as_str()], classes.as_slice()))
+        .collect();
+    let sampled = policy.sample.of(candidates.len());
+    for path in plan.kept.keys().filter(|_| sampled > 0) {
+        infos.insert(id_of[path.as_str()], info_of(path));
+    }
     let ctx = Ctx {
         root,
         windows_worker: crate::paths::windows::is_windows_worker(
@@ -312,6 +329,7 @@ pub fn build(
         }),
         units: FxHashMap::default(),
         failed: FxHashSet::default(),
+        withheld: FxHashSet::default(),
         notes,
         fatal: None,
         scratch: Scratch::new(outcome.names.len()),
@@ -325,30 +343,75 @@ pub fn build(
     });
 
     let kept = kept_messages(&plan, &id_of, &results);
-    for (path, messages) in &kept {
-        for message in messages {
-            state.emit(&Event::Message { path, message });
-        }
-        state.emit(&Event::UnitUpToDate { path });
-    }
+    let checking = |path: &str| sampled > 0 && plan.kept.contains_key(path);
+    emit_up_to_date(&mut state, &kept, |path| !checking(path));
 
-    let mut targets: Vec<u32> = ctx.infos.keys().copied().collect();
+    let mut targets: Vec<u32> = plan
+        .rebuild
+        .iter()
+        .map(|entry| id_of[entry.path.as_str()])
+        .collect();
     targets.sort_unstable();
-    let mut end = PassEnd::Complete;
-    if !targets.is_empty() {
-        end = pass::run(&ctx, &mut state, &mut pool, &targets, true);
-        if end == PassEnd::Complete {
-            let mut retry: Vec<u32> = state
-                .failed
+    let mut end = compile(&ctx, &mut state, &mut pool, &targets, true);
+    let mut sample_report = None;
+    let mut again: FxHashMap<u32, String> = FxHashMap::default();
+    let mut unchecked: FxHashSet<u32> = FxHashSet::default();
+    if end == PassEnd::Complete && sampled > 0 {
+        // A unit that reads a failed one would bind what is not this build's.
+        let (held, clean): (Vec<_>, Vec<_>) = candidates.iter().partition(|(unit, _)| {
+            closure_of(&outcome, &ctx.infos[unit], *unit, &mut state.scratch)
                 .iter()
-                .copied()
-                .filter(|unit| state.units.get(unit).is_some_and(|s| !s.lost))
-                .collect();
-            retry.sort_unstable();
-            if !retry.is_empty() {
-                end = pass::run(&ctx, &mut state, &mut pool, &retry, false);
+                .any(|node| state.failed.contains(node))
+        });
+        unchecked.extend(held.iter().map(|(unit, _)| *unit));
+        let databases: Vec<String> = environment
+            .databases
+            .iter()
+            .map(|database| database.info.ldb.clone())
+            .collect();
+        let sample = sample::Sample {
+            candidates: &clean,
+            count: policy.sample.of(clean.len()),
+            salt: &spec.build_id,
+            databases: &databases,
+        };
+        match sample::check(&ctx, &mut pool, &sample) {
+            sample::End::Cancelled => end = PassEnd::Cancelled,
+            sample::End::Done(report, mut units) => {
+                state.notes.extend(report.warnings());
+                if report.different.is_some() {
+                    units.extend(held.iter().map(|(unit, _)| *unit));
+                    state.withheld.extend(units.iter().copied());
+                    // A build that stops now leaves no r-code that it doubts.
+                    for unit in &units {
+                        let expected = &ctx.infos[unit].expected;
+                        if let Err(why) = crate::output::promote::remove(root, expected) {
+                            state.notes.push(why);
+                        }
+                    }
+                }
+                again = units
+                    .iter()
+                    .map(|unit| (*unit, ctx.infos[unit].path.clone()))
+                    .collect();
+                end = compile(&ctx, &mut state, &mut pool, &units, false);
+                sample_report = (report.candidates > 0).then_some(report);
             }
         }
+    }
+    emit_up_to_date(&mut state, &kept, |path| {
+        checking(path) && !again.contains_key(&id_of[path])
+    });
+    // A kept unit that no check could reach is checked again by the next
+    // build.
+    if sampled == 0 || end == PassEnd::Complete {
+        state.recorder.batch().kept = plan
+            .kept
+            .keys()
+            .map(|path| id_of[path.as_str()])
+            .filter(|unit| !unchecked.contains(unit) && !again.contains_key(unit))
+            .map(|unit| (unit, outcome.generation))
+            .collect();
     }
 
     release::finish(&mut state, &mut pool, end);
@@ -398,6 +461,9 @@ pub fn build(
             setup_ms,
             setup,
             elapsed_ms: started_at.elapsed_ms(),
+            sample: sample_report,
+            again,
+            strict: policy.mode == crate::cache::Mode::Ci,
         },
     );
     report.cache = cache_report;
@@ -429,6 +495,48 @@ pub fn build(
         });
     }
     Ok(report)
+}
+
+/// Compiles `targets`, and the ones that fail once more.
+fn compile(
+    ctx: &Ctx<'_>,
+    state: &mut State<'_>,
+    pool: &mut crate::worker::Pool,
+    targets: &[u32],
+    fetching: bool,
+) -> PassEnd {
+    if targets.is_empty() {
+        return PassEnd::Complete;
+    }
+    let mut end = pass::run(ctx, state, pool, targets, fetching);
+    if end == PassEnd::Complete {
+        let mut retry: Vec<u32> = targets
+            .iter()
+            .copied()
+            .filter(|unit| state.failed.contains(unit))
+            .filter(|unit| state.units.get(unit).is_some_and(|s| !s.lost))
+            .collect();
+        retry.sort_unstable();
+        if !retry.is_empty() {
+            end = pass::run(ctx, state, pool, &retry, false);
+        }
+    }
+    end
+}
+
+/// Tells the events the up-to-date units that `which` takes, with their
+/// messages.
+fn emit_up_to_date(
+    state: &mut State<'_>,
+    kept: &[(String, Vec<CompilerMessage>)],
+    which: impl Fn(&str) -> bool,
+) {
+    for (path, messages) in kept.iter().filter(|(path, _)| which(path)) {
+        for message in messages {
+            state.emit(&Event::Message { path, message });
+        }
+        state.emit(&Event::UnitUpToDate { path });
+    }
 }
 
 /// The up-to-date units whose last compile gave messages, with them, sorted

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use oxabl_build::cache::{Environment, Mode};
 use oxabl_build::config::{
-    BuildWorkspace, Overlay, OverlayOrigin, Overrides, effective, render_config,
+    BuildWorkspace, Overlay, OverlayOrigin, Overrides, effective, proven_class_keys, render_config,
     render_config_json, verification,
 };
 use oxabl_build::error::BuildError;
@@ -224,6 +224,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
             cache_dir: non_empty_variable("OXABL_BUILD_CACHE_DIR"),
         };
         let mut entries = effective(&workspace.config, &workspace.layers, &overrides);
+        entries.push(proven_class_keys());
         let environment = Environment::from_process();
         let policy = Mode::resolve(environment.cache_mode.as_deref(), environment.ci.as_deref())
             .and_then(|mode| Policy::resolve(mode, &workspace.config.build.verify));

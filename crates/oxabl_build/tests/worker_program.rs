@@ -2,22 +2,16 @@
 //! leaves out.
 
 use oxabl_build::worker::program::{
-    COMPILE_PART, DRIVER_PART, SCHEMA_PART, STARTUP_PART, VIEW_PART, compile_digest, hash,
-    key_digest, key_digest_of, source,
+    COMPILE_PART, DRIVER_PART, SCHEMA_PART, STARTUP_PART, VIEW_PART, compile_digest, hash, source,
 };
 use oxabl_lexer::{Kind, tokenize};
 
 /// The BLAKE3 hash of the compile part. An edit of
 /// `resources/oxabl_worker_compile.p` changes it, and with it every compile
 /// key of every user: change this value in the same diff on purpose, and say
-/// so in the release notes. The alias in `program.rs` stops applying then.
+/// so in the release notes.
 const COMPILE_PART_DIGEST: &str =
-    "aaff9bcafe00f377f5b7610f549adfe348fac37d1cf6b0eec1009ce10e49c999";
-
-/// The BLAKE3 hash of the whole worker program of release 5.3.2, which that
-/// release put in the worker section of every compile key.
-const RELEASED_PROGRAM_DIGEST: &str =
-    "cdd13b1ffca241532b7ab473551f2f6d3b31a9680baf30b7dbd363603bc9f019";
+    "de6f450b35f7bad489aec290a204bb9ecd32f78bf5470545772fb5474fc73d84";
 
 #[test]
 fn the_compile_part_is_the_one_the_digest_pins() {
@@ -25,35 +19,6 @@ fn the_compile_part_is_the_one_the_digest_pins() {
         compile_digest().to_hex().as_str(),
         COMPILE_PART_DIGEST,
         "the compile part changed: every compile key moves with it"
-    );
-}
-
-#[test]
-fn the_key_keeps_the_released_digest_for_exactly_the_pinned_compile_part() {
-    assert_eq!(key_digest().to_hex().as_str(), RELEASED_PROGRAM_DIGEST);
-    let pinned = blake3::Hash::from_hex(COMPILE_PART_DIGEST).unwrap();
-    assert_eq!(
-        key_digest_of(pinned).to_hex().as_str(),
-        RELEASED_PROGRAM_DIGEST
-    );
-}
-
-#[test]
-fn any_other_compile_part_stands_for_itself_in_the_key() {
-    for edited in [
-        format!("{COMPILE_PART} "),
-        COMPILE_PART.replacen("TRUE", "FALSE", 1),
-        String::new(),
-    ] {
-        let digest = blake3::hash(edited.as_bytes());
-        assert_ne!(digest, compile_digest());
-        assert_eq!(key_digest_of(digest), digest, "an edited compile part");
-    }
-    let released = blake3::Hash::from_hex(RELEASED_PROGRAM_DIGEST).unwrap();
-    assert_eq!(
-        key_digest_of(released),
-        released,
-        "the alias is not a chain"
     );
 }
 
@@ -617,7 +582,7 @@ fn the_schema_part_changes_the_program_hash_and_not_the_key_digest() {
         hash(),
         blake3::hash(format!("{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{DRIVER_PART}").as_bytes())
     );
-    assert_eq!(key_digest().to_hex().as_str(), RELEASED_PROGRAM_DIGEST);
+    assert_eq!(compile_digest().to_hex().as_str(), COMPILE_PART_DIGEST);
 }
 
 #[test]
@@ -626,5 +591,5 @@ fn the_startup_part_changes_the_program_hash_and_not_the_key_digest() {
         hash(),
         blake3::hash(format!("{COMPILE_PART}{VIEW_PART}{DRIVER_PART}").as_bytes())
     );
-    assert_eq!(key_digest().to_hex().as_str(), RELEASED_PROGRAM_DIGEST);
+    assert_eq!(compile_digest().to_hex().as_str(), COMPILE_PART_DIGEST);
 }

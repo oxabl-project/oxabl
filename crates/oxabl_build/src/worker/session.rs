@@ -238,6 +238,42 @@ impl Session {
         })
     }
 
+    /// The time stamps of the tables of one connected database
+    /// (`_File._Last-change`), which r-code that reads a table holds.
+    pub fn stamps(&mut self, ldb: &str, deadline: Instant) -> Result<Vec<i32>, WorkerError> {
+        self.send(&Request::Stamps { ldb })?;
+        let mut stamps = Vec::new();
+        loop {
+            match self.recv(deadline)? {
+                Reply::Stamp { value } => {
+                    let stamp = value
+                        .parse()
+                        .map_err(|_| WorkerError::Protocol(format!("bad time stamp `{value}`")))?;
+                    stamps.push(stamp);
+                }
+                Reply::StampsEnd { ldb: got, count } => {
+                    if self.codec.decode(&got).map_err(WorkerError::Protocol)? != ldb {
+                        return Err(WorkerError::Protocol(format!(
+                            "STAMPS-END for another database than {ldb}"
+                        )));
+                    }
+                    if count != stamps.len().to_string() {
+                        return Err(WorkerError::Protocol(format!(
+                            "STAMPS-END says {count} stamps; oxabl read {}",
+                            stamps.len()
+                        )));
+                    }
+                    return Ok(stamps);
+                }
+                other => {
+                    return Err(WorkerError::Protocol(format!(
+                        "unexpected {other:?} in the time stamps"
+                    )));
+                }
+            }
+        }
+    }
+
     /// Hashes one worker-side file.
     pub fn hash(&mut self, path: &str, deadline: Instant) -> Result<FileDigest, WorkerError> {
         let id = self.id();

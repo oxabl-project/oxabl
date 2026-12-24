@@ -13,7 +13,7 @@ pub const BUCKETS: usize = 16;
 /// The most workers that one raw pass uses; more give nothing.
 pub const MAX_WORKERS: usize = 8;
 /// The version of how the worker frames the records it hashes.
-const FRAMING: u32 = 1;
+const FRAMING: u32 = 2;
 
 /// The form of the digest: a stored digest of another form is void.
 pub fn form() -> String {
