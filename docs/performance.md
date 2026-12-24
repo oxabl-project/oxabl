@@ -726,9 +726,22 @@ Tries that did not help, with the numbers:
 
 ## Profile-guided build
 
-`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). Nothing in `.github/` calls it. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it. A profile-guided build is not bit-for-bit reproducible, so publish numbers from the binary that you measured and keep that binary.
+`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). The released Linux binary is made this way: the `binary` job of the release workflow runs it in the musl build container (`OXABL_PGO=1 ./scripts/build-musl.sh <out dir>`), and uploads the result only when the identity check passes. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it.
 
-Requirements: `llvm-profdata` of the LLVM major version of `rustc` (`rustc -vV`), from `rustup component add llvm-tools` or the `LLVM_PROFDATA` variable. The command refuses another major version, because the compiler refuses its profile after the whole training run. `python3` runs the language server session. The command passes `--target <host>` to both builds. Without it, cargo gives the flags to the build scripts and procedural macros too, and they write a profile of their own into the same directory.
+### Building a release binary again
+
+A training run is not repeatable to the byte, so two builds with their own training differ. The build with a given profile is repeatable: a clean second build of the musl binary with the profile, compiler, container image and paths of the first gave the same bytes (one machine, one day). So a release publishes `oxabl-x86_64-unknown-linux-musl.profdata` beside the binary. To make the binary again, check out the release tag and run:
+
+```sh
+OXABL_PGO=1 OXABL_PGO_PROFDATA=oxabl-x86_64-unknown-linux-musl.profdata ./scripts/build-musl.sh <out dir>
+sha256sum -c oxabl-x86_64-unknown-linux-musl.sha256   # the file of the release, in <out dir>
+```
+
+The script pins the compiler by the image tag, not the packages that `apk` adds (`musl-dev` holds the C library that is linked in). A later build can differ for that reason alone. `build-pgo --use-profile <file>` does the same outside the container.
+
+### Requirements
+
+`llvm-profdata` of the LLVM major version of `rustc` (`rustc -vV`), from `rustup component add llvm-tools` or the `LLVM_PROFDATA` variable. The command refuses another major version, because the compiler refuses its profile after the whole training run. A build with `--use-profile` does not need `llvm-profdata`. `python3` runs the language server session. The command passes `--target <host>` to both builds. Without it, cargo gives the flags to the build scripts and procedural macros too, and they write a profile of their own into the same directory.
 
 ### The training list
 
@@ -747,26 +760,53 @@ Training must cover each code path that is shipped: a path with no profile loses
 
 The daemon of the language server writes its profile only when it exits normally, so the script sets `OXABL_DAEMON_IDLE_TIMEOUT=1s`, sends `shutdown` and `exit`, and waits for the daemon to end. The command fails when fewer than one profile file for each training command and two for the session exist. Paths that no command covers: `conformance`, `explain`, `fix`, `rename`, the debugger, the compile views, and the remote cache.
 
+### The identity check
+
+`cargo xtask compare-binaries <a> <b>` runs both binaries from the same path on the same files, and fails when an exit status, stdout, stderr or a written file differs. The release compares the regular musl binary with the profile-guided one before it uploads: a difference fails the job, which names it, and nothing is uploaded.
+
+It runs `check` (text and `--json`, the default rules and `strict`, `-j 1` and all cores), `format --check` and the files that `format` writes, `build` with the fake AVM (`--plan`, `--report`, `--events` and the r-code tree), `effects`, `doc --json`, `db diff` and one language server session, on generated `ci` and `medium` workspaces with and without findings and on the ABL and `.df` fixtures of the repository. A case names the exit statuses of a run that did its work, so two binaries that fail alike do not pass.
+
+Some text differs between two runs of one binary. The command masks it and prints each mask: build ids, times in milliseconds, the duration of a build, the time of the probe, thread ids in a panic message, the worker and the order of the events of `build --events`, and the order of the lines on stderr. It does not compare `.oxabl/` and the log of the fake AVM. Before you add a mask, show that one binary differs from itself there.
+
+The daemon socket of the language server case is below `XDG_RUNTIME_DIR`, else `TMPDIR`. Keep that path short.
+
 ### The result
 
-`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`, mean of 15 runs) and of the median wall time (`hyperfine`, 15 runs). Host: 24 cores, quiet, THP `always`, `perf_event_paranoid` 2 (user-space counts only). The commit is `d34447c7f` with the `remote-cache,self-update` features. The `dist` binary is 43,157,584 bytes and the profile-guided one 43,719,096 bytes (+1.3%).
+`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`) and of the median wall time (`hyperfine`). The `big` surfaces need `target/pgo/work/big.p`: the `resources/bench_parser_*.abl` files, 40 times. The measurement below is of version 11.0.0 with the `remote-cache,self-update` features, 5 runs, on a 24-thread host that had other work, so read the instructions and not the wall times. A ratio below 1 is a gain.
 
-| Surface | Trained | Instructions | Wall time |
-| --- | --- | --- | --- |
-| `check -j 1 src` | yes | 0.820 | 0.825 |
-| `check src` | yes | 0.823 | 0.938 |
-| `check -j 1 --include-findings src` | yes | 0.841 | 0.808 |
-| `check --include-findings src` | yes | 0.842 | 0.993 |
-| `check resources/lsp_bench.p -I resources` | yes | 0.843 | 0.871 |
-| `format --check -j 1 src` | yes | 0.834 | 0.871 |
-| `format --check src` | yes | 0.837 | 0.956 |
-| `format --check resources/lsp_bench.p` | yes | 0.864 | 0.986 |
-| `build --plan --probe --json --all` | yes | 0.892 | 0.886 |
-| `explain resources/lsp_bench.p -I resources` | no | 0.926 | 0.974 |
-| `conformance -j 1 big.p` | no | 0.816 | 0.888 |
-| `check big.p` (1 MB file) | no | 0.923 | 0.992 |
+| Surface | Trained | gnu instructions | musl instructions | musl wall time |
+| --- | --- | --- | --- | --- |
+| `check -j 1 src` | yes | 0.869 | 0.867 | 0.851 |
+| `check src` | yes | 0.872 | 0.868 | 0.788 |
+| `check -j 1 --include-findings src` | yes | 0.901 | 0.912 | 0.846 |
+| `check --include-findings src` | yes | 0.902 | 0.912 | 0.860 |
+| `check resources/lsp_bench.p -I resources` | yes | 0.894 | 0.893 | 0.801 |
+| `format --check -j 1 src` | yes | 0.907 | 0.915 | 0.794 |
+| `format --check src` | yes | 0.911 | 0.905 | 1.011 |
+| `format --check resources/lsp_bench.p` | yes | 0.922 | 0.929 | 0.923 |
+| `build --plan --probe --json --all` | yes | 0.845 | 0.894 | 0.827 |
+| `explain resources/lsp_bench.p -I resources` | no | 0.962 | 0.950 | 1.178 |
+| `conformance -j 1 big.p` | no | 0.923 | 0.924 | 1.050 |
+| `check big.p` | no | 0.951 | 0.957 | 0.948 |
+| `check -j 1 src` with `strict` | no | 0.986 | 0.979 | 0.945 |
+| `check src` with `strict` | no | 0.986 | 0.979 | 0.851 |
+| `check schema/app.df` | no | 0.994 | 1.000 | 0.718 |
+| `format --check schema/app.df` | no | 0.989 | 0.996 | 1.173 |
+| `doc --json src` | no | 0.947 | 0.951 | 0.957 |
+| `effects --index-report src` | no | 0.922 | 0.917 | 0.717 |
+| `effects --relations --json src` | no | 0.922 | 0.917 | 0.845 |
+| `db diff --format df empty.df schema/app.df` | no | 1.005 | 1.012 | 0.992 |
 
-A ratio below 1 is a gain. The instruction gain is 16 to 18% on the trained walks and 7 to 18% on the paths that no command trained. The wall gain is large on one thread and small on all cores, where the run is limited by memory and by the start of the threads. The profile moves the inlining: `tokenize` takes `match_keyword`, `read_next_token` and `read_identifier_or_keyword` (together 12.3% of the user-space cycles of `check -j 1`) into one frame of 12.6%.
+The released musl binary gains as the gnu binary does: 7 to 13% fewer instructions on the trained commands, and 0 to 8% on the others. `db diff` is the worst case, at 1.2% more, which is below the limit of 2% that a path may lose. `strict` rules, `doc --json`, `effects` and the `.df` commands are not in the training list, because none of them is slower without it. The profile-guided musl binary is 53,600,568 bytes and the regular one 52,751,920 (+1.6%). The profile moves the inlining: in a gnu build, `tokenize` took `match_keyword`, `read_next_token` and `read_identifier_or_keyword` (together 12.3% of the user-space cycles of `check -j 1`) into one frame of 12.6%.
+
+### Windows
+
+The released Windows binary is the regular `dist` build. A profile-guided one needs these changes first:
+
+- `build-pgo` looks for `llvm-profdata` in the sysroot and for the built `oxabl` without the `.exe` suffix.
+- `scripts/bench/pgo-train-lsp.py` reads `/proc`, and it moves the runtime directory with the XDG variables only, not `LOCALAPPDATA`.
+- `compare-binaries` has the same limit on the runtime directory, and it has not run on Windows.
+- The `windows-binary` job would build three times in place of once (regular, instrumented, profile-guided) under a limit of 60 minutes.
 
 ### Allocator: jemalloc and mimalloc
 
