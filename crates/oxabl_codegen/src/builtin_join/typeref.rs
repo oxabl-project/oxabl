@@ -76,6 +76,22 @@ pub fn shape(word: &str) -> Option<BuiltinShape> {
     })
 }
 
+/// The data types that the ABL has only for .NET signatures. The table has no primitive for
+/// them, so each is a type outside it.
+const NET_DATA_TYPES: [&str; 11] = [
+    "BYTE",
+    "DOUBLE",
+    "FLOAT",
+    "LONG",
+    "SHORT",
+    "SINGLE-CHARACTER",
+    "UNSIGNED-BYTE",
+    "UNSIGNED-INT",
+    "UNSIGNED-INT64",
+    "UNSIGNED-LONG",
+    "UNSIGNED-SHORT",
+];
+
 /// The text without its extent, and the extent: `T EXTENT` and `T EXTENT 3`.
 fn split_extent(text: &str) -> Result<(&str, ExtentModel), String> {
     if let Some(head) = text.strip_suffix(" EXTENT") {
@@ -187,17 +203,14 @@ fn word(base: &str, extent: ExtentModel, cx: &TypeCx<'_>) -> Result<TypeRefModel
         let index = u8::try_from(index).map_err(|_| format!("`{base}`: too many parameters"))?;
         return Ok(TypeRefModel::TypeParam(index, extent));
     }
+    if NET_DATA_TYPES.contains(&base) {
+        return Ok(TypeRefModel::External(base.to_string(), extent));
+    }
     if base.bytes().all(|b| b.is_ascii_uppercase() || b == b'-') && !base.contains('.') {
         return Err(format!("`{base}` is a word that the catalog does not know"));
     }
     if !cx.names.contains_key(&fold(base)) && crate::is_net_name(base) {
-        // A .NET array is one class name, which the ABL reads as an array.
-        return Ok(match base.strip_suffix("[]") {
-            Some(element) if extent == ExtentModel::Scalar => {
-                TypeRefModel::External(element.to_string(), ExtentModel::Indeterminate)
-            }
-            _ => TypeRefModel::External(base.to_string(), extent),
-        });
+        return Ok(TypeRefModel::External(base.to_string(), extent));
     }
     Ok(TypeRefModel::Class(class_of(base, cx)?, extent))
 }

@@ -1229,7 +1229,7 @@ fn a_net_supertype_and_net_types_are_written_and_the_type_is_not_complete() {
          IMPLEMENTS\tSystem.IDisposable\n\
          IMPLEMENTS\tSystem.Windows.Forms.UnsafeNativeMethods+IOleControl\n\
          METHOD\tShow\tPublic\t-\tObject:System.Type:0\t\
-         Input:sizes:Object:System.Int32[]:0",
+         Input:sizes:Object:System.Int32:?",
         "REQUEST\tP.Kid\tplain\n\
          TYPE\tP.Kid\tclass\tinstantiable\tP.Form",
         "REQUEST\tP.Plain\tplain\n\
@@ -1254,7 +1254,10 @@ fn a_net_supertype_and_net_types_are_written_and_the_type_is_not_complete() {
         ]
     );
     assert_eq!(form["methods"][0]["returns"], "System.Type");
-    assert_eq!(form["methods"][0]["params"][0]["type"], "System.Int32[]");
+    assert_eq!(
+        form["methods"][0]["params"][0]["type"],
+        "System.Int32 EXTENT"
+    );
     assert_eq!(form["complete"], false, "the .NET members are not shipped");
     assert_eq!(type_of(&catalog, "P.Kid")["complete"], false);
     assert_eq!(type_of(&catalog, "P.Plain")["complete"], true);

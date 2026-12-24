@@ -909,7 +909,7 @@ fn the_join_refuses_what_it_cannot_say_exactly() {
         }),
         ("a word that no primitive has", |w| {
             let ty = w.reflected_mut(OBJECT);
-            push(ty, "methods", method("Peek", "UNSIGNED-BYTE", vec![]));
+            push(ty, "methods", method("Peek", "UNSIGNED-NIBBLE", vec![]));
         }),
         ("a page of another suffix", |w| {
             w.crawl["Progress.Lang.Object"]["page"] =
@@ -1039,7 +1039,10 @@ fn a_reflected_type_with_a_net_supertype_keeps_its_rows_and_is_not_complete() {
         method(
             "Show",
             "System.Type",
-            vec![param("input", "sizes", "System.Int32[]")],
+            vec![
+                param("input", "sizes", "System.Int32 EXTENT"),
+                param("input", "ratio", "DOUBLE"),
+            ],
         ),
     );
     world.add(ty, "Demo.Net-class.html");
@@ -1058,7 +1061,7 @@ fn a_reflected_type_with_a_net_supertype_keeps_its_rows_and_is_not_complete() {
     assert!(!kid.is_complete() && !kid.has_outside_supertype());
     assert_eq!(
         signatures(&catalog, "Demo.Net", "Show"),
-        ["METHOD Show(INPUT sizes AS System.Int32 EXTENT) AS System.Type"]
+        ["METHOD Show(INPUT sizes AS System.Int32 EXTENT, INPUT ratio AS DOUBLE) AS System.Type"]
     );
 }
 
