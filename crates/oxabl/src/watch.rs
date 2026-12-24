@@ -16,7 +16,9 @@ use notify_debouncer_full::new_debouncer;
 use oxabl_pipeline::{
     ConfigOverrides, FormatPipeline, LintPipeline, PipelineConfig, ReverseGraph, Subject,
 };
-use oxabl_workspace::{discover_path_in_excluding, walk_include_fragments_excluding};
+use oxabl_workspace::{
+    CachedFileSystem, discover_path_in_excluding, walk_include_fragments_excluding,
+};
 
 use crate::{CheckPass, Task};
 
@@ -203,7 +205,8 @@ fn cycle(
         config.exclude_root(opts.path),
         &config.source_excludes,
     )?;
-    let fs = crate::source_note::file_system(&config, opts.path);
+    // Made again every pass, so the next pass sees the edit.
+    let fs = CachedFileSystem::new(crate::source_note::file_system(&config, opts.path));
     let indexed: Vec<PathBuf> = files.iter().map(|f| canonical(f)).collect();
     // Scanned when a file first asks for a `SHARED` producer, not before; with
     // diagnostics off nothing asks, so nothing scans the walk.
@@ -291,7 +294,7 @@ fn cycle(
         fail_on_encrypted: opts.fail_on_encrypted,
         baseline: None,
         format: &format,
-        reader: &fs,
+        reader: fs.inner(),
         collect_includers: false,
         includers: std::sync::OnceLock::new(),
         keep_sources: false,

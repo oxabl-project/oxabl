@@ -57,7 +57,7 @@ use oxabl_pipeline::{
 use oxabl_preprocessor::Preprocessor;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
-    EncodedFileSystem, FeaturesConfig, FileSystem, SourceDecoding, discover_path,
+    CachedFileSystem, EncodedFileSystem, FeaturesConfig, FileSystem, SourceDecoding, discover_path,
     discover_path_in_excluding, walk_include_fragments_excluding,
 };
 use serde::Serialize;
@@ -2980,7 +2980,9 @@ fn run_check(
         .map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone()))
         .collect();
 
-    let fs = source_note::file_system(&config, path);
+    // One cache for the run, so each include is read once however many roots
+    // include it.
+    let fs = CachedFileSystem::new(source_note::file_system(&config, path));
     // One run handle, so one cross-file index spans the whole walk: files sharing
     // a parent class read it once, not once each. The per-file handle below is a
     // pointer copy off this one.
@@ -3091,7 +3093,7 @@ fn run_check(
         fail_on_encrypted,
         baseline: baseline.as_ref(),
         format: &format,
-        reader: &fs,
+        reader: fs.inner(),
         collect_includers: preprocess && !fragments.is_empty(),
         includers: std::sync::OnceLock::new(),
         keep_sources: fixing.is_some(),

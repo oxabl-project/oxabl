@@ -28,6 +28,7 @@ mod check_include_spelling;
 mod check_lex_parse_counts;
 mod check_producer_prefilter;
 mod check_producer_scan;
+mod check_read_counts;
 #[cfg(debug_assertions)]
 mod check_scope_search;
 mod check_sem0001;
