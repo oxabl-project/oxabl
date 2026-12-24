@@ -135,11 +135,6 @@ impl RouteConvention {
         &self.methods
     }
 
-    /// The pattern as the table writes it, with `*` for the capture.
-    pub fn shown(&self) -> String {
-        format!("{}*{}", self.before, self.after)
-    }
-
     /// The text that the capture takes from `name`, when `name` matches. ABL names do not differ
     /// by case.
     pub fn capture<'a>(&self, name: &'a str) -> Option<&'a str> {
