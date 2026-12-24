@@ -65,7 +65,7 @@ use oxabl_semantic::AnalysisContext;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::HD006;
-use super::pitfall_support::{holds_word, without_period};
+use super::pitfall_support::{holds_word, occurrences, without_period};
 use super::syntactic::{Visitor, file_span, source_of, walk_block};
 
 /// Kebab-case rule name.
@@ -654,8 +654,5 @@ fn original_name(source: &str, span: Span, folded: &str) -> String {
 
 /// Whether `source` writes `SET-SIZE`, in any letter case.
 fn holds_set_size(source: &str) -> bool {
-    source
-        .as_bytes()
-        .windows(8)
-        .any(|w| w.eq_ignore_ascii_case(b"set-size"))
+    occurrences(source.as_bytes(), b"set-size").next().is_some()
 }

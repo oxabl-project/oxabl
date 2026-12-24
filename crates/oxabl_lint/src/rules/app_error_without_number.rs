@@ -48,7 +48,7 @@ use oxabl_semantic::{
 };
 
 use super::PF005;
-use super::pitfall_support::holds_word;
+use super::pitfall_support::{holds_word, occurrences};
 use super::syntactic::{Visitor, file_span, walk_block};
 
 /// Kebab-case rule name.
@@ -160,10 +160,11 @@ fn after_return_error(source: &str, at: u32) -> bool {
 fn reads_return_value(source: &str) -> bool {
     const WORD: &[u8] = b"returnvalue";
     let bytes = source.as_bytes();
-    bytes.windows(WORD.len() + 1).enumerate().any(|(at, w)| {
+    occurrences(bytes, WORD).any(|at| {
         at > 0
             && bytes[at - 1] == b':'
-            && w[..WORD.len()].eq_ignore_ascii_case(WORD)
-            && !(w[WORD.len()].is_ascii_alphanumeric() || matches!(w[WORD.len()], b'-' | b'_'))
+            && bytes
+                .get(at + WORD.len())
+                .is_some_and(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
     }) || holds_word(source, "return-value")
 }
