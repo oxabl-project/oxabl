@@ -976,3 +976,45 @@ fn a_display_item_may_be_named_like_a_color_option() {
          display v fgc format \"9\" bgcolor with frame f.\n",
     );
 }
+
+/// A reference whose text expands to nothing, as `{{&empty}}`, reads as
+/// nothing. An empty name names no file, so no include directory is read.
+#[test]
+fn an_include_reference_that_expands_to_nothing_reads_nothing() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("oxabl.toml"),
+        "[workspace]\nname = \"t\"\n[workspace.sources]\ninclude_paths = [\".\"]\n",
+    )
+    .unwrap();
+    let preproc = |source: &str| -> Vec<String> {
+        fs::write(tmp.path().join("t.p"), source).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+            .current_dir(tmp.path())
+            .args(["check", "--json", "--no-format", "t.p"])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
+        report["preproc"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| d["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        preproc(
+            "&global-define empty\n\
+             define variable x{{&empty}}y as integer no-undo.\n\
+             message {{&empty}} {{&undefined}}.\n\
+             xy = 1.\n\
+             message xy.\n"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        preproc("&global-define empty\nmessage 1 { {&empty} }.\n"),
+        ["PREPROC007"]
+    );
+}
