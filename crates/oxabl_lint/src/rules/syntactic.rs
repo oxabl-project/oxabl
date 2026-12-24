@@ -34,7 +34,12 @@ pub(super) trait Visitor {
     }
 
     /// Called for every expression, including nested operands and arguments.
-    fn expression(&mut self, _expr: &Expression) {}
+    fn expression(&mut self, _expr: &Expression) {
+        debug_assert!(
+            !Self::EXPRESSIONS,
+            "a visitor without an expression hook says EXPRESSIONS = false"
+        );
+    }
 }
 
 /// Walk `stmts` and everything beneath them.

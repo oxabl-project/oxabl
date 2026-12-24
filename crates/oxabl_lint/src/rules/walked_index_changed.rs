@@ -237,6 +237,8 @@ struct Loops<'a> {
 }
 
 impl Visitor for Loops<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if let StatementKind::ForEach {
             body, where_clause, ..
@@ -262,6 +264,8 @@ struct Assigns<'a> {
 }
 
 impl Visitor for Assigns<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::Assignment { target, value } => self.found.push(Assignment {
@@ -474,6 +478,8 @@ struct Acts<'a> {
 }
 
 impl Visitor for Acts<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.walk.ctx.pools;
         let constant_to_buffer = |target: ExprId, value: ExprId| {

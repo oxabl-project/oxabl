@@ -73,6 +73,8 @@ struct Walker<'a> {
 }
 
 impl Visitor for Walker<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if let StatementKind::If {
             then_branch,

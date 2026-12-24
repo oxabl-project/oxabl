@@ -161,6 +161,8 @@ struct Counted {
 }
 
 impl Visitor for Statements<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         if let StatementKind::Do {
             loop_var: Some(var),

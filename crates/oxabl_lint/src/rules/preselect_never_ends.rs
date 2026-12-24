@@ -219,6 +219,8 @@ fn table_of(name: &str) -> String {
 }
 
 impl Visitor for File<'_> {
+    const EXPRESSIONS: bool = false;
+
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.pools;
         let preselects = |records| {
