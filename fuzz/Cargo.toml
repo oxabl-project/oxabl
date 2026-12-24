@@ -12,6 +12,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+oxabl_apimodel = { path = "../crates/oxabl_apimodel" }
 oxabl_common = { path = "../crates/oxabl_common" }
 oxabl_daemon = { path = "../crates/oxabl_daemon" }
 oxabl_lexer = { path = "../crates/oxabl_lexer" }
@@ -117,6 +118,13 @@ bench = false
 [[bin]]
 name = "index_store"
 path = "fuzz_targets/index_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_model"
+path = "fuzz_targets/api_model.rs"
 test = false
 doc = false
 bench = false

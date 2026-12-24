@@ -5,7 +5,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 max=${MAX_LEN:-65536}
-for target in lex preprocess_parse lint format outline navigate; do
+for target in lex preprocess_parse lint format outline navigate api_model; do
   dest="$here/corpus/$target"
   mkdir -p "$dest"
   find "$root/resources" "$root/crates" -type f \
@@ -43,7 +43,7 @@ shapes = {
     # closing brace ends inside a multi-byte character.
     "split-multibyte": "&GLOBAL-DEFINE OPEN ~{chk.i a\nX {&OPEN} {&" + "\u00e9" * 4200 + "\n",
 }
-for target in ("lex", "preprocess_parse", "lint", "format", "outline"):
+for target in ("lex", "preprocess_parse", "lint", "format", "outline", "api_model"):
     for name, text in shapes.items():
         (Path(sys.argv[1]) / target / f"shape-{name}").write_text(text, encoding="utf-8")
 
