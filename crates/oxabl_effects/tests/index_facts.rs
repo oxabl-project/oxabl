@@ -38,7 +38,7 @@ fn the_by_items_and_the_fixed_fields_are_listed() {
     let src =
         format!("{TABLE}FOR FIRST t WHERE t.a = 1 BY t.b DESCENDING BREAK BY t.a + 1:\nEND.\n");
     let c = choice_of(&src, 0);
-    assert_eq!(c.fixed, ["a"]);
+    assert!(c.fixes("a") && c.fixed.len() == 1);
     let sort: Vec<_> = c
         .sort
         .iter()

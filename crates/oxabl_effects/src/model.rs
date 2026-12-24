@@ -1,5 +1,7 @@
 //! The data model: effects, index choices, units and their calls.
 
+use std::sync::Arc;
+
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, UnitId, UnitKind};
 use oxabl_index::calls::{CallKind, CallTarget};
@@ -157,16 +159,23 @@ pub struct IndexChoice {
     /// at most one record.
     pub unique_match: bool,
     /// The components of the index, in order.
-    pub parts: Vec<IndexPart>,
+    pub parts: Arc<[IndexPart]>,
     /// The fields (folded) that the criteria match by equality, an `OF` join
     /// included.
-    pub fixed: Vec<String>,
+    pub fixed: Vec<Arc<str>>,
     /// The `BY` and `BREAK BY` items of a `FOR`, `PRESELECT` or `OPEN QUERY`,
     /// in order. Empty for a `FIND` and a `CAN-FIND`, and for the records
     /// after the first of a `FOR`.
     pub sort: Vec<SortKey>,
     /// `NOT f` and `f <> YES` terms of the criteria, which bracket no index.
     pub negated: Vec<Negation>,
+}
+
+impl IndexChoice {
+    /// Whether the criteria match `field` (folded) by equality.
+    pub fn fixes(&self, field: &str) -> bool {
+        self.fixed.iter().any(|f| **f == *field)
+    }
 }
 
 /// One component of an index.

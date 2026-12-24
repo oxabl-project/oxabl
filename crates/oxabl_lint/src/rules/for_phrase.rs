@@ -62,7 +62,7 @@ pub(super) fn for_reads<'a>(effects: &'a FileEffects, flow: &FileFlow) -> Vec<Fo
 /// criteria do not fix, in the same direction. An item on a field that
 /// the criteria fix by equality changes no order and is skipped.
 pub(super) fn undelivered(choice: &IndexChoice) -> Option<&SortKey> {
-    let fixed = |field: &str| choice.fixed.iter().any(|f| f == field);
+    let fixed = |field: &str| choice.fixes(field);
     let mut walk = choice.parts.iter().filter(|part| !fixed(&part.field));
     choice
         .sort

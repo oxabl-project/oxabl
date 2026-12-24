@@ -531,7 +531,7 @@ impl Walk<'_> {
         let choice: &IndexChoice = self.read.choice;
         let target = pools.expr(assign.target);
         let field = self.assigned_field(target)?;
-        if !choice.parts.iter().any(|p| p.field == field) || choice.fixed.contains(&field) {
+        if !choice.parts.iter().any(|p| p.field == field) || choice.fixes(&field) {
             return None;
         }
         let value = match compound_of(self.ctx, assign) {
@@ -564,7 +564,7 @@ impl Walk<'_> {
         let leaving: Vec<NodeIx> = self
             .assigned
             .iter()
-            .filter(|(_, f)| *f != field && choice.fixed.contains(f))
+            .filter(|(_, f)| *f != field && choice.fixes(f))
             .flat_map(|(stmt, _)| cfg.nodes_of(*stmt).iter().copied())
             .collect();
         if !loops_again(cfg, assign.stmt, for_stmt, &|n| leaving.contains(&n)) {

@@ -3,6 +3,7 @@
 
 use oxabl_scope::BufferId;
 use std::ops::Range;
+use std::sync::Arc;
 
 use oxabl_lexer::Kind;
 use oxabl_schema::{EffectiveIndex, EffectiveTable};
@@ -22,14 +23,16 @@ pub(crate) struct Idx {
     pub word: bool,
     pub inactive: bool,
     pub components: Vec<String>,
-    /// Whether each component sorts descending, in the order of `components`.
-    pub descending: Vec<bool>,
+    /// The components with their direction, shared by every choice of the
+    /// index so that a search copies no name.
+    pub parts: Arc<[IndexPart]>,
 }
 
 /// The fields and indexes of a table, folded.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TableInfo {
-    pub fields: Vec<String>,
+    /// The folded field names, shared with the facts of each search.
+    pub fields: Vec<Arc<str>>,
     /// The table's own spelling of each field, in the order of `fields`.
     pub spelled: Vec<String>,
     /// The place of each folded field name in `fields`, for an exact name.
@@ -66,20 +69,18 @@ impl TableInfo {
 
     /// The folded field a name means: exact, else a unique prefix.
     pub fn field(&self, name: &str) -> Option<&str> {
-        self.field_at(name).map(|i| self.fields[i].as_str())
+        self.field_at(name).map(|i| &*self.fields[i])
     }
 }
 
 impl From<EffectiveTable> for TableInfo {
     fn from(table: EffectiveTable) -> TableInfo {
-        let fields: Vec<String> = table
-            .fields
-            .iter()
-            .map(|f| f.to_ascii_lowercase())
-            .collect();
+        let mut fields: Vec<Arc<str>> = Vec::with_capacity(table.fields.len());
         let mut exact = rustc_hash::FxHashMap::default();
-        for (i, f) in fields.iter().enumerate() {
-            exact.entry(f.clone()).or_insert(i);
+        for (i, f) in table.fields.iter().enumerate() {
+            let folded = f.to_ascii_lowercase();
+            fields.push(Arc::from(folded.as_str()));
+            exact.entry(folded).or_insert(i);
         }
         TableInfo {
             fields,
@@ -88,14 +89,26 @@ impl From<EffectiveTable> for TableInfo {
             indexes: table
                 .indexes
                 .into_iter()
-                .map(|i| Idx {
-                    name: i.name,
-                    unique: i.unique,
-                    primary: i.primary,
-                    word: i.word,
-                    inactive: i.inactive,
-                    components: i.fields.iter().map(|f| f.to_ascii_lowercase()).collect(),
-                    descending: i.descending,
+                .map(|i| {
+                    let components: Vec<String> =
+                        i.fields.iter().map(|f| f.to_ascii_lowercase()).collect();
+                    let parts = components
+                        .iter()
+                        .zip(&i.descending)
+                        .map(|(field, &descending)| IndexPart {
+                            field: field.clone(),
+                            descending,
+                        })
+                        .collect();
+                    Idx {
+                        name: i.name,
+                        unique: i.unique,
+                        primary: i.primary,
+                        word: i.word,
+                        inactive: i.inactive,
+                        components,
+                        parts,
+                    }
                 })
                 .collect(),
         }
@@ -116,7 +129,7 @@ impl From<TableInfo> for EffectiveTable {
                     word: i.word,
                     inactive: i.inactive,
                     fields: i.components,
-                    descending: i.descending,
+                    descending: i.parts.iter().map(|p| p.descending).collect(),
                 })
                 .collect(),
         }
@@ -137,7 +150,7 @@ enum Tree {
     And(Vec<Tree>),
     Or(Vec<Tree>),
     /// A field of the phrase's table and how it is compared.
-    Leaf(String, Match),
+    Leaf(Arc<str>, Match),
     /// `ROWID(b) = ...` or `RECID(b) = ...`.
     Rowid(RowidKey),
     /// `NOT f` or `f <> c` for a field `f` of the phrase's table and a logical
@@ -194,7 +207,7 @@ pub(crate) struct Context<'a> {
 #[derive(Debug, PartialEq, Eq)]
 enum Word {
     /// A field of the phrase's table (folded name).
-    Own(String),
+    Own(Arc<str>),
     /// A value: a literal, a declared variable, parameter or member, a buffer
     /// other than the phrase's, a field of another buffer, a function call or
     /// an object expression.
@@ -244,6 +257,12 @@ impl Context<'_> {
     /// The field of the phrase's table that the name at tokens `r` means, if
     /// it is a plain field reference.
     pub(crate) fn own_field(&self, r: Range<usize>) -> Option<String> {
+        self.own_field_shared(r).map(|f| f.to_string())
+    }
+
+    /// [`own_field`](Self::own_field) with the name the table shares, which a
+    /// search keeps without a copy.
+    fn own_field_shared(&self, r: Range<usize>) -> Option<Arc<str>> {
         if r.is_empty() {
             return None;
         }
@@ -252,9 +271,10 @@ impl Context<'_> {
             return None;
         }
         match name.rsplit_once('.') {
-            Some((q, f)) if self.own_qualifier(q, self.reader.toks[r.start].start) => {
-                self.table.field(f).map(str::to_string)
-            }
+            Some((q, f)) if self.own_qualifier(q, self.reader.toks[r.start].start) => self
+                .table
+                .field_at(f)
+                .map(|at| Arc::clone(&self.table.fields[at])),
             Some(_) => None,
             None => match self.word(r.start, &name) {
                 Word::Own(f) => Some(f),
@@ -274,7 +294,7 @@ impl Context<'_> {
         if self.variables.contains(&folded) {
             return Word::Value;
         }
-        let own = self.table.fields.iter().find(|f| **f == folded);
+        let own = self.table.fields.iter().find(|f| ***f == *folded);
         if self.hidden_names && own.is_some() {
             // A name the file does not show may win over the field.
             return Word::Unresolved;
@@ -497,7 +517,7 @@ impl Context<'_> {
             // A bare logical field is `f = TRUE`.
             Comparison::Bare => {
                 self.note_unresolved(r.clone());
-                return match self.own_field(r) {
+                return match self.own_field_shared(r) {
                     Some(f) => Tree::Leaf(f, Match::Equality),
                     None => Tree::Other,
                 };
@@ -543,7 +563,7 @@ impl Context<'_> {
             _ => &[(lhs.clone(), rhs.clone())],
         };
         for (field, other) in sides {
-            if let Some(f) = self.own_field(field.clone())
+            if let Some(f) = self.own_field_shared(field.clone())
                 && !self.mentions_own(other.clone())
             {
                 return Tree::Leaf(f, m);
@@ -647,7 +667,7 @@ fn brackets_any(t: &Tree, table: &TableInfo) -> bool {
         Tree::Leaf(f, Match::Equality | Match::Range) => table
             .indexes
             .iter()
-            .any(|i| !i.inactive && !i.word && i.components.first() == Some(f)),
+            .any(|i| !i.inactive && !i.word && i.components.first().is_some_and(|c| **c == **f)),
         Tree::Leaf(_, Match::Contains) | Tree::Rowid(_) => true,
         Tree::Or(branches) => branches.iter().all(|b| brackets_any(b, table)),
         _ => false,
@@ -656,7 +676,7 @@ fn brackets_any(t: &Tree, table: &TableInfo) -> bool {
 
 /// The index that an equality match on `field` would bracket with more equality
 /// matches than `best`, the most that any index gets now.
-fn negation_gain(active: &[&Idx], eq: &[&str], field: &str, best: u8) -> Option<NegationGain> {
+fn negation_gain(active: &[&Idx], eq: &[Arc<str>], field: &str, best: u8) -> Option<NegationGain> {
     let mut found: Option<(&Idx, u8)> = None;
     for idx in active {
         // The leading components that `field = c` and the equalities fix. Only
@@ -665,7 +685,7 @@ fn negation_gain(active: &[&Idx], eq: &[&str], field: &str, best: u8) -> Option<
         let lead = idx
             .components
             .iter()
-            .take_while(|c| c.as_str() == field || eq.contains(&c.as_str()))
+            .take_while(|c| c.as_str() == field || names(eq, c))
             .count();
         let reaches = idx.components.iter().take(lead).any(|c| c == field);
         let lead = u8::try_from(lead).unwrap_or(u8::MAX);
@@ -679,6 +699,11 @@ fn negation_gain(active: &[&Idx], eq: &[&str], field: &str, best: u8) -> Option<
     })
 }
 
+/// Whether `field` is one of the fields in `list`.
+fn names(list: &[Arc<str>], field: &str) -> bool {
+    list.iter().any(|f| **f == *field)
+}
+
 /// What one index gets from the active criteria.
 #[derive(Debug, Clone, Copy, Default)]
 struct Score {
@@ -687,10 +712,10 @@ struct Score {
     sort: u8,
 }
 
-fn score(idx: &Idx, eq: &[&str], range: &[&str], by: &[String]) -> Score {
+fn score(idx: &Idx, eq: &[Arc<str>], range: &[&str], by: &[String]) -> Score {
     let mut s = Score::default();
     for c in &idx.components {
-        if eq.contains(&c.as_str()) {
+        if names(eq, c) {
             s.equality += 1;
         } else {
             s.range = range.contains(&c.as_str());
@@ -709,30 +734,18 @@ fn score(idx: &Idx, eq: &[&str], range: &[&str], by: &[String]) -> Score {
 }
 
 /// What the search says about the choice, besides the index itself.
-#[derive(Debug, Clone, Copy)]
 struct Facts {
     /// The phrase has a condition.
     criteria: bool,
     /// A unique index has an equality match on every component.
     unique_match: bool,
-}
-
-/// What the search says about its criteria and its sort, besides the facts of
-/// the choice.
-struct Extras {
-    fixed: Vec<String>,
+    /// The fields that the criteria match by equality.
+    fixed: Vec<Arc<str>>,
     sort: Vec<SortKey>,
     negated: Vec<Negation>,
 }
 
-fn choice(
-    idx: &Idx,
-    s: Score,
-    reason: IndexReason,
-    tie: TieBreak,
-    facts: Facts,
-    extras: &Extras,
-) -> IndexChoice {
+fn choice(idx: &Idx, s: Score, reason: IndexReason, tie: TieBreak, facts: Facts) -> IndexChoice {
     IndexChoice {
         name: idx.name.clone(),
         reason,
@@ -742,29 +755,18 @@ fn choice(
         whole: s.equality == 0 && !s.range,
         criteria: facts.criteria,
         unique_match: facts.unique_match,
-        parts: idx
-            .components
-            .iter()
-            .zip(&idx.descending)
-            .map(|(field, &descending)| IndexPart {
-                field: field.clone(),
-                descending,
-            })
-            .collect(),
-        fixed: extras.fixed.clone(),
-        sort: extras.sort.clone(),
-        negated: extras.negated.clone(),
+        parts: Arc::clone(&idx.parts),
+        fixed: facts.fixed,
+        sort: facts.sort,
+        negated: facts.negated,
     }
 }
 
 /// Whether an active, non-word, unique index has an equality match on every
 /// component.
-fn has_unique_match(active: &[&Idx], eq: &[&str]) -> bool {
+fn has_unique_match(active: &[&Idx], eq: &[Arc<str>]) -> bool {
     active.iter().any(|i| {
-        i.unique
-            && !i.word
-            && !i.components.is_empty()
-            && i.components.iter().all(|c| eq.contains(&c.as_str()))
+        i.unique && !i.word && !i.components.is_empty() && i.components.iter().all(|c| names(eq, c))
     })
 }
 
@@ -866,13 +868,15 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
     if ctx.unresolved.get() {
         return Access::Unknown(IndexUnknown::UnresolvedName);
     }
-    let mut eq: Vec<&str> = search.of_fields.iter().map(String::as_str).collect();
+    let mut eq: Vec<Arc<str>> = search.of_fields.iter().map(|f| Arc::from(&**f)).collect();
     let mut range: Vec<&str> = Vec::new();
     let mut contains: Vec<&str> = Vec::new();
     let mut negated: Vec<Negation> = Vec::new();
     for t in &top {
         match t {
-            Tree::Leaf(f, Match::Equality) => eq.push(f),
+            Tree::Leaf(f, Match::Equality) => {
+                eq.push(Arc::clone(f));
+            }
             Tree::Leaf(f, Match::Range) => range.push(f),
             Tree::Leaf(f, Match::Contains) => contains.push(f),
             Tree::Negated(n) => negated.push(n.clone()),
@@ -880,27 +884,25 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
         }
     }
     let active: Vec<&Idx> = table.indexes.iter().filter(|i| !i.inactive).collect();
-    if p.use_index.is_none() {
-        let best = active
-            .iter()
-            .filter(|i| !i.word)
-            .map(|i| score(i, &eq, &[], &[]).equality)
-            .max()
-            .unwrap_or(0);
-        for n in &mut negated {
-            n.gain = negation_gain(&active, &eq, &n.field, best);
-        }
-    }
-    let extras = Extras {
-        fixed: eq.iter().map(|f| (*f).to_string()).collect(),
+    let mut facts = Facts {
+        criteria: p.criteria.is_some() || p.of.is_some() || p.key_value,
+        unique_match: has_unique_match(&active, &eq),
+        fixed: eq,
         sort: search.sort.clone(),
         negated,
     };
+    if p.use_index.is_none() && !facts.negated.is_empty() {
+        let best = active
+            .iter()
+            .filter(|i| !i.word)
+            .map(|i| score(i, &facts.fixed, &[], &[]).equality)
+            .max()
+            .unwrap_or(0);
+        for n in &mut facts.negated {
+            n.gain = negation_gain(&active, &facts.fixed, &n.field, best);
+        }
+    }
     let by: Vec<String> = search.by.clone();
-    let facts = Facts {
-        criteria: p.criteria.is_some() || p.of.is_some() || p.key_value,
-        unique_match: has_unique_match(&active, &eq),
-    };
 
     if let Some(name) = &p.use_index {
         let idx = match resolve_index(table, name) {
@@ -911,15 +913,8 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
         if idx.inactive {
             return Access::Unknown(IndexUnknown::InactiveIndex);
         }
-        let s = score(idx, &eq, &range, &by);
-        return Access::Index(choice(
-            idx,
-            s,
-            IndexReason::UseIndex,
-            TieBreak::None,
-            facts,
-            &extras,
-        ));
+        let s = score(idx, &facts.fixed, &range, &by);
+        return Access::Index(choice(idx, s, IndexReason::UseIndex, TieBreak::None, facts));
     }
     if p.key_value {
         let Some(idx) = active.iter().find(|i| i.primary) else {
@@ -934,14 +929,7 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             unique_match: idx.unique && idx.components.len() == 1,
             ..facts
         };
-        return Access::Index(choice(
-            idx,
-            s,
-            IndexReason::KeyValue,
-            TieBreak::None,
-            facts,
-            &extras,
-        ));
+        return Access::Index(choice(idx, s, IndexReason::KeyValue, TieBreak::None, facts));
     }
     if let Some(f) = contains.first() {
         return match active
@@ -954,14 +942,7 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
                     range: true,
                     sort: 0,
                 };
-                Access::Index(choice(
-                    idx,
-                    s,
-                    IndexReason::Contains,
-                    TieBreak::None,
-                    facts,
-                    &extras,
-                ))
+                Access::Index(choice(idx, s, IndexReason::Contains, TieBreak::None, facts))
             }
             None => Access::Unknown(IndexUnknown::NoWordIndex),
         };
@@ -977,7 +958,7 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
     let candidates: Vec<(&Idx, Score)> = active
         .iter()
         .filter(|i| !i.word)
-        .map(|i| (*i, score(i, &eq, &range, &by)))
+        .map(|i| (*i, score(i, &facts.fixed, &range, &by)))
         .collect();
     if candidates.is_empty() {
         return Access::Unknown(IndexUnknown::UnknownTable);
@@ -991,7 +972,7 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
         .copied()
         .collect();
     if !unique_full.is_empty() {
-        return pick(unique_full, IndexReason::UniqueEquality, facts, &extras);
+        return pick(unique_full, IndexReason::UniqueEquality, facts);
     }
     if search.multi && candidates.iter().filter(|c| full(c)).count() > 1 {
         return Access::Unknown(IndexUnknown::MultiIndex);
@@ -1003,11 +984,11 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             .filter(|c| c.1.equality == best_eq)
             .copied()
             .collect();
-        return pick(top, IndexReason::Equality, facts, &extras);
+        return pick(top, IndexReason::Equality, facts);
     }
     let ranged: Vec<(&Idx, Score)> = candidates.iter().filter(|c| c.1.range).copied().collect();
     if !ranged.is_empty() {
-        return pick(ranged, IndexReason::Range, facts, &extras);
+        return pick(ranged, IndexReason::Range, facts);
     }
     let best_sort = candidates.iter().map(|c| c.1.sort).max().unwrap_or(0);
     if search.multi && best_sort > 0 {
@@ -1016,24 +997,19 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             .filter(|c| c.1.sort == best_sort)
             .copied()
             .collect();
-        return pick(sorted, IndexReason::Sort, facts, &extras);
+        return pick(sorted, IndexReason::Sort, facts);
     }
     match candidates.iter().find(|c| c.0.primary) {
-        Some(&(idx, s)) => Access::Index(choice(
-            idx,
-            s,
-            IndexReason::Primary,
-            TieBreak::None,
-            facts,
-            &extras,
-        )),
-        None => pick(candidates, IndexReason::Primary, facts, &extras),
+        Some(&(idx, s)) => {
+            Access::Index(choice(idx, s, IndexReason::Primary, TieBreak::None, facts))
+        }
+        None => pick(candidates, IndexReason::Primary, facts),
     }
 }
 
 /// Break a tie among candidates with the same main score: range, then sort,
 /// then the primary index, then the first by name.
-fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason, facts: Facts, extras: &Extras) -> Access {
+fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason, facts: Facts) -> Access {
     let mut tie = TieBreak::None;
     if c.len() > 1 && reason == IndexReason::Equality && c.iter().any(|x| x.1.range) {
         c.retain(|x| x.1.range);
@@ -1061,5 +1037,5 @@ fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason, facts: Facts, extras: &E
         }
     }
     let (idx, s) = c[0];
-    Access::Index(choice(idx, s, reason, tie, facts, extras))
+    Access::Index(choice(idx, s, reason, tie, facts))
 }

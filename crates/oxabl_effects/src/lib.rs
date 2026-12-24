@@ -57,6 +57,7 @@ use oxabl_schema::{EffectiveTable, Schema, TableId, of_join_fields};
 use oxabl_scope::{FileScopes, ReadKind, Table, UnknownReason, UpdateKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use loop_key::LoopKeys;
 use phrase::Reader;
@@ -1269,7 +1270,7 @@ fn table_info(
                         word: false,
                         inactive: false,
                         components: Vec::new(),
-                        descending: Vec::new(),
+                        parts: Arc::from([]),
                     });
                 }
                 Rc::new(info)
