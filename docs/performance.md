@@ -581,7 +581,7 @@ Tries, on the same workspaces:
 - The top-level includes alone saved as much as every depth on the generated workspace (19.31 G). Every depth is named, for include text whose outer include differs in each root.
 - A least region of 512 bytes, 2 KiB or 8 KiB gave counts within 0.5% of each other; 2 KiB was the lowest.
 
-The preprocessor also scans the text of an include again for each root. That is not kept by text: its scan (`process_source`, `skip_comment_body` and their `memchr` calls) is 2.2% of the instructions of `check` on `medium`, and that includes the work at each directive and reference, which a kept list of their places would not remove.
+The preprocessor also scans the text of an include again for each root. That is not kept by text. On `erp` the scan (`process_source`, `skip_comment_body` and their `memchr` calls) is at most 2.4% of the instructions of `check -j 1` (240 G under callgrind), and 2.2% on `medium`. A kept list of the places of the directives would remove the `memchr` calls and the skip of the comments, which are 1.3% on `erp`, less the hash and compare of each include. It would not remove the work at each directive and reference, which is in the rest.
 
 ## The parser's expressions
 
