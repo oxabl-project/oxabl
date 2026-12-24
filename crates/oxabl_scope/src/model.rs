@@ -414,6 +414,10 @@ pub struct Buffer {
     pub unread: bool,
 }
 
+// A file keeps one for each buffer.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Buffer>() <= 192);
+
 impl Buffer {
     /// The buffer as output names it. In a schema of two or more databases two
     /// default buffers can share a name, so one is written with its database.
@@ -708,6 +712,10 @@ pub struct RecordRead {
     /// gap in the usage and not a table that no search can reach.
     pub unplaced: bool,
 }
+
+// A file keeps one for each read of a record.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RecordRead>() <= 160);
 
 /// Whether a write to a record read's buffer may run after the read, in its
 /// scope.

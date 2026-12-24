@@ -171,6 +171,10 @@ pub struct IndexChoice {
     pub negated: Vec<Negation>,
 }
 
+// Each access that searches an index holds one.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<IndexChoice>() <= 120);
+
 impl IndexChoice {
     /// Whether the criteria match `field` (folded) by equality.
     pub fn fixes(&self, field: &str) -> bool {
@@ -626,6 +630,10 @@ pub struct Join {
     pub conjunct: bool,
 }
 
+// A file keeps one for each join.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Join>() <= 176);
+
 /// What is wrong with a `USE-INDEX` name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UseIndexFault {
@@ -704,6 +712,10 @@ pub struct UnitCall {
     pub target: CallTarget,
     pub shape: Shape,
 }
+
+// A file keeps one for each call of a routine.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<UnitCall>() <= 64);
 
 /// The direct effects of one unit.
 #[derive(Debug, Clone)]

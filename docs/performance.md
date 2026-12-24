@@ -240,7 +240,7 @@ A `const` assertion holds the size of each type that a file has many of:
 flow graph's `Node` (40) and `Edge` (16), the index's `CallSite` and `DependencyEdge`
 (64 each) and the daemon's `KeptFile` (320). `FoldedNameId` is 4.
 
-On 64-bit targets it also holds the semantic `ResolvedType` (16), the flow graph's `Block` (392) and `Cfg` (272), the scope model's `RawRef` (184), the effects `Effect` (424), `Access` (120), `UnitEffects` (120), `FieldUse` (144), `RecordUse` (152), `TableNameUse` (72) and `UnansweredUse` (104), `Diagnostic` (176), `Label` (40), `Fix` (104), and the schema's `Table` (344), `Field` (328), `FieldDetails` (288), `Index` (128), `Sequence` (112), `Trigger` (80) and `IndexField` (40). `Resolution` and `SchemaType` are 16 on each target.
+On 64-bit targets it also holds the semantic `ResolvedType` (16), the flow graph's `Block` (392) and `Cfg` (272), the scope model's `RawRef` (184), `Buffer` (192) and `RecordRead` (160), the effects `FileEffects` (152), `Join` (176), `IndexChoice` (120), `UnitCall` (64), `Effect` (424), `Access` (120), `UnitEffects` (120), `FieldUse` (144), `RecordUse` (152), `TableNameUse` (72) and `UnansweredUse` (104), `Diagnostic` (176), `Label` (40), `Fix` (104), and the schema's `Table` (344), `Field` (328), `FieldDetails` (288), `Index` (128), `Sequence` (112), `Trigger` (80) and `IndexField` (40). On each target, `Resolution` and `SchemaType` are 16, and the scope resolver's `Ref` is 36.
 
 A type that grows does not compile. `Expression` is also `Copy` and has no drop glue.
 

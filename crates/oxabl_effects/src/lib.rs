@@ -108,6 +108,10 @@ pub struct FileEffects {
     effects_dropped: bool,
 }
 
+// A run keeps one for each file that a summary asks about.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<FileEffects>() <= 152);
+
 impl FileEffects {
     /// Every unit, in source pre-order; the main block is first.
     pub fn units(&self) -> &[UnitEffects] {
