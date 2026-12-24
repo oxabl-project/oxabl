@@ -9,11 +9,23 @@ use tempfile::TempDir;
 
 /// The findings of `check` for `source`, as `line CODE message`.
 fn findings(source: &str) -> Vec<String> {
+    findings_of("t.p", source)
+}
+
+fn findings_of(file: &str, source: &str) -> Vec<String> {
+    findings_in(&[], file, source)
+}
+
+/// As [`findings_of`], with the files of a project beside the source.
+fn findings_in(project: &[(&str, &str)], file: &str, source: &str) -> Vec<String> {
     let tmp = TempDir::new().unwrap();
-    fs::write(tmp.path().join("t.p"), source).unwrap();
+    for (name, text) in project {
+        fs::write(tmp.path().join(name), text).unwrap();
+    }
+    fs::write(tmp.path().join(file), source).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .current_dir(tmp.path())
-        .args(["check", "--json", "--no-format", "t.p"])
+        .args(["check", "--json", "--no-format", file])
         .output()
         .unwrap();
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -246,4 +258,409 @@ fn format_keeps_the_lines_of_a_definition_trigger_phrase() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
+}
+
+/// `class_text` is the class `t`, which gives no finding.
+#[track_caller]
+fn no_findings_in_class(class_text: &str) {
+    let found = findings_of("t.cls", class_text);
+    assert!(found.is_empty(), "{class_text}\n{found:#?}");
+}
+
+/// The options of a property stand in any order. A parser that reads one order
+/// only loses the accessors and closes the class at `END GET.`.
+#[test]
+fn a_property_takes_its_options_in_any_order() {
+    for options in [
+        "extent 2 no-undo",
+        "no-undo extent 2",
+        "extent no-undo",
+        "no-undo extent",
+        "initial \"a\" extent 2",
+        "no-undo extent 2 initial [\"a\", \"b\"]",
+        "serialize-name \"a\" no-undo extent 2",
+        "no-undo serialize-name \"a\" initial \"a\"",
+    ] {
+        no_findings_in_class(&format!(
+            "class t:\n\
+             \x20 define public property pValue as character {options} get. set.\n\
+             \x20 define private variable cLater as character no-undo.\n\
+             \x20 method public void m():\n\
+             \x20   cLater = \"x\".\n\
+             \x20   message cLater.\n\
+             \x20 end method.\n\
+             end class.\n"
+        ));
+    }
+}
+
+/// `LABEL` is no option of a property, so the text is still a finding.
+#[test]
+fn a_property_takes_no_label() {
+    let found = findings_of(
+        "t.cls",
+        "class t:\n\
+         \x20 define public property pValue as character no-undo label \"a\" get. set.\n\
+         end class.\n",
+    );
+    assert!(!found.is_empty(), "{found:#?}");
+}
+
+/// The getter of an array property takes the index as a parameter.
+#[test]
+fn an_indexed_getter_declares_its_parameter() {
+    for parameter in ["input piAt as integer", "piAt as integer"] {
+        no_findings_in_class(&format!(
+            "class t:\n\
+             \x20 define public property pValue as character no-undo extent 3\n\
+             \x20   get({parameter}): message piAt. return string(piAt). end get.\n\
+             \x20   set(input pcValue as character, input piTo as integer):\n\
+             \x20     message pcValue piTo.\n\
+             \x20   end set.\n\
+             end class.\n"
+        ));
+    }
+}
+
+/// The parameter of a getter is visible in the getter only.
+#[test]
+fn the_parameter_of_a_getter_stays_in_the_getter() {
+    let found = findings_of(
+        "t.cls",
+        "class t:\n\
+         \x20 define public property pValue as character no-undo extent 3\n\
+         \x20   get(input piAt as integer): return string(piAt) + string(inGet). end get.\n\
+         \x20   set(input pcValue as character, input piAt as integer):\n\
+         \x20     message pcValue piAt.\n\
+         \x20   end set.\n\
+         \x20 define public property pOther as character no-undo extent 3\n\
+         \x20   get(input piKey as integer): return string(piKey). end get.\n\
+         \x20   set: message piKey. end set.\n\
+         \x20 method public void m():\n\
+         \x20   message piKey.\n\
+         \x20 end method.\n\
+         end class.\n",
+    );
+    assert_eq!(
+        found,
+        [
+            "3 LINT0001 undefined symbol `inGet`",
+            "9 LINT0001 undefined symbol `piKey`",
+            "11 LINT0001 undefined symbol `piKey`",
+        ]
+    );
+}
+
+/// A parameter of a getter that nothing reads is unused, as one of a setter is.
+#[test]
+fn an_unused_parameter_of_a_getter_is_a_finding() {
+    let found = findings_of(
+        "t.cls",
+        "class t:\n\
+         \x20 define public property pValue as character no-undo extent 3\n\
+         \x20   get(input piAt as integer): return \"a\". end get.\n\
+         \x20   set(input pcValue as character, input piTo as integer):\n\
+         \x20     message pcValue piTo.\n\
+         \x20   end set.\n\
+         end class.\n",
+    );
+    assert_eq!(found, ["3 LINT0002 unused parameter `piAt`"]);
+}
+
+/// A temp-table, a second buffer of it and an index, for the record phrases.
+const TABLES: &str = "define temp-table tt no-undo field f1 as integer index ix f1.\n\
+                      define buffer b for tt.\n";
+
+/// `TABLE-SCAN` is an option of a record phrase of `EACH`, at any place among
+/// the other options.
+#[test]
+fn table_scan_stands_anywhere_among_the_options_of_each() {
+    for statement in [
+        "for each tt table-scan: end.",
+        "for each tt no-lock table-scan: end.",
+        "for each tt table-scan no-lock: end.",
+        "for each tt table-scan where tt.f1 > 0: end.",
+        "for each tt table-scan by tt.f1: end.",
+        "for each tt table-scan transaction: end.",
+        "for each tt no-prefetch table-scan: end.",
+        "for each tt, each b table-scan no-lock: end.",
+        "for first tt, each b table-scan: end.",
+        "repeat preselect each tt table-scan: end.",
+        "do preselect each tt no-lock table-scan where tt.f1 > 0: end.",
+    ] {
+        no_findings(&format!("{TABLES}{statement}\n"));
+    }
+}
+
+/// The compiler refuses the word on every other record phrase, and a second one.
+#[test]
+fn table_scan_outside_a_phrase_of_each_is_a_finding() {
+    for statement in [
+        "find first tt table-scan.",
+        "for first tt table-scan: end.",
+        "for last tt table-scan: end.",
+        "for each tt table-scan table-scan: end.",
+        "repeat preselect first tt table-scan: end.",
+        "if can-find(first tt table-scan) then.",
+    ] {
+        let found = findings(&format!("{TABLES}{statement}\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}
+
+/// `IMPORT` and `EXPORT` take a record. With no schema loaded, a name that
+/// nothing declares may be a table, as in `FIND`.
+#[test]
+fn import_and_export_of_a_record_need_no_schema() {
+    for statement in [
+        "import customer.",
+        "import customer no-error.",
+        "import customer except name.",
+        "export customer.",
+        "export delimiter \",\" customer.",
+        "define stream s. export stream s delimiter \",\" customer.",
+        "define stream s. import stream s customer.",
+    ] {
+        no_findings(&format!("{statement}\n"));
+    }
+}
+
+/// A list of names is a list of fields or variables, and a loaded schema says
+/// which names are tables.
+#[test]
+fn import_and_export_of_an_unknown_name_is_a_finding() {
+    for statement in ["import iOne iTwo.", "export iOne iTwo."] {
+        let found = findings(&format!("{statement}\n"));
+        assert_eq!(found.len(), 2, "{statement} {found:#?}");
+    }
+
+    let project = [
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"t\"\n[workspace.schema]\nfiles = [\"a.df\"]\n",
+        ),
+        (
+            "a.df",
+            "ADD TABLE \"customer\"\n  DUMP-NAME \"customer\"\n\n\
+             ADD FIELD \"name\" OF \"customer\" AS character\n  ORDER 10\n\n",
+        ),
+    ];
+    let found = findings_in(&project, "t.p", "import customer.\nexport nothere.\n");
+    assert_eq!(found, ["2 LINT0001 undefined symbol `nothere`"]);
+}
+
+/// `PRINTER` after `TO` is the device, even with a variable of that name.
+#[test]
+fn output_to_printer_names_the_device() {
+    for statement in [
+        "output to printer.",
+        "output to printer lp0.",
+        "define stream s. output stream s to printer binary no-echo.",
+        "output to printer value(session:printer-name) num-copies 2 landscape.",
+    ] {
+        no_findings(&format!("{statement}\n"));
+    }
+    let found = findings("define variable printer as integer no-undo.\noutput to printer.\n");
+    assert_eq!(found, ["1 LINT0002 unused variable `printer`"]);
+    let found = findings("message printer.\n");
+    assert_eq!(found, ["1 LINT0001 undefined symbol `printer`"]);
+}
+
+const MENUS: &str = "define sub-menu sm menu-item mi label \"a\".\n\
+                     define menu mb menubar sub-menu sm.\n\
+                     define variable h as handle no-undo.\n";
+
+/// `MENU`, `SUB-MENU` and `MENU-ITEM` say what kind of widget a name is.
+#[test]
+fn a_menu_widget_stands_with_its_type() {
+    for statement in [
+        "h = menu mb:handle.",
+        "h = sub-menu sm:handle in menu mb.",
+        "h = menu-item mi:handle in sub-menu sm.",
+        "menu-item mi:sensitive in menu mb = false.",
+        "assign menu-item mi:sensitive in menu mb = false.",
+        "if h = menu mb:handle then h = ?.",
+        "message menu mb:handle menu-item mi:checked in menu mb.",
+    ] {
+        no_findings(&format!("{MENUS}{statement}\nmessage h.\n"));
+    }
+    no_findings(
+        "define variable menu as handle no-undo.\n\
+         define variable menu-item as integer no-undo.\n\
+         run p.p in menu (menu-item).\n",
+    );
+}
+
+/// `WAIT` is a spelling of `WAIT-FOR`, and a variable may have that name.
+#[test]
+fn wait_is_a_spelling_of_wait_for() {
+    let button = "define button bt.\ndefine frame fr bt.\n";
+    for statement in ["wait \"choose\" of bt.", "wait choose of bt pause 1."] {
+        no_findings(&format!("{button}{statement}\n"));
+    }
+    no_findings("define variable wait as integer no-undo.\nwait = wait + 1.\n");
+    for statement in ["wai \"choose\" of bt.", "wait-f \"choose\" of bt."] {
+        let found = findings(&format!("{button}{statement}\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}
+
+/// The aggregate phrase of `DISPLAY` is no argument list and no value of its
+/// own.
+#[test]
+fn display_reads_an_aggregate_phrase() {
+    let head = "define temp-table tt no-undo field f1 as integer field f2 as character \
+                field f3 as integer extent 3.\ndefine variable v as integer no-undo.\nmessage v.\n";
+    for items in [
+        "tt.f1 (total)",
+        "tt.f1(total) tt.f2",
+        "tt.f1 (total count maximum)",
+        "tt.f1 (total by tt.f2)",
+        "tt.f1 format \"zz9\" (total)",
+        "tt.f1 label \"a\" (total)",
+        "tt.f1 (total label \"a\" maximum)",
+        "tt.f3[1] (total)",
+        "(tt.f1 + 1) (total)",
+        "v (total)",
+        "v (total count)",
+    ] {
+        no_findings(&format!(
+            "{head}for each tt break by tt.f2: display {items}. end.\n"
+        ));
+    }
+    for statement in ["display v (tota).", "message v (total)."] {
+        let found = findings(&format!("{head}for each tt: {statement} end.\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}
+
+/// The options of a variable that only its widget uses.
+#[test]
+fn a_variable_takes_the_options_of_its_widget() {
+    let head = "define variable n as integer no-undo initial 2.\n";
+    for options in [
+        "font 2",
+        "font n",
+        "bgcolor 1 fgc 2",
+        "dcolor 3 pfcol 4",
+        "mouse-p \"a\"",
+        "context-help-id 1",
+        "drop-target",
+        "not case-sensitive",
+    ] {
+        no_findings(&format!(
+            "{head}define variable x as character no-undo {options}.\nmessage x n.\n"
+        ));
+    }
+    for options in ["tooltip \"a\"", "dcol 1", "font"] {
+        let found = findings(&format!(
+            "{head}define variable x as character no-undo {options}.\nmessage x n.\n"
+        ));
+        assert!(!found.is_empty(), "{options}");
+    }
+}
+
+/// `FIND` takes `USING` among its record options, and `OF` may follow them.
+#[test]
+fn find_takes_using_and_a_late_of() {
+    let head = "define temp-table tt no-undo field a as integer field b as integer \
+                index i is unique primary a b.\ndefine temp-table cc no-undo field a as integer.\n\
+                prompt-for tt.a tt.b with frame f.\n";
+    for statement in [
+        "find tt using a and b.",
+        "find tt using tt.a and tt.b no-lock no-error.",
+        "find first tt using a no-error.",
+        "find tt using frame f a and frame f b.",
+        "find tt where tt.a = 1 using b.",
+        "find tt using a use-index i.",
+        "find tt no-lock using a.",
+        "for each tt using a no-lock: end.",
+        "find tt no-lock of cc no-error.",
+        "find tt where tt.a = 1 of cc.",
+    ] {
+        no_findings(&format!("{head}{statement}\n"));
+    }
+    for statement in ["find tt using a, b.", "find tt using a and."] {
+        let found = findings(&format!("{head}{statement}\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}
+
+/// With no schema the fields of a table are not known, so a bare name can be a
+/// field wherever the compiler has a record of it: in the record phrase, in the
+/// block of the phrase and in the body of its trigger.
+#[test]
+fn a_bare_name_beside_an_unread_record_is_no_finding() {
+    for source in [
+        "find first customer where customer.id = 1 and name = \"a\" no-lock no-error.",
+        "for each customer where name = \"a\": message name. end.",
+        "if can-find(first customer where name = \"a\") then.",
+        "do for customer: message name. end.",
+        "repeat for customer: message name. leave. end.",
+        "define temp-table tt like customer. for each tt: message name. end.",
+        "define temp-table tt like customer. define temp-table u like tt. for each u: message name. end.",
+        "define buffer b for customer. for each b: message name. end.",
+        "define temp-table tt field k as integer. for each tt, each customer: message name. end.",
+        "for each customer: do: message name. end. end.",
+        "for each customer: assign name = \"b\". message name[1] first-of(name). end.",
+        "for each customer: name = \"b\". display name. end.",
+        "on write of customer do:\n  message name.\nend.",
+        "trigger procedure for write of customer.\nmessage name.",
+        "define buffer b for customer. open query q for each b where name = \"a\".",
+    ] {
+        no_findings(&format!("{source}\n"));
+    }
+    for source in [
+        "for each customer: end. message nosuch.",
+        "find first customer where customer.id = 1. message nosuch.",
+        "if can-find(first customer where name = \"a\") then. message nosuch.",
+        "on write of customer do:\n  message name.\nend.\nmessage nosuch.",
+        "define buffer b for customer. message nosuch.",
+        "define temp-table tt field k as integer. for each tt: message nosuch. end.",
+        "define temp-table tt field k as integer. find first tt where tt.k = nosuch.",
+        "define temp-table tt field k as integer. if can-find(first tt where nosuch = 1) then.",
+    ] {
+        let found = findings(&format!("{source}\n"));
+        assert!(
+            found.iter().any(|f| f.contains("LINT0001")),
+            "{source}\n{found:#?}"
+        );
+    }
+}
+
+/// After a `NEW GLOBAL SHARED` variable or parameter of the same name is
+/// accepted and ignored: the name stays the global one.
+#[test]
+fn a_definition_after_a_global_shared_variable_is_ignored() {
+    let global = "define new global shared variable x as character no-undo.\n";
+    for later in [
+        "define variable x as integer no-undo.\nx = \"a\".",
+        "define input parameter x as integer no-undo.\nx = \"a\".",
+        "define shared variable x as character no-undo.\nx = \"a\".",
+        "define new global shared variable x as character no-undo.\nx = \"a\".",
+        "var integer x.\nx = \"a\".",
+        "define variable x as integer no-undo.\nprocedure p: x = \"a\". end.",
+        "procedure p: define variable x as integer no-undo. x = 1. message x. end.",
+    ] {
+        no_findings(&format!("{global}{later}\nmessage x.\n"));
+    }
+    let found = findings(&format!(
+        "{global}define variable x as integer no-undo.\nx = 1.\nmessage x.\n"
+    ));
+    assert!(found.iter().any(|f| f.contains("LINT0004")), "{found:#?}");
+
+    for source in [
+        "define variable x as integer no-undo.\n\
+         define new global shared variable x as integer no-undo.",
+        "define shared variable x as integer no-undo.\ndefine variable x as integer no-undo.",
+        "define new shared variable x as integer no-undo.\ndefine variable x as integer no-undo.",
+        "define new global shared temp-table x field a as integer.\n\
+         define temp-table x field b as integer.",
+    ] {
+        let found = findings(&format!("{source}\n"));
+        assert!(
+            found.iter().any(|f| f.contains("SEM0001")),
+            "{source}\n{found:#?}"
+        );
+    }
 }

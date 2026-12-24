@@ -27,10 +27,11 @@ use oxabl_daemon::references::{
     ReferenceAnswer, ReferenceError, ReferenceQuery, answer_references,
 };
 use oxabl_pipeline::{CallItem, CallItemKind, Gap, Span};
-use ropey::Rope;
 use serde::{Deserialize, Serialize};
 
-use crate::position::{byte_to_position, position_to_byte};
+use oxabl_common::test_tally;
+
+use crate::position::{LineStarts, position_to_byte};
 use crate::uri::ClientUriMap;
 use crate::{Server, uri_to_path};
 
@@ -239,11 +240,11 @@ impl Server<'_> {
             query,
             "the call hierarchy",
             |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let items: Vec<CallHierarchyItem> = answer
                     .items
                     .iter()
-                    .filter_map(|item| render_item(item, &mut ropes, encoding, uris))
+                    .filter_map(|item| render_item(item, &mut positions, encoding, uris))
                     .collect();
                 let dropped = answer.items.len() - items.len();
                 Ok((
@@ -275,18 +276,18 @@ impl Server<'_> {
             query,
             "the incoming calls",
             move |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let mut calls: Vec<CallHierarchyIncomingCall> = Vec::new();
                 let mut dropped = 0;
                 for call in &answer.incoming {
-                    let Some(from) = render_item(&call.from, &mut ropes, encoding, uris) else {
+                    let Some(from) = render_item(&call.from, &mut positions, encoding, uris) else {
                         dropped += 1;
                         continue;
                     };
                     let from_ranges: Vec<Range> = call
                         .spans
                         .iter()
-                        .filter_map(|span| ropes.range(&call.from.path, *span, encoding))
+                        .filter_map(|span| positions.range(&call.from.path, *span, encoding))
                         .collect();
                     dropped += call.spans.len() - from_ranges.len();
                     calls.push(CallHierarchyIncomingCall { from, from_ranges });
@@ -328,18 +329,18 @@ impl Server<'_> {
             query,
             "the outgoing calls",
             move |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let mut calls: Vec<CallHierarchyOutgoingCall> = Vec::new();
                 let mut dropped = 0;
                 for call in &answer.outgoing {
-                    let Some(to) = render_item(&call.to, &mut ropes, encoding, uris) else {
+                    let Some(to) = render_item(&call.to, &mut positions, encoding, uris) else {
                         dropped += 1;
                         continue;
                     };
                     let from_ranges: Vec<Range> = call
                         .spans
                         .iter()
-                        .filter_map(|span| ropes.range(&caller, *span, encoding))
+                        .filter_map(|span| positions.range(&caller, *span, encoding))
                         .collect();
                     dropped += call.spans.len() - from_ranges.len();
                     calls.push(CallHierarchyOutgoingCall { to, from_ranges });
@@ -609,13 +610,22 @@ pub(crate) fn locations(
     encoding: &PositionEncodingKind,
     uris: &ClientUriMap,
 ) -> Vec<Location> {
-    let mut ropes = Ropes::new(&answer.texts);
+    locations_with(answer, encoding, uris, &mut LineCache::default())
+}
+
+/// [`locations`], with line starts that answers over the same texts share.
+pub(crate) fn locations_with(
+    answer: ReferenceAnswer,
+    encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
+    lines: &mut LineCache,
+) -> Vec<Location> {
     answer
         .locations
         .iter()
         .filter_map(|target| {
             let uri = uris.uri_for_path(&canonical_path(&target.path))?;
-            let range = ropes.range(&target.path, target.span?, encoding)?;
+            let range = lines.range(&answer.texts, &target.path, target.span?, encoding)?;
             Some(Location { uri, range })
         })
         .collect()
@@ -623,7 +633,7 @@ pub(crate) fn locations(
 
 fn render_item(
     item: &CallItem,
-    ropes: &mut Ropes<'_>,
+    positions: &mut Positions<'_>,
     encoding: &PositionEncodingKind,
     uris: &ClientUriMap,
 ) -> Option<CallHierarchyItem> {
@@ -632,8 +642,8 @@ fn render_item(
         (Range::default(), Range::default())
     } else {
         (
-            ropes.range(&item.path, item.span, encoding)?,
-            ropes.range(&item.path, item.selection, encoding)?,
+            positions.range(&item.path, item.span, encoding)?,
+            positions.range(&item.path, item.selection, encoding)?,
         )
     };
     Some(CallHierarchyItem {
@@ -648,17 +658,49 @@ fn render_item(
     })
 }
 
-/// The text of each answered file as a rope, built once.
-pub(crate) struct Ropes<'t> {
-    texts: &'t HashMap<PathBuf, Arc<str>>,
-    ropes: HashMap<PathBuf, Rope>,
+/// Where the lines of answered texts start, found once for each text. The
+/// titles of a batch share one, as they list places in the same files.
+#[derive(Default)]
+pub(crate) struct LineCache(HashMap<PathBuf, (Arc<str>, LineStarts)>);
+
+impl LineCache {
+    fn range(
+        &mut self,
+        texts: &HashMap<PathBuf, Arc<str>>,
+        path: &std::path::Path,
+        span: Span,
+        encoding: &PositionEncodingKind,
+    ) -> Option<Range> {
+        let text = texts.get(path)?;
+        // Another answer can have read the file before or after an edit.
+        let held = self
+            .0
+            .get(path)
+            .is_some_and(|(of, _)| Arc::ptr_eq(of, text));
+        if !held {
+            test_tally::count(test_tally::LINE_STARTS);
+            let found = (Arc::clone(text), LineStarts::of(text));
+            self.0.insert(path.to_path_buf(), found);
+        }
+        let (_, lines) = self.0.get(path)?;
+        Some(Range::new(
+            lines.position(text, span.start as usize, encoding),
+            lines.position(text, span.end as usize, encoding),
+        ))
+    }
 }
 
-impl<'t> Ropes<'t> {
+/// The places of one answer, as lines and columns.
+pub(crate) struct Positions<'t> {
+    texts: &'t HashMap<PathBuf, Arc<str>>,
+    lines: LineCache,
+}
+
+impl<'t> Positions<'t> {
     pub(crate) fn new(texts: &'t HashMap<PathBuf, Arc<str>>) -> Self {
-        Ropes {
+        Positions {
             texts,
-            ropes: HashMap::new(),
+            lines: LineCache::default(),
         }
     }
 
@@ -668,14 +710,47 @@ impl<'t> Ropes<'t> {
         span: Span,
         encoding: &PositionEncodingKind,
     ) -> Option<Range> {
-        if !self.ropes.contains_key(path) {
-            let text = self.texts.get(path)?;
-            self.ropes.insert(path.to_path_buf(), Rope::from_str(text));
-        }
-        let rope = self.ropes.get(path)?;
-        Some(Range::new(
-            byte_to_position(rope, span.start as usize, encoding),
-            byte_to_position(rope, span.end as usize, encoding),
-        ))
+        self.lines.range(self.texts, path, span, encoding)
+    }
+}
+
+#[cfg(test)]
+mod line_cache_tests {
+    use super::*;
+
+    #[test]
+    fn line_starts_are_found_once_for_a_text_and_again_for_another() {
+        let path = PathBuf::from("a.p");
+        let range = |cache: &mut LineCache, texts: &HashMap<PathBuf, Arc<str>>| {
+            cache
+                .range(
+                    texts,
+                    &path,
+                    Span { start: 4, end: 5 },
+                    &PositionEncodingKind::UTF8,
+                )
+                .expect("the text is held")
+                .start
+        };
+        let first = HashMap::from([(path.clone(), Arc::from("one\ntwo\n"))]);
+        let edited = HashMap::from([(path.clone(), Arc::from("o\n\n\ntwo\n"))]);
+        let label = "line cache of a.p";
+        test_tally::within(
+            || label.to_string(),
+            || {
+                let mut cache = LineCache::default();
+                for _ in 0..3 {
+                    assert_eq!(range(&mut cache, &first), lsp_types::Position::new(1, 0));
+                }
+                assert_eq!(range(&mut cache, &edited), lsp_types::Position::new(3, 0));
+            },
+        );
+        let built: usize = test_tally::counts()
+            .expect("the test build counts events")
+            .into_iter()
+            .filter(|(held, event, _)| held == label && *event == test_tally::LINE_STARTS)
+            .map(|(.., count)| count)
+            .sum();
+        assert_eq!(built, 2);
     }
 }

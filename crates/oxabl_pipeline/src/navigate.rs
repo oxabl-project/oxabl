@@ -39,7 +39,7 @@ use oxabl_semantic::{
 use oxabl_workspace::is_include_fragment;
 
 use crate::builtin_source::ClassSource;
-use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol, outline};
+use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 
 mod declarations;
 mod doc_entry;
@@ -61,7 +61,7 @@ pub use signature::{
 
 /// Where a name is declared: a file, and the declaring name's bytes in it.
 /// `span` is `None` when the target is the file itself (a program, an include).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target {
     // The first field: two places mostly differ here, and two paths compare
     // component by component.
@@ -71,7 +71,7 @@ pub struct Target {
 
 /// What a name refers to, as navigation finds it. Two names refer to one
 /// thing when they have one key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
     /// A declaration, a file, or a place in a file.
     At(Target),
@@ -181,7 +181,7 @@ pub struct Navigation<'s, 'a> {
     identities: RefCell<HashMap<SymbolId, Option<Identity>>>,
     /// The outline of each file read for an answer, by path. `None` when the
     /// file cannot be read or outlined.
-    outlines: RefCell<HashMap<PathBuf, Option<Rc<[OutlineSymbol]>>>>,
+    outlines: RefCell<HashMap<PathBuf, Option<Arc<[OutlineSymbol]>>>>,
     /// The routines of the expanded text, outlined on first use, sorted by
     /// start, each with the index of the innermost routine that holds it.
     pub(crate) routines: OnceCell<(Vec<OutlineSymbol>, Vec<Option<usize>>)>,
@@ -248,6 +248,32 @@ impl SpanIndex {
             .max()
             .unwrap_or(0);
         SpanIndex { spans, longest }
+    }
+
+    /// The indices, in order, of the spans that wholly hold one of the
+    /// `places`, which are sorted and `length` bytes each. Only the spans that
+    /// start close enough to a place to hold it are read, each once.
+    pub(crate) fn holding_any(&self, places: &[u32], length: u32) -> Vec<usize> {
+        // The spans before this one are done: a span that starts at or before
+        // a place and ends inside it holds no later place either.
+        let mut from = 0;
+        let mut found = Vec::new();
+        for &at in places {
+            let end = at.saturating_add(length);
+            let low = end.saturating_sub(self.longest);
+            from += self.spans[from..].partition_point(|&(start, _, _)| start < low);
+            while let Some(&(start, span_end, index)) = self.spans.get(from)
+                && start <= at
+            {
+                oxabl_common::test_tally::count(oxabl_common::test_tally::SPAN_SCAN);
+                if end <= span_end {
+                    found.push(index);
+                }
+                from += 1;
+            }
+        }
+        found.sort_unstable();
+        found
     }
 
     /// The indices of the spans that hold `at`.
@@ -1143,7 +1169,7 @@ impl Navigation<'_, '_> {
     }
 
     /// The navigation sites, indexed by start once.
-    fn site_index(&self) -> &SpanIndex {
+    pub(crate) fn site_index(&self) -> &SpanIndex {
         self.site_index.get_or_init(|| {
             let all = self.model.semantic.symbols.sites();
             SpanIndex::new(all.iter().enumerate().map(|(at, site)| (site.span, at)))
@@ -1542,7 +1568,7 @@ impl Navigation<'_, '_> {
         let expanded = expansion.expanded()?;
         let root = search::normalize_lexically(path);
         let mut found = Vec::new();
-        let outlined = outline(&expanded.text).ok()?;
+        let outlined = self.run.search_outlines().expanded(path, &expanded.text)?;
         let mut stack: Vec<(&OutlineSymbol, Option<OutlineKind>)> =
             outlined.iter().map(|symbol| (symbol, None)).collect();
         while let Some((symbol, parent)) = stack.pop() {
@@ -1847,8 +1873,9 @@ impl Navigation<'_, '_> {
         spans
     }
 
-    /// The outline of a file, read and outlined once per analysis.
-    pub(crate) fn outline_of(&self, path: &Path) -> Option<Rc<[OutlineSymbol]>> {
+    /// The outline of a file, read once per analysis and outlined once per
+    /// search ([`crate::SearchOutlines`]).
+    pub(crate) fn outline_of(&self, path: &Path) -> Option<Arc<[OutlineSymbol]>> {
         if let Some(known) = self.outlines.borrow().get(path) {
             return known.clone();
         }
@@ -1857,8 +1884,7 @@ impl Navigation<'_, '_> {
             .file_system()
             .read(path)
             .ok()
-            .and_then(|text| outline(&text).ok())
-            .map(Rc::from);
+            .and_then(|text| self.run.search_outlines().written(path, &text));
         self.outlines
             .borrow_mut()
             .insert(path.to_path_buf(), outlined.clone());
@@ -1937,4 +1963,64 @@ fn dedupe<T: PartialEq>(targets: Vec<T>) -> Vec<T> {
         }
     }
     kept
+}
+
+#[cfg(test)]
+mod span_index_tests {
+    use oxabl_common::{VirtualSpan, test_tally};
+
+    use super::SpanIndex;
+
+    #[test]
+    fn one_walk_finds_the_spans_that_hold_a_place() {
+        // Every start and length in a short text, nested and crossing, and
+        // some twice, in an order that is not that of the starts.
+        let spans: Vec<(u32, u32)> = (0..200_u32)
+            .map(|at| at * 37 % 101)
+            .map(|at| (at % 12, at % 12 + at % 7))
+            .collect();
+        let index = SpanIndex::new(
+            spans
+                .iter()
+                .enumerate()
+                .map(|(at, &(start, end))| (VirtualSpan::new(start, end), at)),
+        );
+        for length in 1..5 {
+            // Every set of places in the first twelve bytes.
+            for set in 0..1_u32 << 12 {
+                let places: Vec<u32> = (0..12).filter(|at| set & (1 << at) != 0).collect();
+                let expected: Vec<usize> = (0..spans.len())
+                    .filter(|&at| {
+                        let (start, end) = spans[at];
+                        places
+                            .iter()
+                            .any(|&place| start <= place && place + length <= end)
+                    })
+                    .collect();
+                assert_eq!(
+                    index.holding_any(&places, length),
+                    expected,
+                    "{length} bytes at {places:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_walk_reads_only_the_spans_near_a_place() {
+        let index = SpanIndex::new(
+            (0..1000_u32).map(|at| (VirtualSpan::new(at * 10, at * 10 + 4), at as usize)),
+        );
+        let label = "two places in a thousand spans";
+        let found =
+            test_tally::within(|| label.to_string(), || index.holding_any(&[5000, 9000], 3));
+        assert_eq!(found, [500, 900]);
+        let read: usize = test_tally::counts()
+            .expect("the test build counts events")
+            .into_iter()
+            .filter(|(held, event, _)| held == label && *event == test_tally::SPAN_SCAN)
+            .map(|(.., count)| count)
+            .sum();
+        assert_eq!(read, 2, "the spans that start within four bytes of a place");
+    }
 }

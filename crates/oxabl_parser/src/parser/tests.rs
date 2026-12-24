@@ -8273,6 +8273,7 @@ fn parse_property_auto_get_set() {
                 no_undo,
                 get_body,
                 set_body,
+                get_parameters,
                 set_parameters,
                 get_span: _,
                 set_span: _,
@@ -8285,6 +8286,7 @@ fn parse_property_auto_get_set() {
             assert!(no_undo);
             assert_eq!(get_body, Some(StmtList::EMPTY)); // auto-getter
             assert_eq!(set_body, Some(StmtList::EMPTY)); // auto-setter
+            assert!(get_parameters.is_empty());
             assert!(set_parameters.is_empty());
         }
         _ => panic!("Expected Property statement"),

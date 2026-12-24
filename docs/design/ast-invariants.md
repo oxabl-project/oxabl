@@ -410,13 +410,14 @@ tri-state is observable and load-bearing: lint rules that need to tell "no gette
 `StmtList`, empty if the method is `ABSTRACT`; the "no body" case is carried by the
 `is_abstract` flag.)
 
-`set_parameters: StmtList` holds the optional parenthesized SET parameter list
-(`SET (INPUT pv AS CHARACTER):`). Entries are `DefineParameter` statements (same shape as
-method parameters). Empty when the setter has no parameter list. Parameters bind in the
-`PropertySet` scope so the computed SET body can reference them.
+`get_parameters` and `set_parameters` hold the optional parenthesized parameter list of an accessor
+(`GET (INPUT piAt AS INTEGER):` for an array property, `SET (INPUT pv AS CHARACTER):`). Entries are
+`DefineParameter` statements (same shape as method parameters). Empty when the accessor has no
+parameter list. The parameters of `GET` bind in the `PropertyGet` scope and those of `SET` in the
+`PropertySet` scope, so each is visible in its own accessor body only.
 
 Every `DefineParameter` of a parenthesized list (`METHOD`, `CONSTRUCTOR`, `FUNCTION`, `DEFINE EVENT`,
-`SET`) has a real `span`: from its direction, or its first token, to its last token.
+`GET`, `SET`) has a real `span`: from its direction, or its first token, to its last token.
 
 A `TempTableField` has a `span` too: from `FIELD` to its last option.
 

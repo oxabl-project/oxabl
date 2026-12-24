@@ -315,6 +315,7 @@ impl<'a> Walker<'a> {
                     data_type,
                     get_body,
                     set_body,
+                    get_parameters,
                     set_parameters,
                     ..
                 } = &**def;
@@ -330,6 +331,7 @@ impl<'a> Walker<'a> {
                 let computed = [get_body, set_body]
                     .into_iter()
                     .any(|body| body.as_ref().is_some_and(|body| !body.is_empty()))
+                    || !get_parameters.is_empty()
                     || !set_parameters.is_empty();
                 if computed {
                     self.open_container(symbol, statement, stack);
@@ -1056,10 +1058,11 @@ pub(crate) fn children<'a>(
         }
         StatementKind::DefineEvent { parameters, .. } => list(parameters),
         StatementKind::Property(def) => {
-            // The parser reads GET before SET, and the SET parameters precede its body.
+            // The parser reads GET before SET, and the parameters of each precede its body.
             list(&def.set_body.unwrap_or_default());
             list(&def.set_parameters);
             list(&def.get_body.unwrap_or_default());
+            list(&def.get_parameters);
         }
         StatementKind::If {
             then_branch,

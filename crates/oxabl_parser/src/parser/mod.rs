@@ -1862,6 +1862,19 @@ impl<'a> Parser<'a> {
         self.note_dropped(lo);
     }
 
+    /// Whether `IN FRAME f`, `IN BROWSE b`, `IN MENU m` or `IN SUB-MENU s` stands
+    /// at the cursor. `RUN p IN menu.` names a handle, so a menu needs its name.
+    pub(crate) fn at_in_widget_phrase(&self) -> bool {
+        if !self.check(Kind::KwIn) {
+            return false;
+        }
+        match self.peek_at(1).kind {
+            Kind::Frame | Kind::Browse => true,
+            Kind::Menu | Kind::SubMenu => Self::can_be_identifier(self.peek_at(2).kind),
+            _ => false,
+        }
+    }
+
     /// [`consume_widget_name`](Self::consume_widget_name) without the note
     /// that the words were dropped.
     pub(crate) fn skip_widget_name(&mut self) {

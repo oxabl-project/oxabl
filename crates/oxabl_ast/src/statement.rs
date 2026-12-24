@@ -1600,6 +1600,10 @@ pub struct PropertyDef {
     /// GET accessor: None = no getter, Some(empty list) = auto-getter (`GET.`),
     /// Some(body) = computed getter (`GET: body END GET.`).
     pub get_body: Option<StmtList>,
+    /// The index parameter of a computed GET accessor of an array property
+    /// (`GET(INPUT i AS INTEGER):`), as a `DefineParameter` statement. Only
+    /// the getter sees it.
+    pub get_parameters: StmtList,
     /// The text of the GET accessor, from `GET` to the period after its
     /// `END` (or after `GET.`). `None` when there is no getter.
     pub get_span: Option<Span>,

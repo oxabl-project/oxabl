@@ -302,7 +302,7 @@ off by default.
 
 A batch analyses each other file again: it expands, parses and resolves it, works out what each navigation site names and reads the calls of the file. One analysis of a file gives all of that once: the parse serves the semantic model, the calls and the outline of the routines, and the keys of one symbol are worked out once for all the sites that name it (`crates/oxabl_pipeline/tests/integration/navigation_cost.rs` counts both).
 
-On the workspace of `gen-workspace --preset erp`, with 24 threads, the eight lenses of a class that 905 files name take 0.9 s on a warm daemon and about 12.5 s of CPU, about 14 ms for each file. The workspace pass takes about 4 ms of CPU for each file.
+On the workspace of `gen-workspace --preset erp`, with 24 threads, the eight lenses of a class that 905 files name take about 1 s on a warm daemon and about 10 s of CPU, about 11 ms for each file. With eight lenses most of that is the analysis of the files; what a file costs for each further lens is small beside it. The workspace pass takes about 4 ms of CPU for each file.
 
 A batch could analyse no other file if the pass kept, for each file, a table of its sites. Three facts rule that out:
 
@@ -312,7 +312,15 @@ A batch could analyse no other file if the pass kept, for each file, a table of 
 
 A table that the search keeps for the files it has analysed has the last two costs too, and it does not help the first batch of a class.
 
-What is left of a searched file is mostly analysis that the answer needs. One repeated part remains: each analysed file reads the declarations of the declaring files again, which is about 8% of the instructions.
+The units of one search share the outlines of the files that they name (`SearchOutlines`). An outline is kept by the path and by the text that it was made of: a unit that reads another text (an open buffer, an edit during the search, another expansion of the file) makes its own. Only the outlines are shared. Each unit still reads and expands a declaring file itself and places the declarations with its own source map. The outlines go away with the search, and one search keeps outlines of at most 32 MiB of text.
+
+A unit that many names are searched in scans its text for the first of them only. Then it builds a table of its words, once: one for the places of a name, which the search of a name that is always written whole asks (after 12 names), and one for the statements that the parser skips (after 4 names). Building a table costs about as much as those scans, so a search of few names builds none. A name that is not one word (a program path) always scans. The tables answer as the scans do (`references/words.rs` compares them over many short texts).
+
+For a name that is always written whole, the sites to read are those that hold a place of the name: only the sites that start close enough to a place are looked at, each once. The keys of the symbols that a skipped statement touches are gathered once for a unit.
+
+The override check of a batch reads every member in one snapshot, so an open class file is indexed once for it and not once for each member (a file on disk has its facts kept already). A write cancels the snapshot as before: the member being read fails, and the rest take a new one.
+
+The server turns the places of each title into lines and columns from where the lines of each file start. It builds no rope of a file for them, and the titles of a batch find the line starts of a text once.
 
 ## The client asks again
 

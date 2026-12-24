@@ -34,6 +34,7 @@ use crate::rename::without_comments;
 use crate::schema_document::{SchemaObject, object_sequence, object_table};
 
 mod builtin;
+mod words;
 use crate::{
     BlockingFile, GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject,
     Target, format_blocking_files,
@@ -1290,6 +1291,11 @@ pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
 pub struct ReferenceMemo {
     /// By site, once resolved.
     pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
+    /// Where names are written in the text of the unit.
+    words: words::UnitWords,
+    /// What the symbols that an unmodelled statement touches are named by,
+    /// once asked for.
+    unmodelled_keys: Option<HashSet<Key>>,
     /// By site, the last letter of its text ([`last_letter`]).
     last_letters: Vec<u8>,
     /// The sites that a built-in type or member resolves, once asked for.
@@ -1722,8 +1728,8 @@ impl Navigation<'_, '_> {
         if let Some(gap) = self.recovered_gap() {
             gaps.push(gap);
         }
-        let unmodelled = self.named_in_unmodelled_text(referent).or_else(|| {
-            self.named_by_unmodelled_statement(referent)
+        let unmodelled = self.named_in_unmodelled_text(referent, memo).or_else(|| {
+            self.named_by_unmodelled_statement(referent, memo)
                 .then(|| root.clone())
         });
         if let Some(file) = unmodelled {
@@ -1813,20 +1819,24 @@ impl Navigation<'_, '_> {
 
     /// Whether a statement form that oxabl recognizes but does not model names
     /// the referent: its names are not sites, so the search misses them.
-    fn named_by_unmodelled_statement(&self, referent: &Referent) -> bool {
+    fn named_by_unmodelled_statement(&self, referent: &Referent, memo: &mut ReferenceMemo) -> bool {
         if let Some(builtin) = &referent.builtin {
             return self.builtin_named_by_unmodelled_statement(builtin);
         }
-        let symbols = &self.model.semantic.symbols;
-        symbols.iter().any(|(id, symbol)| {
-            symbol
-                .flags
-                .contains(SymbolFlags::TOUCHED_BY_UNMODELLED_STATEMENT)
-                && self
-                    .symbol_keys(id)
-                    .iter()
-                    .any(|key| referent.keys.contains(key))
-        })
+        let touched = memo.unmodelled_keys.get_or_insert_with(|| {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::TOUCHED_WALK);
+            let symbols = &self.model.semantic.symbols;
+            symbols
+                .iter()
+                .filter(|(_, symbol)| {
+                    symbol
+                        .flags
+                        .contains(SymbolFlags::TOUCHED_BY_UNMODELLED_STATEMENT)
+                })
+                .flat_map(|(id, _)| self.symbol_keys(id))
+                .collect()
+        });
+        referent.keys.iter().any(|key| touched.contains(key))
     }
 
     /// The file that wrote `span` of the expanded text: an include, or the
@@ -1843,17 +1853,20 @@ impl Navigation<'_, '_> {
     /// not always written whole (a field, a table, a buffer), a word that is a
     /// prefix of the name, three letters or more, counts: a field can be
     /// abbreviated.
-    fn named_in_unmodelled_text(&self, referent: &Referent) -> Option<PathBuf> {
-        self.model
-            .semantic
-            .symbols
-            .unmodelled_spans()
-            .iter()
-            .find(|span| {
-                self.text(**span)
-                    .is_some_and(|text| holds_name(text, &referent.name, !referent.whole_name))
-            })
-            .map(|span| self.file_of_text(*span))
+    fn named_in_unmodelled_text(
+        &self,
+        referent: &Referent,
+        memo: &mut ReferenceMemo,
+    ) -> Option<PathBuf> {
+        let spans = self.model.semantic.symbols.unmodelled_spans();
+        if spans.is_empty() {
+            return None;
+        }
+        let texts = spans.iter().map(|span| self.text(*span));
+        let first = memo
+            .words
+            .first_skipped(texts, &referent.name, !referent.whole_name)?;
+        Some(self.file_of_text(spans[first]))
     }
 
     /// The occurrences of `referent`, how many sites named it in text that
@@ -1893,14 +1906,19 @@ impl Navigation<'_, '_> {
         // A site whose text does not hold the name cannot name a referent
         // that is always written whole: no resolution needed.
         let written = (referent.whole_name && !referent.name.is_empty())
-            .then(|| Written::of(&self.expanded.text, &referent.name));
-        for (at, site) in symbols.sites().iter().enumerate() {
-            if written
-                .as_ref()
-                .is_some_and(|written| !written.is_within(site.span))
-            {
-                continue;
-            }
+            .then(|| memo.words.written(&self.expanded.text, &referent.name));
+        let sites = symbols.sites();
+        let holding = written
+            .as_ref()
+            .map(|written| self.site_index().holding_any(&written.at, written.length));
+        let every = if holding.is_none() {
+            0..sites.len()
+        } else {
+            0..0
+        };
+        for at in holding.into_iter().flatten().chain(every) {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::SITE_VISIT);
+            let site = &sites[at];
             if memo.site_keys[at].is_none() {
                 memo.site_keys[at] = Some(match self.of_databases(site.span, memo) {
                     Some((keys, _)) => Some(keys),
@@ -3036,14 +3054,6 @@ impl Written {
         .collect();
         written
     }
-
-    /// Whether one place of the name is wholly inside `span`.
-    fn is_within(&self, span: VirtualSpan) -> bool {
-        let next = self.at.partition_point(|&at| at < span.start);
-        self.at
-            .get(next)
-            .is_some_and(|&at| at.saturating_add(self.length) <= span.end)
-    }
 }
 
 /// Whether `text` has a word, outside string literals, that is `name` or,
@@ -3051,12 +3061,11 @@ impl Written {
 /// name with a character that no word holds (a program path) is looked for as
 /// text.
 fn holds_name(text: &str, name: &str, abbreviated: bool) -> bool {
-    let word_char = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '#' | '$' | '%' | '&');
-    if !name.chars().all(word_char) {
+    if !name.chars().all(words::is_word_char) {
         return contains_folded(text, name);
     }
     code_outside_strings(text).any(|code| {
-        code.split(|c: char| !word_char(c)).any(|word| {
+        code.split(|c: char| !words::is_word_char(c)).any(|word| {
             word.eq_ignore_ascii_case(name)
                 || (abbreviated
                     && word.len() >= 3

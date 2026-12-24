@@ -3371,3 +3371,49 @@ fn a_method_named_add_is_renamed_at_a_call_without_a_qualifier() {
     assert_eq!(after["Cart.cls"], expected(class));
     assert_eq!(after["use.p"], expected(user));
 }
+
+const INDEXED_PROPERTY: &str = "CLASS Holder:\n\
+    \x20   DEFINE PUBLIC PROPERTY Names AS CHARACTER NO-UNDO EXTENT 3\n\
+    \x20       GET(INPUT piAt AS INTEGER):\n\
+    \x20           RETURN STRING(piAt) + STRING(piAt).\n\
+    \x20       END GET.\n\
+    \x20       SET(INPUT pcName AS CHARACTER, INPUT piAt AS INTEGER):\n\
+    \x20           MESSAGE pcName piAt.\n\
+    \x20       END SET.\n\
+    END CLASS.\n";
+
+#[test]
+fn the_parameter_of_a_getter_is_renamed_and_found_in_the_getter_only() {
+    let ws = Workspace::new(&[("Holder.cls", INDEXED_PROPERTY)]);
+    let file = ws.path("Holder.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, INDEXED_PROPERTY);
+
+    let hover = session.request(
+        "textDocument/hover",
+        position(&file, INDEXED_PROPERTY, "piAt)", 1),
+    );
+    let shown = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no hover: {hover}"));
+    assert!(
+        shown.contains("piAt") && shown.contains("INTEGER"),
+        "{shown}"
+    );
+
+    let mut params = position(&file, INDEXED_PROPERTY, "piAt)", 1);
+    params["context"] = json!({"includeDeclaration": true});
+    let found = session.request("textDocument/references", params);
+    let lines: Vec<u64> = found["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no references: {found}"))
+        .iter()
+        .map(|location| location["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [2, 3, 3], "{found}");
+
+    let files = renamed(&mut session, &file, INDEXED_PROPERTY, "piAt)", 1, "piIndex");
+    let text = &files[&file];
+    assert_eq!(text.matches("piIndex").count(), 3, "{text}");
+    assert_eq!(text.matches("piAt").count(), 2, "{text}");
+}

@@ -46,6 +46,27 @@ fn locals_and_parameters_follow_the_definition_before_use_rule() {
     list.assert_before("piQty", "gTotal");
 }
 
+/// The index of a `GET` is a parameter of the getter, not of the setter.
+#[test]
+fn a_getter_offers_its_own_parameter() {
+    let mut ws = Files::config_n(Case::Upper).start();
+    let answer = ws.complete(
+        "Holder.cls",
+        "CLASS Holder:
+    DEFINE PUBLIC PROPERTY Names AS CHARACTER NO-UNDO EXTENT 3
+        GET(INPUT piAt AS INTEGER):
+            RETURN STRING(pi|).
+        END GET.
+        SET(INPUT pcName AS CHARACTER, INPUT piTo AS INTEGER):
+        END SET.
+END CLASS.
+",
+    );
+    let list = answer.list();
+    assert_eq!(detail(list, VARIABLE, "piAt"), "INPUT INTEGER");
+    list.lacks(&["pcName", "piTo"]);
+}
+
 /// N2.
 #[test]
 fn functions_are_offered_when_declared_before_or_forwarded() {

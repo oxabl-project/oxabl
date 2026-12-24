@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_common::test_tally;
-use oxabl_pipeline::{LintPipeline, PipelineConfig, UnitReferences};
+use oxabl_pipeline::{LintPipeline, PipelineConfig, ReferenceMemo, UnitReferences};
 use oxabl_workspace::InMemoryFileSystem;
 
 const UNIT: &str = "/proj/a.p";
@@ -88,4 +88,68 @@ fn a_symbol_named_often_has_its_keys_worked_out_once() {
         computed("navigation-cost-many"),
         computed("navigation-cost-few")
     );
+}
+
+#[test]
+fn a_unit_asked_for_many_names_scans_its_text_for_the_first_of_them_only() {
+    const NAMES: usize = 40;
+    let mut text = String::from("DEFINE VARIABLE cWork AS CHARACTER NO-UNDO.\n");
+    for at in 0..NAMES {
+        text.push_str(&format!(
+            "PROCEDURE step{at}:\nEND PROCEDURE.\nRUN step{at}.\n"
+        ));
+    }
+    // A statement that the parser skips, and that names two of the procedures.
+    text.push_str("OS-COMMAND SILENT VALUE(cWork) step3 STEP39.\n");
+
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(PathBuf::from(UNIT), text.as_str());
+    let config = PipelineConfig::default();
+    let run = LintPipeline::new(&config, &fs);
+    let handle = run.with_file(UNIT);
+    let expansion = handle.expand(&text);
+    let file_of = |_| None;
+    let navigation = handle
+        .navigation(&expansion, &file_of)
+        .expect("the program preprocesses");
+    let referents: Vec<_> = (0..NAMES)
+        .map(|at| {
+            let declaration = text.find(&format!("step{at}:")).expect("declared");
+            navigation
+                .referent_at(Path::new(UNIT), u32::try_from(declaration).unwrap())
+                .expect("the declaration is a referent")
+        })
+        .collect();
+
+    let label = "navigation-cost-names";
+    let shared: Vec<UnitReferences> = test_tally::within(
+        || label.to_string(),
+        || {
+            let mut memo = ReferenceMemo::default();
+            referents
+                .iter()
+                .map(|referent| navigation.references_with(referent, &mut memo))
+                .collect()
+        },
+    );
+    let scans = count(label, test_tally::NAME_SCAN);
+    assert!(
+        (1..NAMES / 2).contains(&scans),
+        "{NAMES} names scanned the text {scans} times"
+    );
+    assert_eq!(count(label, test_tally::TOUCHED_WALK), 1);
+    // Each name is written in few of the sites, and only those are looked at.
+    let visits = count(label, test_tally::SITE_VISIT);
+    assert!(
+        (NAMES..NAMES * 8).contains(&visits),
+        "{NAMES} names looked at {visits} sites"
+    );
+
+    // A search of one name scans, and the table answers as it does.
+    for (at, (referent, found)) in referents.iter().zip(&shared).enumerate() {
+        let alone = navigation.references(referent);
+        assert_eq!(format!("{found:?}"), format!("{alone:?}"), "step{at}");
+        assert_eq!(found.occurrences.len(), 2, "step{at}");
+        assert_eq!(!found.gaps.is_empty(), at == 3 || at == 39, "step{at}");
+    }
 }

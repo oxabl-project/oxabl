@@ -63,6 +63,7 @@ pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statemen
             }
         }
         StatementKind::Property(def) => {
+            walk_block(v, p, def.get_parameters);
             walk_block(v, p, def.set_parameters);
             for body in [&def.get_body, &def.set_body].into_iter().flatten() {
                 walk_block(v, p, *body);

@@ -13,13 +13,13 @@ use oxabl_ast::{
     DeleteObjectKind, DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType,
     FrameField, HandleParamKind, HandlePassingOptions, HeaderRecord, HeaderStrength, Identifier,
     IndexField, JoinRecord, Literal, LockType, NameId, OnAction, OnEventClause, OnKind,
-    ParameterDirection, ParameterType, ParentIdRelation, PersistentRunTarget, PreprocIf,
-    PropertyDef, QueryRecord, RunArgList, RunArgument, RunTarget, SkippedTail, SortDirection, Span,
-    StatementKind, StmtId, StmtList, StreamDirection, StreamOperation, StreamTarget, StringLiteral,
-    SubscribeTarget, TempTableDef, TempTableField, TempTableIndex, TriggerAssignParam,
-    TriggerProcedureDef, TriggerReferencing, TypeArgsId, TypeArgument, TypeArguments, TypeSource,
-    UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger,
-    XmlSerializeOptions,
+    ParameterDirection, ParameterExtent, ParameterType, ParentIdRelation, PersistentRunTarget,
+    PreprocIf, PropertyDef, QueryRecord, RunArgList, RunArgument, RunTarget, SkippedTail,
+    SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
+    StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
+    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeArgsId, TypeArgument,
+    TypeArguments, TypeSource, UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef,
+    WidgetTrigger, XmlSerializeOptions,
 };
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
@@ -102,6 +102,25 @@ type AssignPairs = (AssignList, Option<Box<SkippedTail>>);
 enum Header {
     ForEach,
     OpenQuery,
+}
+
+/// Whether a record phrase may still take `TABLE-SCAN`. The compiler takes the
+/// word once, on a phrase of `EACH` only, and not in `OPEN QUERY`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableScan {
+    Open,
+    /// Taken already, or a phrase that takes none: the word stays a name.
+    Closed,
+}
+
+impl TableScan {
+    fn of_qualifier(kind: Kind) -> Self {
+        if kind == Kind::Each {
+            Self::Open
+        } else {
+            Self::Closed
+        }
+    }
 }
 
 /// What follows the table name of a record phrase.
@@ -211,11 +230,19 @@ struct MethodModifiers {
     is_final: bool,
 }
 
-/// Parsed `SET` accessor of a `DEFINE PROPERTY` declaration.
-struct PropertySetter {
+/// Parsed `GET` or `SET` accessor of a `DEFINE PROPERTY` declaration.
+struct PropertyAccessor {
     body: Option<StmtList>,
     parameters: StmtList,
     span: Option<Span>,
+}
+
+impl PropertyAccessor {
+    const ABSENT: Self = Self {
+        body: None,
+        parameters: StmtList::EMPTY,
+        span: None,
+    };
 }
 
 /// The operands of a [`StatementKind::Operands`] statement.
@@ -548,6 +575,15 @@ impl Parser<'_> {
             Kind::Open => Some(self.parse_open_statement()),
             // WAIT-FOR events OF widgets [OR ...] — head-parsed; options stay a skipped tail.
             Kind::WaitFor => Some(self.parse_wait_for_statement()),
+            // `WAIT` is the one shorter spelling that the compiler takes, and it is
+            // also a name: a second word or a string must follow.
+            Kind::Identifier
+                if self.peek_text_eq_ignore_ascii_case("WAIT")
+                    && (self.peek_at(1).kind == Kind::StringLiteral
+                        || Self::can_be_identifier(self.peek_at(1).kind)) =>
+            {
+                Some(self.parse_wait_for_statement())
+            }
             // APPLY event [TO widget] — head-parsed; options stay a skipped tail.
             Kind::Apply => Some(self.parse_apply_statement()),
             // PAUSE / DOWN / UP — head-parsed; options stay a skipped tail.
@@ -937,7 +973,9 @@ impl Parser<'_> {
             let phrase_start = self.current;
             self.advance();
             let name = self.parse_record_name().ok()?;
-            let clauses = self.parse_record_clauses(Header::OpenQuery).ok()?;
+            let clauses = self
+                .parse_record_clauses(Header::OpenQuery, TableScan::Closed)
+                .ok()?;
             records.push(QueryRecord {
                 name,
                 of: clauses.of_relation,
@@ -1196,9 +1234,9 @@ impl Parser<'_> {
         // Consume optional "IN FRAME/BROWSE framename" qualifier between target and '='
         // e.g. widget:attribute IN FRAME ftab1 = value NO-ERROR.
         // e.g. field:screen-value IN BROWSE bname = value.
-        if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse) {
+        if self.at_in_widget_phrase() {
             self.advance(); // consume IN
-            self.advance(); // consume FRAME or BROWSE
+            self.advance(); // consume the widget type
             self.consume_widget_name();
         }
     }
@@ -1713,9 +1751,55 @@ impl Parser<'_> {
                         .is_some_and(|tokens| tokens.iter().any(|t| t.kind == Kind::NoUndo));
                     return Ok(self.skipped_tail((lo, hi)));
                 }
-                _ => return Ok(None),
+                _ => {
+                    if !self.parse_variable_widget_option()? {
+                        return Ok(None);
+                    }
+                }
             }
         }
+    }
+
+    /// Read one option of `DEFINE VARIABLE` that only its widget uses. Returns
+    /// whether it read one.
+    fn parse_variable_widget_option(&mut self) -> ParseResult<bool> {
+        // Each option with its shortest abbreviation. All take one expression.
+        const WITH_OPERAND: [(&str, usize); 7] = [
+            ("BGCOLOR", 3),
+            ("FGCOLOR", 3),
+            ("DCOLOR", 6),
+            ("PFCOLOR", 3),
+            ("FONT", 4),
+            ("MOUSE-POINTER", 7),
+            ("CONTEXT-HELP-ID", 15),
+        ];
+        let start = self.current;
+        if WITH_OPERAND
+            .iter()
+            .any(|&(full, shortest)| self.peek_abbreviates(full, shortest))
+        {
+            self.advance();
+            self.parse_expression()?;
+        } else if self.peek_text_eq_ignore_ascii_case("DROP-TARGET") {
+            self.advance();
+        } else if self.check(Kind::Not) && self.check_at(1, Kind::CaseSensitive) {
+            self.advance();
+            self.advance();
+        } else {
+            return Ok(false);
+        }
+        self.note_dropped(start);
+        Ok(true)
+    }
+
+    /// Whether the current word is `full`, or its start with `shortest` letters
+    /// or more.
+    fn peek_abbreviates(&self, full: &str, shortest: usize) -> bool {
+        let word = self.peek().slice(self.source);
+        word.len() >= shortest
+            && full
+                .get(..word.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(word))
     }
 
     /// Consume a bracketed array `INITIAL [...]` clause. Returns the range of
@@ -3299,6 +3383,7 @@ impl Parser<'_> {
         loop {
             let phrase_start = self.current;
             // optional qualifier (EACH/FIRST/LAST)
+            let mut scan = TableScan::of_qualifier(self.peek().kind);
             if matches!(self.peek().kind, Kind::Each | Kind::First | Kind::Last) {
                 self.advance();
             }
@@ -3308,12 +3393,12 @@ impl Parser<'_> {
             self.skip_of_phrase()?;
             // the record phrase options may come before and after WHERE
             let mut lock = None;
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             if self.check(Kind::KwWhere) {
                 self.advance();
                 self.parse_expression_dropped();
             }
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             if let (Some(name), Some(phrase)) = (name, self.token_span(phrase_start, self.current))
             {
                 records.push(HeaderRecord {
@@ -3495,6 +3580,7 @@ impl Parser<'_> {
         self.advance(); // Consume FOR
         // FOR EACH / FOR FIRST / FOR LAST / FOR NEXT / FOR PREV are all valid.
         // Qualifier may also be omitted: FOR table WHERE ... is valid ABL.
+        let scan = TableScan::of_qualifier(self.peek().kind);
         if matches!(
             self.peek().kind,
             Kind::Each | Kind::First | Kind::Last | Kind::Next | Kind::Prev
@@ -3512,7 +3598,7 @@ impl Parser<'_> {
             of_relation,
             where_clause,
             lock,
-        } = self.parse_record_clauses(Header::ForEach)?;
+        } = self.parse_record_clauses(Header::ForEach, scan)?;
         let lock_type = lock.unwrap_or(LockType::ShareLock);
 
         // Everything from here to the block opener is skipped or parsed and
@@ -3544,7 +3630,11 @@ impl Parser<'_> {
 
     /// The part of a record phrase after its table name, for the first table of
     /// `FOR EACH` and for each table of `OPEN QUERY`.
-    fn parse_record_clauses(&mut self, header: Header) -> ParseResult<RecordClauses> {
+    fn parse_record_clauses(
+        &mut self,
+        header: Header,
+        mut scan: TableScan,
+    ) -> ParseResult<RecordClauses> {
         let query = header == Header::OpenQuery;
         // optional FIELDS / EXCEPT phrase
         self.skip_fields_phrase();
@@ -3566,7 +3656,7 @@ impl Parser<'_> {
         if query {
             self.skip_outer_join();
         }
-        let used_index_early = self.parse_record_options(&mut lock)?;
+        let used_index_early = self.parse_record_options(&mut lock, &mut scan)?;
         if query {
             self.skip_outer_join();
         }
@@ -3577,10 +3667,10 @@ impl Parser<'_> {
         if query {
             self.skip_outer_join();
         }
-        self.parse_record_options(&mut lock)?;
+        self.parse_record_options(&mut lock, &mut scan)?;
         if query {
             self.skip_outer_join();
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
         }
         // Optional NO-WAIT on the table
         if self.check(Kind::NoWait) {
@@ -3617,9 +3707,34 @@ impl Parser<'_> {
         }
     }
 
-    /// The record phrase options that stand in any order: the lock, `USE-INDEX <name>` and
-    /// `NO-PREFETCH`. A second lock is an error. Returns whether it read a `USE-INDEX`.
-    fn parse_record_options(&mut self, lock: &mut Option<LockType>) -> ParseResult<bool> {
+    /// `USING [FRAME name] field [AND [FRAME name] field]...`: the values of the
+    /// index fields come from the screen. No pass reads the fields.
+    fn skip_using_phrase(&mut self) -> ParseResult<()> {
+        let start = self.current;
+        self.advance(); // USING
+        loop {
+            if self.check(Kind::Frame) {
+                self.advance();
+                self.parse_identifier()?;
+            }
+            self.parse_qualified_identifier()?;
+            if !self.check(Kind::And) {
+                break;
+            }
+            self.advance();
+        }
+        self.note_dropped(start);
+        Ok(())
+    }
+
+    /// The record phrase options that stand in any order: the lock, `USE-INDEX <name>`,
+    /// `USING`, `NO-PREFETCH` and `TABLE-SCAN`. A second lock is an error. Returns whether it read
+    /// a `USE-INDEX`.
+    fn parse_record_options(
+        &mut self,
+        lock: &mut Option<LockType>,
+        scan: &mut TableScan,
+    ) -> ParseResult<bool> {
         let mut use_index = false;
         loop {
             if self.parse_record_lock(lock)? {
@@ -3632,6 +3747,14 @@ impl Parser<'_> {
                 Kind::UseIndex => {
                     use_index = true;
                     self.skip_use_index_clauses();
+                }
+                Kind::Using => self.skip_using_phrase()?,
+                // Not a keyword of the lexer, as `OUTER-JOIN` is not.
+                _ if *scan == TableScan::Open
+                    && self.peek_text_eq_ignore_ascii_case("TABLE-SCAN") =>
+                {
+                    self.advance();
+                    *scan = TableScan::Closed;
                 }
                 _ => return Ok(use_index),
             }
@@ -3742,6 +3865,7 @@ impl Parser<'_> {
             self.advance(); // consume ','
             let phrase_start = self.current;
             // Optional qualifier (EACH, FIRST, LAST, NEXT, PREV) for joined table
+            let mut scan = TableScan::of_qualifier(self.peek().kind);
             if matches!(
                 self.peek().kind,
                 Kind::Each | Kind::First | Kind::Last | Kind::Next | Kind::Prev
@@ -3755,7 +3879,7 @@ impl Parser<'_> {
             self.skip_of_phrase()?;
             // each joined table has a record phrase of its own, with one lock
             let mut lock = None;
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             // optional OF clause after lock type (ABL allows: table NO-LOCK OF related)
             self.skip_of_phrase()?;
             // optional WHERE clause
@@ -3763,7 +3887,7 @@ impl Parser<'_> {
                 self.advance();
                 self.parse_expression_dropped();
             }
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             if self.check(Kind::NoWait) {
                 self.advance();
             }
@@ -3848,7 +3972,7 @@ impl Parser<'_> {
         }
 
         // Optional OF clause: FIND customer OF order — shorthand for related-record find
-        let of = self.parse_of_phrase()?;
+        let mut of = self.parse_of_phrase()?;
 
         // parse optional key-value (FIND customer <key> syntax,
         // equivalent to find customer where customer.primary-index field eq 1)
@@ -3862,7 +3986,7 @@ impl Parser<'_> {
         // In ABL, lock type may appear before or after the WHERE clause.
         // Parse an optional leading lock type, then WHERE, then trailing lock type.
         let mut lock = None;
-        self.parse_record_options(&mut lock)?;
+        self.parse_find_options(&mut lock, &mut of)?;
 
         // parse optional where clause
         let where_clause = if self.check(Kind::KwWhere) {
@@ -3872,8 +3996,8 @@ impl Parser<'_> {
             None
         };
 
-        // the lock, USE-INDEX and NO-PREFETCH may also follow WHERE
-        self.parse_record_options(&mut lock)?;
+        // the options may also follow WHERE
+        self.parse_find_options(&mut lock, &mut of)?;
         let lock_type = lock.unwrap_or(LockType::ShareLock);
 
         // parse optional NO-WAIT (can appear before or after NO-ERROR)
@@ -3898,6 +4022,21 @@ impl Parser<'_> {
             lock_type,
             no_error,
         }))
+    }
+
+    /// The record options of `FIND`, among which `OF table` may also stand.
+    fn parse_find_options(
+        &mut self,
+        lock: &mut Option<LockType>,
+        of: &mut Option<Identifier>,
+    ) -> ParseResult<()> {
+        let mut scan = TableScan::Closed;
+        self.parse_record_options(lock, &mut scan)?;
+        if of.is_none() && self.check(Kind::Of) {
+            *of = self.parse_of_phrase()?;
+            self.parse_record_options(lock, &mut scan)?;
+        }
+        Ok(())
     }
 
     /// Optional `FIRST | LAST | NEXT | PREV | CURRENT` modifier of `FIND`.
@@ -5066,6 +5205,34 @@ impl Parser<'_> {
         Ok(self.stmt_with_tail(StatementKind::Clear { frame }, tail))
     }
 
+    /// The token count of an aggregate phrase at the cursor:
+    /// `( aggregate [LABEL string] ... [BY break-group] ... )`.
+    pub(super) fn aggregate_phrase_len(&self) -> Option<usize> {
+        if !self.check(Kind::LeftParen) || !Self::is_aggregate_kind(self.peek_at(1).kind) {
+            return None;
+        }
+        let mut length = 1;
+        while Self::is_aggregate_kind(self.peek_at(length).kind) {
+            length += 1;
+            if self.peek_at(length).kind == Kind::Label
+                && self.peek_at(length + 1).kind == Kind::StringLiteral
+            {
+                length += 2;
+            }
+        }
+        while self.peek_at(length).kind == Kind::By
+            && Self::can_be_identifier(self.peek_at(length + 1).kind)
+        {
+            length += 2;
+            while self.peek_at(length).kind == Kind::Period
+                && Self::can_be_identifier(self.peek_at(length + 1).kind)
+            {
+                length += 2;
+            }
+        }
+        (self.peek_at(length).kind == Kind::RightParen).then_some(length + 1)
+    }
+
     /// Whether `kind` is an `ACCUMULATE` aggregate keyword.
     fn is_aggregate_kind(kind: Kind) -> bool {
         matches!(
@@ -6126,7 +6293,14 @@ impl Parser<'_> {
         // These can appear in any order after the item expression.
         let mut when_condition = None;
         loop {
-            if self.check(Kind::Format)
+            if let Some(length) = self.aggregate_phrase_len() {
+                // No pass reads the break group of the phrase.
+                let phrase_start = self.current;
+                for _ in 0..length {
+                    self.advance();
+                }
+                self.note_dropped(phrase_start);
+            } else if self.check(Kind::Format)
                 || self.check(Kind::Form)
                 || self.check(Kind::ColumnLabel)
                 || self.check(Kind::Label)
@@ -6349,10 +6523,9 @@ impl Parser<'_> {
             let pair_start = self.current;
             let target = self.parse_additive()?;
             // Optional IN FRAME/BROWSE before '=': widget:attr IN FRAME f = value
-            if self.check(Kind::KwIn) && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse)
-            {
+            if self.at_in_widget_phrase() {
                 self.advance(); // consume IN
-                self.advance(); // consume FRAME or BROWSE
+                self.advance(); // consume the widget type
                 self.consume_widget_name();
             }
             // If '=' is missing, the target expression consumed more than just the LHS
@@ -6989,6 +7162,7 @@ impl Parser<'_> {
                 | Kind::NoWait
                 | Kind::UseIndex
                 | Kind::NoPrefetch
+                | Kind::Using
                 | Kind::Period
         )
     }
@@ -7497,9 +7671,8 @@ impl Parser<'_> {
         let name = self.parse_identifier()?;
         self.expect_kind(Kind::KwAs, "Expected AS after property name")?;
         let data_type = self.parse_data_type()?;
-        let extent = self.parse_extent_clause();
-        let no_undo = self.parse_property_options();
-        let (get_body, get_span) = self.parse_property_getter()?;
+        let (extent, no_undo) = self.parse_property_options();
+        let getter = self.parse_property_getter()?;
         let setter = self.parse_property_setter()?;
 
         Ok(self.stmt(StatementKind::Property(Box::new(PropertyDef {
@@ -7510,28 +7683,41 @@ impl Parser<'_> {
             data_type,
             extent,
             no_undo,
-            get_body,
+            get_body: getter.body,
             set_body: setter.body,
+            get_parameters: getter.parameters,
             set_parameters: setter.parameters,
-            get_span,
+            get_span: getter.span,
             set_span: setter.span,
         }))))
     }
 
-    /// Consume `NO-UNDO` and `INITIAL [expr]` options on `DEFINE PROPERTY`.
-    fn parse_property_options(&mut self) -> bool {
-        // Consume NO-UNDO and INITIAL [n] in any order (properties can have both)
+    /// Consume the `EXTENT`, `NO-UNDO`, `INITIAL` and `SERIALIZE-NAME` options of
+    /// `DEFINE PROPERTY`, which the compiler accepts in any order.
+    fn parse_property_options(&mut self) -> (Option<ParameterExtent>, bool) {
+        let mut extent = None;
         let mut no_undo = false;
         loop {
-            if self.check(Kind::NoUndo) {
+            if self.check(Kind::Extent) {
+                extent = self.parse_extent_clause();
+            } else if self.check(Kind::SerializeName) {
+                self.advance();
+                if self.check(Kind::StringLiteral) {
+                    self.advance();
+                }
+            } else if self.check(Kind::NoUndo) {
                 self.advance();
                 no_undo = true;
             } else if self.check(Kind::Initial) {
                 self.advance();
-                // INITIAL can be followed by a value expression or nothing
-                if !matches!(
+                // INITIAL can be followed by a value, a list of values or nothing
+                if self.check(Kind::LeftBracket) {
+                    self.skip_bracketed_initial();
+                } else if !matches!(
                     self.peek().kind,
                     Kind::NoUndo
+                        | Kind::Extent
+                        | Kind::SerializeName
                         | Kind::Get
                         | Kind::Set
                         | Kind::Period
@@ -7547,7 +7733,7 @@ impl Parser<'_> {
                 break;
             }
         }
-        no_undo
+        (extent, no_undo)
     }
 
     /// Skip an access modifier directly preceding `accessor` (`GET` or `SET`).
@@ -7566,30 +7752,19 @@ impl Parser<'_> {
         }
     }
 
-    /// Optional `[access] GET [(...)] (. | : body END [GET].)` clause on `DEFINE PROPERTY`.
-    fn parse_property_getter(&mut self) -> ParseResult<(Option<StmtList>, Option<Span>)> {
+    /// Optional `[access] GET [(params)] (. | : body END [GET].)` clause on `DEFINE PROPERTY`.
+    fn parse_property_getter(&mut self) -> ParseResult<PropertyAccessor> {
         self.skip_accessor_modifier(Kind::Get);
         let get_start = self.current_span().start;
         if !self.check(Kind::Get) {
-            return Ok((None, None));
+            return Ok(PropertyAccessor::ABSENT);
         }
         self.advance(); // consume GET
-        // Optional parameter list: GET() or GET(INPUT p AS TYPE)
-        if self.check(Kind::LeftParen) {
-            let mut depth = 1usize;
-            self.advance(); // consume '('
-            while depth > 0 && !self.at_end() {
-                if self.check(Kind::LeftParen) {
-                    depth += 1;
-                } else if self.check(Kind::RightParen) {
-                    depth -= 1;
-                }
-                if depth > 0 {
-                    self.advance();
-                }
-            }
-            self.advance(); // consume final ')'
-        }
+        let parameters = if self.check(Kind::LeftParen) {
+            self.parse_parenthesized_params()?
+        } else {
+            StmtList::EMPTY
+        };
         let body = if self.check(Kind::Period) {
             self.advance();
             StmtList::EMPTY
@@ -7606,20 +7781,20 @@ impl Parser<'_> {
             start: get_start,
             end: self.prev_end(),
         };
-        Ok((Some(body), Some(span)))
+        Ok(PropertyAccessor {
+            body: Some(body),
+            parameters,
+            span: Some(span),
+        })
     }
 
     /// Optional `[access] SET [(params)] (. | : body END [SET].)` clause on `DEFINE PROPERTY`.
-    fn parse_property_setter(&mut self) -> ParseResult<PropertySetter> {
+    fn parse_property_setter(&mut self) -> ParseResult<PropertyAccessor> {
         // Parse SET accessor (with optional leading access modifier, e.g. "private set.")
         self.skip_accessor_modifier(Kind::Set);
         let set_start = self.current_span().start;
         if !self.check(Kind::Set) {
-            return Ok(PropertySetter {
-                body: None,
-                parameters: StmtList::EMPTY,
-                span: None,
-            });
+            return Ok(PropertyAccessor::ABSENT);
         }
         self.advance(); // consume SET
         // Optional parameter list: SET (INPUT p AS TYPE)
@@ -7644,7 +7819,7 @@ impl Parser<'_> {
             start: set_start,
             end: self.prev_end(),
         };
-        Ok(PropertySetter {
+        Ok(PropertyAccessor {
             body: Some(body),
             parameters,
             span: Some(span),
@@ -8535,11 +8710,9 @@ impl Parser<'_> {
 
                 let expression = self.parse_expression()?;
                 // Consume optional IN FRAME/BROWSE qualifier (e.g. field:handle IN FRAME f)
-                if self.check(Kind::KwIn)
-                    && matches!(self.peek_at(1).kind, Kind::Frame | Kind::Browse)
-                {
+                if self.at_in_widget_phrase() {
                     self.advance(); // consume IN
-                    self.advance(); // consume FRAME or BROWSE
+                    self.advance(); // consume the widget type
                     self.consume_widget_name();
                 }
                 args.push(RunArgument {

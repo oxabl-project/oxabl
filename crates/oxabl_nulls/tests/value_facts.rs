@@ -453,3 +453,22 @@ MESSAGE Order-Total {long}.\n",
         None
     );
 }
+
+#[test]
+fn a_pair_that_calls_a_routine_forgets_that_its_buffer_was_available() {
+    use oxabl_nulls::ValueSourceKind::Assignment;
+    // The call can release the record, so the pair can store its `?`.
+    let found = first_sources(
+        "DEFINE VARIABLE c AS INTEGER NO-UNDO.
+DEFINE VARIABLE n AS INTEGER NO-UNDO.
+FIND FIRST customer NO-LOCK NO-ERROR.
+IF AVAILABLE customer THEN c = IF AVAILABLE customer THEN unseen() ELSE ?.
+n = c * 2.",
+    );
+    let c = found
+        .iter()
+        .find(|(name, _)| name == "c")
+        .expect("a use of c");
+    let pair = "c = IF AVAILABLE customer THEN unseen() ELSE ?".to_string();
+    assert_eq!(c.1, Some(vec![(pair, Assignment)]));
+}

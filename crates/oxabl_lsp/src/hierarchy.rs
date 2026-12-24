@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Server;
 use crate::doc_entry::entry_json;
-use crate::references::{Ropes, invalid, with_dropped};
+use crate::references::{Positions, invalid, with_dropped};
 use crate::uri::ClientUriMap;
 use crate::work_progress::{Ending, Report};
 
@@ -133,7 +133,7 @@ fn symbol_kind(kind: ItemKind) -> SymbolKind {
 
 fn render_item(
     item: &TypeItem,
-    ropes: &mut Ropes<'_>,
+    positions: &mut Positions<'_>,
     encoding: &PositionEncodingKind,
     uris: &ClientUriMap,
 ) -> Option<TypeHierarchyItem> {
@@ -144,8 +144,8 @@ fn render_item(
         tags: None,
         detail: item.detail.clone(),
         uri,
-        range: ropes.range(&item.path, item.span, encoding)?,
-        selection_range: ropes.range(&item.path, item.selection, encoding)?,
+        range: positions.range(&item.path, item.span, encoding)?,
+        selection_range: positions.range(&item.path, item.selection, encoding)?,
         data: serde_json::to_value(to_data(&item.key)).ok(),
     })
 }
@@ -183,13 +183,13 @@ fn locations(
     encoding: &PositionEncodingKind,
     uris: &ClientUriMap,
 ) -> (Vec<Location>, usize) {
-    let mut ropes = Ropes::new(&answer.texts);
+    let mut positions = Positions::new(&answer.texts);
     let found: Vec<Location> = answer
         .locations
         .iter()
         .filter_map(|target| {
             let uri = uris.uri_for_path(&canonical_path(&target.path))?;
-            let range = ropes.range(&target.path, target.span?, encoding)?;
+            let range = positions.range(&target.path, target.span?, encoding)?;
             Some(Location { uri, range })
         })
         .collect();
@@ -304,11 +304,11 @@ impl Server<'_> {
             },
             |answer: &HierarchyAnswer| answer.gaps.clone(),
             |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let items: Vec<TypeHierarchyItem> = answer
                     .items
                     .iter()
-                    .filter_map(|item| render_item(item, &mut ropes, encoding, uris))
+                    .filter_map(|item| render_item(item, &mut positions, encoding, uris))
                     .collect();
                 let dropped = answer.items.len() - items.len();
                 Ok((
@@ -376,11 +376,11 @@ impl Server<'_> {
             },
             |answer: &HierarchyAnswer| answer.gaps.clone(),
             move |answer, encoding, uris| {
-                let mut ropes = Ropes::new(&answer.texts);
+                let mut positions = Positions::new(&answer.texts);
                 let mut items: Vec<TypeHierarchyItem> = answer
                     .items
                     .iter()
-                    .filter_map(|item| render_item(item, &mut ropes, encoding, uris))
+                    .filter_map(|item| render_item(item, &mut positions, encoding, uris))
                     .collect();
                 let dropped = answer.items.len() - items.len();
                 let gaps = with_dropped(&answer.gaps, dropped);

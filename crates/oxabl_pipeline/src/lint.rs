@@ -91,6 +91,7 @@ use oxabl_analyze::{
 };
 
 use crate::once_per_path::OncePerPath;
+use crate::search_outlines::SearchOutlines;
 use crate::unit::{ExpandedUnit, LazyRawUnit};
 
 /// The unit that a collection may read instead of a lex and a parse of its
@@ -705,6 +706,8 @@ pub struct LintPipeline<'a> {
     ///
     /// [`report_include_findings`]: LintPipeline::report_include_findings
     include_runs: IncludeRuns,
+    /// See [`LintPipeline::with_search_outlines`].
+    search_outlines: SearchOutlines,
     summaries: Arc<Mutex<Option<Arc<crate::WorkspaceEffects>>>>,
     known_files: &'a [PathBuf],
     /// The analyses of conditional include targets, kept across the files of a
@@ -799,6 +802,7 @@ impl<'a> SharedRun<'a> {
             file: None,
             conditional_closure: false,
             include_runs: IncludeRuns::default(),
+            search_outlines: SearchOutlines::default(),
             summaries: Arc::default(),
             known_files: self.known_files,
             closures: Some(&self.closures),
@@ -1004,6 +1008,7 @@ impl<'a> LintPipeline<'a> {
             file: None,
             conditional_closure: false,
             include_runs: IncludeRuns::default(),
+            search_outlines: SearchOutlines::default(),
             summaries: Arc::default(),
             known_files: &[],
             closures: None,
@@ -1303,6 +1308,7 @@ impl<'a> LintPipeline<'a> {
             file: Some(path.into()),
             conditional_closure: self.conditional_closure,
             include_runs: self.include_runs.clone(),
+            search_outlines: self.search_outlines.clone(),
             summaries: Arc::clone(&self.summaries),
             known_files: self.known_files,
             closures: self.closures,
@@ -1317,6 +1323,16 @@ impl<'a> LintPipeline<'a> {
     pub fn with_include_runs(mut self, runs: &IncludeRuns) -> Self {
         self.include_runs = runs.clone();
         self
+    }
+
+    /// Share the outlines of `outlines` with the other units of one search.
+    pub fn with_search_outlines(mut self, outlines: &SearchOutlines) -> Self {
+        self.search_outlines = outlines.clone();
+        self
+    }
+
+    pub(crate) fn search_outlines(&self) -> &SearchOutlines {
+        &self.search_outlines
     }
 
     /// Supply an incremental client's cached summaries.

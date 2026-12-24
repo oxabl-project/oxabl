@@ -87,6 +87,26 @@ pub const SUMMARY_EFFECTS: &str = "effects.summary_analysis";
 /// with fixes that another root includes.
 pub const INCLUDED_ROOT_RESOLVED: &str = "check.included_root_resolved";
 
+/// The event of one scan of a text of a unit for one name, in a references
+/// search of `oxabl_pipeline`.
+pub const NAME_SCAN: &str = "references.name_scan";
+
+/// The event of one open buffer that the hierarchy requests of the daemon
+/// index.
+pub const OPEN_FACTS: &str = "hierarchy.open_facts";
+
+/// The event of one site of a unit that a references search of
+/// `oxabl_pipeline` looks at for a name.
+pub const SITE_VISIT: &str = "references.site_visit";
+
+/// The event of one walk of a unit's symbols for those that an unmodelled
+/// statement touches, in a references search of `oxabl_pipeline`.
+pub const TOUCHED_WALK: &str = "references.touched_walk";
+
+/// The event of one text whose line starts `oxabl_lsp` finds, to place
+/// reference locations in it.
+pub const LINE_STARTS: &str = "lsp.line_starts";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

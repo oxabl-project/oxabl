@@ -444,7 +444,7 @@ impl<'a> Collector<'a> {
                     self.units_of.get(&s.id).cloned().unwrap_or_default();
                 for u in units {
                     let (body, parameters) = match self.cfg(u).unit().kind {
-                        UnitKind::PropertyGet => (def.get_body, None),
+                        UnitKind::PropertyGet => (def.get_body, Some(def.get_parameters)),
                         _ => (def.set_body, Some(def.set_parameters)),
                     };
                     self.log(Event::EnterUnit(u));

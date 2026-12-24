@@ -147,10 +147,12 @@ fn data_types(pools: &AstPools, statements: StmtList, out: &mut Vec<DataType>) {
             StatementKind::Property(def) => {
                 let PropertyDef {
                     data_type,
+                    get_parameters,
                     set_parameters,
                     ..
                 } = &**def;
                 out.push(data_type.clone());
+                data_types(pools, *get_parameters, out);
                 data_types(pools, *set_parameters, out);
             }
             StatementKind::Constructor {

@@ -103,12 +103,13 @@ use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 
 use oxabl_analyze::CollectedDiagnostics;
+use oxabl_common::test_tally;
 use oxabl_index::hierarchy::{ClassFile, ClassFiles, LookupMemo, SubtypeIndex};
 use oxabl_index::search::{self, NameKind};
 use oxabl_index::{FileFacts, IncludeContext, index_file_at, program_signatures_at};
 use oxabl_pipeline::{
     ExpandedUnit, Expansion, FactsWanted, HintKinds, InlayHint, LintPipeline, NavigationModel,
-    PipelineConfig, RawUnit, TransactionView,
+    PipelineConfig, RawUnit, SearchOutlines, TransactionView,
 };
 use oxabl_semantic::{
     ClassDescriptor, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
@@ -2329,6 +2330,30 @@ pub fn with_navigation<T>(
     overlay: HashMap<PathBuf, Arc<str>>,
     answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
 ) -> Option<Result<T, String>> {
+    let outlines = SearchOutlines::default();
+    let unit = SearchedRoot {
+        root,
+        outlines: &outlines,
+    };
+    with_shared_navigation(snapshot, schema, overlay, unit, answer)
+}
+
+/// One unit of a search: its root file, and the outlines that the search's
+/// units share.
+#[derive(Clone, Copy)]
+pub(crate) struct SearchedRoot<'a> {
+    pub root: &'a Path,
+    pub outlines: &'a SearchOutlines,
+}
+
+/// [`with_navigation`] for one unit of a search.
+pub(crate) fn with_shared_navigation<T>(
+    snapshot: &AnalysisDatabase,
+    schema: SchemaHandle,
+    overlay: HashMap<PathBuf, Arc<str>>,
+    SearchedRoot { root, outlines }: SearchedRoot<'_>,
+    answer: impl FnOnce(&NavigationUnit<'_, '_, '_>) -> T,
+) -> Option<Result<T, String>> {
     let _held = HeldSnapshot::mark();
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         let _revision = schema.revision(snapshot);
@@ -2340,7 +2365,9 @@ pub fn with_navigation<T>(
         let source = fs
             .read(root)
             .map_err(|error| format!("cannot read it: {error}"))?;
-        let run = LintPipeline::new(&config.pipeline, &fs).with_preprocess(config.preprocess);
+        let run = LintPipeline::new(&config.pipeline, &fs)
+            .with_preprocess(config.preprocess)
+            .with_search_outlines(outlines);
         let handle = run.with_file(root);
         let expansion = handle.expand(&source);
         if expansion.preprocessing_failed() {
@@ -2382,6 +2409,9 @@ pub struct HierarchyUnit<'a> {
     /// The search base of each class file asked, so a file is read and
     /// lexed for it once in a request.
     bases: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+    /// The facts of each open buffer asked for. Salsa keeps those of a file on
+    /// disk; a buffer is indexed once in a request.
+    opened: RefCell<HashMap<PathBuf, Arc<FileFacts>>>,
 }
 
 impl<'a> HierarchyUnit<'a> {
@@ -2429,6 +2459,10 @@ impl<'a> HierarchyUnit<'a> {
         let Some(text) = open else {
             return indexed_facts(self.snapshot, file);
         };
+        if let Some(facts) = self.opened.borrow().get(path) {
+            return Arc::clone(facts);
+        }
+        test_tally::count(test_tally::OPEN_FACTS);
         let environment = config.index.environment(self.snapshot);
         let includes = IncludeContext {
             fs: &self.fs,
@@ -2437,7 +2471,16 @@ impl<'a> HierarchyUnit<'a> {
             predefined: environment.preprocessor(self.snapshot),
         };
         let id = IndexedFileId::new(*file.index_id(self.snapshot));
-        Arc::new(index_file_at(id, path, text, &includes).0)
+        let facts = Arc::new(index_file_at(id, path, text, &includes).0);
+        self.opened
+            .borrow_mut()
+            .insert(path.to_path_buf(), Arc::clone(&facts));
+        facts
+    }
+
+    /// Unwind when a write waits for the snapshot, as a query does.
+    pub fn check_cancelled(&self) {
+        salsa::Database::unwind_if_revision_cancelled(self.snapshot);
     }
 
     /// The path of the file the index minted `id` for, if a lookup reached it.
@@ -2561,6 +2604,7 @@ pub fn with_hierarchy<T>(
             },
             resolvers: RefCell::default(),
             bases: RefCell::default(),
+            opened: RefCell::default(),
         };
         answer(&unit)
     }))
