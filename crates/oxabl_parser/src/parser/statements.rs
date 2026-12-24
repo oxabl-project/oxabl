@@ -2212,6 +2212,10 @@ impl Parser<'_> {
         };
         // Parse XML/serialize options (NAMESPACE-URI, SERIALIZE-NAME, etc.)
         let xml_options = self.parse_xml_serialize_options();
+        // It stands before `LIKE`; unread, the clause after it is dropped too.
+        if self.check(Kind::ReferenceOnly) {
+            self.advance();
+        }
         let (like_table, validate, use_indexes) = self.parse_temp_table_like_clause()?;
 
         let mut fields = Vec::new();

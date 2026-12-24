@@ -6281,6 +6281,18 @@ fn parse_define_temp_table_like_validate() {
 }
 
 #[test]
+fn parse_define_temp_table_reference_only_like() {
+    let source = "DEFINE TEMP-TABLE tt NO-UNDO REFERENCE-ONLY LIKE Customer.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
+    let StatementKind::DefineTempTable(def) = stmt.kind else {
+        panic!("Expected DefineTempTable statement");
+    };
+    assert!(def.like_table.is_some());
+}
+
+#[test]
 fn parse_define_temp_table_like_use_index() {
     let source =
         "DEFINE TEMP-TABLE tt LIKE Customer USE-INDEX CustNum USE-INDEX CountryPost AS PRIMARY.";
