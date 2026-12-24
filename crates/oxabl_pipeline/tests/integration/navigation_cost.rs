@@ -137,6 +137,13 @@ fn a_unit_asked_for_many_names_scans_its_text_for_the_first_of_them_only() {
         (1..NAMES / 2).contains(&scans),
         "{NAMES} names scanned the text {scans} times"
     );
+    assert_eq!(count(label, test_tally::TOUCHED_WALK), 1);
+    // Each name is written in few of the sites, and only those are looked at.
+    let visits = count(label, test_tally::SITE_VISIT);
+    assert!(
+        (NAMES..NAMES * 8).contains(&visits),
+        "{NAMES} names looked at {visits} sites"
+    );
 
     // A search of one name scans, and the table answers as it does.
     for (at, (referent, found)) in referents.iter().zip(&shared).enumerate() {

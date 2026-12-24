@@ -95,6 +95,14 @@ pub const NAME_SCAN: &str = "references.name_scan";
 /// index.
 pub const OPEN_FACTS: &str = "hierarchy.open_facts";
 
+/// The event of one site of a unit that a references search of
+/// `oxabl_pipeline` looks at for a name.
+pub const SITE_VISIT: &str = "references.site_visit";
+
+/// The event of one walk of a unit's symbols for those that an unmodelled
+/// statement touches, in a references search of `oxabl_pipeline`.
+pub const TOUCHED_WALK: &str = "references.touched_walk";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

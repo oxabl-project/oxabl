@@ -61,7 +61,7 @@ pub use signature::{
 
 /// Where a name is declared: a file, and the declaring name's bytes in it.
 /// `span` is `None` when the target is the file itself (a program, an include).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target {
     // The first field: two places mostly differ here, and two paths compare
     // component by component.
@@ -71,7 +71,7 @@ pub struct Target {
 
 /// What a name refers to, as navigation finds it. Two names refer to one
 /// thing when they have one key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
     /// A declaration, a file, or a place in a file.
     At(Target),
@@ -248,6 +248,28 @@ impl SpanIndex {
             .max()
             .unwrap_or(0);
         SpanIndex { spans, longest }
+    }
+
+    /// The indices, in order, of the spans that wholly hold one of the
+    /// `places`, which are sorted and `length` bytes each. One walk of the
+    /// spans and the places.
+    pub(crate) fn holding_any(&self, places: &[u32], length: u32) -> Vec<usize> {
+        let mut next = 0;
+        let mut found: Vec<usize> = self
+            .spans
+            .iter()
+            .filter(|&&(start, end, _)| {
+                while places.get(next).is_some_and(|&at| at < start) {
+                    next += 1;
+                }
+                places
+                    .get(next)
+                    .is_some_and(|&at| at.saturating_add(length) <= end)
+            })
+            .map(|&(.., index)| index)
+            .collect();
+        found.sort_unstable();
+        found
     }
 
     /// The indices of the spans that hold `at`.
@@ -1143,7 +1165,7 @@ impl Navigation<'_, '_> {
     }
 
     /// The navigation sites, indexed by start once.
-    fn site_index(&self) -> &SpanIndex {
+    pub(crate) fn site_index(&self) -> &SpanIndex {
         self.site_index.get_or_init(|| {
             let all = self.model.semantic.symbols.sites();
             SpanIndex::new(all.iter().enumerate().map(|(at, site)| (site.span, at)))
@@ -1937,4 +1959,46 @@ fn dedupe<T: PartialEq>(targets: Vec<T>) -> Vec<T> {
         }
     }
     kept
+}
+
+#[cfg(test)]
+mod span_index_tests {
+    use oxabl_common::VirtualSpan;
+
+    use super::SpanIndex;
+
+    #[test]
+    fn one_walk_finds_the_spans_that_hold_a_place() {
+        // Every start and length in a short text, nested and crossing, and
+        // some twice, in an order that is not that of the starts.
+        let spans: Vec<(u32, u32)> = (0..200_u32)
+            .map(|at| at * 37 % 101)
+            .map(|at| (at % 12, at % 12 + at % 7))
+            .collect();
+        let index = SpanIndex::new(
+            spans
+                .iter()
+                .enumerate()
+                .map(|(at, &(start, end))| (VirtualSpan::new(start, end), at)),
+        );
+        for length in 1..5 {
+            // Every set of places in the first twelve bytes.
+            for set in 0..1_u32 << 12 {
+                let places: Vec<u32> = (0..12).filter(|at| set & (1 << at) != 0).collect();
+                let expected: Vec<usize> = (0..spans.len())
+                    .filter(|&at| {
+                        let (start, end) = spans[at];
+                        places
+                            .iter()
+                            .any(|&place| start <= place && place + length <= end)
+                    })
+                    .collect();
+                assert_eq!(
+                    index.holding_any(&places, length),
+                    expected,
+                    "{length} bytes at {places:?}"
+                );
+            }
+        }
+    }
 }

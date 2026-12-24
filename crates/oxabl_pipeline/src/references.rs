@@ -1293,6 +1293,9 @@ pub struct ReferenceMemo {
     pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
     /// Where names are written in the text of the unit.
     words: words::UnitWords,
+    /// What the symbols that an unmodelled statement touches are named by,
+    /// once asked for.
+    unmodelled_keys: Option<HashSet<Key>>,
     /// By site, the last letter of its text ([`last_letter`]).
     last_letters: Vec<u8>,
     /// The sites that a built-in type or member resolves, once asked for.
@@ -1726,7 +1729,7 @@ impl Navigation<'_, '_> {
             gaps.push(gap);
         }
         let unmodelled = self.named_in_unmodelled_text(referent, memo).or_else(|| {
-            self.named_by_unmodelled_statement(referent)
+            self.named_by_unmodelled_statement(referent, memo)
                 .then(|| root.clone())
         });
         if let Some(file) = unmodelled {
@@ -1816,20 +1819,24 @@ impl Navigation<'_, '_> {
 
     /// Whether a statement form that oxabl recognizes but does not model names
     /// the referent: its names are not sites, so the search misses them.
-    fn named_by_unmodelled_statement(&self, referent: &Referent) -> bool {
+    fn named_by_unmodelled_statement(&self, referent: &Referent, memo: &mut ReferenceMemo) -> bool {
         if let Some(builtin) = &referent.builtin {
             return self.builtin_named_by_unmodelled_statement(builtin);
         }
-        let symbols = &self.model.semantic.symbols;
-        symbols.iter().any(|(id, symbol)| {
-            symbol
-                .flags
-                .contains(SymbolFlags::TOUCHED_BY_UNMODELLED_STATEMENT)
-                && self
-                    .symbol_keys(id)
-                    .iter()
-                    .any(|key| referent.keys.contains(key))
-        })
+        let touched = memo.unmodelled_keys.get_or_insert_with(|| {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::TOUCHED_WALK);
+            let symbols = &self.model.semantic.symbols;
+            symbols
+                .iter()
+                .filter(|(_, symbol)| {
+                    symbol
+                        .flags
+                        .contains(SymbolFlags::TOUCHED_BY_UNMODELLED_STATEMENT)
+                })
+                .flat_map(|(id, _)| self.symbol_keys(id))
+                .collect()
+        });
+        referent.keys.iter().any(|key| touched.contains(key))
     }
 
     /// The file that wrote `span` of the expanded text: an include, or the
@@ -1900,13 +1907,18 @@ impl Navigation<'_, '_> {
         // that is always written whole: no resolution needed.
         let written = (referent.whole_name && !referent.name.is_empty())
             .then(|| memo.words.written(&self.expanded.text, &referent.name));
-        for (at, site) in symbols.sites().iter().enumerate() {
-            if written
-                .as_ref()
-                .is_some_and(|written| !written.is_within(site.span))
-            {
-                continue;
-            }
+        let sites = symbols.sites();
+        let holding = written
+            .as_ref()
+            .map(|written| self.site_index().holding_any(&written.at, written.length));
+        let every = if holding.is_none() {
+            0..sites.len()
+        } else {
+            0..0
+        };
+        for at in holding.into_iter().flatten().chain(every) {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::SITE_VISIT);
+            let site = &sites[at];
             if memo.site_keys[at].is_none() {
                 memo.site_keys[at] = Some(match self.of_databases(site.span, memo) {
                     Some((keys, _)) => Some(keys),
@@ -3041,14 +3053,6 @@ impl Written {
         .filter_map(|at| u32::try_from(at).ok())
         .collect();
         written
-    }
-
-    /// Whether one place of the name is wholly inside `span`.
-    fn is_within(&self, span: VirtualSpan) -> bool {
-        let next = self.at.partition_point(|&at| at < span.start);
-        self.at
-            .get(next)
-            .is_some_and(|&at| at.saturating_add(self.length) <= span.end)
     }
 }
 
