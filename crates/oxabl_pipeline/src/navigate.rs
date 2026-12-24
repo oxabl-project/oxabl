@@ -63,8 +63,10 @@ pub use signature::{
 /// `span` is `None` when the target is the file itself (a program, an include).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    pub path: PathBuf,
+    // The first field: two places mostly differ here, and two paths compare
+    // component by component.
     pub span: Option<Span>,
+    pub path: PathBuf,
 }
 
 /// What a name refers to, as navigation finds it. Two names refer to one
