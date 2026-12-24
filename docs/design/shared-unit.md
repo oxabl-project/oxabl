@@ -499,6 +499,16 @@ of the first pass, about the same again. To do it, one of these must hold:
 None of these is a part of the raw unit. #251 stays open with this as its
 design.
 
+Three ways to stop the double work were measured on a generated workspace of 1,040 files with all `strict` rules, `check -j 1`. The pass costs 25.6 G of 107.7 G instructions in callgrind. A run with TX004 off takes 87.7 G against 102.9 G (`perf stat`), and that difference is smaller than the pass because the lint reuses its calls and parameter lists. The heap peak (DHAT) of the run is 84.9 MB.
+
+| Design | Upper bound of the gain | Heap peak |
+| --- | --- | --- |
+| Keep the result of the pass for a file whose lint reads no field facts | none under `strict`: ST001 and two security rules read them in every file | not measured, nothing to keep |
+| Compute the field facts in the pass and keep the effects for the lint | 3.2 G, the table-level effects of the pass | 135.2 MB (+59%) |
+| Lint and summarise a file in one step | about 17 G: the expansion, tokens, tree, flow graphs, scopes and effects of the pass | 114.0 MB (+34%) with whole table-level effects kept, 88.7 MB (+4.5%) with summary nodes kept |
+
+Only the third is worth building, and only with summary nodes. It is not built. A finding of TX004 is then known before the summary of its callee, so the report of a file with such a finding must wait for the summaries, and the pass no longer gives CL003 the parameter lists before the lint. The measured workspace has no `RUN` that TX004 reports, so it cannot show the cost of a design that lints such a file a second time.
+
 One product is kept: the calls of each file (`FileCalls`). The first pass of a lint run extracts them for the files whose effects it computes and for the files that have a `RUN`, and the lint of the file takes them from the summaries (`CalleeSummaries::take_file_calls`) instead of walking the file again. The summaries keep a list only for a file that the run lints: no one takes the list of a file that is read because another one runs it. A kept list is the same as a new one because `FileCalls::extract` reads only the expanded text, its tokens and its tree. The tokens are a function of the text, and the tree is a function of the tokens and the text (the pass parses without the comment table, which changes no statement). The lint gets the summaries of a file only when the fingerprint of its expansion (the text is part of it) is the one the pass read, so an edited file extracts its calls again. No rule setting, schema or thread count is an input. The bytes kept are bounded by the lists of the files that the run has not linted yet: the lint of a file takes its list and frees it with the rest of the file's analysis. A list has at most `MAX_SITES` calls and blockers.
 
 The other products of the first pass are not kept. The lint needs effects with field facts where the pass computes them without (`Detail::Tables`), and a kept tree, flow graphs or scopes would grow the peak by the size of the analysis of the workspace.
