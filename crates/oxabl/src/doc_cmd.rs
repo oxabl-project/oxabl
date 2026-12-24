@@ -23,6 +23,10 @@ pub struct DocArgs {
     /// Include search path (repeatable).
     #[arg(long = "include-path", short = 'I')]
     include_paths: Vec<PathBuf>,
+    /// A `.df` schema file, or a directory of them, in place of the ones that
+    /// oxabl.toml names.
+    #[arg(long)]
+    schema: Option<PathBuf>,
     /// Threads that read the files (default: one for each core).
     #[arg(long, short = 'j')]
     jobs: Option<u32>,
@@ -56,6 +60,7 @@ fn model(args: &DocArgs) -> Result<ApiModel, String> {
     let anchor = args.paths.first().map_or(Path::new("."), PathBuf::as_path);
     let overrides = ConfigOverrides {
         include_paths: args.include_paths.clone(),
+        schema_path: args.schema.clone(),
         style: None,
         ..ConfigOverrides::from_environment()
     };

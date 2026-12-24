@@ -7,7 +7,7 @@ description = "A versioned model of the API of an ABL workspace, for the Oxabl A
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_apimodel"
 
 # Library crates only: a tool outside the repository takes this crate and gets
-# nothing of the command, the server or the daemon (`cargo xtask apimodel-deps`).
+# nothing of the command, the server or the daemon (`cargo xtask ci check`).
 [dependencies]
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
 oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
@@ -25,11 +25,6 @@ serde_json = "1"
 
 [dev-dependencies]
 boon = "0.6"
-criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
-
-[[bench]]
-name = "apimodel_bench"
-harness = false
 
 [lints]
 workspace = true

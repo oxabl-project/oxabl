@@ -1,0 +1,148 @@
+//! The whole output of `oxabl doc --json` for a workspace that has each kind of
+//! item of the model. `OXABL_BLESS=1` writes `tests/fixtures/doc_model.json`
+//! again: read the difference before you keep it.
+//!
+//! All fixtures are synthetic ABL.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+const CONFIG: &str = "[workspace]\nname = \"doc\"\n[workspace.sources]\n\
+                      include_paths = [\"src\"]\n[workspace.schema]\nfiles = [\"db.df\"]\n";
+
+const SCHEMA: &str = r#"ADD TABLE "Customer"
+ADD FIELD "CustNum" OF "Customer" AS integer
+  FORMAT ">>>>9"
+  LABEL "Cust Num"
+  ORDER 10
+ADD FIELD "Name" OF "Customer" AS character
+  ORDER 20
+ADD INDEX "CustNum" ON "Customer"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "CustNum" ASCENDING
+"#;
+
+const FILES: [(&str, &str); 7] = [
+    ("src/acme/state.i", STATE),
+    ("src/acme/IGreets.cls", INTERFACE),
+    ("src/acme/Base.cls", BASE),
+    ("src/acme/Color.cls", ENUM),
+    ("src/acme/Greeter.cls", CLASS),
+    ("src/run.p", PROCEDURE),
+    (
+        "src/view.w",
+        "DEFINE INPUT PARAMETER pTitle AS CHARACTER NO-UNDO.\n",
+    ),
+];
+
+const STATE: &str = "&IF DEFINED(note) = 0 &THEN\n&SCOPED-DEFINE note none\n&ENDIF\n\
+                     DEFINE VARIABLE {1} AS CHARACTER NO-UNDO INITIAL \"{&note}\".\n";
+
+const INTERFACE: &str = "INTERFACE acme.IGreets:\n  \
+                         METHOD PUBLIC CHARACTER Greet(INPUT who AS CHARACTER).\nEND INTERFACE.\n";
+
+const BASE: &str = "CLASS acme.Base ABSTRACT:\n  \
+                    METHOD PUBLIC ABSTRACT VOID Run().\nEND CLASS.\n";
+
+const ENUM: &str = "ENUM acme.Color FLAGS:\n  DEFINE ENUM Red Green = 4 Blue.\nEND ENUM.\n";
+
+const CLASS: &str = r#"CLASS acme.Greeter INHERITS acme.Base IMPLEMENTS acme.IGreets FINAL SERIALIZABLE:
+  {acme/state.i mName}
+
+  DEFINE TEMP-TABLE ttCust NO-UNDO NAMESPACE-URI "urn:acme" SERIALIZE-NAME "customers"
+    FIELD num LIKE Customer.CustNum SERIALIZE-NAME "id"
+    FIELD tags AS CHARACTER EXTENT 2 INITIAL ["a", "b"] SERIALIZE-HIDDEN
+    FIELD note AS CHARACTER FORMAT "x(20)" LABEL "Note" XML-NODE-TYPE "ATTRIBUTE" XML-NODE-NAME "memo"
+    INDEX byNum IS PRIMARY UNIQUE num DESCENDING.
+  DEFINE TEMP-TABLE ttOrder NO-UNDO LIKE Customer USE-INDEX CustNum
+    FIELD ordNum AS INTEGER.
+  DEFINE DATASET dsCust SERIALIZE-NAME "orders" FOR ttCust, ttOrder
+    DATA-RELATION byCust FOR ttCust, ttOrder RELATION-FIELDS(num, CustNum) NESTED FOREIGN-KEY-HIDDEN.
+  DEFINE BUFFER bCust FOR ttCust.
+
+  DEFINE PUBLIC EVENT Greeted SIGNATURE VOID (INPUT who AS CHARACTER).
+  DEFINE PUBLIC STATIC PROPERTY Count AS INTEGER NO-UNDO GET. PRIVATE SET.
+
+  CONSTRUCTOR PUBLIC Greeter(INPUT pName AS CHARACTER):
+  END CONSTRUCTOR.
+
+  @openapi.openedge.export(type="REST", path="/greet").
+  METHOD PUBLIC CHARACTER Greet(INPUT who AS CHARACTER):
+    RETURN who.
+  END METHOD.
+
+  METHOD PUBLIC OVERRIDE VOID Run():
+  END METHOD.
+
+  METHOD PROTECTED VOID Fill(INPUT-OUTPUT TABLE ttCust BY-REFERENCE,
+      OUTPUT DATASET-HANDLE hData BIND, INPUT totals AS DECIMAL EXTENT,
+      INPUT TABLE-HANDLE hTable APPEND):
+  END METHOD.
+END CLASS.
+"#;
+
+const PROCEDURE: &str = r#"DEFINE INPUT PARAMETER pId AS INTEGER NO-UNDO.
+DEFINE OUTPUT PARAMETER TABLE FOR ttOut.
+DEFINE NEW GLOBAL SHARED VARIABLE gName AS CHARACTER NO-UNDO.
+DEFINE SHARED STREAM sOut.
+DEFINE TEMP-TABLE ttOut NO-UNDO LIKE Customer.
+DEFINE TEMP-TABLE ttLost NO-UNDO LIKE Missing.
+
+FUNCTION total RETURNS DECIMAL (INPUT pId AS INTEGER) FORWARD.
+FUNCTION other RETURNS CHARACTER () IN SUPER.
+FUNCTION far RETURNS LOGICAL (INPUT x AS INTEGER) MAP TO near IN hProc.
+
+PROCEDURE save PRIVATE:
+  DEFINE INPUT PARAMETER pName AS CHARACTER NO-UNDO.
+END PROCEDURE.
+
+PROCEDURE beep EXTERNAL "kernel32.dll" ORDINAL 4 PERSISTENT:
+  DEFINE INPUT PARAMETER freq AS LONG.
+END PROCEDURE.
+
+FUNCTION total RETURNS DECIMAL:
+  RETURN 0.0.
+END FUNCTION.
+
+{acme/gone.i}
+"#;
+
+fn write(path: &Path, contents: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+#[test]
+fn the_output_for_each_kind_of_item_is_the_committed_one() {
+    let dir = TempDir::new().unwrap();
+    write(&dir.path().join("oxabl.toml"), CONFIG);
+    write(&dir.path().join("db.df"), SCHEMA);
+    for (path, text) in FILES {
+        write(&dir.path().join(path), text);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(dir.path())
+        .args(["doc", "--json"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let actual = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/doc_model.json");
+    if std::env::var_os("OXABL_BLESS").is_some() {
+        fs::write(&committed, &actual).unwrap();
+    }
+    let expected = fs::read_to_string(&committed).unwrap();
+    let parse = |json: &str| serde_json::from_str::<Value>(json).unwrap();
+    assert!(
+        parse(&actual) == parse(&expected),
+        "the output differs from {}:\n{actual}",
+        committed.display()
+    );
+}

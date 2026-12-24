@@ -78,6 +78,15 @@ oxabl unused src/orders/post.p --json
 
 A row says `nothing calls it`, or that the answer is incomplete and why (`RUN VALUE`, `DYNAMIC-INVOKE`, an override, a `SUBSCRIBE`). Do not delete an incomplete row without reading each reason. A file that oxabl cannot read can call any of them, so no row says it: a note of the report, and `unread_files` in `--json`, give the count of such files and the first of them. No row knows the callers outside the workspace either, so ask before you delete anything that another application can call. `[workspace.unused]` (`entry_files`, `entry_names`) leaves known entry points out.
 
+To read the API of a workspace (classes and their members, procedure parameters, internal procedures, shared definitions, temp-tables and datasets with `LIKE` resolved) as one JSON document:
+
+```sh
+oxabl doc --json --out api.json
+oxabl doc --json src/orders
+```
+
+An item with `complete: false` is not seen whole, and `incomplete` says why: do not treat its lists as all there is. The document of a large workspace is hundreds of megabytes, so write it with `--out` and filter it (`jq`); do not read it into the conversation.
+
 ## With an MCP host
 
 When the host has the oxabl MCP server registered, its tools (`check`, `definition`, `references`, `hover`, `outline`, `workspace_symbols`, `explain`) answer the same questions as the commands above, by file and position, and read the editor's unsaved text. Prefer them to a grep for a name's uses. Register the server (`oxabl mcp`) as `references/mcp.md` shows.

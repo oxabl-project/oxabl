@@ -154,3 +154,21 @@ fn like_takes_the_fields_of_the_schema_that_the_configuration_names() {
     assert_eq!(item["table"]["fields"][0]["name"], "CustNum", "{stdout}");
     assert_eq!(item["complete"], true);
 }
+
+#[test]
+fn the_schema_flag_names_the_schema() {
+    let dir = TempDir::new().unwrap();
+    write(
+        &dir.path().join("db.df"),
+        "ADD TABLE \"Customer\"\nADD FIELD \"CustNum\" OF \"Customer\" AS integer\n",
+    );
+    write(
+        &dir.path().join("a.p"),
+        "DEFINE TEMP-TABLE ttCust LIKE Customer.\n",
+    );
+    let (exit, stdout, stderr) = doc(dir.path(), &["--json", "--schema", "db.df"]);
+    assert_eq!(exit, Some(0), "{stderr}");
+    let model: Value = serde_json::from_str(&stdout).unwrap();
+    let fields = &model["programs"][0]["data"][0]["table"]["fields"];
+    assert_eq!(fields[0]["name"], "CustNum", "{stdout}");
+}

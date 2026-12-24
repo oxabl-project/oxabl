@@ -22,6 +22,7 @@ oxabl_workspace = { path = "../oxabl_workspace" }
 
 [dev-dependencies]
 oxabl_analyze = { path = "../oxabl_analyze" }
+oxabl_apimodel = { path = "../oxabl_apimodel" }
 oxabl_index = { path = "../oxabl_index" }
 oxabl_preprocessor = { path = "../oxabl_preprocessor" }
 
