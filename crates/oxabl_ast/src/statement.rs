@@ -246,6 +246,8 @@ pub enum StatementKind {
         except: ExprList,
         /// Optional frame name (`WITH FRAME f1`).
         frame: Option<Identifier>,
+        /// The operands of the color, font and pointer options of all items.
+        widget_options: ExprList,
     },
 
     /// MESSAGE statement — displays messages to the user (console or alert box).
@@ -2061,7 +2063,8 @@ pub enum WidgetQualifier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerAssignParam {
     pub name: Identifier,
-    pub data_type: DataType,
+    pub type_source: TypeSource,
+    pub no_undo: bool,
 }
 
 #[cfg(test)]

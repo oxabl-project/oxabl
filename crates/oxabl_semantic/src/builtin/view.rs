@@ -1010,6 +1010,11 @@ impl<'c> TypeView<'c> {
         self.flag(type_flags::REFLECTED)
     }
 
+    /// A direct supertype is not in the table, so the chain past the type is not known.
+    pub fn has_outside_supertype(&self) -> bool {
+        self.flag(type_flags::OUTSIDE_SUPERTYPE)
+    }
+
     /// A class, not abstract, with a public constructor.
     pub fn can_new(&self) -> bool {
         self.flag(type_flags::CAN_NEW)

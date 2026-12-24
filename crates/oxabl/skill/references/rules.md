@@ -235,6 +235,7 @@ These are not lint rules: `[workspace.lint]` does not configure them.
 | SEM0002 | SHARED / NEW SHARED declarations that do not match. |
 | SEM0003 | BLOB or CLOB used as a local variable type. |
 | SEM0004 | A member that a .NET type of the catalog (`[dotnet] catalog`), and every base type and interface of it, does not declare. A warning; only when the catalog holds the whole chain. |
+| SEM0005 | A reserved word as the name of a definition. OpenEdge refuses it, but accepts it for a procedure, a method, a property and a variable member of a class. Silent where a preprocessor value or an `&IF` branch writes the name, in an include fragment, and in a file with a parse error or an include that did not arrive. |
 | PREPROC002 | Unclosed `&IF` block. |
 | PREPROC003 | Include depth limit exceeded. |
 | PREPROC005 | Include file found but could not be read. |

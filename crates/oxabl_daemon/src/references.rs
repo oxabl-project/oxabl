@@ -892,6 +892,22 @@ pub fn report_tally(label: &str) {
     }
 }
 
+/// Test builds only: write the reads of each path counted so far, in the lines
+/// of [`report_tally`].
+pub fn report_file_reads() {
+    use oxabl_common::test_tally::{FILE_READ, counts};
+    if oxabl_common::INJECTION_ENABLED
+        && std::env::var_os("OXABL_TEST_FS_TALLY").is_some()
+        && let Some(counts) = counts()
+    {
+        for (path, event, count) in counts {
+            if event == FILE_READ {
+                crate::stderr::log(&format!("oxabl-test: tally {event} {count} {path}"));
+            }
+        }
+    }
+}
+
 /// What one unit holds of `referent`, with the texts of the files it names.
 /// `read` and `memo` keep what the unit has read and resolved, for the other
 /// referents.

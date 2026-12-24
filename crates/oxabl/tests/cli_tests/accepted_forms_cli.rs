@@ -664,3 +664,357 @@ fn a_definition_after_a_global_shared_variable_is_ignored() {
         );
     }
 }
+
+/// Spellings that OpenEdge takes and the documented keyword list does not give.
+#[test]
+fn a_keyword_has_the_abbreviations_the_compiler_takes() {
+    no_findings(
+        "block-lev on error undo, throw.\n\
+         define temp-table tt no-undo field k as integer.\n\
+         define buffer bt for tt.\n\
+         define variable v as character no-undo.\n\
+         define query q for tt.\n\
+         form v bgc 1 fgcol 2 with frame f.\n\
+         do transact: end.\n\
+         do presel each tt: end.\n\
+         open query q presel each tt.\n\
+         run p1.\n\
+         prompt v with frame f.\n\
+         buffer-comp tt to bt save result in v no-error.\n\
+         find first tt no-error.\n\
+         message record-len(tt) get-collat(session:charset) web-con:type transaction.\n\
+         proce p1:\n  message v.\nend proce.\n",
+    );
+}
+
+#[test]
+fn trans_and_the_abbreviations_in_a_dataset_are_keywords() {
+    no_findings(
+        "define temp-table a no-undo field k as integer.\n\
+         define temp-table b no-undo field k as integer.\n\
+         define dataset ds for a, b data-rel r for a, b relation-fields(k, k).\n\
+         do trans: end.\n\
+         message current-lang go-pend frame-val.\n",
+    );
+    for block in ["do tran: end.\n", "do transa: end.\n"] {
+        let found = findings(block);
+        assert!(
+            found.iter().any(|f| f.contains("PARSE001")),
+            "{block}{found:#?}"
+        );
+    }
+}
+
+/// Words of the documented keyword list that OpenEdge takes as names, and the
+/// spellings between a keyword and its abbreviation.
+#[test]
+fn a_word_the_compiler_takes_as_a_name_is_a_name() {
+    let names = [
+        "table-number",
+        "thread-safe",
+        "no-focus",
+        "no-attr-list",
+        "skip-deleted-record",
+        "value-changed",
+        "disable-auto-zap",
+        "del",
+        "modul",
+        "bgc",
+        "proce",
+        "prompt-",
+    ];
+    let mut source = String::new();
+    for name in names {
+        source.push_str(&format!(
+            "define variable {name} as integer no-undo.\n{name} = 1.\nmessage {name}.\n"
+        ));
+    }
+    no_findings(&source);
+}
+
+#[test]
+fn a_lock_mode_of_two_words_is_reported() {
+    let table = "define temp-table tt no-undo field k as integer.\n";
+    for lock in ["exclusive lock", "share lock", "no lock"] {
+        let found = findings(&format!("{table}find first tt {lock} no-error.\n"));
+        assert!(
+            found.iter().any(|f| f.contains("PARSE001")),
+            "{lock}\n{found:#?}"
+        );
+    }
+}
+
+/// The lines where `check` of `file` reports a reserved word as a name.
+fn refused_names(file: &str, source: &str) -> Vec<String> {
+    findings_of(file, source)
+        .into_iter()
+        .filter_map(|finding| {
+            let (line, rest) = finding.split_once(' ')?;
+            let name = rest.strip_prefix("SEM0005 `")?.split('`').next()?;
+            Some(format!("{line} {name}"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_reserved_word_is_no_name_of_a_definition() {
+    let table = "define temp-table t field k as integer.\n";
+    let query = format!("{table}define query q for t.\n");
+    for (source, expected) in [
+        (
+            "define variable create as integer no-undo.\n".into(),
+            "1 create",
+        ),
+        ("var integer Index.\n".into(), "1 Index"),
+        (
+            "define input parameter avail as integer no-undo.\n".into(),
+            "1 avail",
+        ),
+        (
+            "define temp-table first field k as integer.\n".into(),
+            "1 first",
+        ),
+        (
+            "define temp-table t field session as integer.\n".into(),
+            "1 session",
+        ),
+        (
+            format!("{table}define buffer transaction for t.\n"),
+            "2 transaction",
+        ),
+        (
+            format!("{table}procedure p:\n  define parameter buffer user for t.\nend procedure.\n"),
+            "3 user",
+        ),
+        ("define stream today.\n".into(), "1 today"),
+        ("define frame column with 1 column.\n".into(), "1 column"),
+        ("define button param.\n".into(), "1 param"),
+        ("define rectangle super size 1 by 1.\n".into(), "1 super"),
+        (
+            format!("{table}define dataset publish for t.\n"),
+            "2 publish",
+        ),
+        (
+            format!("{query}define data-source desc for query q.\n"),
+            "3 desc",
+        ),
+        (
+            "function trim returns integer ():\n  return 1.\nend function.\n".into(),
+            "1 trim",
+        ),
+        (
+            "function f returns integer (input col as integer):\n  return 1.\nend function.\n"
+                .into(),
+            "1 col",
+        ),
+    ] {
+        let source: String = source;
+        assert_eq!(refused_names("t.p", &source), [expected], "{source}");
+    }
+    for (member, expected) in [
+        ("define public event create signature void ().", "2 create"),
+        (
+            "define private temp-table first field k as integer.",
+            "2 first",
+        ),
+        (
+            "method public void g(input avail as integer):\n  end method.",
+            "2 avail",
+        ),
+        (
+            "method public void g():\n    define variable index as integer no-undo.\n  end method.",
+            "3 index",
+        ),
+    ] {
+        let source = format!("class m:\n  {member}\nend class.\n");
+        assert_eq!(refused_names("m.cls", &source), [expected], "{source}");
+    }
+}
+
+#[test]
+fn a_reserved_word_names_a_routine_and_a_class_member() {
+    for source in [
+        "procedure create:\nend procedure.\nrun create.\n",
+        "function f returns integer (input character, logical) forward.\n\
+         function f returns integer (input a as character, b as logical):\n\
+         \x20 return 1.\n\
+         end function.\n",
+    ] {
+        assert!(refused_names("t.p", source).is_empty(), "{source}");
+    }
+    for member in [
+        "define private variable create as integer no-undo.",
+        "define public property session as integer no-undo get. set.",
+        "method public void delete():\n  end method.",
+    ] {
+        let source = format!("class m:\n  {member}\nend class.\n");
+        assert!(refused_names("m.cls", &source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_reserved_name_is_not_judged_where_the_text_is_not_certain() {
+    for (file, source) in [
+        // A preprocessor value writes the name, or a part of it is gone.
+        (
+            "t.p",
+            "&scoped-define name create\ndefine variable {&name} as integer no-undo.\n",
+        ),
+        (
+            "t.p",
+            "define variable {&prefix}create as integer no-undo.\n",
+        ),
+        (
+            "t.p",
+            "&if opsys = \"x\" &then\ndefine variable create as integer no-undo.\n&endif\n",
+        ),
+        // An include that did not arrive can hold the `class` statement.
+        (
+            "t.p",
+            "{missing.i}\ndefine variable create as integer no-undo.\n",
+        ),
+        // The includer of a fragment can be a class.
+        (
+            "t.i",
+            "define private variable create as integer no-undo.\n",
+        ),
+    ] {
+        assert!(refused_names(file, source).is_empty(), "{source}");
+    }
+}
+
+/// With a schema loaded, the two values of `TRIGGER PROCEDURE FOR ASSIGN` are
+/// definitions. The header requires them, so never reading one is no finding.
+#[test]
+fn an_assign_trigger_defines_its_values() {
+    let project: &[(&str, &str)] = &[
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"t\"\n[workspace.schema]\nfiles = [\"a.df\"]\n",
+        ),
+        (
+            "a.df",
+            "ADD TABLE \"tab\"\n  DUMP-NAME \"tab\"\n\nADD FIELD \"f1\" OF \"tab\" AS character\n  FORMAT \"x(8)\"\n",
+        ),
+    ];
+    for source in [
+        "trigger procedure for assign new value n as character.\nmessage n.\n",
+        "trigger procedure for assign new n as character old o as character.\nmessage n.\n",
+        "trigger procedure for assign new value n as character format \"x(8)\" label \"a\" initial \"c\"\n\
+         \x20 old value o as character no-undo.\nmessage n o.\n",
+        "trigger procedure for assign new n like tab.f1 old o like tab.f1.\n",
+    ] {
+        let found = findings_in(project, "t.p", source);
+        assert!(found.is_empty(), "{source}\n{found:#?}");
+    }
+
+    let found = findings_in(
+        project,
+        "t.p",
+        "trigger procedure for assign new n as character.\nmessage n m.\n",
+    );
+    assert_eq!(found, ["2 LINT0001 undefined symbol `m`"]);
+}
+
+/// `BUFFER t` names a record, so with no schema an unknown name there may be a
+/// table, as in `FIND`.
+#[test]
+fn a_buffer_argument_needs_no_schema() {
+    no_findings(
+        "procedure p:\n\
+         \x20 define parameter buffer b for customer.\n\
+         end procedure.\n\
+         function f returns logical (buffer b for customer):\n\
+         \x20 return available b.\n\
+         end function.\n\
+         run p (buffer customer).\n\
+         message f(buffer customer) buffer customer:name buffer db.customer:name.\n",
+    );
+    assert_eq!(
+        findings(
+            "function f returns logical (input c as character):\n\
+             \x20 return c = \"\".\n\
+             end function.\n\
+             message f(customer).\n"
+        ),
+        ["4 LINT0001 undefined symbol `customer`"]
+    );
+}
+
+/// The colors and the font of a `DISPLAY` item are options that read their
+/// expression, also after `VIEW-AS`.
+#[test]
+fn a_display_item_takes_colors_and_a_font() {
+    for options in [
+        "bgcolor n",
+        "fgc n + 1",
+        "dcolor n",
+        "pfcolor n",
+        "font n",
+        "view-as text fgcolor n format \"x(3)\"",
+        "view-as fill-in size 10 by 1 bgcolor n font 2",
+        "@ v fgcolor n",
+        "fgcolor (n) bgcolor -1",
+    ] {
+        no_findings(&format!(
+            "define variable v as character no-undo.\n\
+             define variable n as integer no-undo.\n\
+             n = 1.\n\
+             display v {options} with frame f.\n"
+        ));
+    }
+}
+
+/// An option word that no operand follows is the name of an item.
+#[test]
+fn a_display_item_may_be_named_like_a_color_option() {
+    no_findings(
+        "define variable v as character no-undo.\n\
+         define variable fgc as integer no-undo.\n\
+         define variable bgcolor as integer no-undo.\n\
+         assign fgc = 1 bgcolor = 2.\n\
+         display v fgc format \"9\" bgcolor with frame f.\n",
+    );
+}
+
+/// A reference whose text expands to nothing, as `{{&empty}}`, reads as
+/// nothing. An empty name names no file, so no include directory is read.
+#[test]
+fn an_include_reference_that_expands_to_nothing_reads_nothing() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("oxabl.toml"),
+        "[workspace]\nname = \"t\"\n[workspace.sources]\ninclude_paths = [\".\"]\n",
+    )
+    .unwrap();
+    let preproc = |source: &str| -> Vec<String> {
+        fs::write(tmp.path().join("t.p"), source).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+            .current_dir(tmp.path())
+            .args(["check", "--json", "--no-format", "t.p"])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
+        report["preproc"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| d["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        preproc(
+            "&global-define empty\n\
+             define variable x{{&empty}}y as integer no-undo.\n\
+             message {{&empty}} {{&undefined}}.\n\
+             xy = 1.\n\
+             message xy.\n"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        preproc("&global-define empty\nmessage 1 { {&empty} }.\n"),
+        ["PREPROC007"]
+    );
+}

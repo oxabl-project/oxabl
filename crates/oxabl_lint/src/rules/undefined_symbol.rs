@@ -265,7 +265,14 @@ impl Visitor<'_> {
             // ---- Output forms -------------------------------------------
             // The `EXCEPT` entries are fields of the displayed record, judged
             // by LINT0003 alone.
-            StatementKind::Display { items, .. } => {
+            StatementKind::Display {
+                items,
+                widget_options,
+                ..
+            } => {
+                for &option in self.ctx.pools.exprs(*widget_options) {
+                    self.walk_expression(option);
+                }
                 for item in items {
                     self.walk_expression(item.expression);
                     if let Some(w) = &item.when_condition {
@@ -1092,7 +1099,6 @@ mod tests {
             "dbvers",
             "gateway",
             "is-attr",
-            "is-lead",
             "keyfunc",
             "line-count",
             "num-ali",

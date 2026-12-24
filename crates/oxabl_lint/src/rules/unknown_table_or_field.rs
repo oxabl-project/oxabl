@@ -305,7 +305,15 @@ impl Visitor<'_> {
             StatementKind::ExpressionStatement(e) => self.walk_expression(*e),
             StatementKind::Return(Some(e)) => self.walk_expression(*e),
             StatementKind::Throw(e) => self.walk_expression(*e),
-            StatementKind::Display { items, except, .. } => {
+            StatementKind::Display {
+                items,
+                except,
+                widget_options,
+                ..
+            } => {
+                for &option in self.ctx.pools.exprs(*widget_options) {
+                    self.walk_expression(option);
+                }
                 for item in items {
                     self.walk_expression(item.expression);
                     if let Some(w) = &item.when_condition {

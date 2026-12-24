@@ -1,26 +1,30 @@
 # The join of the built-in catalog. Written by `cargo run -p oxabl_codegen --
 # builtin-catalog-table`: do not edit. It holds counts, documentation-only rows and
 # the names of the crawl that are no ABL names, and no member that the import dropped.
-count type.documented-reflected 1204
-count type.documented-not-loaded 49
-count type.not-documented 6
+count type.documented-reflected 1230
+count type.documented-not-loaded 23
+count type.not-documented 9
 count type.spelled-as-documented 1
-count type.not-complete 247
-count member.constructor-reflected 1441
-count member.reflected 14490
-count member.enum-value-reflected 713
+count type.not-complete 249
+count member.constructor-reflected 1470
+count member.reflected 14588
+count member.enum-value-reflected 730
 count member.implicit-row-of-an-enum 154
 count member.implicit-row-shared 5
 count member.implicit-parameter-name-differs 2
-count member.docs-only-type-not-loaded 185
-count member.docs-only-newer-docs 20
-count member.docs-parameter-without-a-name 20
-count crawl.name-dropped 1
+count member.docs-only-type-not-loaded 104
+count member.docs-only-newer-docs 23
+count member.docs-parameter-without-a-name 12
+count crawl.name-dropped 0
 count accessor.private-written-as-none 516
 count accessor.package-protected-written-as-protected 8
 count type-ref.nested-argument-reduced 4
 count crawl.supertype-not-valid-for-its-kind 6
-count crawl.supertype-outside-the-catalog 19
+count crawl.supertype-outside-the-catalog 6
+count type.reflected-on-another-installation 29
+docs-only member.docs-only-newer-docs Progress.Data.BindingSource Position
+docs-only member.docs-only-newer-docs Progress.Data.BindingSource PositionChanged
+docs-only member.docs-only-newer-docs Progress.Data.SortRequestEventArgs BufferHdl
 docs-only member.docs-only-newer-docs Progress.Database.VSTTableId StatBaseId
 docs-only member.docs-only-newer-docs Progress.Lang.Class GetAnnotation
 docs-only member.docs-only-newer-docs Progress.Lang.Class GetAnnotations
@@ -131,88 +135,6 @@ docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAP
 docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter MarkRequiredFields
 docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter OpenAPI31ServiceWriter
 docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI32ServiceWriter OpenAPI32ServiceWriter
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AfterFetchNextBatch
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AllowEdit
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AllowNew
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AllowRemove
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Assign
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AutoSort
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AutoSync
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AutoUpdate
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Batching
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource BeforeFetchNextBatch
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource BindingSource
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource CancelCreateRow
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildAllowEdit
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildAllowNew
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildAllowRemove
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildInputValue
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Count
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource CreateRow
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Dispose
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Handle
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource InputValue
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource MapNullToEmptyString
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource MaxDataGuess
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource NewRow
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource OffEnd
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Position
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource PositionChanged
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Refresh
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource RefreshAll
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource RowModified
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource SetFields
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource SortRequest
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource SyncToSelectedRow
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource TableSchema
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Tag
-docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource UseFullFieldNames
-docs-only member.docs-only-type-not-loaded Progress.Data.CancelCreateRowEventArgs BandIndex
-docs-only member.docs-only-type-not-loaded Progress.Data.CancelCreateRowEventArgs BufferHdl
-docs-only member.docs-only-type-not-loaded Progress.Data.CancelCreateRowEventArgs BufferName
-docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs BandIndex
-docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs BufferHdl
-docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs BufferName
-docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs Created
-docs-only member.docs-only-type-not-loaded Progress.Data.OffEndEventArgs RowsAdded
-docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs ArrayIndex
-docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs Ascending
-docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs BufferHdl
-docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs FieldIndex
-docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs FieldName
-docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs Sorted
-docs-only member.docs-only-type-not-loaded Progress.Util.DateTimeHelper Create
-docs-only member.docs-only-type-not-loaded Progress.Util.DecimalHelper Create
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Add
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper And
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper AreEqual
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper AreNotEqual
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Complement
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsGreater
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsGreaterOrEqual
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsLess
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsLessOrEqual
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Or
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Subtract
-docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Xor
-docs-only member.docs-only-type-not-loaded Progress.Util.ResourceHelper Load
-docs-only member.docs-only-type-not-loaded Progress.Util.StringHelper Create
-docs-only member.docs-only-type-not-loaded Progress.Util.TypeHelper GetType
-docs-only member.docs-only-type-not-loaded Progress.Windows.Form DisposeDialogOnClose
-docs-only member.docs-only-type-not-loaded Progress.Windows.Form Form
-docs-only member.docs-only-type-not-loaded Progress.Windows.Form NextForm
-docs-only member.docs-only-type-not-loaded Progress.Windows.Form PrevForm
-docs-only member.docs-only-type-not-loaded Progress.Windows.Form ProWinHandle
-docs-only member.docs-only-type-not-loaded Progress.Windows.FormProxy NextForm
-docs-only member.docs-only-type-not-loaded Progress.Windows.FormProxy PrevForm
-docs-only member.docs-only-type-not-loaded Progress.Windows.FormProxy ProWinHandle
-docs-only member.docs-only-type-not-loaded Progress.Windows.IForm NextForm
-docs-only member.docs-only-type-not-loaded Progress.Windows.IForm PrevForm
-docs-only member.docs-only-type-not-loaded Progress.Windows.IForm ProWinHandle
-docs-only member.docs-only-type-not-loaded Progress.Windows.MDIChildForm EmbeddedWindow
 docs-only member.docs-only-type-not-loaded Progress.Windows.OERadForm OERadForm
 docs-only member.docs-only-type-not-loaded Progress.Windows.OERadRibbonForm OERadRibbonForm
 docs-only member.docs-only-type-not-loaded Progress.Windows.OEShapedForm OEShapedForm
-docs-only member.docs-only-type-not-loaded Progress.Windows.UserControl UserControl
-docs-only member.docs-only-type-not-loaded Progress.Windows.WindowContainer EmbeddedWindow
-dropped-crawl-name Progress.Data.BindingSource constructor "\"table1.field1, table1.field2, table2.field1, table1.field3\""

@@ -16,51 +16,53 @@ The data comes from the reflected catalog (`resources/progress_builtin_reflected
 
 ## The counts
 
-Measured on the shipped blob, which is the join of the reflection of OpenEdge 12.8.9 (1,259 types in the file, 1,210 that load) and the crawl of the documentation (1,253 documented types). `resources/progress_builtin_join.txt` holds the counts of the join, and the blob gives the rest. The draft of this note counted on an earlier dump (1,204 types that load): the real catalog has more member rows, because every overload of a name and every protected member is in it.
+Measured on the shipped blob, which is the join of the reflection of OpenEdge 12.8.9 and of the types that only the GUI for .NET client loads (1,262 types in the file, 1,239 that load) and the crawl of the documentation (1,253 documented types). `resources/progress_builtin_join.txt` holds the counts of the join, and the blob gives the rest. The draft of this note counted on an earlier dump (1,204 types that load): the real catalog has more member rows, because every overload of a name and every protected member is in it.
 
 | Fact | Count |
 | --- | --- |
-| Types: 1,204 documented and loaded, 49 documented and not loaded, 6 loaded and not documented | 1,259 |
-| Types that are `complete` | 1,012 (247 are not) |
-| Types that `can_new` | 727 |
-| Member rows (methods, properties, events, variables, constructors, enum values, documentation-only rows) | 16,854 |
-| of which constructors | 1,455 (1,441 reflected, 14 from a page) |
-| of which enum values | 713 |
-| of which documentation-only rows | 205 (185 of the types that do not load, 20 of the newer documentation) |
+| Types: 1,230 documented and loaded, 23 documented and not loaded, 9 loaded and not documented | 1,262 |
+| Types that are `complete` | 1,013 (249 are not) |
+| Types that `can_new` | 738 |
+| Member rows (methods, properties, events, variables, constructors, enum values, documentation-only rows) | 16,920 |
+| of which constructors | 1,481 (1,470 reflected, 11 from a page) |
+| of which enum values | 730 |
+| of which documentation-only rows | 127 (104 of the types that do not load, 23 of the newer documentation) |
 | of which implicit enum rows (shared) | 5 |
-| Distinct member names, folded | 4,376 (59,173 bytes of text) |
+| Distinct member names, folded | 4,390 (59,345 bytes of text) |
 | Buckets of the name table | 841, with 842 start entries (the longest bucket has 430 names) |
-| Parameters in all signatures | 14,183 |
-| Distinct parameter lists | 2,677 that are not empty, with 4,927 parameters |
-| Strings of the string pool: the 1,259 type names first, then the other strings | 2,927 (64,368 bytes) |
-| Distinct type references | 570 |
+| Parameters in all signatures | 14,306 |
+| Distinct parameter lists | 2,719 that are not empty, with 5,047 parameters |
+| Strings of the string pool: the 1,262 type names first, then the other strings | 2,971 (64,848 bytes) |
+| Distinct type references | 596 |
 | Generic instances in a signature | 15 |
-| Entries of the flattened surfaces (`Progress.Lang.Object` and the enum rows kept as shared tails) | 67,850 (mean 54, median 16 for each type, at most 603) |
-| Supertypes of a type, transitive | 3,814 entries, mean 3.0, at most 11 |
+| Entries of the flattened surfaces (`Progress.Lang.Object` and the enum rows kept as shared tails) | 67,893 (mean 54, median 16 for each type, at most 603) |
+| Supertypes of a type, transitive | 3,818 entries, mean 3.0, at most 11 |
 | Fixed extents | 6 distinct references (largest `EXTENT 128`) |
 
 ## The join
 
 The codegen step `builtin-catalog-table` (`crates/oxabl_codegen/src/builtin_join/`) reads `resources/progress_builtin_reflected.json` and the crawl `resources/progress_builtin_classes.json`, joins them into one model (`oxabl_codegen::builtin_blob::CatalogModel`), and writes the model as the blob with the writer of "The writer". It also writes the report `resources/progress_builtin_join.txt`. The rule is in the data, not in a list of names: each case below is one branch of the join and one test with a synthetic catalog and crawl (`crates/oxabl_codegen/tests/builtin_join.rs`). The counts are from the committed report.
 
-**Reflection wins for every fact**: the signature, the modes, the extents, the access, the flags, the kind and the supertypes of a type that loads. The crawl gives the page and its form, the names of the type parameters, and the documentation-only rows. The join reads the reflected file strictly: an unknown key, another format, a type or a word that it does not know, or a release that is not of the version is an error and writes no file.
+**Reflection wins for every fact**: the signature, the modes, the extents, the access, the flags, the kind and the supertypes of a type that loads. The crawl gives the page and its form, the names of the type parameters, and the documentation-only rows. The join reads the reflected file strictly: an unknown key, another format, a type or a word that it does not know, a source that the file does not declare, or a release that is not of the version is an error and writes no file. A .NET type (a name that starts with `System.`) is the exception: a signature keeps its name, and as a supertype it sets `external_supertype`. The data types that the ABL has only for .NET signatures (`DOUBLE`, `FLOAT`, `UNSIGNED-INT` and the others) are written the same way, as names outside the table.
 
 | Case | Outcome | Count |
 | --- | --- | --- |
-| A documented type that loads | A type row, `documented`, `reflected`, with its page and its reflected members. | 1,204 |
-| A documented type that does not load | A type row, not `reflected`, not `complete`. Its members are documentation-only rows from the crawl. Its parent and interfaces come from the page, and only a name that is in the catalog and of the right kind is kept (a parent is a class, an interface of a type is an interface): a name that is not in the catalog (a .NET type) sets `external_supertype`. | 49 (185 rows; 19 names outside the catalog; 6 of the wrong kind) |
-| A type that loads and no page documents | A type row, not `documented`, with no member, and not `complete`. `unwritten_members` is set. | 6 |
-| A reflected member | Written, with its reflected signature. Every reflected overload of a name is written. The import already dropped each member that no page lists (see `builtin-catalog.md`, "The filter"). | 14,490 |
-| A reflected constructor | Written, named with the simple name of its type. | 1,441 |
-| A reflected enum value | Written with its number. | 713 |
+| A documented type that loads | A type row, `documented`, `reflected`, with its page and its reflected members. | 1,230 |
+| A documented type that does not load | A type row, not `reflected`, not `complete`. Its members are documentation-only rows from the crawl. Its parent and interfaces come from the page, and only a name that is in the catalog and of the right kind is kept (a parent is a class, an interface of a type is an interface): a name that is not in the catalog (a .NET type) sets `external_supertype`. | 23 (104 rows; 6 names outside the catalog; 6 of the wrong kind) |
+| A type that loads and no page documents | A type row, not `documented`, with no member, and not `complete`. `unwritten_members` is set. | 9 |
+| A reflected type with a .NET supertype | The .NET type is not a parent or an interface of the row, and `external_supertype` is set, so the type and the types below it are not `complete`. A .NET enum needs no implicit enum row. | see the next row |
+| A type from another installation (`source`) | As any reflected type. | 29 |
+| A reflected member | Written, with its reflected signature. Every reflected overload of a name is written. The import already dropped each member that no page lists (see `builtin-catalog.md`, "The filter"). | 14,588 |
+| A reflected constructor | Written, named with the simple name of its type. | 1,470 |
+| A reflected enum value | Written with its number. | 730 |
 | `GetEnum` of an enum, `SetFlag`, `UnsetFlag` and `ToggleFlag` of a flags enum | One shared set of implicit rows with the type `Self` (see "Surfaces"), on `Progress.Lang.Enum` and `Progress.Lang.FlagsEnum`. The join refuses a catalog where an enum has other rows than the shared set. The parameter name is not compared: two flags enums name it `flags` and the others `flag`. | 154 rows of enums, 5 shared, 2 names that differ |
-| A documented type of documentation that is newer than the runtime, and a documented method, property or event with no member of that name on the type or a supertype | A documentation-only row, and the type is not `complete`. A page of the API reference (12.8, the version of the runtime) never gives such a row: a member that it lists and the runtime lacks is private or package at runtime, and the committed catalog does not hold the names of such members. A page of the ABL Reference (13.1) gives them. | 20 (19 annotation methods and one property of `Progress.Database.VSTTableId`) |
-| A crawl member whose name is not an ABL name | Not written, and its name is listed in the report. | 1 |
+| A documented type of documentation that is newer than the runtime, and a documented method, property or event with no member of that name on the type or a supertype | A documentation-only row, and the type is not `complete`. A page of the API reference (12.8, the version of the runtime) never gives such a row: a member that it lists and the runtime lacks is private or package at runtime, and the committed catalog does not hold the names of such members. A page of the ABL Reference (13.1) gives them. | 23 (19 annotation methods, one property of `Progress.Database.VSTTableId`, and 3 members of two `Progress.Data` types that the GUI client does not declare) |
+| A crawl member whose name is not an ABL name | Not written, and its name is listed in the report. | 0 |
 | A getter or a setter that is private or package-private | The format holds public, protected or none, so it is none. A package-protected one is protected. | 516 and 8 |
 | A generic instance inside the argument of another | The format holds no instance in an instance, so the inner one keeps its generic type and loses its arguments. | 4 |
 | A page of a type | The form is none, `-class`, `-interface`, `-enumeration` or `-enumeration-class`; the join refuses a page of another name or suffix. The documented spelling of the type is the one the blob keeps. | 1,253 (1 spelling differs) |
 
-`unwritten_members` has one source, the `complete` flag of the reflected file, which is false for a type when it or a supertype lost a member. The join sets `unwritten_members` for a type that no page documents, and for a documented type that is not `complete` while every direct supertype is. For a type that has an incomplete supertype it stays false: the blob shows `complete` false either way. 247 types are not `complete`.
+`unwritten_members` has one source, the `complete` flag of the reflected file, which is false for a type when it or a supertype lost a member. The join sets `unwritten_members` for a type that no page documents, and for a documented type that is not `complete` while every direct supertype is. For a type that has an incomplete supertype it stays false: the blob shows `complete` false either way. 249 types are not `complete`.
 
 The report lists the count of each case in the table above and of the cases that follow from it, then one sorted line for each documentation-only row (`docs-only <outcome> <type> <member>`), then one sorted line for each crawl name that is not an ABL name (`dropped-crawl-name <type> <list> "<text>"`, cut to 60 characters). A member that the import did not write appears nowhere in it: the repository never holds the name of a member that no documentation page lists, or of a member that is private or package at runtime. `Grammar drift` writes the blob and the report again and fails on a difference. So a new crawl or a new reflection shows its effect on the shipped surface in the diff of the pull request. There is no reasons file: no entry is written by hand.
 
@@ -80,11 +82,11 @@ The table is one byte string, `crates/oxabl_semantic/src/builtin_catalog.bin`, w
 | Columns as Rust integer array literals | about 580 KB | about 120 KB | 0.18 s | 110 | Needs a second form for a file |
 | One blob of columns, `include_bytes!` (the draft estimate) | about 580 KB | about 120 to 135 KB | 0.03 s | 110 | The same bytes; validation 0.9 M for the 222 KB of the surface and name columns (measured), about 2 M for the whole blob (estimated) |
 | The first blob of columns (two-column surfaces, hash table of names) | 693,652 bytes | 206,397 bytes | not measured again | 164 (the bench harness) | The same bytes; 10.1 M |
-| **One blob of columns, `include_bytes!` (the shipped blob, measured)** | **540,732 bytes** | **148,869 bytes** | not measured again | see "Cost" | The same bytes; see "Cost" |
+| **One blob of columns, `include_bytes!` (the shipped blob, measured)** | **543,388 bytes** | **145,925 bytes** | not measured again | see "Cost" | The same bytes; see "Cost" |
 
 The compile times are `rustc --crate-type=lib` of a file that holds only the table, on a machine with a load of 6, the best of two runs. The instruction counts are callgrind counts of a probe over the real columns (see "Cost").
 
-The draft estimated the blob at about 580 KB raw and 120 to 135 KB gzip, from a dump with 13,682 member rows and 47,325 surface entries. The real catalog has 16,854 member rows and 67,843 surface entries, and the first blob was 693,652 bytes raw and 206,397 bytes gzip (`gzip -9`). The final format has 540,732 bytes raw and 148,869 bytes gzip (see "Size"). It is smaller than the table of `master` raw (about 0.54 MB against about 1.15 MB), and it is the only form that a cache file can hold with no second reader. Its gzip size is about 53 KB more than the 96 KB of the lines of `master`, because it holds about twice the facts (modes, access, constructors, enum values, every overload) and flattened surfaces. The table of `master` also needs its rows, which the 96 KB does not count.
+The draft estimated the blob at about 580 KB raw and 120 to 135 KB gzip, from a dump with 13,682 member rows and 47,325 surface entries. The real catalog has 16,920 member rows and 67,893 surface entries, and the first blob was 693,652 bytes raw and 206,397 bytes gzip (`gzip -9`). The final format has 540,732 bytes raw and 148,869 bytes gzip (see "Size"). It is smaller than the table of `master` raw (about 0.54 MB against about 1.15 MB), and it is the only form that a cache file can hold with no second reader. Its gzip size is about 53 KB more than the 96 KB of the lines of `master`, because it holds about twice the facts (modes, access, constructors, enum values, every overload) and flattened surfaces. The table of `master` also needs its rows, which the 96 KB does not count.
 
 ### Bytes and ids
 
@@ -129,7 +131,7 @@ One record for each type, as columns (`n_types`). A start column (`..._START`) h
 
 | Column | Width | Holds |
 | --- | --- | --- |
-| `TYPE_FLAGS` | `u16` | bits 0 and 1 the kind (class 0, interface 1, enum 2), 2 `abstract`, 3 `final`, 4 `flags_enum`, 5 `generic`, 6 `documented`, 7 `reflected`, 8 `can_new`, 9 `complete`, 10 to 12 the page form (0 to 4); bits 13 to 15 are zero |
+| `TYPE_FLAGS` | `u16` | bits 0 and 1 the kind (class 0, interface 1, enum 2), 2 `abstract`, 3 `final`, 4 `flags_enum`, 5 `generic`, 6 `documented`, 7 `reflected`, 8 `can_new`, 9 `complete`, 10 to 12 the page form (0 to 4), 13 a direct supertype outside the table; bits 14 and 15 are zero |
 | `TYPE_PARENT` | `u16` | the parent type, or none (`Progress.Lang.Object`, an interface) |
 | `TYPE_IFACE_START`, `IFACE` | `u16`, `u16` | the interfaces it implements or extends |
 | `TYPE_MEMBER_START` | `u16` (planar) | its own member rows (CSR into the member columns) |
@@ -162,11 +164,11 @@ The rows of a type are its constructors, then its enum values, then its other me
 
 | Column | Width | Holds |
 | --- | --- | --- |
-| `PARAM_LIST_START` | `u16` (planar) | CSR into the parameter columns: 2,677 distinct lists that are not empty share 4,927 rows (14,183 parameters before the sharing). The writer stores a list once. |
+| `PARAM_LIST_START` | `u16` (planar) | CSR into the parameter columns: 2,719 distinct lists that are not empty share 5,047 rows (14,306 parameters before the sharing). The writer stores a list once. |
 | `PARAM_NAME` | `u16` | the string id of the name |
 | `PARAM_TYPE` | `u16` | the type reference |
 | `PARAM_MODE` | `u8` | bits 0 and 1 the direction (input 0, output 1, input-output 2, none 3 for `BUFFER`), 2 `append`, 3 `bind`, 4 `by_reference` |
-| `TYPE_REF` | `u32` | the 570 distinct type references |
+| `TYPE_REF` | `u32` | the 596 distinct type references |
 | `GENERIC_START`, `GENERIC_BASE`, `GENERIC_ARG` | `u16` | the 15 generic instances: a base type and its argument references |
 
 A type reference is a `u32`: bits 0 to 3 the kind (`Void`, `Primitive`, `Class`, `TypeParam`, `GenericInstance`, `External`, `Shape`, `Any`, `Self`, `Unknown`), bits 4 and 5 the extent (scalar, indeterminate, fixed), bits 6 to 13 a fixed extent (1 to 255; the writer refuses a larger one), bits 14 to 29 the payload (the primitive, the type id, the parameter index, the instance id, the string id, the shape). Bits 30 and 31 are zero. Only a primitive, a class, a type parameter, a generic instance and an external type have an extent. An argument of a generic instance is not an instance, so the reader walks no cycle. A `BUFFER` parameter has the direction none and the type `Shape(Buffer)`, and no other parameter has the direction none. `pack_ref` and `unpack_ref` in `format.rs` are the one definition of the bits.
@@ -175,11 +177,11 @@ A type reference is a `u32`: bits 0 to 3 the kind (`Void`, `Primitive`, `Class`,
 
 | Column | Width | Holds |
 | --- | --- | --- |
-| `MNAME_START`, `MNAME_POOL` | `u32` (planar), bytes | the 4,376 member names, as the documentation spells them (the first row in the order of the types and of the rows spells a name that two rows spell in different cases), sorted by folded text |
+| `MNAME_START`, `MNAME_POOL` | `u32` (planar), bytes | the 4,390 member names, as the documentation spells them (the first row in the order of the types and of the rows spells a name that two rows spell in different cases), sorted by folded text |
 | `MNAME_BUCKET` | `u16` | 842 start entries: the member names that start with two letters of the same classes are a run of the sorted names, and a bucket is two entries of this column. The class of a byte, folded, is one of 29, in the order of the bytes: no byte, a byte below `a`, each of the 26 letters, a byte above `z` (`name_bucket`). The bucket of a name is the class of its first byte times 29 plus the class of its second. The names are sorted by their folded text, so the buckets are in order, and the writer writes the first name of each (the last entry is the count of names). 184 buckets have a name; the longest has 430 (`Get...`). |
 | `STR_START`, `STR_POOL` | `u32` (planar), bytes | the strings: the names of the types (the first strings, one for each type), the names of the parameters, the names of the type parameters and the external types |
 
-A name of the source reaches a member name id once for each name of a file (see "The resolve pass"), and a type name reaches a type id once for each spelling. The shipped catalog answers both with a hash table that its first call (`Catalog::shipped`) makes, once for the process (`builtin/lookup.rs`): the table of the 1,259 type names has 4,096 slots (8 KB) and the table of the 4,376 member names 8,192 (16 KB: three slots for each two names, so a third of the slots at least stay empty; a lookup is about one for each name of a file, and the smaller table costs no measured instruction). A slot holds the id plus one, or 0. The hash reads the key eight bytes at a time with bit 5 of each byte set, so a text hashes alike in any case, and a lookup compares the text of about one name, a word at a time, with the bytes of a word folded only when the two words differ. The blob holds no table, because a table of hashes does not compress (the hash table of the first format was 9.9 KB of gzip), and `decode` allocates nothing. A catalog that `decode` made (a cache file, a test) has no table: it finds a member name with the bucket of its first two bytes and a binary search of the bucket, and a type with a binary search of the sorted names. The key is at most 64 bytes for a member name and 128 for a type name; the writer and the validation refuse a longer name. A unit test compares the two lookups for every name of the shipped catalog, in three cases and with near misses.
+A name of the source reaches a member name id once for each name of a file (see "The resolve pass"), and a type name reaches a type id once for each spelling. The shipped catalog answers both with a hash table that its first call (`Catalog::shipped`) makes, once for the process (`builtin/lookup.rs`): the table of the 1,259 type names has 4,096 slots (8 KB) and the table of the 4,390 member names 8,192 (16 KB: three slots for each two names, so a third of the slots at least stay empty; a lookup is about one for each name of a file, and the smaller table costs no measured instruction). A slot holds the id plus one, or 0. The hash reads the key eight bytes at a time with bit 5 of each byte set, so a text hashes alike in any case, and a lookup compares the text of about one name, a word at a time, with the bytes of a word folded only when the two words differ. The blob holds no table, because a table of hashes does not compress (the hash table of the first format was 9.9 KB of gzip), and `decode` allocates nothing. A catalog that `decode` made (a cache file, a test) has no table: it finds a member name with the bucket of its first two bytes and a binary search of the bucket, and a type with a binary search of the sorted names. The key is at most 64 bytes for a member name and 128 for a type name; the writer and the validation refuse a longer name. A unit test compares the two lookups for every name of the shipped catalog, in three cases and with near misses.
 
 ### Surfaces
 
@@ -415,7 +417,7 @@ The second performance pass measured the same reads with `semantic-probe --catal
 | Each parameter of a member row (`MemberView::params`) | 288 | 165 |
 | The first call of `Catalog::shipped()`, once | 7,801 | about 680,000 |
 
-`type_named` and `member_name` read the hash tables of the shipped catalog (see "Names"): the key is hashed eight bytes at a time and one name is compared. A type reference of the shipped catalog is read from a table of the 570 references decoded once (4.5 KB), so the read of a type is one load. Every column that a read uses is a typed slice of the catalog, and a planar column its two planes, so a read does not look up the column or test its layout. The first call of `Catalog::shipped()` makes the three tables and decodes the starts of the pools of text (most of it is the hash of the 4,376 member names), once for the process, so no read allocates after it: 629 K instructions and 43 KB (8 KB and 16 KB of slots, 4.5 KB of type references, 15 KB of starts). `members_named` did not move: its cost is the binary search of the surface of the type, which is planar (see "Surfaces").
+`type_named` and `member_name` read the hash tables of the shipped catalog (see "Names"): the key is hashed eight bytes at a time and one name is compared. A type reference of the shipped catalog is read from a table of the 596 references decoded once (4.5 KB), so the read of a type is one load. Every column that a read uses is a typed slice of the catalog, and a planar column its two planes, so a read does not look up the column or test its layout. The first call of `Catalog::shipped()` makes the three tables and decodes the starts of the pools of text (most of it is the hash of the 4,390 member names), once for the process, so no read allocates after it: 629 K instructions and 43 KB (8 KB and 16 KB of slots, 4.5 KB of type references, 15 KB of starts). `members_named` did not move: its cost is the binary search of the surface of the type, which is planar (see "Surfaces").
 
 The gate of the steps note, the warm probe `semantic-probe` (the pass only, one warm-up pass first), on the branch after the resolve work of step 13, with the first format and with the final format (instructions of `resolve_pass`; the allocations and their bytes did not move in any fixture):
 

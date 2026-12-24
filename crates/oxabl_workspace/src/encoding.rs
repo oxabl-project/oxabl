@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use encoding_rs::Encoding;
+use oxabl_common::test_tally;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaGenerator;
 use schemars::schema::{
@@ -847,6 +848,7 @@ impl SourceDecoding {
 
     /// Read and decode the file at `path`.
     pub fn read_file(&self, path: &Path) -> io::Result<DecodedSource> {
+        test_tally::count_path(path, test_tally::FILE_READ);
         self.decode(std::fs::read(path)?)
     }
 }

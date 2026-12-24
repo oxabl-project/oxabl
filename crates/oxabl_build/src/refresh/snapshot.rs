@@ -3,6 +3,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use oxabl_common::test_tally;
 use oxabl_workspace::{EncodedFileSystem, FileSystem, SourceDecoding};
 
 use super::probe::{directory_hash, unreadable_hash};
@@ -112,6 +113,7 @@ impl SnapshotFs {
     /// The raw bytes of `path` and their hash, compared with what is known,
     /// and whether this read is the first one of `path` in this refresh.
     fn read_bytes(&self, path: &Path) -> io::Result<(Vec<u8>, [u8; 32], bool)> {
+        test_tally::count_path(path, test_tally::FILE_READ);
         let mut file = std::fs::File::open(path)?;
         let mut bytes = Vec::with_capacity(file.metadata()?.len() as usize);
         file.read_to_end(&mut bytes)?;

@@ -22,6 +22,8 @@ pub static SYSTEM_HANDLES: &[&str] = &[
     "active-window",
     "default-window",
     "active-form",
+    "mouse",
+    "text-cursor",
     "focus",
     "clipboard",
     // FILE-INFO system handle
@@ -39,6 +41,10 @@ pub static SYSTEM_HANDLES: &[&str] = &[
     "termina",
     // Web / COM
     "web-context",
+    "web-con", // shortest spelling that 12.8.9 takes
+    "web-cont",
+    "web-conte",
+    "web-contex",
     "com-self",
     // Tooling handles
     "debugger",

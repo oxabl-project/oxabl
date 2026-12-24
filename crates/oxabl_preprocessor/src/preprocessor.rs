@@ -3003,6 +3003,16 @@ impl ProcessContext<'_> {
         // Parse the include name (first token before space or &)
         let include_name = parse_include_name(inner);
 
+        // A reference whose text expands to nothing is no include.
+        if inner.is_empty() {
+            if self.reads_unknown(raw_inner) {
+                self.knowledge.all_uncertain = true;
+                self.missed_expansion = true;
+            }
+            self.elide(ElidedKind::Include, site);
+            return;
+        }
+
         // The compiler reads the end of the reference in the
         // filled text. A value with an unbalanced `}` ends
         // it early (the text after it is code), and a value
@@ -3207,8 +3217,11 @@ impl ProcessContext<'_> {
         // Parse include arguments
         let args = parse_include_args(inner, include_name);
 
-        // Resolve the include file path
-        let resolved = self.fs.resolve_include(self.include_paths, include_name);
+        // Resolve the include file path. An empty name, as in `{ }` with an
+        // empty value, names no file, not the include directory.
+        let resolved = (!include_name.is_empty())
+            .then(|| self.fs.resolve_include(self.include_paths, include_name))
+            .flatten();
         let path = match resolved {
             Some(p) => p,
             None => {

@@ -798,7 +798,14 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         StatementKind::CreateWidgetPool { name, .. }
         | StatementKind::DeleteWidgetPool { name, .. } => walk_opt(v, p, *name),
         StatementKind::Return(expression) => walk_opt(v, p, *expression),
-        StatementKind::Display { items, .. } => {
+        StatementKind::Display {
+            items,
+            widget_options,
+            ..
+        } => {
+            for &option in p.exprs(*widget_options) {
+                walk_expression(v, p, option);
+            }
             for item in items {
                 walk_expression(v, p, item.expression);
                 walk_opt(v, p, item.when_condition);
@@ -996,7 +1003,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         }
         StatementKind::TriggerProcedure(def) => {
             for parameter in [&def.new_value, &def.old_value_param].into_iter().flatten() {
-                walk_data_type(v, p, &parameter.data_type);
+                walk_type_source(v, p, &parameter.type_source);
             }
         }
         StatementKind::DefineBuffer { .. }

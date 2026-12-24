@@ -11,7 +11,8 @@ cargo run -p oxabl_codegen -- kind     # Writes kind.rs (enum, `Kind::ALL` + key
 cargo run -p oxabl_codegen -- atoms    # Writes build.rs (complete file)
 cargo run -p oxabl_codegen -- callable # Writes callable.rs (is_callable_kind)
 cargo run -p oxabl_codegen -- builtins # Writes builtins.rs (built-in function registry)
-cargo run -p oxabl_codegen -- reserved # Writes reserved.rs (official reserved words a schema name cannot use)
+cargo run -p oxabl_codegen -- reserved # Writes reserved.rs (the words the compiler refuses as a name)
+DLC=/path/to/dlc scripts/gen-reserved-names.sh # Rewrites resources/abl_compiler_names.txt with an OpenEdge compiler; then run `reserved`
 cargo run -p oxabl_codegen -- grammar  # Writes the VS Code extension's TextMate grammars: abl.tmLanguage.json and df.tmLanguage.json
 cargo run -p oxabl_codegen -- keyword-docs # Writes keyword_docs.rs (hover's statement and function docs)
 cargo run -p oxabl_codegen -- snippets # Writes completion/snippets.rs (the server's snippets, from clients/vscode/snippets/abl.json)
@@ -22,6 +23,8 @@ cargo run -p oxabl_codegen -- handles # Crawls the handle pages of the ABL Refer
 # Show statistics without writing files
 cargo run -p oxabl_codegen -- summary
 ```
+
+The compiler is asked about the keyword spellings of the lexer, the keyword list, the titles of the keyword index and `resources/abl_name_candidates.txt`, so it judges only words that one of them holds. Add a word that the compiler refuses and no other list holds to `abl_name_candidates.txt`.
 
 Generated files are written directly to their target locations and include a "DO NOT EDIT" header. The CI job `Grammar drift` also regenerates `crates/oxabl_lexer/src/reserved.rs`, `crates/oxabl_pipeline/src/keyword_docs.rs`, `crates/oxabl_pipeline/src/completion/snippets.rs`, `crates/oxabl_pipeline/src/handle_table.rs`, `crates/oxabl_semantic/src/builtin_catalog.bin` and `resources/progress_builtin_join.txt` and fails when a committed file is not the generated one. A change of `clients/vscode/snippets/abl.json` therefore needs `cargo run -p oxabl_codegen -- snippets` in the same change.
 

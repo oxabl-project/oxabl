@@ -310,6 +310,9 @@ bitflags! {
         /// The buffer that a `FOR` statement declares for a schema table: its
         /// name stands for the table, so each use of it is a use of the table.
         const DEFAULT_RECORD = 1 << 24;
+        /// A value that the header of `TRIGGER PROCEDURE FOR ASSIGN` names. The
+        /// event fixes the header, so never using the value is not a defect.
+        const TRIGGER_VALUE = 1 << 25;
     }
 }
 

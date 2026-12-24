@@ -252,3 +252,49 @@ fn a_type_the_catalog_does_not_know_whole_gives_no_finding() {
         assert_findings(&report, "LINT0001", vec![]);
     }
 }
+
+/// Uses of members that a type of the GUI for .NET client gets from its .NET base types, which
+/// the catalog does not hold, and values that reach those base types.
+const NET_MEMBERS: &str = "DEFINE VARIABLE oForm AS Progress.Windows.Form NO-UNDO.\n\
+    DEFINE VARIABLE oMine AS MyForm NO-UNDO.\n\
+    DEFINE VARIABLE oSource AS Progress.Data.BindingSource NO-UNDO.\n\
+    DEFINE VARIABLE oControl AS System.Windows.Forms.Control NO-UNDO.\n\
+    DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+    DEFINE VARIABLE iWide AS INTEGER NO-UNDO.\n\
+    oForm = NEW Progress.Windows.Form().\n\
+    oForm:Text = \"a\".\n\
+    oForm:Show().\n\
+    oForm:NotAMember(1, 2).\n\
+    iWide = oForm:Width.\n\
+    oMine = NEW MyForm().\n\
+    oMine:Go().\n\
+    oMine:ShowDialog().\n\
+    oForm = oMine.\n\
+    oControl = oForm.\n\
+    oForm:Controls:Add(oControl).\n\
+    oSource = NEW Progress.Data.BindingSource().\n\
+    oSource:NotAMember = 3.\n\
+    oErr = oSource.\n\
+    iWide = Progress.Util.EnumHelper:NotAMember(1).\n\
+    MESSAGE iWide oErr.\n";
+
+const NET_SUBCLASS: &str = "CLASS MyForm INHERITS Progress.Windows.Form:\n\
+    METHOD PUBLIC VOID Go():\n\
+    THIS-OBJECT:Text = \"x\".\n\
+    SUPER:NotAMember(1).\n\
+    ResumeLayout(FALSE).\n\
+    END METHOD.\n\
+    END CLASS.\n";
+
+#[test]
+fn the_members_of_a_net_base_type_give_no_finding() {
+    let ws = Workspace::new(Some(CONFIG));
+    ws.write("MyForm.cls", NET_SUBCLASS);
+    ws.write("net.p", NET_MEMBERS);
+    for file in ["net.p", "MyForm.cls"] {
+        let report = check(&ws, file);
+        assert_lint0004(&report, vec![]);
+        assert_findings(&report, "LINT0001", vec![]);
+        assert_findings(&report, "SEM0004", vec![]);
+    }
+}

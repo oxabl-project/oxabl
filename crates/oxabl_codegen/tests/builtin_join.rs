@@ -909,7 +909,7 @@ fn the_join_refuses_what_it_cannot_say_exactly() {
         }),
         ("a word that no primitive has", |w| {
             let ty = w.reflected_mut(OBJECT);
-            push(ty, "methods", method("Peek", "UNSIGNED-BYTE", vec![]));
+            push(ty, "methods", method("Peek", "UNSIGNED-NIBBLE", vec![]));
         }),
         ("a page of another suffix", |w| {
             w.crawl["Progress.Lang.Object"]["page"] =
@@ -1019,4 +1019,83 @@ fn the_kind_of_a_row_is_kept() {
         .next()
         .expect("a row");
     assert_eq!(catalog.member(found).kind(), BuiltinMemberKind::Variable);
+}
+
+fn net_type(name: &str, kind: &str, superclass: &str) -> Value {
+    let mut ty = loaded(name, kind);
+    set(&mut ty, "inherits", json!(superclass));
+    set(&mut ty, "complete", json!(false));
+    ty
+}
+
+#[test]
+fn a_reflected_type_with_a_net_supertype_keeps_its_rows_and_is_not_complete() {
+    let mut world = World::new();
+    let mut ty = net_type("Demo.Net", "class", "System.Windows.Forms.Form");
+    set(&mut ty, "implements", json!(["System.IDisposable"]));
+    push(
+        &mut ty,
+        "methods",
+        method(
+            "Show",
+            "System.Type",
+            vec![
+                param("input", "sizes", "System.Int32 EXTENT"),
+                param("input", "ratio", "DOUBLE"),
+            ],
+        ),
+    );
+    world.add(ty, "Demo.Net-class.html");
+    let mut kid = loaded("Demo.Kid", "class");
+    set(&mut kid, "inherits", json!("Demo.Net"));
+    set(&mut kid, "complete", json!(false));
+    world.add(kid, "Demo.Kid-class.html");
+    let built = world.built();
+    let catalog = Catalog::decode(&built.bytes).expect("valid");
+    let net = catalog.ty(type_id(&catalog, "Demo.Net"));
+    assert!(net.is_reflected() && !net.is_complete());
+    assert!(net.has_outside_supertype());
+    assert_eq!(net.parent(), None);
+    assert_eq!(net.interfaces().len(), 0);
+    let kid = catalog.ty(type_id(&catalog, "Demo.Kid"));
+    assert!(!kid.is_complete() && !kid.has_outside_supertype());
+    assert_eq!(
+        signatures(&catalog, "Demo.Net", "Show"),
+        ["METHOD Show(INPUT sizes AS System.Int32 EXTENT, INPUT ratio AS DOUBLE) AS System.Type"]
+    );
+}
+
+#[test]
+fn an_enum_of_dotnet_needs_no_implicit_row() {
+    let mut world = enum_world();
+    let ty = net_type("Demo.Kind", "enum", "System.Enum");
+    world.add(ty, "Demo.Kind-enumeration.html");
+    let built = world.built();
+    let catalog = Catalog::decode(&built.bytes).expect("valid");
+    assert!(!catalog.ty(type_id(&catalog, "Demo.Kind")).is_complete());
+}
+
+#[test]
+fn the_source_of_a_type_is_one_of_the_sources_of_the_file() {
+    let mut world = World::new();
+    let mut ty = loaded("Demo.Gui", "class");
+    set(&mut ty, "inherits", json!(OBJECT));
+    set(&mut ty, "source", json!("windows-gui"));
+    world.add(ty, "Demo.Gui-class.html");
+    world.add_not_loaded(
+        "Demo.Gone",
+        json!({"kind": "class", "package": "Demo", "page": "Demo.Gone-class.html"}),
+    );
+    set(
+        world.reflected_mut("Demo.Gone"),
+        "tried",
+        json!(["windows-gui"]),
+    );
+    let mut file: Value = serde_json::from_str(&world.reflected_text()).expect("JSON");
+    let undeclared = build(&file.to_string(), &world.crawl_text());
+    let why = undeclared.err().expect("an undeclared source").to_string();
+    assert!(why.contains("`windows-gui`"), "{why}");
+    file["sources"] = json!({"windows-gui": {"openedge": "12.8", "proversion": "12.8"}});
+    let built = build(&file.to_string(), &world.crawl_text()).expect("joins");
+    assert_eq!(built.report.count(Case::TypesOfAnotherSource), 1);
 }

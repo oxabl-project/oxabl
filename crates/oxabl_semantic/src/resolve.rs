@@ -339,6 +339,29 @@ fn is_lock_option(word: &str) -> bool {
         || abbreviates("exclusive-lock", "exclusive")
 }
 
+/// Whether `stmt` itself writes the name of a `kind` symbol, so that the name
+/// is judged by `SEM0005`. `member` says that the scope is a class body.
+fn defines_name(stmt: &StatementKind, kind: SymbolKind, flags: SymbolFlags, member: bool) -> bool {
+    // A symbol that only refers to a name has no statement of its own here.
+    match stmt {
+        StatementKind::VariableDeclaration { .. } => kind == SymbolKind::Variable && !member,
+        StatementKind::DefineParameter { .. } => {
+            matches!(kind, SymbolKind::Parameter | SymbolKind::Buffer)
+                && !flags.contains(SymbolFlags::PARAM_TABLE_LIKE)
+        }
+        StatementKind::DefineFrame { .. } => kind == SymbolKind::Frame,
+        StatementKind::DefineTempTable { .. }
+        | StatementKind::DefineBuffer { .. }
+        | StatementKind::DefineStream { .. }
+        | StatementKind::DefineWidget { .. }
+        | StatementKind::DefineEvent { .. }
+        | StatementKind::DefineDataset { .. }
+        | StatementKind::DefineDataSource { .. }
+        | StatementKind::Function { .. } => true,
+        _ => false,
+    }
+}
+
 /// Whether two arm paths sit in different arms of one `&IF`, so only one of
 /// them compiles.
 fn exclusive(a: &ArmPath, b: &ArmPath) -> bool {
@@ -1164,8 +1187,13 @@ impl<'a> Walker<'a> {
                 let oxabl_ast::TriggerProcedureDef {
                     target,
                     referencing,
+                    new_value,
+                    old_value_param,
                     ..
                 } = &**def;
+                for param in new_value.iter().chain(old_value_param) {
+                    self.declare_trigger_value(stmt, scope, param);
+                }
                 // Opens an implicit trigger-procedure scope for the file
                 // body that follows. Currently just records the scope
                 // without lifting the subsequent statements into it —
@@ -1201,6 +1229,37 @@ impl<'a> Walker<'a> {
     // ------------------------------------------------------------------
     // Declaration helpers
     // ------------------------------------------------------------------
+
+    fn declare_trigger_value(
+        &mut self,
+        stmt: &Statement,
+        scope: ScopeId,
+        param: &oxabl_ast::TriggerAssignParam,
+    ) {
+        let data_type = match &param.type_source {
+            TypeSource::Explicit(dt) => {
+                if dt.class_name().is_some() {
+                    self.symbols.mark_has_class_typed_decl();
+                }
+                Some(ResolvedType::from_data_type(dt))
+            }
+            TypeSource::Like { .. } => None,
+        };
+        let flags = SymbolFlags::PARAM_INPUT
+            | SymbolFlags::TRIGGER_VALUE
+            | flag_if(param.no_undo, SymbolFlags::NO_UNDO);
+        let routine = self.tree.var_binding_scope(scope);
+        self.declare(
+            stmt,
+            routine,
+            &param.name,
+            NamespaceId::Values,
+            SymbolKind::Parameter,
+            data_type,
+            flags,
+            None,
+        );
+    }
 
     /// `NEW BUFFER n` and `OLD BUFFER n` are buffers of the target table. A target
     /// that does not resolve declares neither, so a use of one still reports the
@@ -1621,6 +1680,9 @@ impl<'a> Walker<'a> {
         let raw_name = self.ctx.pools.ident(*name);
         let (folded, is_lower) = self.declare_fid(name, raw_name);
         let name_span = VirtualSpan::new(name.span.start, name.span.end);
+        if defines_name(&stmt.kind, kind, flags, self.in_type_body(scope)) {
+            self.report_reserved_name(raw_name, name_span);
+        }
 
         // Duplicate check — same scope + same namespace only. Shadowing
         // across scope boundaries is legal. We check `Scope::get_in`
@@ -1698,6 +1760,42 @@ impl<'a> Walker<'a> {
             self.decl_arms.insert(id, self.arm_path.clone());
         }
         Some(id)
+    }
+
+    fn in_type_body(&self, scope: ScopeId) -> bool {
+        matches!(
+            self.tree.get(scope).kind(),
+            ScopeKind::Class | ScopeKind::Interface
+        )
+    }
+
+    /// `SEM0005`. Silent where the word or its statement can be other text than
+    /// the compiler reads.
+    fn report_reserved_name(&mut self, name: &str, span: VirtualSpan) {
+        if !oxabl_lexer::is_reserved_keyword(name)
+            || self.ctx.parse_recovered
+            || self.text_is_uncertain(span)
+        {
+            return;
+        }
+        self.diagnostics.push(Diagnostic::error(
+            diagnostics::SEM0005,
+            format!("`{name}` is a reserved word of ABL, so it cannot be a name"),
+            resolve_span(self.ctx, span),
+        ));
+    }
+
+    /// Whether the compiler can read other text than this at `span`.
+    fn text_is_uncertain(&self, span: VirtualSpan) -> bool {
+        let chosen = self.ctx.build_choices.is_some_and(|choices| {
+            choices.chosen(span.start) || choices.chosen(span.end.saturating_sub(1))
+        });
+        let first = self.ctx.elided.partition_point(|&at| at < span.start);
+        let touched = self.ctx.elided.get(first).is_some_and(|&at| at <= span.end);
+        chosen
+            || touched
+            || !self.ctx.elided_includes.is_empty()
+            || self.ctx.source_context.is_include_fragment()
     }
 
     /// Keep the parameter modes of a function that writes back an argument, for the calls that
@@ -5080,6 +5178,17 @@ impl<'a> ResolveWalker<'a> {
                 }
                 // The record stays in scope to the end of the file.
                 self.in_unread_record |= !self.ctx.schema_loaded;
+                for param in def.new_value.iter().chain(&def.old_value_param) {
+                    match &param.type_source {
+                        TypeSource::Explicit(dt) => self.note_data_type_at(
+                            dt,
+                            scope,
+                            identifier_span(&param.name),
+                            search_after(param.name.span, stmt.span, self.ctx.source.len()),
+                        ),
+                        TypeSource::Like { source } => self.note_like_source(source, scope, false),
+                    }
+                }
             }
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);
@@ -5126,6 +5235,7 @@ impl<'a> ResolveWalker<'a> {
                 items,
                 except,
                 frame,
+                widget_options,
             } => {
                 if let Some(s) = stream_name {
                     self.resolve_statement_ident(
@@ -5140,6 +5250,9 @@ impl<'a> ResolveWalker<'a> {
                     if let Some(w) = item.when_condition {
                         self.walk_expression(w, scope, AccessMode::Read);
                     }
+                }
+                for &option in self.ctx.pools.exprs(*widget_options) {
+                    self.walk_expression(option, scope, AccessMode::Read);
                 }
                 self.walk_except_fields(items, self.ctx.pools.exprs(*except), scope);
                 if let Some(fr) = frame {
@@ -5917,6 +6030,14 @@ impl<'a> ResolveWalker<'a> {
                     &[NamespaceId::Values, NamespaceId::Buffers],
                     mode,
                 );
+                // `BUFFER t` names a record, wherever it stands.
+                if matches!(
+                    self.references.get(expr.id),
+                    Some(Resolution::Unresolved { .. })
+                ) && self.is_buffer_phrase(expr_id)
+                {
+                    self.soften_record_miss_without_schema(expr.id);
+                }
                 // `THIS-OBJECT` in a class body is a value of that class.
                 if self
                     .ctx
@@ -6401,10 +6522,13 @@ impl<'a> ResolveWalker<'a> {
         ) {
             return false;
         }
-        let text = &self.ctx.source.as_bytes()[expr.span.start as usize..expr.span.end as usize];
-        text.get(..6)
-            .is_some_and(|word| word.eq_ignore_ascii_case(b"buffer"))
-            && text.get(6).is_some_and(u8::is_ascii_whitespace)
+        // A tree built by hand can come with no source.
+        let range = expr.span.start as usize..expr.span.end as usize;
+        self.ctx.source.as_bytes().get(range).is_some_and(|text| {
+            text.get(..6)
+                .is_some_and(|word| word.eq_ignore_ascii_case(b"buffer"))
+                && text.get(6).is_some_and(u8::is_ascii_whitespace)
+        })
     }
 
     // ------------------------------------------------------------------
@@ -15364,10 +15488,11 @@ mod tests {
 
     #[test]
     fn builtin_name_can_be_redeclared_without_sem0001() {
-        // `session` is seeded as a builtin; shadowing it with a user
-        // variable is legal in ABL and must not trigger SEM0001.
+        // `session` is seeded as a builtin. A variable of that name is no
+        // duplicate; the compiler refuses it as a reserved word.
         let (_tree, _symbols, diags) = run(vec![var_stmt("session", DataType::Integer)]);
-        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+        let codes: Vec<&str> = diags.iter().map(|d| d.code.0).collect();
+        assert_eq!(codes, [diagnostics::SEM0005], "{diags:?}");
     }
 
     #[test]
@@ -17024,6 +17149,7 @@ mod tests {
                 }],
                 except: oxabl_ast::ExprList::EMPTY,
                 frame: None,
+                widget_options: oxabl_ast::ExprList::EMPTY,
             }),
         ];
         let (_t, symbols, _r, _) = run_full(&stmts);

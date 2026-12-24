@@ -67,8 +67,8 @@ use oxabl_pipeline::{
 use oxabl_semantic::IndexName;
 use oxabl_semantic::builtin::{BuiltinMemberId, BuiltinTypeId, Catalog};
 use oxabl_workspace::{
-    DirEntry, EncodedFileSystem, FeaturesConfig, FileSystem, Observations, ObservingFileSystem,
-    PreprocessorConfig, SourceDecoding,
+    CachedFileSystem, DirEntry, EncodedFileSystem, FeaturesConfig, FileSystem, Observations,
+    ObservingFileSystem, PreprocessorConfig, SourceDecoding,
 };
 
 use crate::session::{FileStamp, WorkspaceProgress};
@@ -324,8 +324,11 @@ impl FileSystem for Stamping {
     }
 }
 
-/// The file system of a pass.
-pub(crate) type PassFileSystem = ObservingFileSystem<Stamping>;
+/// The file system of a pass. The cache makes each include one read for the
+/// pass, above [`Stamping`], so the stamp of a path is taken before the read
+/// that every analysis gets. It is under the observer, so each analysis still
+/// records the paths it asks for.
+pub(crate) type PassFileSystem = ObservingFileSystem<CachedFileSystem<Stamping>>;
 
 /// The file system a pass reads through. `known` is the pass before, if any.
 pub(crate) fn pass_file_system(
@@ -333,7 +336,8 @@ pub(crate) fn pass_file_system(
     disk: EncodedFileSystem,
     known: Option<Arc<KeptPass>>,
 ) -> PassFileSystem {
-    ObservingFileSystem::new(Stamping::new(OverlayFileSystem { overlay, disk }, known))
+    let stamping = Stamping::new(OverlayFileSystem { overlay, disk }, known);
+    ObservingFileSystem::new(CachedFileSystem::new(stamping))
 }
 
 /// What the analyses of a pass took from one path.
@@ -1011,7 +1015,7 @@ pub(crate) fn full_pass(context: &PassContext<'_>, list: PassList) -> Built {
     context.progress.set_total(files.len());
     let (producers, sink) = context.lazy_producers(&files);
     let analysed = context.analyse(&files, &Producers::Lazy(&producers));
-    let seen = context.fs.inner().take();
+    let seen = context.fs.inner().inner().take();
     let mut kept = KeptPass::empty(ConfigKey::of(context.config, context.usage));
     kept.tables = table_symbols(context.config)
         .into_iter()
@@ -2086,7 +2090,7 @@ pub(crate) fn incremental_pass(
         (analysed, None, Some(sink))
     };
     kept.clear_moved(&changes.changed);
-    let seen = context.fs.inner().take();
+    let seen = context.fs.inner().inner().take();
     kept.install(&again, analysed, scans, &seen);
     kept.files = files;
     kept.walk_met_link = walk_met_link;

@@ -560,6 +560,29 @@ Reused buffers for tokens and pools were not built again. In `check` of that
 text with one thread the page faults are few (3,142 minor faults), `memset`
 does not show in the profile, and `tokenize` sizes its vector once.
 
+### The include text of the expanded text
+
+Most of the expanded text of a workspace is include text that another root expanded to before. `ExpandedFile::tokenize` copies the tokens of such a region (`oxabl_lexer::TokenCache`, `crates/oxabl_lexer/src/regions.rs`, `docs/design/shared-unit.md`): the `cached_region` bench copies at 5.6 GiB/s, the lexer reads the same text at 0.8 GiB/s. On the `erp` workspace 35,917 regions are copied, 1.1 GiB of its 1.3 GiB of expanded text is not lexed, and `check` takes:
+
+| `oxabl check` | before | after |
+| --- | --- | --- |
+| instructions (callgrind), `-j 1`, `medium` | 21.15 G | 19.32 G (−8.6%) |
+| user-space instructions (`perf_event_open`), `-j 1`, `erp` | 256.6 G | 231.6 G (−9.7%) |
+| CPU time, `-j 8`, `erp`, median of 9 | 31.0 s | 29.3 s (−5.4%) |
+| peak RSS, `-j 8`, `erp`, median of 9 | 278 MB | 289 MB (+4.2%) |
+
+The times are from a loaded 24-core host and only their order of size holds. One cache serves all threads. A hit takes a read lock and a hash and a compare of the region.
+
+Tries, on the same workspaces:
+
+- A cache for each worker thread needs its bytes once for each thread. With 2 MiB each it used no less CPU time than one shared cache of 8 MiB; with 64 MiB each the peak RSS was 1.9 times that of no cache.
+- A limit of 64 MiB copies no more than 8 MiB does, and adds 45 MB to the peak RSS of `erp`. 2 MiB copies as much as 8 MiB there; the limit leaves room for a codebase with more includes.
+- A run kept at the first sight of a text saved as much as one kept at the second (19.30 G and 19.33 G on `medium`, measured with all else equal). The second sight is kept: a text with arguments of its own then does not hide the includes inside it.
+- The top-level includes alone saved as much as every depth on the generated workspace (19.31 G). Every depth is named, for include text whose outer include differs in each root.
+- A least region of 512 bytes, 2 KiB or 8 KiB gave counts within 0.5% of each other; 2 KiB was the lowest.
+
+The preprocessor also scans the text of an include again for each root. That is not kept by text. On `erp` the scan (`process_source`, `skip_comment_body` and their `memchr` calls) is at most 2.4% of the instructions of `check -j 1` (240 G under callgrind), and 2.2% on `medium`. A kept list of the places of the directives would remove the `memchr` calls and the skip of the comments, which are 1.3% on `erp`, less the hash and compare of each include. It would not remove the work at each directive and reference, which is in the rest.
+
 ## The parser's expressions
 
 The expression grammar has a function for each level: `parse_or`,
@@ -755,12 +778,7 @@ files dropped with `posix_fadvise`) makes the serial read of the 150 MB of
 `erp/src` take 0.92 s instead of 0.08 to 0.10 s. `check` reads on all of its
 threads, so it overlaps this wait.
 
-The syscall count is higher than the file count, and it is not the walk. A
-root expands its includes, and each root that uses an include reads it again:
-`erp` has 14,380 files and `check src` makes 287,114 `openat` calls (20 for
-each file). On `medium`, 13,722 of the 16,675 `openat` calls of `check -j 1
-src` open an include, and `inc/lib/l0.i` is opened 785 times. Each include lookup also asks `statx` for
-each include path in order, and about half of the answers are `ENOENT`.
+The syscall count was higher than the file count, and it was not the walk: each root that used an include read it again, and asked `statx` for each include path before it. A run now keeps the text and the path answers of its includes (`CachedFileSystem`, `docs/design/shared-unit.md`, "One read of each file"). `check --json` of `erp` (14,380 files) went from 287,221 to 45,509 `openat` calls and from 870,175 to 70,836 `statx` calls, and its system CPU on one thread from 1.68 s to 0.48 s. A program is still looked up and read for its own analysis each time a stage asks. The share in the table above is from before this change.
 
 Tossed, with the numbers (`read_probe`, a throwaway program that read the 14,380
 files of `erp` three times, perf stat, three runs of each):
@@ -778,13 +796,7 @@ files of `erp` three times, perf stat, three runs of each):
   silent cut of a source file. Not measured, because the risk is not worth one
   cheap `read` call.
 
-What is left is the second path lookup of an include: `resolve_include` calls
-`exists` (one `statx` of the path), and the read opens the same path. A single
-"open, or not found" call would save one lookup for each include read, about
-14,500 of the 29,000 path `statx` calls of `check src` on `medium`. The
-most it can save is below 0.5% of the cycles, and it changes the
-`FileSystem` trait and the observations that `ObservingFileSystem` records, so
-it stays undone until a measurement says otherwise.
+What is left is the second path lookup of an include: `resolve_include` calls `exists` (one `statx` of the path), and the read opens the same path. A single "open, or not found" call would save that lookup. A run now makes it once for each include, not once for each use, so it is far too little to change the `FileSystem` trait and the observations that `ObservingFileSystem` records.
 
 Before a timing of anything that opens files, compare `openat` and `openat2`.
 On the machine of this measurement, `openat` took 4.6 to 6.9 µs and `openat2`

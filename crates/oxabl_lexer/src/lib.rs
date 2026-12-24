@@ -23,13 +23,19 @@ mod fold;
 mod keyword_table_tests;
 mod keywords;
 mod kind;
+mod regions;
+#[cfg(test)]
+mod regions_tests;
 mod reserved;
+mod reserved_lookup;
 mod scan;
 use crate::keywords::match_keyword;
 pub use builtins::{BUILTIN_FUNCTIONS, is_builtin_function};
 pub use callable::{CALLABLE_FUNCTION_KINDS, is_callable_kind};
 pub use kind::Kind;
-pub use reserved::{RESERVED_KEYWORDS, is_reserved_keyword};
+pub use regions::{CacheLimits, TokenCache};
+pub use reserved::RESERVED_KEYWORDS;
+pub use reserved_lookup::is_reserved_keyword;
 
 /// Lookup table for ASCII bytes that may continue an ABL identifier or keyword
 /// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`, `%`, `&`). `%` and `&` never start
@@ -408,6 +414,11 @@ impl<'a> Lexer<'a> {
             LEXES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             LEXED_BYTES.fetch_add(source.len(), std::sync::atomic::Ordering::Relaxed);
         }
+        Self::uncounted(source)
+    }
+
+    /// [`new`](Self::new) with no count, for the check of the debug build.
+    fn uncounted(source: &'a str) -> Self {
         Self {
             source,
             bytes: source.as_bytes(),
@@ -1316,7 +1327,6 @@ mod tests {
             ("dbvers", "dbversion"),
             ("gateway", "gateways"),
             ("is-attr", "is-attr-space"),
-            ("is-lead", "is-lead-byte"),
             ("keyfunc", "keyfunction"),
             ("line-count", "line-counter"),
             ("num-ali", "num-aliases"),
@@ -1341,8 +1351,8 @@ mod tests {
                 "full name `{full}` should be a built-in"
             );
         }
-        // Note: `is-attr` (IS-ATTR-SPACE) and `is-lead` (IS-LEAD-BYTE) are
-        // distinct shortest forms, not a shared prefix — both must resolve.
+        // IS-LEAD-BYTE has no abbreviation: the compiler refuses `IS-LEAD(c)`.
+        assert!(!is_builtin_function("is-lead"));
 
         // Unreserved function abbreviations (not on the reserved-keyword list,
         // so expansion comes from the curated UNRESERVED_FUNCTION_ABBREVS table).
@@ -1353,6 +1363,8 @@ mod tests {
             ("substr", "substring"),
             ("os-drive", "os-drives"),
             ("return-val", "return-value"),
+            ("record-len", "record-length"),
+            ("get-coll", "get-collations"),
             ("subst", "substitute"),
             ("trunc", "truncate"),
         ];

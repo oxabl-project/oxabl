@@ -91,9 +91,9 @@ UPDATE lv-name lv-city WITH FRAME f-detail.
 
 pub const BUILTIN_CLASSES: &str = r#"
 USING OpenEdge.Core.*.
-DEFINE VARIABLE text AS String NO-UNDO.
+DEFINE VARIABLE greeting AS String NO-UNDO.
 DEFINE VARIABLE error-object AS Progress.Lang.AppError NO-UNDO.
-text = NEW String().
+greeting = NEW String().
 error-object = NEW Progress.Lang.AppError().
 MESSAGE Progress.Lang.Class:GetClass("OpenEdge.Core.String").
 MESSAGE OpenEdge.Net.URI:Decode("example").

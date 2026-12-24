@@ -46,7 +46,17 @@ The command sets the PROPATH to `$DLC/tty` and the `.pl` libraries of a fixed li
 | `OpenEdge.Security.*` (`PAMStatusEnum`, `Provider.*`, `STS.*`) | 12 | No library, loose r-code or archive of the installation holds them. A search of `$DLC` and the management directory for the name `PAMStatusEnum` finds nothing, and the same search finds a class that does load (`HashAlgorithmEnum`) in the libraries. The classes are not part of this installation. Where they come from is not known. |
 | `Progress.Lang.Annotation`, `OpenEdge.Web.CatalogWebHandler`, `OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter`, `OpenAPI31ServiceWriter`, `OpenAPI32ServiceWriter` | 5 | No library of the installation holds the r-code of the four `OpenEdge.Web` types, and the runtime does not have `Progress.Lang.Annotation`. They are probably new in 13.x: the crawl does not record the bundle of a type. |
 
-The catalog writes each of them with the message number. The table keeps their documented members as documentation-only rows (see "The table"). No library of this installation can be added to the PROPATH to load more of them. #857 tracks the reflection of the first three groups on Windows.
+No library of this installation can be added to the PROPATH to load more of them.
+
+The GUI for .NET client of OpenEdge 12.8 on Windows (`prowin.exe -b`, the `.pl` libraries of `$DLC/gui`) loads 26 of them: the 14 of `Progress.Data.*`, the 6 of `Progress.Util.*Helper` and 6 of `Progress.Windows.*`. Its closure adds 3 types that no list holds (`Progress.Data.DataSource`, `Progress.Data.IDataSource`, `Progress.Windows.IFormCommon`). The catalog takes these 29 from it (see "Another installation"). 23 types still do not load there:
+
+| Types | Count | Why |
+| --- | --- | --- |
+| `Progress.Windows.MDIChildRadForm`, `MDIChildRadRibbonForm`, `MDIChildShapedForm`, `OERadForm`, `OERadRibbonForm`, `OEShapedForm` | 6 | The documentation gives them a `Telerik.WinControls.UI` superclass, and the installation has no Telerik control assemblies. |
+| `OpenEdge.Security.*` | 12 | The Windows installation does not load them either. |
+| `Progress.Lang.Annotation` and the 4 `OpenEdge.Web` types | 5 | The same. |
+
+The catalog writes each of the 23 with the message number and `"tried": ["windows-gui"]`. The table keeps their documented members as documentation-only rows (see "The table").
 
 ### The source of the `OpenEdge.*` and `Ccs.*` classes
 
@@ -115,19 +125,19 @@ A `<type>` is `<DataType>:<DataTypeName or ->:<Extent>` (`Character:-:0`, `Objec
 
 The import reads these details. The program writes the same form, so that the import never guesses.
 
-- **Lines.** A line ends with a line feed. There is no blank line and no carriage return. A field is never empty, except the mode of a `BUFFER` parameter. A list with no item is `-`. A field has no TAB.
+- **Lines.** A line ends with a line feed. The import also takes the CR LF that a client on Windows writes. There is no blank line. A field is never empty, except the mode of a `BUFFER` parameter. A list with no item is `-`. A field has no TAB.
 - **Header.** `OXABL-REFLECT`, `OPENEDGE`, `PROVERSION` and `PROPATH` come before the first `REQUEST`, each one time. `OPENEDGE` is the first line of `$DLC/version`; the import takes the word after `Release `. The import does not use `PROPATH`.
 - **Requests.** One `REQUEST` line starts a group. The group has one result: one `NOTLOADED` line, or one `TYPE` line with its member lines. A request for a plain name has the form `plain`, or `closure` for a name that a reflected type names and that the list does not hold. A generic type has three groups: the forms `bare`, `closed-a` and `closed-b`, in any order. The name of the `bare` group is the documented name with its parameters (`Progress.Collections.HashMap<K,V>`, 1 to 3 parameters), and the other two groups carry the same name. `TYPE` and `NOTLOADED` give the name without the parameters (`Progress.Collections.HashMap`), except the `TYPE` line of a closed run, which gives the closed name (`Progress.Collections.HashMap<Progress.Lang.AppError,Progress.Lang.SysError>`). A type that does not load has no member lines, and a generic type whose bare run does not load has `NOTLOADED` in its other groups too.
 - **Type line.** The flags are a comma list of `abstract`, `final`, `flagsenum`, `generic`, `serializable`, `statics` and `instantiable`, or `-`. `flagsenum` is for an `enum` only. The catalog keeps `abstract`, `final`, `flagsenum` and `generic`; the other three are in the dump for a person who reads it. An `ENUM` line is for an `enum` type only.
 - **Members.** A member flag list is a comma list of `static`, `abstract`, `final` and `override`, or `-`. A member line holds a `Public` or `Protected` member. A private or package member is a `HIDDEN` line (`<constructor | method | property | event | variable>`, a name and an access that is not `Public` or `Protected`). A constructor line has an access and its parameters only. A getter or setter access is the name of an access mode, or `-` for none (the property cannot be read or written). Reflection gives an event no `final` flag and a variable no flag but `static`, so the program never writes them. The import counts the `HIDDEN` lines and writes none of them.
 - **Parameters.** The mode is the names of the `Progress.Reflect.ParameterMode` values that are set, separated by commas (`Input`, `Output`, `InputOutput`, and `Append`, `Bind`, `ByReference` with them: `Input,Bind`). One direction only. The mode is empty for a `BUFFER` parameter, and for no other.
 - **Data types.** The `DataType` is the name of a `Progress.Reflect.DataType` value, in any case. The catalog writes it as an ABL word (`COMHandle` is `COM-HANDLE`, `DateTimeTZ` is `DATETIME-TZ`, `DataSetHandle` is `DATASET-HANDLE`, `AnyType` is `ANY`, `UnsignedInt64` is `UNSIGNED-INT64`, `Integer` is `INTEGER`). A data type that the import does not know is an error. `Object` has a class name, and no other data type has one. An extent is `0`, a positive number or `?`.
-- **Class names.** A class name is a name with optional type arguments (`Progress.Collections.IIterator<Progress.Lang.AppError>`, nesting to depth 8, at most 8 arguments), and it has no space, `:`, `;` or `"`.
+- **Class names.** A class name is a name with optional type arguments (`Progress.Collections.IIterator<Progress.Lang.AppError>`, nesting to depth 8, at most 8 arguments), and it has no space, `:`, `;` or `"`. A .NET type (see ".NET types") is written as the runtime gives it, and a generic one without its argument list. A .NET array (`X[]`) is written as `X` with the extent `?`.
 - **End.** `END` gives the number of `TYPE` lines of the dump, with the closed runs. Nothing comes after it.
 
 ## The catalog
 
-`cargo run -p oxabl_codegen -- builtin-catalog <dump> [--out <path>] [--crawl <path>]` writes `resources/progress_builtin_reflected.json`. It needs no OpenEdge, so its tests run in CI with synthetic dumps and a synthetic crawl. `builtin-reflect` runs the same import on the dump that it makes, with the committed crawl.
+`cargo run -p oxabl_codegen -- builtin-catalog <dump> [--out <path>] [--crawl <path>] [--source <name>]` writes `resources/progress_builtin_reflected.json`. It needs no OpenEdge, so its tests run in CI with synthetic dumps and a synthetic crawl. `builtin-reflect` runs the same import on the dump that it makes, with the committed crawl.
 
 ### The filter
 
@@ -145,9 +155,9 @@ The repository ships only the documented surface of the built-in classes: the ty
 
 A type is documented when the dump asked for it by its documented name and the crawl has a page for it. The page of a generic type lists its members under the name with parameters (`List<T>`); the filter matches the name without them, in any case. A name on a page that is not an ABL name, or that has a `Type:` prefix, is read as the table of `builtin-class-table` reads it. The maintainer confirmed the enum rules: the values of a documented enum are documented, and the four implicit methods are documented.
 
-Each type gets a flag `complete`. It is true when the type, and every type its surface reaches (its supertypes, transitive), loads, is documented, and lost no public or protected member to the filter. A type that does not load is never complete. So an absence finding can never come from a member that oxabl does not ship: a reader treats a type that is not `complete` as open. The counts of the filter go to stdout and name no member: the members dropped (each one that no page lists, and the private and package members) and the types that are not complete. The names of the dropped members never reach a file.
+Each type gets a flag `complete`. It is true when the type, and every type its surface reaches (its supertypes, transitive), loads, is documented, has no .NET supertype and lost no public or protected member to the filter. A type that does not load is never complete. So an absence finding can never come from a member that oxabl does not ship: a reader treats a type that is not `complete` as open. The counts of the filter go to stdout and name no member: the members dropped (each one that no page lists, and the private and package members) and the types that are not complete. The names of the dropped members never reach a file.
 
-Counts on OpenEdge 12.8.9 (1,259 types in the dump: 1,210 load, 49 do not):
+Counts of the base on OpenEdge 12.8.9 (1,259 types in its dump: 1,210 load, 49 do not). The merged catalog has 1,262 types, of which 23 do not load and 215 are not `complete`:
 
 | Fact | Count |
 | --- | --- |
@@ -158,7 +168,7 @@ Counts on OpenEdge 12.8.9 (1,259 types in the dump: 1,210 load, 49 do not):
 | Types that are not `complete`, of the 1,210 that load | 164 |
 | Types that are not `complete`, with the 49 that do not load | 213 |
 
-The flag of the filter is the first of two. The join sets `complete` of the blob with stricter rules (a supertype that is not complete, a documentation-only row, a generic ancestor): 247 types of the blob are not `complete` (`builtin-data-layout.md`, "The counts").
+The flag of the filter is the first of two. The join sets `complete` of the blob with stricter rules (a supertype that is not complete, a documentation-only row, a generic ancestor): 249 types of the blob are not `complete` (`builtin-data-layout.md`, "The counts").
 
 ### Form
 
@@ -187,13 +197,14 @@ The flag of the filter is the first of two. The join sets `complete` of the blob
 ```
 
 - A type is an ABL type word in upper case (`CHARACTER`, `INT64`, `DATETIME-TZ`, `MEMPTR`, `HANDLE`, `COM-HANDLE`, `TABLE`, `TABLE-HANDLE`, `DATASET`, `DATASET-HANDLE`, `BUFFER`, `VOID`, `ANY` for `AnyType`), or a qualified class name. An array adds ` EXTENT` (indeterminate) or ` EXTENT <n>`. A data type that the codegen does not know is an error.
-- A class name is written as the catalog type that it names spells it, so `Progress.Lang.error` becomes `Progress.Lang.Error`. This also holds for the name of a type argument and for `inherits` and `implements`. A class name that names no catalog type is an error, because the closure must hold it. A type that does not load is a catalog type.
+- A class name is written as the catalog type that it names spells it, so `Progress.Lang.error` becomes `Progress.Lang.Error`. This also holds for the name of a type argument and for `inherits` and `implements`. A class name that names no catalog type is an error, because the closure must hold it, unless it is a .NET type. A type that does not load is a catalog type.
 - `kind` is `class`, `interface` or `enum`. `flags_enum` is true for a flags enum. `inherits` is the superclass, and `null` for `Progress.Lang.Object` and for an interface. `documented` is false for a type of the closure or a type that the crawl does not list. `complete` is the flag of "The filter".
 - A generic type has `"type_params": ["K", "V"]`, from the documented name, and its `name` is the bare name. Its members come from the bare run. A position is type parameter `i` when run A gives the sentinel `A[i]` and run B gives `B[i]` there, also inside the arguments of a generic instance (`Progress.Collections.IIterator<T>`). The same rule applies to `inherits` and `implements`. A position where both runs give one name is a class, also when the name is a sentinel. A position where the two runs disagree in any other way is an error. A member of the bare run needs a member of the closed runs with the same name, access, flags, parameter names, modes, data types and extents, and the closed runs add no member. A member type of the bare run that names a generic type with no arguments gets them from the closed runs. A member of the bare run that is a type parameter reads as a class (`Progress.Lang.Object`); the import does not check it.
 - A member of each list has the keys of the example. An event has the keys of a method without `returns`. A variable has the keys of a property without `get` and `set`. `get` and `set` are an access, or `null` for none.
 - `mode` is `input`, `output`, `input-output` or `buffer` (no mode), and the flags `Append`, `Bind` and `ByReference` add the booleans `append`, `bind` and `by_reference`, written only when true.
 - The catalog has no `hidden` list and no private or package member. A member that is in it is public or protected, and a page lists its name (or it is a constructor, an enum value or an implicit member of an enum).
-- `not_loaded` keeps the message number only, not the text. The entry has the name, `not_loaded` and `complete` (always false), and no other key.
+- `not_loaded` keeps the message number only, not the text. The entry has the name, `not_loaded`, `complete` (always false) and, when another installation was tried too, `tried`.
+- `sources`, after `proversion`, names each other installation with its `openedge` and `proversion`. A type that comes from one has `source` after its `name`. The key is not written when there is no other installation.
 
 ### Order and stability
 
@@ -206,6 +217,27 @@ The types are sorted by their name folded to ASCII lower case. In a type, each l
 ### Load failures
 
 The codegen fails, and writes nothing, when the dump has no `OXABL-REFLECT 1` header or no `END` line, when the `END` count differs from the `TYPE` lines, when a line does not have the form above, when a type is reflected twice (two names that fold to one), when a generic type has no closed run A or no closed run B, when a closed run has a name that is not its sentinels, when the runs disagree at a position or do not have the members of the bare run, when a class name names no catalog type, or when the crawl cannot be read. The message names the line number of the dump (`line 12: ...`) and the command exits with code 1. An existing catalog stays as it was. The tests of the import run the binary on synthetic dumps and crawls (`crates/oxabl_codegen/tests/fixtures/reflect/`, and crawls that a test writes).
+
+## .NET types
+
+A type of the GUI for .NET client can inherit a .NET class (`Progress.Windows.Form` inherits `System.Windows.Forms.Form`) and name .NET types in its signatures. A name that starts with `System.` is a .NET type. The catalog holds no .NET type and no member of one. It keeps the name in `inherits`, `implements` and the signatures. A type with a .NET supertype is not `complete`, and neither is a type below it, so no check reports a member that the table does not have. Reflection also works on .NET types, so a later change can read them; nothing does that now.
+
+## Another installation
+
+One installation is the base of the catalog (12.8.9 on Linux). Another one adds only what the base does not load: the GUI for .NET client on Windows loads types that the Linux batch client does not. The other installation must have the `proversion` of the catalog. Its release can differ.
+
+1. Run `dump-builtin-classes.p` there, with the names of the crawl in `OXABL_REFLECT_LIST` and the dump file in `OXABL_REFLECT_OUT`. For the GUI client this is `prowin.exe -b -p dump-builtin-classes.p`.
+2. Run `cargo run -p oxabl_codegen -- builtin-catalog <dump> --source <name>`. The name is letters, digits and `-`.
+
+| The catalog has | The dump of `<name>` | Outcome |
+| --- | --- | --- |
+| A type that loads, from the base or from another source | any | It stays as it is. |
+| A type that does not load | loads it | The facts of the dump, with `"source": "<name>"`. |
+| A type that does not load | does not load it | It stays, and `tried` gets `<name>`. |
+| No entry | any | The entry of the dump. |
+| A type of `<name>` itself | any | The new dump replaces it, so a second run of the same dump changes nothing. |
+
+A later run of the base (`builtin-reflect`, or `builtin-catalog` with no `--source`) writes its own facts, keeps the types of the other sources that it does not load, and keeps `tried`. So neither run replaces the facts of the other.
 
 ## The opt-in test
 

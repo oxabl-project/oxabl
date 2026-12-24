@@ -551,7 +551,14 @@ mod paths {
                         read(self, *e);
                     }
                 }
-                SK::Display { items, .. } => {
+                SK::Display {
+                    items,
+                    widget_options,
+                    ..
+                } => {
+                    for &option in self.pools.exprs(*widget_options) {
+                        read(self, option);
+                    }
                     for item in items {
                         read(self, item.expression);
                         if let Some(w) = &item.when_condition {

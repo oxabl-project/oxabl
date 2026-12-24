@@ -131,6 +131,7 @@ pub fn join(reflected: &str, crawl: &str) -> Result<Joined, JoinError> {
             file.openedge, file.proversion
         )));
     }
+    file.check_sources()?;
     let mut join = Join::new(&file, &crawl)?;
     let mut model = CatalogModel::new(join.version, BlobSource::Shipped);
     for r in &file.types {
@@ -308,10 +309,15 @@ impl<'a> Join<'a> {
         ty.is_final = r.is_final;
         ty.is_flags_enum = r.flags_enum;
         let parent: Vec<String> = r.inherits.iter().cloned().collect();
-        ty.parent = supers::from_reflection(self, &ty.name, &parent)?
+        let mut outside = false;
+        ty.parent = supers::from_reflection(self, &ty.name, &parent, &mut outside)?
             .into_iter()
             .next();
-        ty.interfaces = supers::from_reflection(self, &ty.name, &r.implements)?;
+        ty.interfaces = supers::from_reflection(self, &ty.name, &r.implements, &mut outside)?;
+        ty.external_supertype = outside;
+        if r.source.is_some() {
+            self.report.add(Count::TypesOfAnotherSource, 1);
+        }
         let simple = simple_name(&ty.name);
         let cx = convert::Cx {
             types: TypeCx {
@@ -361,7 +367,8 @@ impl<'a> Join<'a> {
             }
         }
         rows.extend(converted.others);
-        if ty.kind == ClassKind::Enum {
+        // A .NET enum has no implicit member: the shared rows are those of an ABL enum.
+        if ty.kind == ClassKind::Enum && !ty.external_supertype {
             if r.flags_enum {
                 self.flags_enums.push(ty.name.clone());
             }
@@ -394,7 +401,7 @@ impl<'a> Join<'a> {
             .map(|r| (fold(&r.name), r.complete))
             .collect();
         for (r, ty) in self.file.types.iter().zip(&mut model.types) {
-            if r.not_loaded.is_some() || r.complete {
+            if r.not_loaded.is_some() || r.complete || ty.external_supertype {
                 continue;
             }
             let supers_complete = ty

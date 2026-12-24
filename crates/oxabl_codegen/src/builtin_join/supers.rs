@@ -7,6 +7,7 @@ use super::input::CrawlType;
 use super::report::Count;
 use super::typeref::fold;
 use super::{Join, JoinError};
+use crate::is_net_name;
 
 /// The direct supertypes that the page of a type gives, and whether one of them is not in the
 /// catalog (a .NET type, for example).
@@ -21,20 +22,26 @@ fn bare(name: &str) -> &str {
     name.split_once('<').map_or(name, |(head, _)| head)
 }
 
-/// The catalog names of the supertypes that reflection gives. A name that the catalog does not
-/// hold is an error, because the import closes the catalog. A type named twice is kept once.
+/// The catalog names of the supertypes that reflection gives, and whether one of them is a .NET
+/// type. Any other name that the catalog does not hold is an error, because the import closes the
+/// catalog. A type named twice is kept once.
 pub fn from_reflection(
     join: &Join<'_>,
     owner: &str,
     names: &[String],
+    outside: &mut bool,
 ) -> Result<Vec<String>, JoinError> {
     let mut out: Vec<String> = Vec::with_capacity(names.len());
     for name in names {
-        let found = join.names.get(&fold(bare(name))).ok_or_else(|| {
-            JoinError(format!(
+        let Some(found) = join.names.get(&fold(bare(name))) else {
+            if is_net_name(name) {
+                *outside = true;
+                continue;
+            }
+            return Err(JoinError(format!(
                 "{owner}: the supertype `{name}` is not in the catalog"
-            ))
-        })?;
+            )));
+        };
         if !out.contains(found) {
             out.push(found.clone());
         }

@@ -75,12 +75,30 @@ FUNCTION Word RETURNS CHARACTER (INPUT pcValue AS CHARACTER, INPUT pcWhat AS CHA
   RETURN pcValue.
 END FUNCTION.
 
+/* A class name. A .NET generic type comes with the assembly of each argument,
+   which holds separators: that list is left out. */
+FUNCTION ClassName RETURNS CHARACTER (INPUT pcValue AS CHARACTER, INPUT pcWhat AS CHARACTER):
+  DEFINE VARIABLE iTick  AS INTEGER   NO-UNDO.
+  DEFINE VARIABLE iArgs  AS INTEGER   NO-UNDO.
+  DEFINE VARIABLE cArray AS CHARACTER NO-UNDO.
+  IF pcValue BEGINS "System." THEN DO:
+    ASSIGN iTick = INDEX(pcValue, "`").
+    IF iTick GT 0 THEN ASSIGN iArgs = INDEX(pcValue, "[[", iTick).
+    IF iArgs GT 0 THEN DO:
+      IF SUBSTRING(pcValue, LENGTH(pcValue) - 3) EQ "]][]" THEN ASSIGN cArray = "[]".
+      ASSIGN pcValue = SUBSTRING(pcValue, 1, iArgs - 1) + cArray.
+    END.
+  END.
+  RETURN Word(pcValue, pcWhat).
+END FUNCTION.
+
 FUNCTION ExtentText RETURNS CHARACTER (INPUT piExtent AS INT64):
   IF piExtent EQ ? THEN RETURN "?".
   RETURN STRING(piExtent).
 END FUNCTION.
 
-/* `<DataType>:<DataTypeName or ->:<Extent>`. Only an Object has a class name. */
+/* `<DataType>:<DataTypeName or ->:<Extent>`. Only an Object has a class name.
+   A .NET array (`X[]`) is an array of `X` to the ABL. */
 FUNCTION TypeText RETURNS CHARACTER (INPUT poType AS DataType,
                                      INPUT pcName AS CHARACTER,
                                      INPUT piExtent AS INT64):
@@ -88,8 +106,11 @@ FUNCTION TypeText RETURNS CHARACTER (INPUT poType AS DataType,
   IF NOT VALID-OBJECT(poType) THEN
     UNDO, THROW NEW Progress.Lang.AppError("a member has no data type", 0).
   ASSIGN cType = Word(poType:ToString(), "a data type").
+  IF cType EQ "Object" AND pcName MATCHES "*[]" THEN
+    ASSIGN pcName   = SUBSTRING(pcName, 1, LENGTH(pcName) - 2)
+           piExtent = ?.
   IF cType EQ "Object" THEN
-    RETURN SUBSTITUTE("&1:&2:&3", cType, Word(pcName, "a class name"), ExtentText(piExtent)).
+    RETURN SUBSTITUTE("&1:&2:&3", cType, ClassName(pcName, "a class name"), ExtentText(piExtent)).
   IF pcName NE ? AND pcName NE "" THEN
     UNDO, THROW NEW Progress.Lang.AppError(SUBSTITUTE("the data type `&1` has a class name", cType), 0).
   RETURN SUBSTITUTE("&1:-:&2", cType, ExtentText(piExtent)).
@@ -129,18 +150,19 @@ END FUNCTION.
 /* A class name that a reflected type names. A name that is not on the list
    and was not asked for yet becomes a request of its own, so the catalog holds
    every class it names. The name may have type arguments: each class in it
-   counts. */
+   counts. A .NET type is not in the catalog. */
 FUNCTION NoteType RETURNS LOGICAL (INPUT pcName AS CHARACTER):
   DEFINE BUFFER bReq  FOR ttReq.
   DEFINE BUFFER bSeen FOR ttSeen.
   DEFINE VARIABLE cWords AS CHARACTER NO-UNDO.
   DEFINE VARIABLE cWord  AS CHARACTER NO-UNDO.
   DEFINE VARIABLE i      AS INTEGER   NO-UNDO.
-  IF pcName EQ ? OR pcName EQ "" THEN RETURN FALSE.
+  IF pcName EQ ? OR pcName EQ "" OR pcName BEGINS "System." THEN RETURN FALSE.
   ASSIGN cWords = REPLACE(REPLACE(pcName, "<", ","), ">", ",").
   DO i = 1 TO NUM-ENTRIES(cWords):
-    ASSIGN cWord = ENTRY(i, cWords).
-    IF cWord EQ "" OR CAN-FIND(bSeen WHERE bSeen.cName EQ cWord) THEN NEXT.
+    ASSIGN cWord = REPLACE(ENTRY(i, cWords), "[]", "").
+    IF cWord EQ "" OR cWord BEGINS "System."
+       OR CAN-FIND(bSeen WHERE bSeen.cName EQ cWord) THEN NEXT.
     CREATE bSeen.
     ASSIGN bSeen.cName = cWord.
     CREATE bReq.
@@ -342,7 +364,7 @@ PROCEDURE Reflect:
   ELSE ASSIGN cFlags = SUBSTRING(cFlags, 2).
 
   IF VALID-OBJECT(oClass:SuperClass) THEN DO:
-    ASSIGN cSuper = Word(oClass:SuperClass:TypeName, "a superclass").
+    ASSIGN cSuper = ClassName(oClass:SuperClass:TypeName, "a superclass").
     NoteType(cSuper).
   END.
   ELSE ASSIGN cSuper = "-".
@@ -353,7 +375,7 @@ PROCEDURE Reflect:
   ASSIGN oIface = oClass:GetInterfaces().
   DO i = 1 TO EXTENT(oIface):
     NoteType(oIface[i]:TypeName).
-    PUT STREAM sDump UNFORMATTED "IMPLEMENTS" {&TAB} Word(oIface[i]:TypeName, "an interface") SKIP.
+    PUT STREAM sDump UNFORMATTED "IMPLEMENTS" {&TAB} ClassName(oIface[i]:TypeName, "an interface") SKIP.
   END.
 
   IF cKind EQ "enum" THEN DO:

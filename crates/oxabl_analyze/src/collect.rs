@@ -40,7 +40,7 @@ use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_common::{
     Diagnostic, FileId, FileSpan, LintSeverityMap, Severity, SourceMap, VirtualSpan,
 };
-use oxabl_lexer::{Kind, Token, tokenize};
+use oxabl_lexer::{Kind, Token, TokenCache};
 use oxabl_parser::{Parser, Program};
 use oxabl_preprocessor::{
     BranchState, DefineDirective, IfBranch, IncludeArguments, Preprocessor, ResolvedInclude,
@@ -643,6 +643,17 @@ impl ExpandedFile {
     /// written are then the tokens and the tree of this text.
     pub fn is_identity(&self) -> bool {
         self.identity
+    }
+
+    /// The tokens of [`text`](Self::text), ending in the `Eof` token. The text
+    /// of an include that another expansion lexed is copied, not lexed
+    /// ([`TokenCache`]).
+    pub fn tokenize(&self) -> Vec<Token> {
+        let includes = self
+            .included
+            .iter()
+            .map(|include| include.virt.start..include.virt.end);
+        TokenCache::shared().tokenize(&self.text, includes)
     }
 
     /// Whether a `{&name}` or an include argument wrote a byte of `span`, which
@@ -2145,7 +2156,7 @@ pub fn collect_from_expanded_with_settings(
     index: &dyn WorkspaceIndex,
     settings: &CollectSettings<'_>,
 ) -> (Option<Semantic>, CollectedDiagnostics) {
-    let tokens = tokenize(&expanded.text);
+    let tokens = expanded.tokenize();
     index.checkpoint();
     let mut parser = Parser::new(&tokens, &expanded.text).without_comments();
     let program = parser.parse_program_between(|| index.checkpoint());
@@ -2520,7 +2531,7 @@ pub fn database_hints_from_expanded(
     if kinds.none() {
         return Vec::new();
     }
-    let tokens = tokenize(&expanded.text);
+    let tokens = expanded.tokenize();
     let program = Parser::new(&tokens, &expanded.text)
         .without_comments()
         .parse_program();
@@ -2815,7 +2826,7 @@ fn analyze_expanded(
         source_context,
     } = env;
     let timing = std::env::var_os("OXABL_EDGE_PROFILE").map(|_| std::time::Instant::now());
-    let tokens = tokenize(&expanded.text);
+    let tokens = expanded.tokenize();
     let lexed = timing.map(|t| t.elapsed());
     let mut parser = Parser::new(&tokens, &expanded.text).without_comments();
     let program = parser.parse_program();

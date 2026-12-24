@@ -2126,6 +2126,8 @@ impl<'a> Parser<'a> {
     const fn identifier_kind(kind: Kind) -> bool {
         is_callable_kind(kind)
             || Self::is_general_ident_keyword(kind)
+            || Self::is_accepted_name_keyword(kind)
+            || Self::is_value_keyword(kind)
             || Self::is_oo_or_type_ident_keyword(kind)
             || Self::is_dataset_or_event_ident_keyword(kind)
             || Self::is_system_handle_ident_keyword(kind)
@@ -2199,6 +2201,80 @@ impl<'a> Parser<'a> {
                 | Kind::SystemHelp
                 // ENUM is a reserved keyword but appears as a field name in DEFINE TEMP-TABLE (field enum as int)
                 | Kind::KwEnum
+        )
+    }
+
+    /// Keywords that mean something in a statement and that the compiler also
+    /// takes as a name (`resources/abl_compiler_names.txt`).
+    const fn is_accepted_name_keyword(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::Append
+                | Kind::BlockLevel
+                | Kind::ByReference
+                | Kind::Contains
+                | Kind::CurrentDate
+                | Kind::DisableAutoZap
+                | Kind::Eq
+                | Kind::Ge
+                | Kind::Gt
+                | Kind::Le
+                | Kind::Lt
+                | Kind::Matches
+                | Kind::Modulo
+                | Kind::Ne
+                | Kind::NoApply
+                | Kind::NoAttrList
+                | Kind::NoFocus
+                | Kind::Prev
+                | Kind::RoutineLevel
+                | Kind::SkipDeletedRecord
+                | Kind::TableNumber
+                | Kind::ThreadSafe
+                | Kind::Through
+                | Kind::Thru
+                | Kind::Throw
+                | Kind::ValueChanged
+        )
+    }
+
+    /// Keywords that are a value with no argument list: the option constants
+    /// of a method, `CURSOR` and the handles.
+    const fn is_value_keyword(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::ActiveForm
+                | Kind::Cursor
+                | Kind::FindCaseSensitive
+                | Kind::FindGlobal
+                | Kind::FindNextOccurrence
+                | Kind::FindPrevOccurrence
+                | Kind::FindSelect
+                | Kind::FindWrapAround
+                | Kind::FrameCol
+                | Kind::FrameRow
+                | Kind::FunctionCallType
+                | Kind::GetAttrCallType
+                | Kind::Mouse
+                | Kind::ProcedureCallType
+                | Kind::Promsgs
+                | Kind::ReadAvailable
+                | Kind::ReadExactNum
+                | Kind::SaxComplete
+                | Kind::SaxParserError
+                | Kind::SaxRunning
+                | Kind::SaxUninitialized
+                | Kind::SaxWriteBegin
+                | Kind::SaxWriteComplete
+                | Kind::SaxWriteContent
+                | Kind::SaxWriteElement
+                | Kind::SaxWriteError
+                | Kind::SaxWriteIdle
+                | Kind::SaxWriteTag
+                | Kind::SearchSelf
+                | Kind::SearchTarget
+                | Kind::SetAttrCallType
+                | Kind::TextCursor
         )
     }
 
@@ -3329,9 +3405,10 @@ impl<'a> Parser<'a> {
         self.method_name_kinds
             .get_or_insert_with(|| {
                 let mut kinds = Vec::new();
-                for (i, token) in tokens.iter().enumerate() {
-                    let after_end = i > 0 && tokens[i - 1].kind == Kind::End;
-                    if token.kind != Kind::Method || after_end {
+                let methods = tokens.iter().enumerate();
+                for (i, _) in methods.filter(|(_, token)| token.kind == Kind::Method) {
+                    // `END METHOD` declares nothing.
+                    if i > 0 && tokens[i - 1].kind == Kind::End {
                         continue;
                     }
                     // The name is the word before the parameter list; a member

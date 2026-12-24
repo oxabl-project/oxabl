@@ -16,7 +16,7 @@ runs it for 60 seconds per target; `workflow_dispatch` takes the seconds.
 
 | Target | What it checks |
 | --- | --- |
-| `lex` | `tokenize` never panics, ends with one `Eof`, and its spans are ordered and on character boundaries. |
+| `lex` | `tokenize` never panics, ends with one `Eof`, and its spans are ordered and on character boundaries. `TokenCache::tokenize` gives the same tokens when a region of the input (the first two bytes choose it) stands in its place, at the start of a text or between two other parts, and is met, kept and found. |
 | `preprocess_parse` | The raw parse, and the parse of the preprocessed text, never panic. |
 | `lint` | `LintPipeline::run` on one file (preprocess, parse, analyse, every rule) never panics. |
 | `format` | `try_format_source` never panics, and formatting its own output changes nothing. |

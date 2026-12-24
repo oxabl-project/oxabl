@@ -5,6 +5,10 @@
 //! Without the feature, [`within`] only runs its closure and [`count`] does
 //! nothing.
 
+use std::path::Path;
+#[cfg(feature = "test-panics")]
+use std::sync::OnceLock;
+
 /// The event of one navigation model that `oxabl_pipeline` builds: the resolve
 /// pass of a unit with its sites recorded.
 pub const NAVIGATION_MODEL: &str = "navigation.model";
@@ -107,6 +111,14 @@ pub const TOUCHED_WALK: &str = "references.touched_walk";
 /// reference locations in it.
 pub const LINE_STARTS: &str = "lsp.line_starts";
 
+/// The event of one read of a file from disk, counted for its path as the
+/// reader spelled it.
+pub const FILE_READ: &str = "fs.read";
+
+/// The event of one look on disk for whether a path exists, counted for the
+/// path as the caller spelled it.
+pub const FILE_LOOKUP: &str = "fs.exists";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;
@@ -161,6 +173,22 @@ pub fn count_by(event: &'static str, n: usize) {
     });
     #[cfg(not(feature = "test-panics"))]
     let _ = (event, n);
+}
+
+/// Count one file system `event` for `path`, in a test build that runs with
+/// `OXABL_TEST_FS_TALLY` set. The switch is apart from the other counts, so a
+/// test of those does not see an entry for each file of its run.
+#[inline]
+pub fn count_path(path: &Path, event: &'static str) {
+    #[cfg(feature = "test-panics")]
+    {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if *ON.get_or_init(|| std::env::var_os("OXABL_TEST_FS_TALLY").is_some()) {
+            within(|| path.display().to_string(), || count(event));
+        }
+    }
+    #[cfg(not(feature = "test-panics"))]
+    let _ = (path, event);
 }
 
 /// Every count, as (label, event, count) in label order, or `None` without

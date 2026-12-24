@@ -58,7 +58,7 @@ pub use coercion::{
 pub use database_names::{
     QualifiedKeys, ResolveRecords, SequenceResolution, TableResolution, relookup_table,
 };
-pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
+pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004, SEM0005};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
     ClassDescriptor, ClassKind, ClassMembers, ClassResolution, ImportContext, IndexAnswer,
