@@ -360,6 +360,19 @@ impl Parser<'_> {
             && !oxabl_lexer::is_reserved_keyword(self.peek().slice(self.source))
     }
 
+    /// Whether a keyword starts an assignment or a static access, not its own
+    /// statement. Most statements stop at the kind of the next token.
+    fn keyword_starts_expression(&self) -> bool {
+        if self.peek().kind == Kind::Identifier {
+            return false;
+        }
+        match self.peek_at(1).kind {
+            Kind::Equals | Kind::LeftBracket => self.keyword_names_assignment_target(),
+            Kind::Colon => self.statement_starts_with_static_access(),
+            _ => false,
+        }
+    }
+
     /// A class named like a statement keyword, before a static member:
     /// `Method:Of().`. The head of a block keeps its `:`, so that a colon
     /// against the body still reads as one error.
@@ -393,10 +406,7 @@ impl Parser<'_> {
             return self.parse_expression_statement();
         }
         // An unreserved statement keyword that names a variable: `empty = true.`
-        if self.keyword_names_assignment_target() {
-            return self.parse_expression_statement();
-        }
-        if self.statement_starts_with_static_access() {
+        if self.keyword_starts_expression() {
             return self.parse_expression_statement();
         }
         // CATCH / FINALLY blocks — must be checked before the block-label heuristic because
