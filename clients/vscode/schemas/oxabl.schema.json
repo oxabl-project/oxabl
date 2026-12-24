@@ -557,6 +557,7 @@
                 ]
               },
               "methods": {
+                "default": [],
                 "description": "The HTTP methods of the routes. Without it, those whose `Handle<Verb>` method the class overrides.",
                 "items": {
                   "description": "An HTTP method that a WebHandler can serve.",

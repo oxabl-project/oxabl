@@ -1,6 +1,7 @@
 //! Which files list the routes: those that `[routes]` names, or else the `.handlers` files of
 //! the walk of the workspace.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use oxabl_workspace::{Excludes, RoutesConfig, walk_directory_in, walk_directory_in_excluding};
@@ -80,35 +81,38 @@ pub fn route_files(search: &RouteSearch<'_>) -> Vec<RouteFile> {
     files
 }
 
-/// The `.handlers` files of `webapps/<app>/WEB-INF/adapters/web/<service>/`.
+/// The `.handlers` files of `webapps/<app>/WEB-INF/adapters/web/<service>/`. A directory that
+/// cannot be listed is in `found`, and is a problem when it is read as a file.
 fn deployed(instance: &Path, found: &mut Vec<PathBuf>) {
-    for app in directories(&instance.join("webapps")) {
-        for service in directories(&app.join("WEB-INF/adapters/web")) {
-            let Ok(entries) = std::fs::read_dir(&service) else {
-                // Its own path gives a problem when it is read as a file.
-                found.push(service);
+    for app in entries(&instance.join("webapps"), found) {
+        if !app.is_dir() {
+            continue;
+        }
+        for service in entries(&app.join("WEB-INF/adapters/web"), found) {
+            if !service.is_dir() {
                 continue;
-            };
-            found.extend(
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .filter(|path| {
-                        path.extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSIONS[0]))
-                    }),
-            );
+            }
+            let files = entries(&service, found);
+            found.extend(files.into_iter().filter(|path| {
+                path.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSIONS[0]))
+            }));
         }
     }
 }
 
-fn directories(parent: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect()
+/// What `directory` holds, and nothing when there is none.
+fn entries(directory: &Path, unlisted: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    match std::fs::read_dir(directory) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect(),
+        Err(error) => {
+            if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+                unlisted.push(directory.to_path_buf());
+            }
+            Vec::new()
+        }
+    }
 }

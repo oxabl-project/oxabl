@@ -244,6 +244,8 @@ fn the_routes_table_names_the_files_that_are_read() {
     );
     let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
     assert_eq!(exit, Some(0), "{stderr}");
+    assert!(!stdout.contains("do-not-copy"), "{stdout}");
+    assert!(!stderr.contains("do-not-copy"), "{stderr}");
     assert_eq!(
         routes(&stdout),
         [
@@ -252,7 +254,6 @@ fn the_routes_table_names_the_files_that_are_read() {
             ("/from-properties".to_string(), "shop".to_string()),
         ]
     );
-    assert!(!stdout.contains("do-not-copy"), "{stdout}");
 }
 
 #[test]
@@ -270,5 +271,45 @@ fn a_named_file_that_cannot_be_read_fails_the_run() {
             "{stderr}"
         );
         assert!(stdout.contains("unreadable"), "{stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_instance_with_a_directory_that_cannot_be_listed_fails_the_run() {
+    use std::os::unix::fs::PermissionsExt;
+    for locked in ["pas/webapps", "pas/webapps/shop"] {
+        let dir = web_workspace("[routes]\ninstances = [\"pas\"]\n");
+        let path = dir.path().join(locked);
+        let mode = |mode| {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|e| panic!("{e}"));
+        };
+        mode(0o000);
+        let is_locked = fs::read_dir(&path).is_err();
+        let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+        mode(0o755);
+        assert!(
+            is_locked,
+            "a directory of mode 000 is listed, so this proves nothing"
+        );
+        assert_eq!(exit, Some(1), "{locked}: {stderr}");
+        assert!(stdout.contains("unreadable"), "{locked}: {stdout}");
+    }
+}
+
+#[test]
+fn a_route_file_that_is_too_large_or_not_utf8_fails_the_run() {
+    let dir = web_workspace("[routes]\nhandlers = [\"bad\"]\n");
+    let root = dir.path();
+    let large = handlers("/large") + &" ".repeat(1 << 20);
+    write(&root.join("bad/large.handlers"), &large);
+    fs::write(root.join("bad/latin.handlers"), b"{\"note\": \"\xe9\"}")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (exit, stdout, stderr) = doc(root, &["--json"]);
+    assert_eq!(exit, Some(1), "{stderr}");
+    assert!(routes(&stdout).is_empty(), "{stdout}");
+    for kind in ["unreadable", "not_utf8"] {
+        assert!(stdout.contains(kind), "{kind}: {stdout}");
     }
 }

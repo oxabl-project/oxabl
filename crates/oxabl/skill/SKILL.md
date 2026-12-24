@@ -85,6 +85,22 @@ oxabl doc --json --out api.json
 oxabl doc --json src/orders
 ```
 
+`routes` of the document lists the HTTP routes to the code, with the class and the `Handle<Verb>` method that serve each. They come from `*.handlers` files and, when `[routes]` of `oxabl.toml` names them, from `openedge.properties` handler lines and `[[routes.convention]]` patterns:
+
+```toml
+[workspace]
+name = "shop"
+
+[routes]
+properties = ["conf/openedge.properties"]
+
+[[routes.convention]]
+program = "web/{path}.p"
+uri = "/cgi/{path}"
+```
+
+A route with `complete: false`, or an entry of `route_problems`, means that the list does not say all: do not conclude from it that a URL has no handler.
+
 An item with `complete: false` is not seen whole, and `incomplete` says why: do not treat its lists as all there is. The document of a large workspace is hundreds of megabytes, so write it with `--out` and filter it (`jq`); do not read it into the conversation.
 
 ## With an MCP host

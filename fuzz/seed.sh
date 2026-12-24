@@ -47,6 +47,18 @@ for target in ("lex", "preprocess_parse", "lint", "format", "outline", "api_mode
     for name, text in shapes.items():
         (Path(sys.argv[1]) / target / f"shape-{name}").write_text(text, encoding="utf-8")
 
+# api_model: `source \0 include \0 handlers \0 properties`, for the routes.
+handler = ("class A inherits OpenEdge.Web.WebHandler:\n  method override protected integer "
+           "HandleGet(input r as OpenEdge.Web.IWebRequest):\n    return 0.\n  end method.\nend class.\n")
+entries = ('{"version": "2.0", "serviceName": "s", "handlers": [{"uri": "/a/{id:[0-9]+}", '
+           '"class": "a", "methods": ["GET", "X"], "enabled": false}, {"uri": "/.*", "class": "A"}, 1]}')
+lines = ("[i.app.WEB]\nhandler1=a: /x/{y}\nhandler3=A: y\nhandlerX=1\n"
+         "defaultHandler=${WEB.defaultHandler}\n")
+routes = Path(sys.argv[1]) / "api_model"
+(routes / "routes-handlers").write_text("\0".join((handler, "", entries, lines)), encoding="utf-8")
+(routes / "routes-broken").write_text("\0".join((handler, "", "{\"\u00e9\": x", "[a.b.WEB\n=")),
+                                      encoding="utf-8")
+
 # navigate: `source \0 schema \0 include`. Names a table and its field share,
 # names that are keywords, hyphens, digits, non-ASCII and very long names, a
 # table in two `ADD TABLE`s, abbreviations, and broken `.df` text.

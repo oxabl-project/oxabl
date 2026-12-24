@@ -32,8 +32,8 @@ pub struct DocArgs {
     jobs: Option<u32>,
 }
 
-/// Exit 0 with the whole model, 1 when a file of it could not be read, 2 for a
-/// usage, configuration or output error.
+/// Exit 0 with the whole model, 1 when a file of it or a route file could not be
+/// read, 2 for a usage, configuration or output error.
 pub fn run(args: &DocArgs) -> ExitCode {
     assert!(args.json, "clap requires --json");
     match model(args).and_then(|model| write(&model, args.out.as_deref()).map(|()| model)) {

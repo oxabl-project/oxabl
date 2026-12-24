@@ -537,3 +537,21 @@ uri = \"/shop/direct/{name}\"
         ]
     );
 }
+
+#[test]
+fn a_file_is_read_up_to_its_limits() {
+    let entry = r#"{"uri": "/a", "class": "app.OrderHandler"}"#;
+    let text = handlers(&vec![entry; 4097].join(",\n"));
+    let listed = model(&CLASSES, &[("shop.handlers", &text)]);
+    let problems: Vec<_> = listed.route_problems.iter().map(|p| p.kind).collect();
+    assert_eq!(problems, [RouteProblemKind::TooMany]);
+    assert_eq!(listed.routes.len(), 4096);
+
+    let long = format!("/{}", "a".repeat(1024));
+    let route = route_of(
+        &CLASSES,
+        &format!(r#"{{"uri": "{long}", "class": "app.OrderHandler"}}"#),
+    );
+    assert_eq!(route.path, None);
+    assert_eq!(route.incomplete, [RouteReason::UriPattern]);
+}

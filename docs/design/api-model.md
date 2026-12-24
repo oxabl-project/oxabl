@@ -17,6 +17,8 @@ A field is absent when it has nothing to say: `false`, an empty list and an abse
 | `includes` | Each `.i` file as an item: `path`, `positional_arguments`, `named_references`, `defines`, `included_by`. |
 | `types` | Classes, interfaces and enums with their members. |
 | `programs` | Each procedure and window file that declares no class: `unit`, `parameters`, `routines`, `shared`, `data`, `annotations`. |
+| `routes` | Each HTTP route to a class or a program, see "Routes". |
+| `route_problems` | What a file that lists routes holds and the model does not read. |
 
 `parse` is `failed` when oxabl itself stopped on the file (a panic). The other files are still in the model.
 
@@ -98,9 +100,104 @@ The source of a field `LIKE` is a `table.field` of such a source, or a variable 
 
 An annotation is raw: `name`, `qualifier`, and `attributes` in order. Annotations are on the statement that follows them.
 
+## Routes
+
+A route says which URL reaches which ABL code of a PASOE web application over the WEB transport. The model reads files and classes; it starts no server.
+
+### Where routes come from
+
+| Source (`source.kind`) | What is read |
+| --- | --- |
+| `handlers` | `<service>.handlers` files, JSON with `"version": "2.0"`: `serviceName` and `handlers`, each entry with `uri`, `class`, `enabled` and optional `methods`. |
+| `openedge_properties` | The `handlerN=Class : /uri` and `defaultHandler=Class` lines of each `[<instance>.<app>.WEB]` section. |
+| `convention` | The `[[routes.convention]]` tables of `oxabl.toml`. |
+
+The `[routes]` table of `oxabl.toml` names the files. Every path is relative to the directory of `oxabl.toml`.
+
+```toml
+[routes]
+handlers = ["web/handlers"]                  # directories, at any depth
+instances = ["pas/dev"]                      # PASOE instance directories
+properties = ["pas/dev/conf/openedge.properties"]
+
+[[routes.convention]]
+class = "app.api.{name}Handler"
+uri = "/api/{name}"
+methods = ["GET", "POST"]
+
+[[routes.convention]]
+program = "web/{path}.p"
+uri = "/cgi/{path}"
+```
+
+- With no `handlers` and no `instances`, the model reads the `.handlers` files under each `PATH` that is a directory. The walk skips `[workspace.sources].exclude` and hidden directories, as it does for ABL files.
+- `instances` reads `webapps/<app>/WEB-INF/adapters/web/<service>/*.handlers`.
+- A properties file is read only when `properties` names it, because it can hold passwords. The model copies no value of another key and no text of a line.
+- A route file is a regular file, not a link, of at most 1 MiB and UTF-8. At most 4096 files, and 4096 entries of a file or section, are read. A directory of an instance that cannot be listed is an `unreadable` problem. The walk of a `handlers` directory or of a `PATH` skips what it cannot list, as it does for ABL files.
+
+### A route
+
+| Field | Holds |
+| --- | --- |
+| `path` | The URL path below the web application: `/web`, `/<service>` for a named service, and the URI with `{name:pattern}` written as `{name}`. Absent for the default handler and for a URI that is not understood. |
+| `uri` | The URI template as the source writes it. |
+| `is_default` | The `defaultHandler` of a section: the requests that no URI matches. |
+| `parameters` | `name` and `pattern` of each `{name}` and `{name:pattern}`. |
+| `class`, `program` | What serves the route: a class, or for a program convention the path of its unit. |
+| `operations` | `method`, and the `class` and `member` that serve it. |
+| `web_app`, `service` | From the section name, `serviceName` and the deployment directory. |
+| `order` | The `N` of `handlerN`. |
+| `is_disabled` | The entry says `"enabled": false`. An entry with no `enabled` is enabled. |
+| `source` | `kind` and `place`: the entry, the line, or the declaration that a convention matched. |
+| `complete`, `incomplete` | As for a type, with the reasons below. |
+
+A URI is relative to the WEB transport, starts with `/` and holds `{name}` and `{name:regex}` parameters (the same talk, and the Progress documentation, "Use a WebHandler"). A pattern is kept as written and is not checked as a regular expression.
+
+`serviceName` gives the service. A file with none takes the service of its deployment directory, else its file name. `ROOT` and an empty name are no service. `web_app` of a `.handlers` file is known only from its deployment directory.
+
+The model lists what the sources state. It does not merge two sources that give one URL, and it does not say which of two entries of `.handlers` files PASOE tries first: the documentation of Progress does not say enough to state that order. PASOE tries `handlerN` lines in the order of `N`, the first match wins, and each matches the start of a URL (Progress knowledge base, "Wrong WebHandler request called after changing sequence", and the PUG Challenge 2017 talk of Progress, "Web handlers: a deep dive"). The place and the form of `.handlers` files are those of the Progress documentation, "Deploy web handler services".
+
+Progress does not document what PASOE does with `methods` or with `"enabled": false`, or which source wins when both give one URL. The model reports what each file says and concludes nothing more.
+
+### Methods
+
+`OpenEdge.Web.WebHandler:HandleRequest` calls `Handle<Verb>` (`HandleGet`, `HandlePost`, `HandlePut`, `HandlePatch`, `HandleDelete`, `HandleHead`, `HandleOptions`, `HandleTrace`) for the verb of a request, and each of these answers "method not allowed" until a class overrides it (`netlib/OpenEdge/Web` of the `progress/ADE` sources). The model reads the superclass chain of the class through the index and the built-in class catalog, and stops at `OpenEdge.Web.WebHandler`. The nearest override of a verb serves it.
+
+- An entry with `methods` has one operation for each method that it lists. A listed method that no class overrides has no `member`.
+- With no `methods`, the operations are the methods that a class of the chain overrides.
+- `class` and `member` are spelled as declared. A class is found by its file, as the compiler finds it, so its case counts unless `case_insensitive_lookup` is set.
+
+### Conventions
+
+A convention gives a route for each class or program of the workspace that its pattern matches. It is for code that picks its target at run time: a handler that builds a class name from a path parameter, or a program that WebSpeed runs by its path.
+
+- Give `class` or `program`, one of them. The pattern is literal text with one `{name}`; `*`, `?`, `[` and `\` are refused. `uri` starts with `/` and holds that `{name}` once. A table that breaks a rule is a configuration error with its place.
+- A `class` pattern matches the full names of the classes that are not abstract. The capture holds no `.`.
+- A `program` pattern matches the names that `RUN` finds on the PROPATH, with `/`. The capture can hold `/`. A name that two PROPATH entries hold is the file of the first.
+- Names match in any case.
+- A matched class need not be a `WebHandler`. With no `methods` it then has no operations and the reason `methods_unknown`, as has a program.
+
+### Reasons and problems
+
+| Reason | When |
+| --- | --- |
+| `class_not_found` | No file declares the class. The route is kept with the name as written. |
+| `class_unreadable` | A file that would declare the class, or a superclass, cannot be used. |
+| `class_reference` | The class is a `${name}` reference to another property. The model does not resolve it. |
+| `superclass_not_found` | A class of the chain has a parent that no file declares. |
+| `class_incomplete` | The members of a class of the chain are not all known, or the chain does not end. |
+| `not_a_web_handler` | A class that a file lists does not inherit `OpenEdge.Web.WebHandler`. |
+| `own_dispatch` | A class of the chain overrides `HandleRequest`, so a method can be served elsewhere. |
+| `methods_unknown` | A method name of `methods` is not understood, or a convention route has nothing that says its methods. |
+| `uri_pattern` | The URI is not literal text with `{name}` or `{name:pattern}` parameters. The route has no `path`. |
+| `unknown_key` | The entry has a key that the model does not read. |
+| `handler_order` | A gap or a repeat in the numbers of `handlerN`: PASOE may not try the line. |
+
+A `route_problems` entry has `kind` and `place`, and no text of the file. `unreadable`, `not_utf8`, `not_json` and `unsupported_version` mean that a whole file is not read; `oxabl doc` then says so and exits 1. `invalid_entry`, `unknown_key`, `line_not_understood` and `too_many` mean that a part is not read.
+
 ## Places and paths
 
-A `place` is `file`, `line` and `column`, from 1. The column counts characters. A member that an include adds has the include as its file. A path is relative to the root with `/` on every system. A file outside the root is named relative to the include path that holds it.
+A `place` is `file`, `line` and `column`, from 1. The column counts characters. A member that an include adds has the include as its file. A path is relative to the root with `/` on every system. A file outside the root is named relative to the include path that holds it, else by its file name.
 
 ## Where the facts come from
 
@@ -112,6 +209,7 @@ A `place` is `file`, `line` and `column`, from 1. The column counts characters. 
 | `LIKE` sources | `oxabl_schema::Schema` of the workspace and `EffectiveTable`, and the declarations before. |
 | `SERIALIZABLE`, `FLAGS`, enum values, `GET`/`SET` access, `BY-REFERENCE`, the access, extent, `IN` and `MAP TO` of a routine, `EXTERNAL` options, the `SHARED` words of a stream, query or frame | The tokens of the declaration. The tree does not hold them. |
 | `resolved` and the type of a link | `ImportContext::resolve_class` over `oxabl_index::BatchIndex`. |
+| Routes | The route files, and `ImportContext::resolve_class` and the members of the index along the superclass chain. |
 | Doc comments | The comment tokens of the lexer around a declaration; `pulldown-cmark` for paragraphs and links. |
 
 A file with no preprocessor reference is read from its text as written. Any other file is read from its expanded text, and each place maps back to the file and line that hold it.
@@ -149,7 +247,7 @@ A type is incomplete when the type itself has a reason. A member is incomplete w
 
 ## Order
 
-`units`, `includes` and every path list are sorted by path. `types` are sorted by the lower-case name, then the path. `programs` are sorted by unit. Members, parameters, routines, shared definitions, enum values and annotations keep their declaration order. The same input gives the same bytes: no map is written in hash order, and the threads return their results by file index.
+`units`, `includes` and every path list are sorted by path. `types` are sorted by the lower-case name, then the path. `programs` are sorted by unit. `routes` are sorted by path, URI, class, program, source kind and place, and `route_problems` by place. Members, parameters, routines, shared definitions, enum values and annotations keep their declaration order. The same input gives the same bytes: no map is written in hash order, and the threads return their results by file index.
 
 ## Limits
 

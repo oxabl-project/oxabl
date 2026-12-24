@@ -415,9 +415,14 @@ enum Cli {
     /// arguments it reads and the names it defines, and each class, interface
     /// and enum with its members, annotations and places. It has its own
     /// version (`format_version`) and a JSON Schema. An item that oxabl cannot
-    /// read whole has `"complete": false` and the reasons. Exit 0 with the
-    /// model, 1 when a file of it could not be read, 2 for a usage,
-    /// configuration or output error.
+    /// read whole has `"complete": false` and the reasons.
+    ///
+    /// The model lists the HTTP routes too: from `*.handlers` files, and from
+    /// the `openedge.properties` files and conventions that `[routes]` of
+    /// oxabl.toml names.
+    ///
+    /// Exit 0 with the model, 1 when a file of it or a route file could not be
+    /// read, 2 for a usage, configuration or output error.
     Doc(doc_cmd::DocArgs),
     /// The routines and members that nothing in the workspace calls.
     ///
