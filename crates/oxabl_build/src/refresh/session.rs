@@ -71,11 +71,7 @@ pub fn run(
         .collect();
     // The walk needs the configuration only, so it runs while the store loads.
     let (loaded, units) = std::thread::scope(|scope| {
-        let walk = oxabl_common::stack::builder()
-            .spawn_scoped(scope, || {
-                walk_units(settings, &paths, &pipeline.root_extensions)
-            })
-            .expect("the walk thread starts");
+        let walk = scope.spawn(|| walk_units(settings, &paths, &pipeline.root_extensions));
         let loaded = match reading {
             Some(reading) => reading.load(),
             None => Ok(Loaded::empty()),
@@ -168,9 +164,7 @@ pub fn run(
     // A request for the graph or the keys reads every analysis, so they are
     // read while the files are probed.
     let early = std::thread::scope(|scope| {
-        let probing = oxabl_common::stack::builder()
-            .spawn_scoped(scope, || files.probe_all(jobs, &mut old_rows, &snapshot))
-            .expect("the probe thread starts");
+        let probing = scope.spawn(|| files.probe_all(jobs, &mut old_rows, &snapshot));
         let early = (request.need_graph || request.need_keys).then(|| read_analyses(reading));
         if let Err(panic) = probing.join() {
             std::panic::resume_unwind(panic);
