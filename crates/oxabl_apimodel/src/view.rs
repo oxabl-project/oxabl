@@ -250,6 +250,9 @@ impl View {
                         | Kind::PreprocEndif
                         | Kind::PreprocGlobalDefine
                         | Kind::PreprocScopedDefine
+                        | Kind::PreprocUndefine
+                        | Kind::PreprocMessage
+                        | Kind::PreprocWebstream
                 )
             })
         })

@@ -169,15 +169,6 @@ fn a_branch_after_a_declaration_is_not_around_it() {
 }
 
 #[test]
-fn a_directive_parts_a_comment_from_a_declaration_whatever_it_ends_with() {
-    let model = class(
-        "/// Reads each file of data/*\n&IF TRUE &THEN\n&ENDIF\nDEFINE VARIABLE x AS INTEGER.\n",
-        &[],
-    );
-    assert_eq!(the_member(&model, "x").doc, None);
-}
-
-#[test]
 fn an_include_is_included_by_the_file_that_names_it() {
     let model = class(
         "{acme/outer.i}\n",

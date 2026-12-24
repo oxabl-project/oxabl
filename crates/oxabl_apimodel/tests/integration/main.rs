@@ -12,6 +12,7 @@ mod completeness;
 mod conditions;
 mod declared_types;
 mod determinism;
+mod directives;
 mod doc_comments;
 mod include;
 mod interfaces_and_enums;
