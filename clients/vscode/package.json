@@ -380,7 +380,7 @@
           "type": "number",
           "default": 500,
           "minimum": 0,
-          "description": "Milliseconds to wait after the last change before a build starts. A build starts at the latest 5 seconds after the first change."
+          "description": "A save starts a build at once. A save that follows another one within this many milliseconds, and each change on disk, waits until there was no change for this long, but at most 5 seconds. `0` starts a build at each save."
         },
         "oxabl.build.args": {
           "type": "array",

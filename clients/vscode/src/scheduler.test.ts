@@ -16,18 +16,47 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("Scheduler", () => {
-  it("starts one build after the debounce, however many requests came", () => {
+  it("starts a build at once for a request that comes after a quiet time", () => {
+    const { calls, scheduler } = setup();
+    scheduler.request();
+    vi.advanceTimersByTime(0);
+    expect(calls.start).toBe(1);
+    scheduler.exited();
+    vi.advanceTimersByTime(500);
+    scheduler.request();
+    vi.advanceTimersByTime(0);
+    expect(calls).toEqual({ start: 2, cancel: 0 });
+  });
+
+  it("restarts a running build at once for a request that comes after a quiet time", () => {
+    const { calls, scheduler } = setup();
+    scheduler.request();
+    vi.advanceTimersByTime(3_000);
+    scheduler.request();
+    expect(calls).toEqual({ start: 1, cancel: 1 });
+    vi.advanceTimersByTime(0);
+    scheduler.exited();
+    expect(calls).toEqual({ start: 2, cancel: 1 });
+  });
+
+  it("stops one build of a burst and starts one after it, however many requests came", () => {
     const { calls, scheduler } = setup();
     for (let i = 0; i < 10; i++) {
       scheduler.request();
       vi.advanceTimersByTime(100);
+      if (i === 1) {
+        expect(calls).toEqual({ start: 1, cancel: 1 });
+        scheduler.exited();
+      }
     }
-    expect(calls.start).toBe(0);
-    vi.advanceTimersByTime(500);
-    expect(calls).toEqual({ start: 1, cancel: 0 });
+    expect(calls).toEqual({ start: 1, cancel: 1 });
+    vi.advanceTimersByTime(399);
+    expect(calls.start).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual({ start: 2, cancel: 1 });
   });
 
-  it("lengthens the debounce by the slack of a request", () => {
+  it("lengthens the debounce by the slack of a request, which never starts a build at once", () => {
     const { calls, scheduler } = setup();
     scheduler.request(600);
     vi.advanceTimersByTime(1_099);
@@ -38,11 +67,15 @@ describe("Scheduler", () => {
 
   it("starts a build at the maximum wait when requests never stop", () => {
     const { calls, scheduler } = setup();
-    for (let t = 0; t < MAX_WAIT_MS + 1_000; t += 100) {
+    scheduler.request();
+    vi.advanceTimersByTime(0);
+    scheduler.exited();
+    for (let t = 0; t < MAX_WAIT_MS; t += 100) {
+      expect(calls.start).toBe(1);
       scheduler.request();
       vi.advanceTimersByTime(100);
     }
-    expect(calls.start).toBe(1);
+    expect(calls.start).toBe(2);
   });
 
   it("sends the running build one SIGINT for a burst and starts one build after it", () => {
@@ -69,6 +102,7 @@ describe("Scheduler", () => {
     const { calls, scheduler } = setup();
     scheduler.requestNow();
     vi.advanceTimersByTime(0);
+    scheduler.request();
     scheduler.request();
     scheduler.exited();
     vi.advanceTimersByTime(499);

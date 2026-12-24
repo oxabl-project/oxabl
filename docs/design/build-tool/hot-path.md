@@ -98,7 +98,7 @@ On the `erp` preset, on another machine (24 threads) under a load average of 14 
 
 With the load and the analyses behind other work, a flat file could save little more than the time of `Reading::results`, which runs alone. SQLite and `rusqlite` are 11% of the instructions of the one-unit build.
 
-The editor waits for `oxabl.build.debounce` (500 ms) before it starts the build, which is longer than the check.
+The editor starts the build of a save at once. Only a save that follows another one within `oxabl.build.debounce` (500 ms) waits ([vscode-extension.md](../vscode-extension.md#coalescing)).
 
 ### An edit of a widely included file
 

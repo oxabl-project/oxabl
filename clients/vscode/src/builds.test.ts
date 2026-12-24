@@ -464,6 +464,58 @@ describe("a save and the watcher event it causes", () => {
     expect(slacks).toEqual([0]);
   });
 
+  it("keep the running build when the save writes the same content again", async () => {
+    const { loop } = await waitingCall();
+    const requested = vi.spyOn(Scheduler.prototype, "request");
+    try {
+      const uri = { fsPath: path.join(state.folder, "a.p"), scheme: "file" };
+      const save = async (text: string, second: number) => {
+        fs.writeFileSync(uri.fsPath, text);
+        // A stamp of its own for each save, on any file system.
+        fs.utimesSync(uri.fsPath, second, second);
+        state.onSave?.({ uri });
+        await settle();
+        return requested.mock.calls.length;
+      };
+      expect(await save("/* a */\n", 1)).toBe(1);
+      expect(loop.signals).toEqual(["SIGINT"]);
+      expect(await save("/* a */\n", 2)).toBe(1);
+      expect(await save("/* a */\n", 3)).toBe(1);
+      // The same length: the content decides, not the size.
+      expect(await save("/* b */\n", 4)).toBe(2);
+      expect(await save("/* a */\n", 5)).toBe(3);
+
+      // A write that is no save is a change even with the content of the last save, because
+      // the running build may have read what was there between the two.
+      fs.utimesSync(uri.fsPath, 6, 6);
+      state.onDiskChange[0]?.(uri);
+      await settle();
+      expect(requested).toHaveBeenCalledTimes(4);
+      expect(await save("/* a */\n", 7)).toBe(5);
+    } finally {
+      requested.mockRestore();
+      loop.end(130);
+    }
+  });
+
+  it("start a build for the same content when none runs or waits", async () => {
+    const { loop, cancel } = await waitingCall();
+    cancel();
+    const uri = { fsPath: path.join(state.folder, "a.p"), scheme: "file" };
+    const save = (second: number) => {
+      fs.writeFileSync(uri.fsPath, "/* a */\n");
+      fs.utimesSync(uri.fsPath, second, second);
+      state.onSave?.({ uri });
+    };
+    save(1);
+    await endLoop(loop);
+    await vi.waitFor(() => expect(state.spawned).toHaveLength(2));
+    (state.spawned[1].child as Child).end(1);
+    await settle();
+    save(2);
+    await vi.waitFor(() => expect(state.spawned).toHaveLength(3));
+  });
+
   it("differ from a change on disk alone, which waits longer", async () => {
     const slacks = await requestsOf((uri) => state.onDiskChange[0]?.(uri));
     expect(slacks).toHaveLength(1);

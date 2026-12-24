@@ -38,6 +38,12 @@ const WATCHER_SLACK_MS = 600;
 // A run waits this long for the build of its root, then starts anyway.
 const RUN_WAIT_MS = 60_000;
 
+/** The hash of the bytes of `file`, `undefined` when it cannot be read. */
+async function contentDigest(file: string): Promise<string | undefined> {
+  const bytes = await fs.promises.readFile(file).catch(() => undefined);
+  return bytes && crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
 /** What the controller needs from the extension. */
 export interface BuildDeps {
   log: vscode.LogOutputChannel;
@@ -51,6 +57,13 @@ export interface BuildDeps {
   memory: Memory;
   /** How long a run waits for the build of its root; a test sets it short. */
   runWaitMs?: number;
+}
+
+interface SeenFile {
+  /** The modification time and the size. */
+  stamp: string;
+  /** The hash of the content, when the last event was a save. */
+  digest: string | undefined;
 }
 
 /** How an `oxabl build` process ended, when it ran. */
@@ -111,8 +124,8 @@ export class BuildController implements vscode.Disposable {
   private readonly finishedNotices: Once;
   private started = false;
   private discovering: Promise<void> = Promise.resolve();
-  /** Modification time and size of each input file at its last event. */
-  private readonly stamps = new Map<string, string>();
+  /** Each input file at its last event. */
+  private readonly seen = new Map<string, SeenFile>();
   private firstReported = false;
   private statusTimer: NodeJS.Timeout | undefined;
 
@@ -431,7 +444,9 @@ export class BuildController implements vscode.Disposable {
   /**
    * A file changed. A save and the watcher event it causes arrive apart; the
    * second one finds the same modification time and is dropped, so a build never
-   * cancels itself.
+   * cancels itself. A save that writes the content of the save before it again
+   * (the editor writes a file that has no change too) keeps the build that runs
+   * or waits for that content.
    */
   private async onFile(uri: vscode.Uri, origin: "save" | "disk", deleted = false): Promise<void> {
     const file = uri.fsPath;
@@ -444,15 +459,26 @@ export class BuildController implements vscode.Disposable {
       return;
     }
     const stat = deleted ? undefined : await fs.promises.stat(file).catch(() => undefined);
+    let repeated = false;
     if (stat) {
       const stamp = `${stat.mtimeMs}:${stat.size}`;
-      if (this.stamps.get(file) === stamp) {
+      const last = this.seen.get(file);
+      if (last?.stamp === stamp) {
         this.deps.log.debug(`build: a ${origin} event changes nothing: ${file}`);
         return;
       }
-      this.stamps.set(file, stamp);
+      const now: SeenFile = { stamp, digest: undefined };
+      this.seen.set(file, now);
+      if (origin === "save") {
+        const digest = await contentDigest(file);
+        // An event that came during the read may be about other content: it owns the entry.
+        if (this.seen.get(file) === now) {
+          now.digest = digest;
+          repeated = digest !== undefined && digest === last?.digest;
+        }
+      }
     } else {
-      this.stamps.delete(file);
+      this.seen.delete(file);
     }
     if (!root) {
       void this.discover().then(() => this.roots.get(path.dirname(file))?.scheduler.request());
@@ -460,6 +486,10 @@ export class BuildController implements vscode.Disposable {
     }
     if (!stat) {
       this.applyMessages(root, path.relative(root.dir, file), []);
+    }
+    if (repeated && !root.scheduler.isIdle()) {
+      this.deps.log.debug(`build: a save with the same content keeps the build: ${file}`);
+      return;
     }
     root.scheduler.request(origin === "disk" ? WATCHER_SLACK_MS : 0);
   }
