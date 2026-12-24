@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oxabl_debug::Encoding;
+use oxabl_workspace::open_for_check;
 
 use crate::args::LaunchArguments;
 use crate::inbound::Inbound;
@@ -505,24 +506,6 @@ pub(crate) fn directory_name() -> String {
 
 fn make_private_directory(directory: &Path) -> io::Result<()> {
     oxabl_sys::security::create_private_dir(directory)
-}
-
-// Opens the file at `path` for one read, with no link followed. `NONBLOCK` keeps a FIFO from
-// holding the open.
-#[cfg(unix)]
-pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits().cast_signed())
-        .open(path)
-}
-
-// A link or reparse point is refused. A FIFO does not exist on Windows.
-#[cfg(not(unix))]
-pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
-    oxabl_sys::security::open_no_reparse(path)
 }
 
 // Removes the file at a path that the caller named, only when it is an old wrapper of this

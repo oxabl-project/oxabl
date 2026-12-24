@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use oxabl_workspace::read_bytes;
 use serde::Serialize;
 
-use super::files::{read_bytes, sha256_hex};
+use super::files::sha256_hex;
 use super::words;
 
 /// The most `-pf` files in one read, and the most levels of `-pf` inside `-pf`.

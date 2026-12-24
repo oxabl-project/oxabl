@@ -19,6 +19,13 @@ serde_json = "1"
 toml = "0.8"
 walkdir = "2"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+# Windows only: the umbrella crate builds for wasm, which `oxabl_sys` does not.
+[target.'cfg(windows)'.dependencies]
+oxabl_sys = { path = "../oxabl_sys", version = "0.2.0" }
+
 [dev-dependencies]
 tempfile = "3"
 serde_json = "1"

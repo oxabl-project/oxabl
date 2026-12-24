@@ -1,3 +1,4 @@
+mod bounded_file;
 mod build_config;
 mod cached;
 mod code_page_tables;
@@ -12,10 +13,12 @@ mod include_paths;
 pub mod init;
 mod observations;
 mod observing;
+pub mod openedge_properties;
 mod relations_file;
 mod run_config;
 mod workspace;
 
+pub use bounded_file::{open_for_check, read_bytes};
 pub use build_config::{
     BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildScratch, BuildVerify, BuildWorkers,
     ClassKey, RcodePlace, SampleRate, Size, TimeSpan, XrefFormat,
