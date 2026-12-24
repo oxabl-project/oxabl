@@ -2,8 +2,8 @@
 //! result: equal, different, or not comparable.
 //!
 //! r-code is not byte-deterministic. Two compiles of one source by two AVM
-//! processes (measured on OpenEdge 12.8.9, Linux x86-64) differ in two places
-//! only:
+//! processes that compiled the same before (measured on OpenEdge 12.8.9, Linux
+//! x86-64) differ in two places only:
 //!
 //! - the 4 bytes of the compile time at offset 4 of the header, and
 //! - 8-byte slots that hold a memory address of the compiler process.
@@ -13,6 +13,10 @@
 //! other byte must be equal. A baseline that varies in another way is not
 //! comparable, and so is a file that does not start as little-endian r-code.
 //! So a doubt is never `Equal`.
+//!
+//! What a process compiled before can add types to the r-code of a unit
+//! (`compile-key.md`, "R-code that depends on earlier compiles"). The oracle
+//! reports that as different.
 //!
 //! The baseline compiles must come from separate AVM processes: one process
 //! can write the same address twice, and then the slot does not show.

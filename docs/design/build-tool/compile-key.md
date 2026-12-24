@@ -1732,6 +1732,22 @@ per rule of the encoding (an empty closure, two databases, a parameter that appe
 a value with a comma, a class held by its signature). The test drives `oxabl build --plan --json` with the fake AVM and
 compares every key.
 
+## R-code that depends on earlier compiles
+
+One source can give two different r-code files. Which one depends on the built-in generic types that the compiler process already holds. Measured on OpenEdge 12.8.9, Linux x86-64.
+
+**The bytes.** The action code segment has a table of the types that the unit refers to: 40 bytes for each type (the offset of its name in the text segment, 32 bytes, 4 bytes of flags). A unit that names `Progress.Collections.IList<Progress.Lang.Object>` and is compiled by a process that has not met it also lists the super-interfaces `ICollection<Progress.Lang.Object>` and `IIterable<Progress.Lang.Object>`, with their generic definitions. A later compile of the same process does not list them. `List<Progress.Lang.Object>` and `IMap<Progress.Lang.Object, Progress.Lang.Object>` (with `KeyValuePair`) do the same. What follows from the table differs too: the names in the text segment, the type index that the e-code and the debug segment hold where it moves, the sizes and offsets in the header, the segment table and the initial value segment, and the 32-byte signature of the file in that segment.
+
+**When.** A process has met a type when anything it compiled used it: the unit itself, an include, a class, also a compile that failed. Another instance of the same generic type counts: after a unit with `IList<Progress.Json.ObjectModel.JsonObject>`, a unit with `IList<Progress.Lang.Object>` has the short form. A process that met some of the types gives a form between the two, as after a unit with `IIterable<Progress.Lang.Object>`. A program that uses a class with a property of such a type, and does not use the property, does not load the type. A unit that names only `IIterable<Progress.Lang.Object>`, only `IList<Progress.Json.ObjectModel.JsonObject>`, only built-in types that are not generic or only the classes of a workspace had one form.
+
+**What a program sees.** `RCODE-INFO:SIGNATURE-VALUE` and the size of the file differ. `CRC-VALUE` is equal. `MD5-VALUE` is `?` for every r-code of OpenEdge 12, and `GENERATE-MD5` changes nothing. No difference showed in behaviour: output, the reflection of the types, `TYPE-OF`, `CAST`, an error text, the line in a call stack, `DYNAMIC-NEW`, `DYNAMIC-INVOKE` and a `RUN` with a parameter of a super-interface. This includes the shorter r-code in a new session that never loaded the types, both forms in one session in either order, and a program of one form with a class of the other. A class gives a dependent the same r-code from either form.
+
+So a key stays correct: the two forms of an entry behave the same. A build can still give a file with another signature than a clean build, or than the build of another machine that wrote the cache entry first. A tool that compares deployed r-code by signature or size then reports a change.
+
+The oracle does not treat the two forms as equal. The type index is inside e-code, whose format is not known, so a rule that accepts it could hide a real change. The [sample check](#verification) therefore compiles both forms.
+
+A worker that loads `IList`, `ISet` and `IMap` of `Progress.Lang.Object` with `Progress.Lang.Class:GetClass` before its first unit gives the shorter form of these types from the first unit on. The load takes at most a millisecond. With it, all 157 units of the corpus of `rcode_oracle` were equal in both compile orders, against 155 without it. The worker does not do this yet.
+
 ## Signature-aware keys
 
 The downstream tool keys a class's dependents on the class **signature** (its name,
@@ -1747,7 +1763,9 @@ does the same ([The class entry](#the-class-entry)). The key changed only with t
    fields from r-code, proven on the corpus: compiling one source twice gives equal
    normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
    AVM"): the compile time and the memory addresses that a compiler process writes are
-   the only bytes that vary, measured on OpenEdge 12.8.9 on Linux x86-64.
+   the only bytes that vary between processes that compile the same units in the
+   same order ([R-code that depends on earlier
+   compiles](#r-code-that-depends-on-earlier-compiles)), measured on OpenEdge 12.8.9 on Linux x86-64.
 3. **A mutation campaign.** For a sample of at least 1,000 class edits that leave the
    signature unchanged (body, comment and white space edits), recompile every dependent
    with a real AVM and show equal normalised r-code. Zero counterexamples. It exists
@@ -1785,7 +1803,7 @@ A first version left out private members. A mutation campaign and probes on 12.8
 
 `crates/oxabl/tests/build_openedge/signature_campaign.rs` (opt-in) edits one class of the corpus `crates/oxabl/tests/fixtures/signature`, compiles every unit and compares the r-code of the other units with the oracle. An edit that keeps the signature must leave each of them equal and able to compile. One edit in five changes a declaration; its signature must differ.
 
-One AVM process compiles the corpus, and the r-code of a unit can depend on what that process compiled before it: a generic type that an unrelated class declares is enough. The campaign therefore compiles a unit that differs again, alone, and counts it only when it still differs. A test of a key must do the same, or compile each dependent in a new process.
+One AVM process compiles the corpus, and the r-code of a unit can [depend on what that process compiled before it](#r-code-that-depends-on-earlier-compiles): a generic type that an unrelated class declares is enough. The campaign therefore compiles a unit that differs again, alone, and counts it only when it still differs. A test of a key must do the same, or compile each dependent in a new process.
 
 Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
 
@@ -1907,7 +1925,7 @@ The check runs after the compiles of the build:
 2. Each sampled unit is compiled twice, in two AVM processes (with one worker, a new process for the second), into the stage. Nothing is installed.
 3. The two compiles and the installed r-code go to the r-code oracle (`oxabl_build::verify::oracle`, which the tests of the real AVM use too). R-code holds the time stamp of each table it reads, which a schema that was loaded again changes and no key holds. The worker reports the stamps of each database (`STAMPS`), and each place where the first compile holds one is blanked in all three files.
 4. A unit that is not equal is compiled again, each time in a new process, because r-code can depend on what its process compiled before. These cold compiles are the baseline, from 2 and up to 8 of them: two compiles do not always show that an address of the compiler varies.
-5. A unit that the cold compiles leave different is compiled in up to 8 more new processes, each twice; the second compile counts (the warm form). On 12.8.9 the first compile in a process that meets a built-in generic type (`Progress.Collections.IList<...>`) writes entries that a later one does not, so a full build keeps both forms. A unit that equals a warm compile is equal. A unit that equals neither form, and whose two forms differ from each other, is not comparable: a process that met some of its types can give r-code between the two. A unit with one form that stays different is different.
+5. A unit that the cold compiles leave different is compiled in up to 8 more new processes, each twice; the second compile counts (the warm form). The first compile in a process that meets a built-in generic type writes entries that a later one does not ([R-code that depends on earlier compiles](#r-code-that-depends-on-earlier-compiles)), so a full build keeps both forms. A unit that equals a warm compile is equal. A unit that equals neither form, and whose two forms differ from each other, is not comparable: a process that met some of its types can give r-code between the two. A unit with one form that stays different is different.
 
 The result for each sampled unit is one of three.
 

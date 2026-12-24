@@ -126,6 +126,8 @@ These map to the `COMPILE` phrases and to the options of the key
 ([compile-key.md](compile-key.md#compile-options)). An `options` entry that the AVM
 rejects makes each compile fail with the AVM's message.
 
+`generate_md5` adds `GENERATE-MD5`. OpenEdge 12 accepts the phrase and ignores it: each r-code holds a signature (`RCODE-INFO:SIGNATURE-VALUE`), and `MD5-VALUE` is `?`.
+
 ### `[build.workers]`
 
 ```toml
