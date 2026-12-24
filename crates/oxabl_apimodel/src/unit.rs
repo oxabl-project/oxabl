@@ -148,7 +148,6 @@ fn bodies(tree: Tree<'_>, list: StmtList, out: &mut Vec<Span>) {
             StatementKind::Class { body, .. } | StatementKind::Interface { body, .. } => {
                 bodies(tree, *body, out);
             }
-            StatementKind::Block(inner) => bodies(tree, *inner, out),
             StatementKind::Method { name, .. }
             | StatementKind::Procedure { name, .. }
             | StatementKind::Function { name, .. } => body_after(tree, stmt, name.span.end, out),
@@ -304,19 +303,15 @@ fn included_conditions(
 /// Each internal procedure of the main block with the range of its body.
 fn procedure_bodies(tree: Tree<'_>, list: StmtList, out: &mut Vec<(String, Span)>) {
     for stmt in tree.pools.stmt_iter(list) {
-        match &stmt.kind {
-            StatementKind::Block(inner) => procedure_bodies(tree, *inner, out),
-            StatementKind::Procedure { name, .. } => {
-                let header = tree.header(stmt, name.span.end);
-                out.push((
-                    tree.name(*name),
-                    Span {
-                        start: header.end,
-                        end: stmt.span.end,
-                    },
-                ));
-            }
-            _ => {}
+        if let StatementKind::Procedure { name, .. } = &stmt.kind {
+            let header = tree.header(stmt, name.span.end);
+            out.push((
+                tree.name(*name),
+                Span {
+                    start: header.end,
+                    end: stmt.span.end,
+                },
+            ));
         }
     }
 }

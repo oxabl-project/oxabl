@@ -107,7 +107,6 @@ fn conditional_parameter(list: StmtList, pools: &AstPools, varying: &Varying) ->
         StatementKind::DefineParameter { .. }
         | StatementKind::IncludeReference { .. }
         | StatementKind::IncludeArgReference { .. } => varying.contains(stmt.span.start),
-        StatementKind::Block(inner) => conditional_parameter(*inner, pools, varying),
         StatementKind::PreprocIf(_) => {
             branches(stmt).any(|list| conditional_parameter(list, pools, varying))
         }
