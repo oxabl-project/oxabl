@@ -1,7 +1,7 @@
 //! The schema tracker on a real AVM (opt-in; see the module docs of
 //! `build_openedge.rs`): the dump and load through the workers, the canonical
-//! printer's fixed point, the delta order, the drift report and the compile of
-//! a changed schema. Every test is `#[ignore]` and fails, never skips, without
+//! printer's fixed point, the delta order, the drift report, the compile of
+//! a changed schema and `oxabl db up`. Every test is `#[ignore]` and fails, never skips, without
 //! its `OXABL_OPENEDGE_*` variables.
 //!
 //! | Variable | Meaning |
@@ -26,5 +26,7 @@ mod multi_database;
 mod multi_database_changes;
 #[path = "print.rs"]
 mod print;
+#[path = "test_databases.rs"]
+mod test_databases;
 #[path = "workers.rs"]
 pub(crate) mod workers;
