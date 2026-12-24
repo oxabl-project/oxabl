@@ -188,3 +188,41 @@ fn an_include_over_the_expansion_limit_is_not_read() {
     let model = model(&[("a.p", "{big.i}"), ("src/big.i", &big)]);
     assert_eq!(program(&model, "a.p").incomplete, [Reason::IncludeNotRead]);
 }
+
+#[test]
+fn a_value_that_gives_one_modifier_leaves_the_name_certain() {
+    let model = model(&[(
+        "a.p",
+        "&IF OPSYS = \"UNIX\" &THEN\n&GLOBAL-DEFINE scope SHARED\n\
+         &ELSE\n&GLOBAL-DEFINE scope NEW SHARED\n&ENDIF\n\
+         DEFINE {&scope} VARIABLE x AS INTEGER.\n",
+    )]);
+    let item = program(&model, "a.p");
+    assert_eq!(item.incomplete, []);
+    assert_eq!(item.shared[0].incomplete, []);
+}
+
+#[test]
+fn a_value_that_can_differ_counts_behind_other_text_of_its_include() {
+    let include = "MESSAGE 1.\nDEFINE VARIABLE x AS {&type}.\n";
+    let model = class(
+        "&IF OPSYS = \"UNIX\" &THEN\n&GLOBAL-DEFINE type INTEGER\n\
+         &ELSE\n&GLOBAL-DEFINE type INT64\n&ENDIF\n{acme/two.i}\n",
+        &[("src/acme/two.i", include)],
+    );
+    assert_eq!(reasons(&model, "x"), [Reason::PreprocessorReference]);
+}
+
+#[test]
+fn an_include_named_in_an_argument_is_included_by_the_file_that_wrote_it() {
+    let model = class(
+        "{acme/outer.i {acme/inner.i}}\n",
+        &[
+            ("src/acme/outer.i", "{1}"),
+            ("src/acme/inner.i", "DEFINE VARIABLE x AS INTEGER.\n"),
+        ],
+    );
+    let inner = model.includes.iter().find(|i| i.path == "src/acme/inner.i");
+    let by = inner.map(|i| i.included_by.clone());
+    assert_eq!(by, Some(vec!["src/acme/A.cls".to_string()]));
+}
