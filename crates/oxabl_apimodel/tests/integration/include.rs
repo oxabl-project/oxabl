@@ -123,3 +123,45 @@ MESSAGE {&size} {&kind} {&own} {&other} {&set} {&second} {&passed}.
         [("kind", true), ("passed", false), ("size", true)]
     );
 }
+
+#[test]
+fn the_arguments_of_an_include_are_those_that_its_references_name() {
+    let source = "\
+{acme/other.i {1} {2}}
+{&pre{3}}
+MESSAGE \"{4} ~{5}\" {0}.
+  &SCOPED-DEFINE n 1
+&IF LENGTH(size) = 0 &THEN
+&SCOPED-DEFINE size 8
+&ENDIF
+MESSAGE {&size}.
+";
+    let model = model(&[("src/acme/args.i", source)]);
+    let include = &model.includes[0];
+    assert_eq!(include.positional_arguments, [1, 2, 3, 4]);
+    let references: Vec<_> = include
+        .named_references
+        .iter()
+        .map(|r| (r.name.as_str(), r.optional))
+        .collect();
+    // `LENGTH` is not `DEFINED`, so the definition is no default.
+    assert_eq!(references, []);
+    assert_eq!(at(&include.defines[0].place), ("src/acme/args.i", 4, 3));
+}
+
+#[test]
+fn only_defined_tells_that_a_definition_is_a_default() {
+    let source = "\
+&IF LENGTH(size) = 0 &THEN
+&SCOPED-DEFINE other 8
+&ENDIF
+MESSAGE {&other} {&size}.
+";
+    let model = model(&[("src/acme/length.i", source)]);
+    let references: Vec<_> = model.includes[0]
+        .named_references
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(references, ["size"]);
+}

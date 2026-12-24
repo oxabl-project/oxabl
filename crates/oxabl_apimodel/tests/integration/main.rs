@@ -15,6 +15,7 @@ mod determinism;
 mod doc_comments;
 mod include;
 mod interfaces_and_enums;
+mod link_targets;
 mod procedures;
 mod program_parts;
 mod references;
