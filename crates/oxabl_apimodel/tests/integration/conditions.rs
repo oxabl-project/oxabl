@@ -79,3 +79,18 @@ fn a_reference_in_a_constructor_destructor_or_accessor_leaves_the_type_whole() {
     let item = type_named(&model, "acme.A");
     assert!(item.complete, "{:?}", item.incomplete);
 }
+
+#[test]
+fn a_reference_glued_to_the_colon_of_a_routine_header_is_in_its_body() {
+    let model = model(&[("src/a.p", "PROCEDURE p:{gone.i}\nEND PROCEDURE.\n")]);
+    assert_eq!(program(&model, "src/a.p").incomplete, []);
+    assert_eq!(routine_reasons(&model), [Reason::IncludeNotRead]);
+}
+
+#[test]
+fn a_reference_glued_to_the_end_of_a_routine_is_outside_of_it() {
+    let model = model(&[("src/a.p", "PROCEDURE p:\nEND PROCEDURE.{gone.i}\n")]);
+    let item = program(&model, "src/a.p");
+    assert_eq!(item.incomplete, [Reason::IncludeNotRead]);
+    assert_eq!(routine_reasons(&model), []);
+}

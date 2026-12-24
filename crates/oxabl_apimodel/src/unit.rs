@@ -164,8 +164,9 @@ fn bodies(tree: Tree<'_>, list: StmtList, out: &mut Vec<Span>) {
 
 fn body_after(tree: Tree<'_>, stmt: &Statement, after: u32, out: &mut Vec<Span>) {
     let header = tree.header(stmt, after);
+    // From the `:` itself, so that a reference glued to it is in the body.
     out.push(Span {
-        start: header.end,
+        start: header.end.saturating_sub(1),
         end: stmt.span.end,
     });
 }
