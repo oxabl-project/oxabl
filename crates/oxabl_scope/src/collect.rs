@@ -119,6 +119,10 @@ pub(crate) struct RawRef {
     pub stmt: Option<NodeId>,
 }
 
+// A walk keeps one for each record reference until they are resolved.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RawRef>() <= 184);
+
 #[derive(Debug, Clone)]
 pub(crate) struct RawRead {
     pub unit: UnitId,

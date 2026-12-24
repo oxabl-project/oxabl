@@ -238,9 +238,17 @@ A `const` assertion holds the size of each type that a file has many of:
 (24), `ParameterType` (56), `OnKind` (56), `CreateTarget` (16), `Scope` (48),
 `BindingMap` (80), `Symbol` (64), `Site` (32), the scope model's `Reference` (32), the
 flow graph's `Node` (40) and `Edge` (16), the index's `CallSite` and `DependencyEdge`
-(64 each) and the daemon's `KeptFile` (320). `FoldedNameId` is 4. A type that grows does
-not compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
-variants:
+(64 each) and the daemon's `KeptFile` (320). `FoldedNameId` is 4.
+
+On 64-bit targets it also holds the semantic `ResolvedType` (16), the flow graph's `Block` (392) and `Cfg` (272), the scope model's `RawRef` (184), the effects `Effect` (424), `Access` (120), `UnitEffects` (120), `FieldUse` (144), `RecordUse` (152), `TableNameUse` (72) and `UnansweredUse` (104), `Diagnostic` (176), `Label` (40), `Fix` (104), and the schema's `Table` (344), `Field` (328), `FieldDetails` (288), `Index` (128), `Sequence` (112), `Trigger` (80) and `IndexField` (40). `Resolution` and `SchemaType` are 16 on each target.
+
+A type that grows does not compile. `Expression` is also `Copy` and has no drop glue.
+
+The large ones were not made smaller, because the heap peak of a strict check of the generated `medium` workspace (84 MB) barely shows them: the growth of the `Block` vectors is 1.6 MB of it. 256 of the 392 bytes of `Block` are its four `Handling` entries, and 120 of the 424 bytes of `Effect` are its `access`.
+
+Not taken: a `Token` of 8 bytes, with a `u16` length in place of the `u32` end. A prototype that clipped long tokens, so that a full one costs more, gave on `check -j 1` of the generated workspaces 1.0% more instructions on `medium` and 0.8% more on `erp`, and a heap peak 7.9% lower on `medium` but 1.5% lower on `erp`. The lexer and parser benches took 1.5% to 7.5% more instructions, except `cached_region` (29% less). The bar was 3% fewer instructions on `medium` or 5% less peak on `erp`. All work on tokens is about 3.3% of the instructions of that check, so another token layout has little to give.
+
+To see the sizes of the variants:
 
 ```sh
 touch crates/oxabl_ast/src/lib.rs

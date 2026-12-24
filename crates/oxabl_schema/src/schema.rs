@@ -160,6 +160,9 @@ pub enum SchemaType {
     Error,
 }
 
+// Each field holds one inline.
+const _: () = assert!(std::mem::size_of::<SchemaType>() <= 16);
+
 impl SchemaType {
     /// Classify a `.df` `AS <type>` token. ASCII case-insensitive; unknown
     /// spellings round-trip as `Unknown`.
@@ -238,6 +241,10 @@ pub struct Trigger {
     pub crc: Option<String>,
 }
 
+// A schema keeps one for each trigger.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Trigger>() <= 80);
+
 /// The attributes of a field that few fields set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FieldDetails {
@@ -256,6 +263,10 @@ pub struct FieldDetails {
     pub help_sa: Option<String>,
     pub valmsg_sa: Option<String>,
 }
+
+// A field that sets a rare attribute allocates one.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<FieldDetails>() <= 288);
 
 impl Field {
     /// A field that sets no attribute.
@@ -329,6 +340,10 @@ pub struct IndexField {
     pub unsorted: bool,
 }
 
+// A schema keeps one for each component of each index.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<IndexField>() <= 40);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Index {
     pub name: OxablAtom,
@@ -344,6 +359,10 @@ pub struct Index {
     pub fields: Vec<IndexField>,
     pub source: FileSpan,
 }
+
+// A schema keeps one for each index.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Index>() <= 128);
 
 impl Index {
     /// An index with no field and no flag.
@@ -393,6 +412,10 @@ pub struct Table {
     pub source: FileSpan,
 }
 
+// A schema keeps one for each table.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Table>() <= 344);
+
 impl Table {
     /// A table with no field, no index and no attribute.
     pub fn new(name: impl Into<String>, source: FileSpan) -> Self {
@@ -438,6 +461,10 @@ pub struct Sequence {
     pub database: DatabaseId,
     pub source: FileSpan,
 }
+
+// A schema keeps one for each sequence.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Sequence>() <= 112);
 
 /// Outcome of resolving a (possibly abbreviated) field reference against a
 /// table. ABL lets a field name be written as an unambiguous leading
