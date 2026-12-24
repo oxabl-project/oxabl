@@ -63,6 +63,11 @@ ADD FIELD "CustNum" OF "Customer" AS integer
   SERIALIZE-NAME "number"
   ORDER 10
 
+ADD FIELD "Code" OF "Customer" AS character
+  XML-NODE-TYPE "ATTRIBUTE"
+  XML-NODE-NAME "code-id"
+  ORDER 40
+
 ADD FIELD "Phone" OF "Customer" AS character
   EXTENT 3
   ORDER 30
@@ -135,7 +140,10 @@ fn like_a_database_table_takes_its_fields_and_indexes() {
     let table = table(&model, "ttCust");
     assert_eq!(table.like.as_deref(), Some("customer"));
     let (fields, indexes) = shape(table);
-    assert_eq!(fields, ["CustNum", "Name", "Phone", "extra"]);
+    assert_eq!(fields, ["CustNum", "Name", "Phone", "Code", "extra"]);
+    let code = field(table, "Code");
+    assert_eq!(code.xml_node_type.as_deref(), Some("ATTRIBUTE"));
+    assert_eq!(code.xml_node_name.as_deref(), Some("code-id"));
     assert_eq!(indexes, ["NumIdx*", "NameIdx"]);
     let name = field(table, "Name");
     assert_eq!(name.from.as_deref(), Some("Customer"));
@@ -169,6 +177,7 @@ fn like_follows_temp_tables_buffers_and_index_choice() {
     );
     let (_, indexes) = shape(table(&model, "ttOne"));
     assert_eq!(indexes, ["NameIdx*", "own"]);
+    assert_eq!(table(&model, "ttOne").indexes[1].from, None);
     let two = table(&model, "ttTwo");
     assert_eq!(field(two, "Name").from.as_deref(), Some("ttOne"));
     assert_eq!(field(two, "more").from, None);
@@ -186,10 +195,12 @@ fn a_field_like_copies_its_source() {
             "DEFINE VARIABLE total AS DECIMAL EXTENT 4.\n\
              DEFINE VARIABLE copy LIKE total.\n\
              DEFINE INPUT PARAMETER pDay AS DATE.\n\
+             DEFINE INPUT PARAMETER pDays AS DATE EXTENT 3.\n\
              DEFINE TEMP-TABLE ttA\n\
              \x20   FIELD a LIKE Customer.Name LABEL \"Other\"\n\
              \x20   FIELD b LIKE copy\n\
-             \x20   FIELD c LIKE pDay.\n\
+             \x20   FIELD c LIKE pDay\n\
+             \x20   FIELD e LIKE pDays.\n\
              DEFINE TEMP-TABLE ttB\n\x20   FIELD d LIKE ttA.a.\n",
         )],
         DF,
@@ -202,6 +213,7 @@ fn a_field_like_copies_its_source() {
     assert_eq!(type_of(field(a, "b")), Some("DECIMAL"));
     assert_eq!(size(field(a, "b")), Some(4));
     assert_eq!(type_of(field(a, "c")), Some("DATE"));
+    assert_eq!(size(field(a, "e")), Some(3));
     assert_eq!(type_of(field(table(&model, "ttB"), "d")), Some("CHARACTER"));
     assert!(program(&model, "a.p").data.iter().all(|m| m.complete));
 }
@@ -266,7 +278,8 @@ fn two_databases_give_a_table_only_when_the_name_is_certain() {
     let mut fs = InMemoryFileSystem::new();
     let add = |name: &str| format!("ADD TABLE \"{name}\"\nADD FIELD \"f\" OF \"{name}\" AS date\n");
     fs.insert(root_path("one.df"), add("Customer") + &add("Orders"));
-    fs.insert(root_path("two.df"), add("Customer"));
+    let other = "ADD TABLE \"Customer\"\nADD FIELD \"g\" OF \"Customer\" AS date\n";
+    fs.insert(root_path("two.df"), other.to_string());
     let databases = [("one", 1), ("two", 2)].map(|(name, id)| DatabaseFiles {
         name: name.to_string(),
         files: vec![DatabaseFile {
@@ -290,6 +303,9 @@ fn two_databases_give_a_table_only_when_the_name_is_certain() {
         .map(|m| m.complete)
         .collect();
     assert_eq!(complete, [false, true, true, false]);
+    // `two.Customer` is the table of that database, not of the other.
+    let named = program(&model, "a.p").data[1].table.as_deref();
+    assert_eq!(named.map(|t| shape(t).0), Some(vec!["g"]));
 }
 
 #[test]
@@ -367,4 +383,49 @@ fn the_tables_of_a_program_carry_their_annotations_and_sharing() {
     assert_eq!(names, ["ttA", "ttB"]);
     assert_eq!(program.data[0].annotations.len(), 1);
     assert_eq!(program.shared[0].name, "ttA");
+}
+
+#[test]
+fn each_written_initial_value_is_one_value() {
+    let model = model(&[(
+        "a.p",
+        "DEFINE TEMP-TABLE ttA\n\
+         \x20   FIELD a AS INTEGER EXTENT 2 INITIAL [1, 2] LABEL \"n\"\n\
+         \x20   FIELD b AS DATE EXTENT 2 INITIAL [DATE(INTEGER(\"1\"), 2, 2026), TODAY]\n\
+         \x20   FIELD c AS DATE INITIAL 12/31/2026\n\
+         \x20   FIELD d AS DATE EXTENT 2 INIT [1/2/2026, ?] FORMAT \"99/99/9999\".\n",
+    )]);
+    let table = table(&model, "ttA");
+    assert_eq!(field(table, "a").initial, ["1", "2"]);
+    assert_eq!(
+        field(table, "b").initial,
+        ["DATE(INTEGER(\"1\"), 2, 2026)", "TODAY"]
+    );
+    assert_eq!(field(table, "c").initial, ["12/31/2026"]);
+    assert_eq!(field(table, "d").initial, ["1/2/2026", "?"]);
+}
+
+#[test]
+fn a_field_with_extent_zero_has_no_size() {
+    let model = model_with_schema(
+        &[(
+            "a.p",
+            "DEFINE TEMP-TABLE ttA FIELD a AS INTEGER EXTENT 0.\n\
+             DEFINE TEMP-TABLE ttB LIKE Dyn.\n",
+        )],
+        "ADD TABLE \"Dyn\"\nADD FIELD \"d\" OF \"Dyn\" AS integer\n  EXTENT 0\n",
+    );
+    assert_eq!(size(field(table(&model, "ttA"), "a")), None);
+    assert_eq!(size(field(table(&model, "ttB"), "d")), None);
+}
+
+#[test]
+fn text_that_is_not_read_after_a_statement_is_not_part_of_it() {
+    let model = model(&[(
+        "a.p",
+        "DEFINE TEMP-TABLE ttA FIELD num AS INTEGER.\n\
+         DEFINE DATASET ds FOR ttA.) .\n",
+    )]);
+    let item = data(&model, "a.p", "ds");
+    assert!(item.complete, "{:?}", item.incomplete);
 }
