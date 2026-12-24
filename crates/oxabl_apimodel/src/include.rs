@@ -70,8 +70,12 @@ pub(crate) fn include_item(path: &str, text: &str) -> Include {
         } else if word.starts_with('{') {
             references(word, &mut positional, &mut named);
         } else if token.kind == Kind::StringLiteral {
+            // The scan of one reference reads those inside it too.
+            let mut read = 0;
             for at in oxabl_preprocessor::string_references(word) {
-                references(&word[at..], &mut positional, &mut named);
+                if at >= read {
+                    read = at + references(&word[at..], &mut positional, &mut named);
+                }
             }
         }
     }
@@ -124,40 +128,50 @@ fn default_guard(tokens: &[Token], text: &str) -> Option<String> {
 }
 
 /// Note the arguments that the reference at the start of `text` reads, and
-/// those of the references inside it.
-fn references(text: &str, positional: &mut BTreeSet<u32>, named: &mut BTreeMap<String, String>) {
-    let bytes = text.as_bytes();
+/// those of the references inside it. Gives the length of the reference.
+fn references(
+    text: &str,
+    positional: &mut BTreeSet<u32>,
+    named: &mut BTreeMap<String, String>,
+) -> usize {
     let mut depth = 0u32;
-    for (at, byte) in bytes.iter().enumerate() {
+    // The `{` with no brace after it so far: an argument holds no brace.
+    let mut open = None;
+    for (at, byte) in text.bytes().enumerate() {
         match byte {
             b'{' => {
+                crate::step();
                 depth += 1;
-                let rest = &text[at + 1..];
-                let Some(end) = rest.find('}') else {
-                    continue;
-                };
-                let inner = rest[..end].trim();
-                if let Some(name) = inner.strip_prefix('&') {
-                    let name = name.trim();
-                    if !name.is_empty() && !name.contains(['{', ' ']) {
-                        named
-                            .entry(name.to_ascii_lowercase())
-                            .or_insert_with(|| name.to_string());
-                    }
-                } else if let Ok(number) = inner.parse::<u32>()
-                    && number > 0
-                {
-                    positional.insert(number);
-                }
+                open = Some(at + 1);
             }
             b'}' => {
+                if let Some(start) = open.take() {
+                    argument(text[start..at].trim(), positional, named);
+                }
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    break;
+                    return at + 1;
                 }
             }
             _ => {}
         }
+    }
+    text.len()
+}
+
+/// Note the argument that `inner`, the text of a reference, reads.
+fn argument(inner: &str, positional: &mut BTreeSet<u32>, named: &mut BTreeMap<String, String>) {
+    if let Some(name) = inner.strip_prefix('&') {
+        let name = name.trim();
+        if !name.is_empty() && !name.contains(' ') {
+            named
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| name.to_string());
+        }
+    } else if let Ok(number) = inner.parse::<u32>()
+        && number > 0
+    {
+        positional.insert(number);
     }
 }
 

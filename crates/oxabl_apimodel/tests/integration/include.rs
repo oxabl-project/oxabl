@@ -67,6 +67,22 @@ fn a_member_from_an_include_has_its_place_in_the_include() {
 }
 
 #[test]
+fn a_string_reads_each_argument_of_nested_and_following_references() {
+    let model = model(&[(
+        "src/a.i",
+        "MESSAGE \"{b.i {1} {&inner} {&two words}} {&after} ~{&text} {2} {0} {c.i {3\".\n",
+    )]);
+    let include = &model.includes[0];
+    assert_eq!(include.positional_arguments, [1, 2]);
+    let names: Vec<_> = include
+        .named_references
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, ["after", "inner"]);
+}
+
+#[test]
 fn an_argument_with_a_default_is_listed_as_optional() {
     let source = "\
 &IF DEFINED(size) = 0 &THEN

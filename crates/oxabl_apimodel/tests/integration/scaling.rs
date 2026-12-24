@@ -69,6 +69,11 @@ fn steps(path: &str, text: &str) -> usize {
                 .sum::<usize>()
             > 500
     );
+    counted_steps(path)
+}
+
+/// The steps that a model counted for the file at `path`.
+fn counted_steps(path: &str) -> usize {
     let label = root_path(path).display().to_string();
     let counted = counts().unwrap_or_else(|| panic!("no counts in this build"));
     counted
@@ -98,5 +103,20 @@ fn a_class_of_four_times_the_members_costs_about_four_times_the_steps() {
 fn a_program_of_four_times_the_routines_costs_about_four_times_the_steps() {
     let small = steps("src/scale/a.p", &procedure(1000));
     let large = steps("src/scale/b.p", &procedure(4000));
+    assert_linear(small, large);
+}
+
+/// An include with one string that holds `braces` references, each in the one
+/// before it, and no end for any but the last.
+#[test]
+fn a_string_of_four_times_the_braces_costs_about_four_times_the_steps() {
+    let steps = |path: &str, braces: usize| {
+        let text = format!("MESSAGE \"{}&name}}\".\n", "{".repeat(braces));
+        let model = model_of(&[(path, &text)], 1);
+        assert_eq!(model.includes[0].named_references[0].name, "name");
+        counted_steps(path)
+    };
+    let small = steps("src/scale/a.i", 1000);
+    let large = steps("src/scale/b.i", 4000);
     assert_linear(small, large);
 }
