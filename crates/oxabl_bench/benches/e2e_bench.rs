@@ -379,6 +379,7 @@ fn bench_api_model(c: &mut Criterion) {
         schema: &config.schema,
         case_insensitive_lookup: false,
         threads: 1,
+        route_files: &[],
     };
     let model = build(&input);
     assert_eq!(model.units.len(), files.len());

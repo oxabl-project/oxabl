@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use oxabl_apimodel::{ApiModel, Input, ParseState};
+use oxabl_apimodel::{ApiModel, Input, ParseState, RouteProblemKind, RouteSearch};
 use oxabl_pipeline::{ConfigInputs, ConfigOverrides, PipelineConfig};
 use oxabl_workspace::{discover_path_in_excluding, walk_include_fragments_excluding};
 
@@ -47,6 +47,21 @@ pub fn run(args: &DocArgs) -> ExitCode {
                 eprintln!("error: {}: the file is not in the model", unit.path);
                 code = ExitCode::from(1);
             }
+            for problem in model.route_problems.iter().filter(|p| {
+                matches!(
+                    p.kind,
+                    RouteProblemKind::Unreadable
+                        | RouteProblemKind::NotUtf8
+                        | RouteProblemKind::NotJson
+                        | RouteProblemKind::UnsupportedVersion
+                )
+            }) {
+                eprintln!(
+                    "error: {}: its routes are not in the model",
+                    problem.place.file
+                );
+                code = ExitCode::from(1);
+            }
             code
         }
         Err(error) => {
@@ -74,6 +89,18 @@ fn model(args: &DocArgs) -> Result<ApiModel, String> {
     let root = root_of(anchor)?;
     let files = files(&args.paths, &config)?;
     let fs = config.file_system();
+    let walked = args
+        .paths
+        .iter()
+        .map(std::path::absolute)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let route_files = oxabl_apimodel::route_files(&RouteSearch {
+        routes: &config.routes,
+        config_dir: config.exclude_root(&root),
+        walked: &walked,
+        excludes: &config.source_excludes,
+    });
     Ok(oxabl_apimodel::build(&Input {
         root: &root,
         files: &files,
@@ -84,6 +111,7 @@ fn model(args: &DocArgs) -> Result<ApiModel, String> {
         schema: &config.schema,
         case_insensitive_lookup: config.case_insensitive_lookup,
         threads: crate::job_count(args.jobs),
+        route_files: &route_files,
     }))
 }
 

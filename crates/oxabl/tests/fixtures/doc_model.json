@@ -280,6 +280,108 @@
       "unit": "src/view.w"
     }
   ],
+  "route_problems": [
+    {
+      "kind": "invalid_entry",
+      "place": {
+        "column": 5,
+        "file": "web/shop.handlers",
+        "line": 7
+      }
+    }
+  ],
+  "routes": [
+    {
+      "class": "${WEB.defaultHandler}",
+      "complete": false,
+      "incomplete": [
+        "class_reference"
+      ],
+      "is_default": true,
+      "source": {
+        "kind": "openedge_properties",
+        "place": {
+          "column": 1,
+          "file": "conf/openedge.properties",
+          "line": 3
+        }
+      },
+      "web_app": "store"
+    },
+    {
+      "class": "acme.Orders",
+      "complete": true,
+      "operations": [
+        {
+          "class": "acme.Orders",
+          "member": "HandleGet",
+          "method": "GET"
+        }
+      ],
+      "order": 1,
+      "path": "/web/legacy",
+      "source": {
+        "kind": "openedge_properties",
+        "place": {
+          "column": 1,
+          "file": "conf/openedge.properties",
+          "line": 2
+        }
+      },
+      "uri": "/legacy",
+      "web_app": "store"
+    },
+    {
+      "class": "acme.Gone",
+      "complete": false,
+      "incomplete": [
+        "class_not_found"
+      ],
+      "path": "/web/shop/gone",
+      "service": "shop",
+      "source": {
+        "kind": "handlers",
+        "place": {
+          "column": 5,
+          "file": "web/shop.handlers",
+          "line": 6
+        }
+      },
+      "uri": "/gone"
+    },
+    {
+      "class": "acme.Orders",
+      "complete": true,
+      "is_disabled": true,
+      "operations": [
+        {
+          "class": "acme.Orders",
+          "member": "HandleGet",
+          "method": "GET"
+        },
+        {
+          "method": "PUT"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "id",
+          "pattern": "[0-9]+"
+        }
+      ],
+      "path": "/web/shop/orders/{id}",
+      "service": "shop",
+      "source": {
+        "kind": "handlers",
+        "place": {
+          "column": 5,
+          "file": "web/shop.handlers",
+          "line": 5
+        }
+      },
+      "uri": "/orders/{id:[0-9]+}"
+    }
+  ],
   "types": [
     {
       "complete": true,
@@ -847,6 +949,49 @@
         "line": 1
       },
       "unit": "src/acme/IGreets.cls"
+    },
+    {
+      "complete": true,
+      "inherits": [
+        {
+          "name": "OpenEdge.Web.WebHandler"
+        }
+      ],
+      "kind": "class",
+      "members": [
+        {
+          "access": "public",
+          "complete": true,
+          "is_override": true,
+          "kind": "method",
+          "name": "HandleGet",
+          "parameters": [
+            {
+              "form": "value",
+              "mode": "input",
+              "name": "req",
+              "type": {
+                "class": "OpenEdge.Web.IWebRequest"
+              }
+            }
+          ],
+          "place": {
+            "column": 37,
+            "file": "src/acme/Orders.cls",
+            "line": 2
+          },
+          "type": {
+            "data_type": "INTEGER"
+          }
+        }
+      ],
+      "name": "acme.Orders",
+      "place": {
+        "column": 7,
+        "file": "src/acme/Orders.cls",
+        "line": 1
+      },
+      "unit": "src/acme/Orders.cls"
     }
   ],
   "units": [
@@ -869,6 +1014,11 @@
       "kind": "interface",
       "parse": "parsed",
       "path": "src/acme/IGreets.cls"
+    },
+    {
+      "kind": "class",
+      "parse": "parsed",
+      "path": "src/acme/Orders.cls"
     },
     {
       "kind": "include",

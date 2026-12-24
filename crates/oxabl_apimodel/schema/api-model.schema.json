@@ -28,6 +28,20 @@
         "$ref": "#/definitions/ProgramItem"
       }
     },
+    "route_problems": {
+      "description": "What a file that lists routes holds and the model does not read, so routes can be missing.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/RouteProblem"
+      }
+    },
+    "routes": {
+      "description": "Each HTTP route to ABL code.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Route"
+      }
+    },
     "types": {
       "type": "array",
       "items": {
@@ -559,6 +573,20 @@
         }
       ]
     },
+    "HttpMethod": {
+      "description": "An HTTP method that a WebHandler can serve.",
+      "type": "string",
+      "enum": [
+        "DELETE",
+        "GET",
+        "HEAD",
+        "OPTIONS",
+        "PATCH",
+        "POST",
+        "PUT",
+        "TRACE"
+      ]
+    },
     "Include": {
       "description": "An include file as an item of its own.",
       "type": "object",
@@ -841,6 +869,32 @@
         }
       }
     },
+    "Operation": {
+      "description": "One HTTP method of a route.",
+      "type": "object",
+      "required": [
+        "method"
+      ],
+      "properties": {
+        "class": {
+          "description": "The class that declares the member, which can be a superclass of the class of the route.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "member": {
+          "description": "The `Handle<Verb>` method that serves the request. Absent when the route lists the method and no class overrides it, so `HandleNotAllowedMethod` answers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "$ref": "#/definitions/HttpMethod"
+        }
+      }
+    },
     "Parameter": {
       "type": "object",
       "required": [
@@ -984,6 +1038,25 @@
           ]
         }
       ]
+    },
+    "PathParameter": {
+      "description": "A `{name}` or `{name:pattern}` of a URI template.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "pattern": {
+          "description": "The regular expression after `:`, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "Place": {
       "description": "A line and column of a file, both from 1; the column counts characters.",
@@ -1160,6 +1233,264 @@
         },
         "parent": {
           "type": "string"
+        }
+      }
+    },
+    "Route": {
+      "description": "An HTTP route to a class or a program.",
+      "type": "object",
+      "required": [
+        "complete",
+        "source"
+      ],
+      "properties": {
+        "class": {
+          "description": "The class that serves the route: its declared name when it is found.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RouteReason"
+          }
+        },
+        "is_default": {
+          "description": "The handler of the requests that no URI matches.",
+          "type": "boolean"
+        },
+        "is_disabled": {
+          "description": "The source says `\"enabled\": false`.",
+          "type": "boolean"
+        },
+        "operations": {
+          "description": "The HTTP methods of the route, sorted.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Operation"
+          }
+        },
+        "order": {
+          "description": "The `N` of a `handlerN=` line. PASOE tries these in this order.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "parameters": {
+          "description": "The path parameters, in the order of the path.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathParameter"
+          }
+        },
+        "path": {
+          "description": "The URL path below the web application, for example `/web/orders/{id}`: `/web`, the service and the URI with the patterns of its parameters removed. Absent for the default handler and for a URI that is not understood.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "program": {
+          "description": "The procedure that a convention names, as the path of its unit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/definitions/RouteSource"
+        },
+        "uri": {
+          "description": "The URI template as the source writes it. Absent for the default handler.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "web_app": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "RouteProblem": {
+      "description": "A part of a route file that the model does not read.",
+      "type": "object",
+      "required": [
+        "kind",
+        "place"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/RouteProblemKind"
+        },
+        "place": {
+          "$ref": "#/definitions/Place"
+        }
+      }
+    },
+    "RouteProblemKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "not_utf8",
+            "not_json"
+          ]
+        },
+        {
+          "description": "The file is not read: it is not there, is not a regular file, or is too long.",
+          "type": "string",
+          "enum": [
+            "unreadable"
+          ]
+        },
+        {
+          "description": "A `.handlers` file whose `version` is not `2.0`.",
+          "type": "string",
+          "enum": [
+            "unsupported_version"
+          ]
+        },
+        {
+          "description": "An entry with no URI or class, or with a value of the wrong type.",
+          "type": "string",
+          "enum": [
+            "invalid_entry"
+          ]
+        },
+        {
+          "description": "A key at the top of the file that the model does not read.",
+          "type": "string",
+          "enum": [
+            "unknown_key"
+          ]
+        },
+        {
+          "description": "A handler line or a `WEB` section of a properties file.",
+          "type": "string",
+          "enum": [
+            "line_not_understood"
+          ]
+        },
+        {
+          "description": "There are more entries in the file, or more files, than the model reads.",
+          "type": "string",
+          "enum": [
+            "too_many"
+          ]
+        }
+      ]
+    },
+    "RouteReason": {
+      "description": "Why a route is not whole.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "class_not_found",
+            "superclass_not_found"
+          ]
+        },
+        {
+          "description": "The members of the class or of a superclass are not all known.",
+          "type": "string",
+          "enum": [
+            "class_incomplete"
+          ]
+        },
+        {
+          "description": "The class is a `${name}` reference, which the model does not resolve.",
+          "type": "string",
+          "enum": [
+            "class_reference"
+          ]
+        },
+        {
+          "description": "A file that would declare the class cannot be used.",
+          "type": "string",
+          "enum": [
+            "class_unreadable"
+          ]
+        },
+        {
+          "description": "A gap or a repeat in the numbers of the `handlerN=` lines.",
+          "type": "string",
+          "enum": [
+            "handler_order"
+          ]
+        },
+        {
+          "description": "Neither the source nor the class says which methods the route serves.",
+          "type": "string",
+          "enum": [
+            "methods_unknown"
+          ]
+        },
+        {
+          "description": "The class does not inherit `OpenEdge.Web.WebHandler`.",
+          "type": "string",
+          "enum": [
+            "not_a_web_handler"
+          ]
+        },
+        {
+          "description": "The class overrides `HandleRequest`, so a method can be served elsewhere.",
+          "type": "string",
+          "enum": [
+            "own_dispatch"
+          ]
+        },
+        {
+          "description": "The entry has a key that the model does not read.",
+          "type": "string",
+          "enum": [
+            "unknown_key"
+          ]
+        },
+        {
+          "description": "The URI is not literal text with `{name}` or `{name:pattern}` parameters.",
+          "type": "string",
+          "enum": [
+            "uri_pattern"
+          ]
+        }
+      ]
+    },
+    "RouteSource": {
+      "description": "Where a route comes from.",
+      "type": "object",
+      "required": [
+        "kind",
+        "place"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/SourceKind"
+        },
+        "place": {
+          "description": "The entry of the file, or the declaration that a convention matched.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Place"
+            }
+          ]
         }
       }
     },
@@ -1430,6 +1761,31 @@
           "type": "string",
           "enum": [
             "shared"
+          ]
+        }
+      ]
+    },
+    "SourceKind": {
+      "oneOf": [
+        {
+          "description": "A `<service>.handlers` file.",
+          "type": "string",
+          "enum": [
+            "handlers"
+          ]
+        },
+        {
+          "description": "A `handlerN=` or `defaultHandler=` line.",
+          "type": "string",
+          "enum": [
+            "openedge_properties"
+          ]
+        },
+        {
+          "description": "A `[[routes.convention]]` of `oxabl.toml`.",
+          "type": "string",
+          "enum": [
+            "convention"
           ]
         }
       ]

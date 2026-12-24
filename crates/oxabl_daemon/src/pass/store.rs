@@ -234,6 +234,7 @@ fn key(config: &PipelineConfig) -> String {
         style: _,
         baseline: _,
         unused: _,
+        routes: _,
         dlc_include_paths,
         dlc_sources,
         schema_files,

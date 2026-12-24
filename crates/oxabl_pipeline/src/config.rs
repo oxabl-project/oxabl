@@ -56,10 +56,10 @@ use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
     BaselineConfig, ClassPatterns, ClassesConfig, EncodedFileSystem, Excludes, FeaturesConfig,
-    IncludeEntry, LintConfig, PreprocessorConfig, RejectedLintPattern, SourceDecoding,
-    UnusedConfig, WorkspaceConfig, default_root_extensions, default_run_extensions, dlc_sources,
-    dlc_sources_from_environment, find_workspace_root, include_entry, normalize_root_extensions,
-    normalize_run_extensions,
+    IncludeEntry, LintConfig, PreprocessorConfig, RejectedLintPattern, RoutesConfig,
+    SourceDecoding, UnusedConfig, WorkspaceConfig, default_root_extensions, default_run_extensions,
+    dlc_sources, dlc_sources_from_environment, find_workspace_root, include_entry,
+    normalize_root_extensions, normalize_run_extensions,
 };
 
 /// A non-fatal problem hit while resolving configuration.
@@ -304,6 +304,9 @@ pub struct PipelineConfig {
     /// The entry points that `oxabl unused` leaves out (`[workspace.unused]`).
     pub unused: UnusedConfig,
 
+    /// Where `oxabl doc` finds the HTTP routes (`[routes]`).
+    pub routes: RoutesConfig,
+
     /// Whether the workspace may name .NET assemblies (`-assemblies` in a
     /// command or a parameter file it names, or an `assemblies.xml` file in the
     /// workspace root). A parameter file that cannot be read counts as one that
@@ -363,6 +366,7 @@ impl Default for PipelineConfig {
             features: FeaturesConfig::default(),
             baseline: BaselineConfig::default(),
             unused: UnusedConfig::default(),
+            routes: RoutesConfig::default(),
             has_assemblies: false,
             has_unlisted_include_paths: false,
             external_packages: Vec::new(),
@@ -954,6 +958,7 @@ fn derive(
                     features: config.workspace.features,
                     baseline: config.workspace.baseline,
                     unused: config.workspace.unused.clone(),
+                    routes: config.routes.clone(),
                     has_assemblies,
                     has_unlisted_include_paths,
                     external_packages,
@@ -1029,6 +1034,7 @@ fn derive(
             features: config.workspace.features,
             baseline: config.workspace.baseline,
             unused: config.workspace.unused.clone(),
+            routes: config.routes.clone(),
             has_assemblies,
             has_unlisted_include_paths,
             external_packages,

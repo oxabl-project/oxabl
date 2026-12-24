@@ -172,3 +172,103 @@ fn the_schema_flag_names_the_schema() {
     let fields = &model["programs"][0]["data"][0]["table"]["fields"];
     assert_eq!(fields[0]["name"], "CustNum", "{stdout}");
 }
+
+const HANDLER: &str = "CLASS acme.Hello INHERITS OpenEdge.Web.WebHandler:\n  \
+                       METHOD OVERRIDE PROTECTED INTEGER HandleGet(INPUT r AS OpenEdge.Web.IWebRequest):\n    \
+                       RETURN 0.\n  END METHOD.\nEND CLASS.\n";
+
+fn handlers(uri: &str) -> String {
+    format!(
+        r#"{{"version": "2.0", "handlers": [{{"uri": "{uri}", "class": "acme.Hello", "enabled": true}}]}}"#
+    )
+}
+
+/// The URI and web application of each route of the model in `json`.
+fn routes(json: &str) -> Vec<(String, String)> {
+    let model: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let routes = model["routes"].as_array().cloned().unwrap_or_default();
+    routes
+        .iter()
+        .map(|route| (text(&route["uri"]), text(&route["web_app"])))
+        .collect()
+}
+
+/// A workspace with a WebHandler, three `.handlers` files and a PASOE instance.
+fn web_workspace(table: &str) -> TempDir {
+    let dir = workspace();
+    let root = dir.path();
+    write(
+        &root.join("oxabl.toml"),
+        &format!(
+            "[workspace]\nname = \"doc\"\n[workspace.sources]\ninclude_paths = [\"src\"]\n\
+             exclude = [\"old/**\"]\n{table}"
+        ),
+    );
+    write(&root.join("src/acme/Hello.cls"), HANDLER);
+    write(&root.join("src/web/a.handlers"), &handlers("/walked"));
+    write(&root.join("old/b.handlers"), &handlers("/excluded"));
+    write(&root.join("named/c.handlers"), &handlers("/named"));
+    write(
+        &root.join("pas/webapps/shop/WEB-INF/adapters/web/api/api.handlers"),
+        &handlers("/deployed"),
+    );
+    write(
+        &root.join("conf/openedge.properties"),
+        "[pas.shop.WEB]\ntoken=do-not-copy\nhandler1=acme.Hello: /from-properties\n",
+    );
+    dir
+}
+
+#[test]
+fn with_no_routes_table_the_walk_finds_the_handlers_files() {
+    let dir = web_workspace("");
+    let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+    assert_eq!(exit, Some(0), "{stderr}");
+    // By path: `/web/a/walked`, `/web/api/deployed`, `/web/c/named`.
+    assert_eq!(
+        routes(&stdout),
+        [
+            ("/walked".to_string(), String::new()),
+            ("/deployed".to_string(), "shop".to_string()),
+            ("/named".to_string(), String::new()),
+        ]
+    );
+}
+
+#[test]
+fn the_routes_table_names_the_files_that_are_read() {
+    let dir = web_workspace(
+        "[routes]\nhandlers = [\"named\"]\ninstances = [\"pas\"]\n\
+         properties = [\"conf/openedge.properties\"]\n",
+    );
+    let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+    assert_eq!(exit, Some(0), "{stderr}");
+    assert_eq!(
+        routes(&stdout),
+        [
+            ("/deployed".to_string(), "shop".to_string()),
+            ("/named".to_string(), String::new()),
+            ("/from-properties".to_string(), "shop".to_string()),
+        ]
+    );
+    assert!(!stdout.contains("do-not-copy"), "{stdout}");
+}
+
+#[test]
+fn a_named_file_that_cannot_be_read_fails_the_run() {
+    for table in [
+        "[routes]\nhandlers = [\"gone\"]\n",
+        "[routes]\ninstances = [\"gone\"]\n",
+        "[routes]\nproperties = [\"gone.properties\"]\n",
+    ] {
+        let dir = web_workspace(table);
+        let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+        assert_eq!(exit, Some(1), "{table}: {stderr}");
+        assert!(
+            stderr.contains("its routes are not in the model"),
+            "{stderr}"
+        );
+        assert!(stdout.contains("unreadable"), "{stdout}");
+    }
+}

@@ -12,7 +12,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const CONFIG: &str = "[workspace]\nname = \"doc\"\n[workspace.sources]\n\
-                      include_paths = [\"src\"]\n[workspace.schema]\nfiles = [\"db.df\"]\n";
+                      include_paths = [\"src\"]\n[workspace.schema]\nfiles = [\"db.df\"]\n\
+                      [routes]\nhandlers = [\"web\"]\nproperties = [\"conf/openedge.properties\"]\n";
 
 const SCHEMA: &str = r#"ADD TABLE "Customer"
 ADD FIELD "CustNum" OF "Customer" AS integer
@@ -27,7 +28,7 @@ ADD INDEX "CustNum" ON "Customer"
   INDEX-FIELD "CustNum" ASCENDING
 "#;
 
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 10] = [
     ("src/acme/state.i", STATE),
     ("src/acme/IGreets.cls", INTERFACE),
     ("src/acme/Base.cls", BASE),
@@ -38,7 +39,29 @@ const FILES: [(&str, &str); 7] = [
         "src/view.w",
         "DEFINE INPUT PARAMETER pTitle AS CHARACTER NO-UNDO.\n",
     ),
+    ("src/acme/Orders.cls", HANDLER),
+    ("web/shop.handlers", HANDLERS),
+    ("conf/openedge.properties", PROPERTIES),
 ];
+
+const HANDLER: &str = "CLASS acme.Orders INHERITS OpenEdge.Web.WebHandler:\n  \
+                       METHOD OVERRIDE PROTECTED INTEGER HandleGet(\
+                       INPUT req AS OpenEdge.Web.IWebRequest):\n    RETURN 0.\n  END METHOD.\n\
+                       END CLASS.\n";
+
+const HANDLERS: &str = r#"{
+  "version": "2.0",
+  "serviceName": "shop",
+  "handlers": [
+    {"uri": "/orders/{id:[0-9]+}", "class": "acme.Orders", "methods": ["GET", "PUT"], "enabled": false},
+    {"uri": "/gone", "class": "acme.Gone"},
+    {"uri": "/no-class"}
+  ]
+}
+"#;
+
+const PROPERTIES: &str = "[pas.store.WEB]\nhandler1=acme.Orders: /legacy\n\
+                          defaultHandler=${WEB.defaultHandler}\n";
 
 const STATE: &str = "/** The state of a greeter. */\n\
                      &IF DEFINED(note) = 0 &THEN\n&SCOPED-DEFINE note none\n&ENDIF\n\

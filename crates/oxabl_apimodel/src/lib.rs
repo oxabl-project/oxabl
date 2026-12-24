@@ -25,6 +25,7 @@ mod members;
 mod model;
 mod paths;
 mod program;
+mod routes;
 mod tables;
 mod types;
 mod unit;
@@ -34,10 +35,13 @@ pub use model::{
     Access, Accessor, Annotation, ApiModel, Attribute, Dataset, Define, DefineScope, Deprecation,
     Doc, DocLink, DocParam, DocTag, DocThrows, EnumValue, Extent, External, FORMAT_VERSION, Field,
     Finding, FindingKind, Include, Index, IndexField, Member, MemberKind, Mode, NamedReference,
-    Parameter, ParameterForm, ParentIdRelation, ParseState, Place, ProgramItem, Reason, Relation,
-    RelationField, Routine, RoutineKind, Serialization, Shared, SharedKind, SharedScope, SuperType,
-    TempTable, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
+    Operation, Parameter, ParameterForm, ParentIdRelation, ParseState, PathParameter, Place,
+    ProgramItem, Reason, Relation, RelationField, Route, RouteProblem, RouteProblemKind,
+    RouteReason, RouteSource, Routine, RoutineKind, Serialization, Shared, SharedKind, SharedScope,
+    SourceKind, SuperType, TempTable, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
 };
+pub use oxabl_workspace::HttpMethod;
+pub use routes::{RouteFile, RouteFileKind, RouteSearch, route_files};
 
 use paths::Paths;
 use unit::Read;
@@ -64,6 +68,8 @@ pub struct Input<'a> {
     pub case_insensitive_lookup: bool,
     /// Threads that read the files; 0 counts as 1.
     pub threads: usize,
+    /// The files that list HTTP routes.
+    pub route_files: &'a [RouteFile],
 }
 
 /// Read the files of `input` into a model.
@@ -118,7 +124,10 @@ pub fn build(input: &Input<'_>) -> ApiModel {
             .collect()
     });
     assert_eq!(reads.len(), input.files.len());
-    merge(reads)
+    let mut model = merge(reads);
+    (model.routes, model.route_problems) =
+        routes::routes(input.route_files, &index, &paths, &model.types);
+    model
 }
 
 /// Count one entry that is read of a list, for the tests of the cost.
@@ -159,6 +168,8 @@ fn merge(reads: Vec<Read>) -> ApiModel {
         includes,
         types,
         programs,
+        routes: Vec::new(),
+        route_problems: Vec::new(),
     }
 }
 

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The `[routes]` table. Every path is relative to the directory of `oxabl.toml`.
 ///
@@ -31,7 +31,9 @@ pub struct RoutesConfig {
 }
 
 /// An HTTP method that a WebHandler can serve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
     Delete,
@@ -42,6 +44,42 @@ pub enum HttpMethod {
     Post,
     Put,
     Trace,
+}
+
+impl HttpMethod {
+    /// Every method, sorted.
+    pub const ALL: [HttpMethod; 8] = [
+        Self::Delete,
+        Self::Get,
+        Self::Head,
+        Self::Options,
+        Self::Patch,
+        Self::Post,
+        Self::Put,
+        Self::Trace,
+    ];
+
+    /// The method of `OpenEdge.Web.WebHandler` that serves it.
+    pub fn handler(self) -> &'static str {
+        match self {
+            Self::Delete => "HandleDelete",
+            Self::Get => "HandleGet",
+            Self::Head => "HandleHead",
+            Self::Options => "HandleOptions",
+            Self::Patch => "HandlePatch",
+            Self::Post => "HandlePost",
+            Self::Put => "HandlePut",
+            Self::Trace => "HandleTrace",
+        }
+    }
+
+    /// The method that `name` spells, in upper case.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|method| method.handler()[6..].eq_ignore_ascii_case(name))
+            .filter(|_| !name.bytes().any(|b| b.is_ascii_lowercase()))
+    }
 }
 
 /// What a convention matches.

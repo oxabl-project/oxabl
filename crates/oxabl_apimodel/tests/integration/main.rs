@@ -17,6 +17,7 @@ mod include;
 mod procedures;
 mod program_parts;
 mod robustness;
+mod routes;
 mod scaling;
 mod schema;
 mod surface;
@@ -93,6 +94,7 @@ fn read_in(
         schema,
         case_insensitive_lookup: false,
         threads,
+        route_files: &[],
     })
 }
 

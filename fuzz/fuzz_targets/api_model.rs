@@ -54,6 +54,7 @@ fn model(files: &[(&str, &str)]) -> ApiModel {
         schema: &Schema::empty(),
         case_insensitive_lookup: false,
         threads: 1,
+        route_files: &[],
     })
 }
 

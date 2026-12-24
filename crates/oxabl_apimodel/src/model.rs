@@ -2,6 +2,7 @@
 //! (`docs/design/api-model.md`). A change here changes the format: the schema
 //! test fails until the committed schema is written again.
 
+use oxabl_workspace::HttpMethod;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -16,6 +17,148 @@ pub struct ApiModel {
     pub types: Vec<TypeItem>,
     /// Each procedure and window file.
     pub programs: Vec<ProgramItem>,
+    /// Each HTTP route to ABL code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<Route>,
+    /// What a file that lists routes holds and the model does not read, so routes can be
+    /// missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_problems: Vec<RouteProblem>,
+}
+
+/// An HTTP route to a class or a program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Route {
+    /// The URL path below the web application, for example `/web/orders/{id}`: `/web`, the
+    /// service and the URI with the patterns of its parameters removed. Absent for the default
+    /// handler and for a URI that is not understood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The URI template as the source writes it. Absent for the default handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// The handler of the requests that no URI matches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
+    /// The path parameters, in the order of the path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<PathParameter>,
+    /// The class that serves the route: its declared name when it is found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// The procedure that a convention names, as the path of its unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The HTTP methods of the route, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// The `N` of a `handlerN=` line. PASOE tries these in this order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    /// The source says `"enabled": false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_disabled: bool,
+    pub source: RouteSource,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<RouteReason>,
+}
+
+/// A `{name}` or `{name:pattern}` of a URI template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PathParameter {
+    pub name: String,
+    /// The regular expression after `:`, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+}
+
+/// One HTTP method of a route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Operation {
+    pub method: HttpMethod,
+    /// The class that declares the member, which can be a superclass of the class of the route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// The `Handle<Verb>` method that serves the request. Absent when the route lists the
+    /// method and no class overrides it, so `HandleNotAllowedMethod` answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+}
+
+/// Where a route comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RouteSource {
+    pub kind: SourceKind,
+    /// The entry of the file, or the declaration that a convention matched.
+    pub place: Place,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// A `<service>.handlers` file.
+    Handlers,
+    /// A `handlerN=` or `defaultHandler=` line.
+    OpenedgeProperties,
+    /// A `[[routes.convention]]` of `oxabl.toml`.
+    Convention,
+}
+
+/// Why a route is not whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteReason {
+    /// The members of the class or of a superclass are not all known.
+    ClassIncomplete,
+    ClassNotFound,
+    /// The class is a `${name}` reference, which the model does not resolve.
+    ClassReference,
+    /// A file that would declare the class cannot be used.
+    ClassUnreadable,
+    /// A gap or a repeat in the numbers of the `handlerN=` lines.
+    HandlerOrder,
+    /// Neither the source nor the class says which methods the route serves.
+    MethodsUnknown,
+    /// The class does not inherit `OpenEdge.Web.WebHandler`.
+    NotAWebHandler,
+    /// The class overrides `HandleRequest`, so a method can be served elsewhere.
+    OwnDispatch,
+    SuperclassNotFound,
+    /// The entry has a key that the model does not read.
+    UnknownKey,
+    /// The URI is not literal text with `{name}` or `{name:pattern}` parameters.
+    UriPattern,
+}
+
+/// A part of a route file that the model does not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RouteProblem {
+    pub kind: RouteProblemKind,
+    pub place: Place,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteProblemKind {
+    /// The file is not read: it is not there, is not a regular file, or is too long.
+    Unreadable,
+    NotUtf8,
+    NotJson,
+    /// A `.handlers` file whose `version` is not `2.0`.
+    UnsupportedVersion,
+    /// An entry with no URI or class, or with a value of the wrong type.
+    InvalidEntry,
+    /// A key at the top of the file that the model does not read.
+    UnknownKey,
+    /// A handler line or a `WEB` section of a properties file.
+    LineNotUnderstood,
+    /// There are more entries in the file, or more files, than the model reads.
+    TooMany,
 }
 
 /// One file.
