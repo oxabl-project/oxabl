@@ -318,3 +318,29 @@ fn a_dependent_find_in_a_routine_proves_only_through_a_buffer_the_routine_define
                 END.\n";
     assert_eq!(missing(body), vec![4]);
 }
+
+#[test]
+fn a_file_that_the_parser_recovered_in_gets_no_value_uses() {
+    let source = "DEFINE VARIABLE n AS INTEGER INITIAL ? NO-UNDO.\nn = n + 1.\n";
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    let input = oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens);
+    let uses = |parse_recovered: bool| {
+        let options = ScopeOptions {
+            parse_recovered,
+            ..ScopeOptions::default()
+        };
+        let flow = oxabl_flow::build_file_tokens(
+            program.statements,
+            &program.pools,
+            source,
+            &tokens,
+            &options.flow,
+        );
+        let scopes = oxabl_scope::analyze_flow(input, &flow, None, &options);
+        let nulls = oxabl_nulls::analyze_value_uses(input, &flow, &scopes, &NullOptions::default());
+        (nulls.values().len(), nulls.unknown().len())
+    };
+    assert_eq!(uses(false), (1, 0));
+    assert_eq!(uses(true), (0, 1));
+}

@@ -84,3 +84,17 @@ fn a_negated_logical_brackets_nothing_and_names_the_index_that_f_equals_would() 
     assert_eq!(third.negated[0].kind, NegationKind::NotEqual(false));
     assert!(third.negated[0].gain.is_none());
 }
+
+#[test]
+fn a_search_in_a_loop_that_a_query_handle_drives_runs_once_per_row() {
+    let per_row = |method: &str| {
+        let src = format!(
+            "{TABLE}DEFINE VARIABLE hq AS HANDLE NO-UNDO.\n\
+             REPEAT:\n  hq:{method}().\n  FIND FIRST t WHERE t.a = 1.\nEND.\n"
+        );
+        with_schema(&src).effects()[0].per_row_of.is_some()
+    };
+    assert!(per_row("GET-NEXT"));
+    assert!(per_row("get-prev"));
+    assert!(!per_row("GET-FIRST"));
+}

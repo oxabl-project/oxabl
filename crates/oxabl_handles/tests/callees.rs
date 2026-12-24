@@ -476,8 +476,10 @@ END PROCEDURE.
         assert_eq!(all.len(), 1, "{call}");
         assert_eq!(all[0].verdict, Verdict::Leaks, "{call}");
     }
-    let all = objects(&src("hq:Register(hb)."));
-    assert_eq!(reasons(&all[0]), [OpaqueReason::Callee]);
+    for call in ["hq:Register(hb).", "noSuchName:BUFFER-COPY(hb)."] {
+        let all = objects(&src(call));
+        assert_eq!(reasons(&all[0]), [OpaqueReason::Callee], "{call}");
+    }
 }
 
 #[test]
@@ -576,7 +578,11 @@ END PROCEDURE.
         assert_eq!(o.verdict, Verdict::Unknown, "{:?}", o.holder);
         assert_eq!(reasons(o), [OpaqueReason::AddBuffer], "{:?}", o.holder);
     }
-    for body in ["po:ADD-BUFFER(ph).", "ghq:ADD-BUFFER(ph)."] {
+    for body in [
+        "po:ADD-BUFFER(ph).",
+        "ghq:ADD-BUFFER(ph).",
+        "CREATE QUERY hLocal. po:ADD-BUFFER(ph).",
+    ] {
         let o = passed_to(body);
         assert_eq!(o.verdict, Verdict::Unknown, "{body}");
         assert_eq!(reasons(&o), [OpaqueReason::Callee], "{body}");
