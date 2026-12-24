@@ -45,6 +45,7 @@
           "xref_format": "xml"
         },
         "rcode": "directory",
+        "schema_key": "unit",
         "scratch": {
           "command": [],
           "create": []
@@ -313,6 +314,26 @@
               "description": "Beside the source of the unit: `a/x.p` gives `a/x.r`.",
               "enum": [
                 "beside-source"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "schema_key": {
+          "default": "unit",
+          "description": "What a compile key holds of the database schema.",
+          "oneOf": [
+            {
+              "description": "The tables and sequences that the unit can name: a change of another table does not compile the unit. Only in an environment where this is proven; elsewhere the key holds the whole schema.",
+              "enum": [
+                "unit"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The whole schema of each connected database.",
+              "enum": [
+                "whole"
               ],
               "type": "string"
             }

@@ -208,6 +208,16 @@ pub fn proven_class_keys() -> Entry {
     }
 }
 
+/// The environments where `[build].schema_key = "unit"` takes effect.
+pub fn proven_schema_keys() -> Entry {
+    let proven: Vec<&str> = crate::key::schema_key::proven_environments().collect();
+    Entry {
+        key: "schema_key.proven_environments".to_string(),
+        value: json!(proven),
+        source: Source::Default,
+    }
+}
+
 /// The entries as one JSON object: the keys are the dotted names and each
 /// value holds `value` and `source`.
 pub fn as_json(entries: &[Entry]) -> Value {
