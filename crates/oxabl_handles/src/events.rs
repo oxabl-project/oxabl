@@ -526,6 +526,21 @@ pub(crate) fn may_create(pools: &AstPools) -> bool {
     })
 }
 
+/// The `CREATE` statements that make a handle object. No other statement makes
+/// an object that uses a widget pool.
+pub(crate) fn handle_creates(pools: &AstPools) -> impl Iterator<Item = Span> + '_ {
+    pools.stmts.nodes().iter().filter_map(|s| {
+        matches!(
+            s.kind,
+            SK::Create {
+                target: CreateTarget::Handle(_),
+                ..
+            }
+        )
+        .then_some(s.span)
+    })
+}
+
 /// Whether `s` creates something this crate tracks, without building effects.
 pub(crate) fn creates(effects: &Effects) -> bool {
     effects

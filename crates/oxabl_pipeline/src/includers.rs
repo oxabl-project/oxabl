@@ -388,6 +388,21 @@ impl<'a> IncluderPools<'a> {
             let program = oxabl_parser::Parser::new(&tokens, &expanded.text)
                 .without_comments()
                 .parse_program();
+            let recovered = !program.errors.is_empty();
+            let may_count = oxabl_handles::pooled_creates(&program.pools).any(|span| {
+                expanded
+                    .resolve_include_span(span)
+                    .is_some_and(|(path, _, _)| includes.contains_key(&normalize_lexically(path)))
+            });
+            if !may_count {
+                return Root::Done {
+                    includes,
+                    named,
+                    recovered,
+                    gap,
+                    computed,
+                };
+            }
             let handles = oxabl_handles::analyze_tokens(
                 oxabl_flow::FileInput::new(
                     program.statements,
@@ -416,7 +431,7 @@ impl<'a> IncluderPools<'a> {
             Root::Done {
                 includes,
                 named,
-                recovered: !program.errors.is_empty(),
+                recovered,
                 gap,
                 computed,
             }

@@ -136,7 +136,7 @@ pub use model::{
     Placement, PoolSite, Site, Step, Summary, UnitHandles, Verdict,
 };
 
-use oxabl_ast::{AstPools, StmtList};
+use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_common::test_tally;
 use oxabl_flow::{FileFlow, FileInput, FlowOptions, UnitBuilder, UnitId};
 
@@ -185,6 +185,14 @@ pub fn analyze_file_with(
     options: &FlowOptions,
 ) -> FileHandles {
     analyze(FileInput::new(program, pools, source, &[]), options, None)
+}
+
+/// The span of each statement that can make an object which uses a widget
+/// pool ([`ObjectKind::uses_widget_pool`]): the `CREATE` of a handle object. A
+/// caller that reads only such objects, and only at some places, need not
+/// analyse a program with no such statement there.
+pub fn pooled_creates(pools: &AstPools) -> impl Iterator<Item = Span> + '_ {
+    events::handle_creates(pools)
 }
 
 /// [`analyze_file_with`] with the tokens the statements were parsed from
