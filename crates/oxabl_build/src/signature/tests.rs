@@ -231,7 +231,7 @@ fn a_class_in_doubt_has_no_signature() {
         ("DEFINE PUBLIC VARIABLE .", NoSignature::Unparsed),
         ("METHOD PUBLIC VOID Run():", NoSignature::Unparsed),
         (
-            "METHOD PUBLIC VOID Run():\n  obj:Method().\n  END METHOD.",
+            "METHOD PUBLIC VOID Run():\n  MESSAGE method.\n  END METHOD.",
             NoSignature::Body,
         ),
     ];
@@ -250,7 +250,7 @@ fn a_class_in_doubt_has_no_signature() {
 fn body_up_to(source: &str, end: &str) -> Result<(), NoSignature> {
     let unit = expand(source, &[], PreprocessMode::TrackBranches);
     let body = 0..u32::try_from(source.find(end).unwrap()).unwrap();
-    check_bodies(unit.tokens(), std::slice::from_ref(&body))
+    check_bodies(source, unit.tokens(), std::slice::from_ref(&body))
 }
 
 #[test]
@@ -304,6 +304,49 @@ fn a_body_that_declares_a_member_is_in_doubt() {
 fn names_that_are_also_member_words_and_a_catch_leave_the_signature() {
     let source = "CLASS pkg.Thing:\n  METHOD PUBLIC VOID Run():\n    ttLog.event = ttLog.property.\n    CATCH e AS Progress.Lang.Error:\n      MESSAGE 1.\n    END CATCH.\n  END METHOD.\nEND CLASS.";
     assert!(of(source).is_ok(), "{:?}", of(source));
+}
+
+// A period or a colon with no white space behind it ends no statement, so the
+// word behind it declares nothing.
+#[test]
+fn a_member_word_directly_behind_a_name_is_a_name() {
+    for statement in [
+        "ttRow.method = ttRow.private + ttRow.static.",
+        "FIND FIRST ttRow WHERE ttRow.constructor = 1 NO-ERROR.",
+        "MESSAGE obj:Method() obj:destructor obj:protected.",
+        "MESSAGE Make():public Make():abstract list[1]:override THIS-OBJECT:package-private.",
+        "MESSAGE db.ttRow.package-protected.",
+    ] {
+        let source = format!(
+            "CLASS pkg.Thing:\n  METHOD PUBLIC VOID Run():\n    {statement}\n  END METHOD.\nEND CLASS."
+        );
+        assert!(of(&source).is_ok(), "{statement}: {:?}", of(&source));
+    }
+}
+
+#[test]
+fn a_member_word_that_may_not_be_a_name_leaves_the_body_in_doubt() {
+    for statement in [
+        "MESSAGE method.",
+        "MESSAGE obj: method.",
+        "MESSAGE obj :method.",
+        "MESSAGE obj:/* c */method.",
+        "MESSAGE obj/* c */:method.",
+        "MESSAGE obj::private.",
+        "MESSAGE 1.method.",
+        "END.METHOD PUBLIC VOID More().",
+        "END METHOD.METHOD PUBLIC VOID More().",
+        "END GET.PRIVATE SET.",
+        "PUBLIC.STATIC VOID More().",
+        "MESSAGE obj:public:protected.",
+    ] {
+        let source = format!("MESSAGE 0.\n{statement}\nEND METHOD.\n/*last*/");
+        assert_eq!(
+            body_up_to(&source, "\nEND METHOD.\n/*last*/"),
+            Err(NoSignature::Body),
+            "{statement}"
+        );
+    }
 }
 
 #[test]

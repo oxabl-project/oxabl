@@ -1799,6 +1799,8 @@ A first version left out private members. A mutation campaign and probes on 12.8
 | `NotAClass` | The text is not one class, interface or enum. |
 | `Body` | The parser may have read past the `END` of a body: the body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR`, an access mode, `STATIC`, `ABSTRACT`, `OVERRIDE`, or a definition of a property or an event; or `END` with `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR`, `GET`, `SET` or a period does not follow it. |
 
+**A member word that is a name.** `ttRow.method` and `obj:private` do not take the signature away. On OpenEdge 12.8.9 a period or a colon with no white space behind it ends no statement and no block header (`MESSAGE 1.MESSAGE 2.`, `DO:MESSAGE 1.` and `END METHOD.METHOD` do not compile), so such a word declares nothing. The guard accepts it only when a name, a `)` or a `]` stands directly before the period or the colon. A name here is not `END`, `GET`, `SET` or a member word. Every other member word in a body stays in doubt, also one that a space separates from its `.` or `:`.
+
 ### The mutation campaign
 
 `crates/oxabl/tests/build_openedge/signature_campaign.rs` (opt-in) edits one class of the corpus `crates/oxabl/tests/fixtures/signature`, compiles every unit and compares the r-code of the other units with the oracle. An edit that keeps the signature must leave each of them equal and able to compile. One edit in five changes a declaration; its signature must differ.
@@ -1812,7 +1814,9 @@ Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
 
 Seeds 2 and 3, 500 edits that keep the signature each: no counterexample.
 
-The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
+The corpus later got `pkg/Words.cls`, whose bodies use member words as names behind a `.` or a `:` ([the body guard](#when-there-is-no-signature)). Seeds 1 and 2 on this corpus, 500 edits that keep the signature each: no counterexample.
+
+The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type, member words as names and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
 
 ### Builds compared with clean builds
 
@@ -1824,7 +1828,7 @@ On OpenEdge 12.8.9, Linux x86-64, seeds 1 and 2 with 100 edits each and a compar
 
 One application of a large real-world codebase kept outside the repository: 2,329 units, of them 493 classes.
 
-- 485 classes have a signature. Of the 8 without one, 5 have conditional code, 2 do not parse and 1 has a body that the body guard refuses: it refuses a body with the word `METHOD`, also as the name of a field.
+- 485 classes have a signature. Of the 8 without one, 5 have conditional code, 2 do not parse and 1 had a body that the body guard refused for the word `METHOD` as the name of a field. The guard now accepts such a name; this measurement was not run again.
 - One body edit in each of the 20 classes with the most users (a class with no method body is passed over): 2,121 units compiled and 2,679 kept by a signature (56%). 14 of the 20 classes kept units. The other 6 have no signature, and two of them are among the four with the most users.
 - The signatures take under 1% of the CPU time of a refresh that reads every file.
 

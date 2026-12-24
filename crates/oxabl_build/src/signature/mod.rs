@@ -104,7 +104,7 @@ pub fn signature(unit: &ExpandedUnit) -> Result<Signature, NoSignature> {
         .filter(|token| token.kind != Kind::Comment && token.start < token.end)
         .copied()
         .collect();
-    check_bodies(&tokens, &bodies)?;
+    check_bodies(&unit.expanded().text, &tokens, &bodies)?;
     let text = write(unit, &tokens, &bodies)?;
     Ok(Signature { text })
 }
@@ -134,30 +134,15 @@ fn check_text(unit: &ExpandedUnit) -> Result<(), NoSignature> {
 /// A body ends where the parser found its `END`. The parser may have read past
 /// that `END` when the body holds a word that declares a member, or when the
 /// tokens after it do not close a member.
-fn check_bodies(tokens: &[Token], bodies: &[Range<u32>]) -> Result<(), NoSignature> {
-    let declares = |kind: Kind| {
-        matches!(
-            kind,
-            Kind::Method
-                | Kind::Constructor
-                | Kind::Destructor
-                | Kind::Public
-                | Kind::Private
-                | Kind::Protected
-                | Kind::PackagePrivate
-                | Kind::PackageProtected
-                | Kind::KwStatic
-                | Kind::Abstract
-                | Kind::Override
-        )
-    };
+fn check_bodies(text: &str, tokens: &[Token], bodies: &[Range<u32>]) -> Result<(), NoSignature> {
     let mut previous = None;
-    for token in tokens {
+    for (at, token) in tokens.iter().enumerate() {
         // `property` and `event` are also names of fields and variables, so a
         // body can hold them outside a definition.
         let defines = matches!(token.kind, Kind::Property | Kind::Event)
             && matches!(previous, Some(Kind::Define | Kind::Serializable));
-        if (declares(token.kind) || defines) && covers(bodies, token) {
+        let declares = is_member_word(token.kind) && !is_name_behind(text, &tokens[..at], token);
+        if (declares || defines) && covers(bodies, token) {
             return Err(NoSignature::Body);
         }
         previous = Some(token.kind);
@@ -181,6 +166,46 @@ fn check_bodies(tokens: &[Token], bodies: &[Range<u32>]) -> Result<(), NoSignatu
         }
     }
     Ok(())
+}
+
+/// Whether a member of this kind of word can be declared by it.
+fn is_member_word(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Method
+            | Kind::Constructor
+            | Kind::Destructor
+            | Kind::Public
+            | Kind::Private
+            | Kind::Protected
+            | Kind::PackagePrivate
+            | Kind::PackageProtected
+            | Kind::KwStatic
+            | Kind::Abstract
+            | Kind::Override
+    )
+}
+
+/// Whether `word` is the second part of a name such as `ttRow.method` or
+/// `buffer:private`. A period or a colon with no white space behind it ends no
+/// statement and no block header, so the word cannot start a declaration. What
+/// stands before it must be a name too: `END.METHOD` stays in doubt.
+fn is_name_behind(text: &str, before: &[Token], word: &Token) -> bool {
+    let [.., name, separator] = before else {
+        return false;
+    };
+    let is_name = match name.kind {
+        Kind::RightParen | Kind::RightBracket => true,
+        Kind::End | Kind::Get | Kind::Set => false,
+        kind => {
+            !is_member_word(kind)
+                && text[name.start as usize..].starts_with(|c: char| c.is_alphabetic() || c == '_')
+        }
+    };
+    matches!(separator.kind, Kind::Period | Kind::Colon)
+        && name.end == separator.start
+        && separator.end == word.start
+        && is_name
 }
 
 /// Whether `token` starts in one of `ranges`, which are sorted and apart.

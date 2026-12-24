@@ -36,10 +36,11 @@ use crate::common::openedge::oracle::{Oracle, Verdict};
 use crate::setup;
 
 /// Every unit, each class before the units that use it.
-pub(super) const UNITS: [&str; 14] = [
+pub(super) const UNITS: [&str; 15] = [
     "pkg/IShape.cls",
     "pkg/Colour.cls",
     "pkg/Style.cls",
+    "pkg/Words.cls",
     "pkg/Base.cls",
     "pkg/Mid.cls",
     "pkg/Leaf.cls",
@@ -56,10 +57,11 @@ const INCLUDE: &str = "pkg/leaf-members.i";
 
 /// The files an edit changes, each with the class unit that holds its text,
 /// and how often an edit takes it: most where a class has the most members.
-const TARGETS: [(&str, &str, usize); 11] = [
+const TARGETS: [(&str, &str, usize); 12] = [
     ("pkg/IShape.cls", "pkg/IShape.cls", 1),
     ("pkg/Colour.cls", "pkg/Colour.cls", 1),
     ("pkg/Style.cls", "pkg/Style.cls", 1),
+    ("pkg/Words.cls", "pkg/Words.cls", 2),
     ("pkg/Base.cls", "pkg/Base.cls", 5),
     ("pkg/Mid.cls", "pkg/Mid.cls", 4),
     ("pkg/Leaf.cls", "pkg/Leaf.cls", 4),
@@ -71,7 +73,7 @@ const TARGETS: [(&str, &str, usize); 11] = [
 ];
 
 /// Statements for a body, `#` standing for a number that no other one has.
-const STATEMENTS: [&str; 22] = [
+const STATEMENTS: [&str; 23] = [
     "DEFINE VARIABLE v# AS INTEGER NO-UNDO. v# = #.",
     "DEFINE VARIABLE c# AS CHARACTER NO-UNDO. c# = SUBSTITUTE(\"&1\", #).",
     "MESSAGE \"m#\".",
@@ -94,6 +96,7 @@ const STATEMENTS: [&str; 22] = [
     "DEFINE QUERY q# FOR _file. OPEN QUERY q# FOR EACH _file NO-LOCK.",
     "IF TRUE THEN MESSAGE \"a#\". ELSE MESSAGE \"b#\".",
     "ASSIGN SESSION:DATE-FORMAT = SESSION:DATE-FORMAT.",
+    "DEFINE VARIABLE w# AS pkg.Words NO-UNDO. w# = NEW pkg.Words(). w#:method = w#:private + STRING(w#:constructor + pkg.Words:abstract). w#:Keep().",
 ];
 
 /// Statements for a body of one class that name its private members, or members
