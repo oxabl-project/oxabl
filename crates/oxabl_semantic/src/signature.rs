@@ -317,125 +317,6 @@ fn param(direction: &ParameterDirection, param_type: &ParameterType) -> Option<P
     Some(Param { mode, shape })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn signatures(source: &str) -> ProgramSignatures {
-        let tokens = oxabl_lexer::tokenize(source);
-        let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
-        ProgramSignatures::of(program.statements, &program.pools)
-    }
-
-    fn scalar(mode: ParamMode, ty: Option<PrimitiveTy>) -> Param {
-        Param {
-            mode,
-            shape: ParamShape::Scalar(ty),
-        }
-    }
-
-    #[test]
-    fn a_program_lists_its_main_block_parameters_in_order() {
-        let sigs = signatures(
-            "DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n\
-             DEFINE OUTPUT PARAMETER b AS CHARACTER NO-UNDO.\n\
-             DEFINE INPUT-OUTPUT PARAMETER TABLE FOR tt.\n\
-             DEFINE INPUT PARAMETER pl LIKE Customer.Name.\n\
-             DEFINE INPUT PARAMETER arr AS INTEGER EXTENT 3 NO-UNDO.\n",
-        );
-        let main = sigs.main.expect("the main block shows its parameters");
-        assert_eq!(
-            main.params,
-            [
-                scalar(ParamMode::Input, Some(PrimitiveTy::Integer)),
-                scalar(ParamMode::Output, Some(PrimitiveTy::Character)),
-                Param {
-                    mode: ParamMode::InputOutput,
-                    shape: ParamShape::Table
-                },
-                scalar(ParamMode::Input, None),
-                scalar(ParamMode::Input, None),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_internal_procedure_has_its_own_list() {
-        let sigs = signatures(
-            "PROCEDURE calc:\n  DEFINE INPUT PARAMETER x AS DECIMAL NO-UNDO.\nEND PROCEDURE.\n",
-        );
-        assert_eq!(sigs.main, Some(Signature::default()));
-        let calc = sigs.procedure(&IndexName::new("CALC")).unwrap();
-        assert_eq!(
-            calc.params,
-            [scalar(ParamMode::Input, Some(PrimitiveTy::Decimal))]
-        );
-    }
-
-    #[test]
-    fn an_include_hides_the_list() {
-        let sigs = signatures(
-            "{params.i}\nPROCEDURE calc:\n  {more.i}\nEND PROCEDURE.\n\
-             PROCEDURE plain:\n  DEFINE INPUT PARAMETER x AS INTEGER NO-UNDO.\nEND PROCEDURE.\n",
-        );
-        assert_eq!(sigs.main, None);
-        assert_eq!(sigs.procedure(&IndexName::new("calc")), None);
-        assert!(sigs.procedure(&IndexName::new("plain")).is_some());
-    }
-
-    #[test]
-    fn a_parameter_in_a_do_block_counts_and_one_in_a_loop_or_condition_hides_the_list() {
-        let sigs = signatures(
-            "PROCEDURE p:\n  DO:\n    DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n  END.\n\
-             END PROCEDURE.\n\
-             PROCEDURE q:\n  IF TRUE THEN DO:\n    DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n  END.\n\
-             END PROCEDURE.\n\
-             PROCEDURE r:\n  REPEAT:\n    DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n  END.\n\
-             END PROCEDURE.\n",
-        );
-        assert_eq!(
-            sigs.procedure(&IndexName::new("p")).unwrap().params.len(),
-            1
-        );
-        assert_eq!(sigs.procedure(&IndexName::new("q")), None);
-        assert_eq!(sigs.procedure(&IndexName::new("r")), None);
-    }
-
-    #[test]
-    fn a_conditional_parameter_hides_the_list_but_other_conditions_do_not() {
-        let hidden = signatures(
-            "&IF DEFINED(x) &THEN\nDEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n&ENDIF\n",
-        );
-        assert_eq!(hidden.main, None);
-        let shown =
-            signatures("&IF DEFINED(x) &THEN\nDEFINE VARIABLE v AS INTEGER NO-UNDO.\n&ENDIF\n");
-        assert_eq!(shown.main, Some(Signature::default()));
-    }
-
-    #[test]
-    fn a_procedure_defined_twice_has_no_list() {
-        let sigs = signatures(
-            "PROCEDURE p:\n  DEFINE INPUT PARAMETER x AS INTEGER NO-UNDO.\nEND PROCEDURE.\n\
-             PROCEDURE p:\nEND PROCEDURE.\n",
-        );
-        assert_eq!(sigs.procedure(&IndexName::new("p")), None);
-        assert_eq!(sigs.procedures.len(), 1);
-    }
-
-    #[test]
-    fn a_file_with_no_statement_has_no_list() {
-        assert_eq!(signatures("").main, None);
-        assert_eq!(signatures("/* all of it is a comment */").main, None);
-        assert_eq!(signatures("MESSAGE 1.").main, Some(Signature::default()));
-    }
-
-    #[test]
-    fn a_class_has_no_program_signature() {
-        let sigs = signatures("CLASS a.b:\nEND CLASS.\n");
-        assert_eq!(sigs.main, None);
-    }
-}
-
 /// One parameter of a class method, in a form that survives a file boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberParam {
@@ -593,4 +474,123 @@ pub(crate) fn call_params(
             },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signatures(source: &str) -> ProgramSignatures {
+        let tokens = oxabl_lexer::tokenize(source);
+        let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+        ProgramSignatures::of(program.statements, &program.pools)
+    }
+
+    fn scalar(mode: ParamMode, ty: Option<PrimitiveTy>) -> Param {
+        Param {
+            mode,
+            shape: ParamShape::Scalar(ty),
+        }
+    }
+
+    #[test]
+    fn a_program_lists_its_main_block_parameters_in_order() {
+        let sigs = signatures(
+            "DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n\
+             DEFINE OUTPUT PARAMETER b AS CHARACTER NO-UNDO.\n\
+             DEFINE INPUT-OUTPUT PARAMETER TABLE FOR tt.\n\
+             DEFINE INPUT PARAMETER pl LIKE Customer.Name.\n\
+             DEFINE INPUT PARAMETER arr AS INTEGER EXTENT 3 NO-UNDO.\n",
+        );
+        let main = sigs.main.expect("the main block shows its parameters");
+        assert_eq!(
+            main.params,
+            [
+                scalar(ParamMode::Input, Some(PrimitiveTy::Integer)),
+                scalar(ParamMode::Output, Some(PrimitiveTy::Character)),
+                Param {
+                    mode: ParamMode::InputOutput,
+                    shape: ParamShape::Table
+                },
+                scalar(ParamMode::Input, None),
+                scalar(ParamMode::Input, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_internal_procedure_has_its_own_list() {
+        let sigs = signatures(
+            "PROCEDURE calc:\n  DEFINE INPUT PARAMETER x AS DECIMAL NO-UNDO.\nEND PROCEDURE.\n",
+        );
+        assert_eq!(sigs.main, Some(Signature::default()));
+        let calc = sigs.procedure(&IndexName::new("CALC")).unwrap();
+        assert_eq!(
+            calc.params,
+            [scalar(ParamMode::Input, Some(PrimitiveTy::Decimal))]
+        );
+    }
+
+    #[test]
+    fn an_include_hides_the_list() {
+        let sigs = signatures(
+            "{params.i}\nPROCEDURE calc:\n  {more.i}\nEND PROCEDURE.\n\
+             PROCEDURE plain:\n  DEFINE INPUT PARAMETER x AS INTEGER NO-UNDO.\nEND PROCEDURE.\n",
+        );
+        assert_eq!(sigs.main, None);
+        assert_eq!(sigs.procedure(&IndexName::new("calc")), None);
+        assert!(sigs.procedure(&IndexName::new("plain")).is_some());
+    }
+
+    #[test]
+    fn a_parameter_in_a_do_block_counts_and_one_in_a_loop_or_condition_hides_the_list() {
+        let sigs = signatures(
+            "PROCEDURE p:\n  DO:\n    DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n  END.\n\
+             END PROCEDURE.\n\
+             PROCEDURE q:\n  IF TRUE THEN DO:\n    DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n  END.\n\
+             END PROCEDURE.\n\
+             PROCEDURE r:\n  REPEAT:\n    DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n  END.\n\
+             END PROCEDURE.\n",
+        );
+        assert_eq!(
+            sigs.procedure(&IndexName::new("p")).unwrap().params.len(),
+            1
+        );
+        assert_eq!(sigs.procedure(&IndexName::new("q")), None);
+        assert_eq!(sigs.procedure(&IndexName::new("r")), None);
+    }
+
+    #[test]
+    fn a_conditional_parameter_hides_the_list_but_other_conditions_do_not() {
+        let hidden = signatures(
+            "&IF DEFINED(x) &THEN\nDEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\n&ENDIF\n",
+        );
+        assert_eq!(hidden.main, None);
+        let shown =
+            signatures("&IF DEFINED(x) &THEN\nDEFINE VARIABLE v AS INTEGER NO-UNDO.\n&ENDIF\n");
+        assert_eq!(shown.main, Some(Signature::default()));
+    }
+
+    #[test]
+    fn a_procedure_defined_twice_has_no_list() {
+        let sigs = signatures(
+            "PROCEDURE p:\n  DEFINE INPUT PARAMETER x AS INTEGER NO-UNDO.\nEND PROCEDURE.\n\
+             PROCEDURE p:\nEND PROCEDURE.\n",
+        );
+        assert_eq!(sigs.procedure(&IndexName::new("p")), None);
+        assert_eq!(sigs.procedures.len(), 1);
+    }
+
+    #[test]
+    fn a_file_with_no_statement_has_no_list() {
+        assert_eq!(signatures("").main, None);
+        assert_eq!(signatures("/* all of it is a comment */").main, None);
+        assert_eq!(signatures("MESSAGE 1.").main, Some(Signature::default()));
+    }
+
+    #[test]
+    fn a_class_has_no_program_signature() {
+        let sigs = signatures("CLASS a.b:\nEND CLASS.\n");
+        assert_eq!(sigs.main, None);
+    }
 }
