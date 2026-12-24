@@ -1,10 +1,12 @@
-//! The work of one references search over many units: a file that they all
-//! name is outlined once for the search, not once for each unit.
+//! The work that a batch of reference lenses must not repeat: a file that all
+//! the units of a search name is outlined once, and the override check of many
+//! members indexes an open class once.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use oxabl_common::test_tally;
+use oxabl_daemon::hierarchy::may_override_each;
 use oxabl_daemon::references::{ReferenceQuery, answer_references};
 
 use crate::df_references::{Daemon, workspace};
@@ -66,4 +68,58 @@ fn a_file_that_every_unit_names_is_outlined_once_for_the_search() {
         few + 6,
         "one more parse for each more unit, and no more outlines"
     );
+}
+
+#[test]
+fn the_override_check_of_many_members_indexes_an_open_class_once() {
+    const METHODS: usize = 12;
+    let mut class = String::from("CLASS big.Child INHERITS big.Base:\n");
+    for at in 0..METHODS {
+        class.push_str(&format!(
+            "  METHOD PUBLIC VOID Work{at}():\n  END METHOD.\n"
+        ));
+    }
+    class.push_str("END CLASS.\n");
+    // The base declares every other method, so those override one.
+    let mut base = String::from("CLASS big.Base:\n");
+    for at in (0..METHODS).step_by(2) {
+        base.push_str(&format!(
+            "  METHOD PUBLIC VOID Work{at}():\n  END METHOD.\n"
+        ));
+    }
+    base.push_str("END CLASS.\n");
+    let dir = workspace(&[
+        ("oxabl.toml", TOML),
+        ("src/big/Child.cls", class.as_str()),
+        ("src/big/Base.cls", base.as_str()),
+        ("src/a.p", "MESSAGE \"a\".\n"),
+    ]);
+    let daemon = Daemon::start(dir.path());
+    let child = daemon.root.join("src/big/Child.cls");
+    daemon.host.with(|sessions| {
+        sessions
+            .for_root(&daemon.root)
+            .set_buffer("child", class.clone(), Some(child.clone()));
+    });
+    let offsets: Vec<u32> = (0..METHODS)
+        .map(|at| u32::try_from(class.find(&format!("Work{at}(")).unwrap()).unwrap())
+        .collect();
+
+    let label = format!("override check {}", child.display());
+    let each = test_tally::within(
+        || label.clone(),
+        || may_override_each(&daemon.host, &daemon.root, &child, &child, &offsets),
+    )
+    .expect("the check answers");
+
+    let overrides: Vec<bool> = each.into_iter().map(Result::unwrap).collect();
+    let expected: Vec<bool> = (0..METHODS).map(|at| at % 2 == 0).collect();
+    assert_eq!(overrides, expected);
+    let indexed: usize = test_tally::counts()
+        .expect("the test build counts events")
+        .into_iter()
+        .filter(|(held, event, _)| *held == label && *event == test_tally::OPEN_FACTS)
+        .map(|(.., count)| count)
+        .sum();
+    assert_eq!(indexed, 1, "the open class is indexed once");
 }

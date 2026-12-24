@@ -316,6 +316,8 @@ The units of one search share the outlines of the files that they name (`SearchO
 
 A unit that many names are searched in scans its text for the first of them only. Then it builds a table of its words, once: one for the places of a name, which the search of a name that is always written whole asks (after 12 names), and one for the statements that the parser skips (after 4 names). Building a table costs about as much as those scans, so a search of few names builds none. A name that is not one word (a program path) always scans. The tables answer as the scans do (`references/words.rs` compares them over many short texts).
 
+The override check of a batch reads every member in one snapshot, so an open class file is indexed once for it and not once for each member (a file on disk has its facts kept already). A write cancels the snapshot as before: the member being read fails, and the rest take a new one.
+
 ## The client asks again
 
 A client asks again for the lenses of a file only when that file changes. A

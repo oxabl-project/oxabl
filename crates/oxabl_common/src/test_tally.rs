@@ -91,6 +91,10 @@ pub const INCLUDED_ROOT_RESOLVED: &str = "check.included_root_resolved";
 /// search of `oxabl_pipeline`.
 pub const NAME_SCAN: &str = "references.name_scan";
 
+/// The event of one open buffer that the hierarchy requests of the daemon
+/// index.
+pub const OPEN_FACTS: &str = "hierarchy.open_facts";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

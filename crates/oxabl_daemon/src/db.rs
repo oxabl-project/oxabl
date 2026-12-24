@@ -103,6 +103,7 @@ use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 
 use oxabl_analyze::CollectedDiagnostics;
+use oxabl_common::test_tally;
 use oxabl_index::hierarchy::{ClassFile, ClassFiles, LookupMemo, SubtypeIndex};
 use oxabl_index::search::{self, NameKind};
 use oxabl_index::{FileFacts, IncludeContext, index_file_at, program_signatures_at};
@@ -2398,6 +2399,9 @@ pub struct HierarchyUnit<'a> {
     /// The search base of each class file asked, so a file is read and
     /// lexed for it once in a request.
     bases: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+    /// The facts of each open buffer asked for. Salsa keeps those of a file on
+    /// disk; a buffer is indexed once in a request.
+    opened: RefCell<HashMap<PathBuf, Arc<FileFacts>>>,
 }
 
 impl<'a> HierarchyUnit<'a> {
@@ -2445,6 +2449,10 @@ impl<'a> HierarchyUnit<'a> {
         let Some(text) = open else {
             return indexed_facts(self.snapshot, file);
         };
+        if let Some(facts) = self.opened.borrow().get(path) {
+            return Arc::clone(facts);
+        }
+        test_tally::count(test_tally::OPEN_FACTS);
         let environment = config.index.environment(self.snapshot);
         let includes = IncludeContext {
             fs: &self.fs,
@@ -2453,7 +2461,16 @@ impl<'a> HierarchyUnit<'a> {
             predefined: environment.preprocessor(self.snapshot),
         };
         let id = IndexedFileId::new(*file.index_id(self.snapshot));
-        Arc::new(index_file_at(id, path, text, &includes).0)
+        let facts = Arc::new(index_file_at(id, path, text, &includes).0);
+        self.opened
+            .borrow_mut()
+            .insert(path.to_path_buf(), Arc::clone(&facts));
+        facts
+    }
+
+    /// Unwind when a write waits for the snapshot, as a query does.
+    pub fn check_cancelled(&self) {
+        salsa::Database::unwind_if_revision_cancelled(self.snapshot);
     }
 
     /// The path of the file the index minted `id` for, if a lookup reached it.
@@ -2577,6 +2594,7 @@ pub fn with_hierarchy<T>(
             },
             resolvers: RefCell::default(),
             bases: RefCell::default(),
+            opened: RefCell::default(),
         };
         answer(&unit)
     }))

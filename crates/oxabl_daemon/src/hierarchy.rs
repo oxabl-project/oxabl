@@ -986,39 +986,44 @@ pub fn may_override_each(
     offsets: &[u32],
 ) -> Result<Vec<Result<bool, ReferenceError>>, ReferenceError> {
     let cursors = cursors(host, session_root, root, file, offsets)?;
-    Ok(cursors
-        .into_iter()
-        .map(|cursor| may_override_at(host, session_root, cursor))
-        .collect())
+    let mut each = Vec::with_capacity(cursors.len());
+    // One snapshot serves the members, so an open buffer is indexed once. A
+    // write cancels it: the member being read fails and the rest take another.
+    while each.len() < cursors.len() {
+        let held = with_snapshot(host, session_root, |unit| {
+            while let Some(cursor) = cursors.get(each.len()) {
+                unit.check_cancelled();
+                each.push(Ok(may_override_in(unit, cursor)));
+            }
+        });
+        if let Err(error) = held {
+            each.push(Err(error));
+        }
+    }
+    assert_eq!(each.len(), cursors.len());
+    Ok(each)
 }
 
-fn may_override_at(
-    host: &SessionHost,
-    session_root: &Path,
-    cursor: Cursor,
-) -> Result<bool, ReferenceError> {
-    let enclosing = cursor.enclosing.clone();
-    let answer = super_method_at(host, session_root, cursor)?;
+fn may_override_in(unit: &HierarchyUnit<'_>, cursor: &Cursor) -> bool {
+    let answer = super_method_in(unit, &cursor.methods);
     if answer.not_a_method.is_none() {
-        return Ok(!answer.locations.is_empty()
+        return !answer.locations.is_empty()
             || !answer.builtins.is_empty()
-            || !answer.gaps.is_empty());
+            || !answer.gaps.is_empty();
     }
     // Not a method: a property. It has no super-member lookup, so a class
     // with a parent or an interface counts.
-    let Some(class) = enclosing else {
-        return Ok(true);
+    let Some(class) = &cursor.enclosing else {
+        return true;
     };
-    with_snapshot(host, session_root, |unit| {
-        let facts = unit.facts(&class.path);
-        facts
-            .classes
-            .first()
-            .filter(|_| facts.parsed)
-            .is_none_or(|class| {
-                class.descriptor.inherits.is_some() || !class.descriptor.implements.is_empty()
-            })
-    })
+    let facts = unit.facts(&class.path);
+    facts
+        .classes
+        .first()
+        .filter(|_| facts.parsed)
+        .is_none_or(|class| {
+            class.descriptor.inherits.is_some() || !class.descriptor.implements.is_empty()
+        })
 }
 
 fn super_method(
@@ -1029,102 +1034,98 @@ fn super_method(
     offset: u32,
 ) -> Result<HierarchyAnswer, ReferenceError> {
     let cursor = cursor(host, session_root, root, file, offset)?;
-    super_method_at(host, session_root, cursor)
+    with_snapshot(host, session_root, |unit| {
+        super_method_in(unit, &cursor.methods)
+    })
 }
 
-fn super_method_at(
-    host: &SessionHost,
-    session_root: &Path,
-    cursor: Cursor,
-) -> Result<HierarchyAnswer, ReferenceError> {
-    let method = match cursor.methods {
+fn super_method_in(unit: &HierarchyUnit<'_>, methods: &MethodsAt) -> HierarchyAnswer {
+    let method = match methods {
         MethodsAt::Found(method) => method,
         MethodsAt::Unsupported(reason) => {
-            return Ok(HierarchyAnswer {
-                gaps: vec![Gap::of_referent(reason)],
+            return HierarchyAnswer {
+                gaps: vec![Gap::of_referent(reason.clone())],
                 ..HierarchyAnswer::default()
-            });
+            };
         }
         MethodsAt::None => {
-            return Ok(HierarchyAnswer {
+            return HierarchyAnswer {
                 not_a_method: Some(
                     "oxabl finds no method at the cursor: the name is not one that it \
                      resolves to a method of a class"
                         .to_string(),
                 ),
                 ..HierarchyAnswer::default()
-            });
+            };
         }
     };
-    with_snapshot(host, session_root, |unit| {
-        let mut answer = HierarchyAnswer::default();
-        let facts = unit.facts(&method.class_path);
-        let Some(class) = facts.classes.first().filter(|_| facts.parsed) else {
-            answer
-                .gaps
-                .push(Gap::of_referent(unreadable(&method.class_path)));
-            return answer;
-        };
-        let (wanted, notes) = wanted_methods(&class.members, &method);
-        answer.gaps.extend(notes.into_iter().map(Gap::of_referent));
-        let wanted: Vec<&MemberDescriptor> = wanted
-            .into_iter()
-            .filter(|member| overridable(member))
-            .collect();
-        if wanted.is_empty() {
-            return answer;
-        }
-        let found = super_methods(
-            unit,
-            &method.class_path,
-            &class.descriptor,
-            &class.members,
-            &wanted,
-        );
+    let mut answer = HierarchyAnswer::default();
+    let facts = unit.facts(&method.class_path);
+    let Some(class) = facts.classes.first().filter(|_| facts.parsed) else {
         answer
             .gaps
-            .extend(found.gaps.into_iter().map(Gap::of_referent));
-        for matched in found.builtins {
-            match builtin_locations(unit, &matched, &mut answer.texts) {
-                Some((targets, notes)) => {
-                    answer.locations.extend(targets);
-                    answer.gaps.extend(notes.into_iter().map(Gap::of_referent));
-                }
-                None => answer.builtins.push(BuiltinMethod::of(matched)),
+            .push(Gap::of_referent(unreadable(&method.class_path)));
+        return answer;
+    };
+    let (wanted, notes) = wanted_methods(&class.members, method);
+    answer.gaps.extend(notes.into_iter().map(Gap::of_referent));
+    let wanted: Vec<&MemberDescriptor> = wanted
+        .into_iter()
+        .filter(|member| overridable(member))
+        .collect();
+    if wanted.is_empty() {
+        return answer;
+    }
+    let found = super_methods(
+        unit,
+        &method.class_path,
+        &class.descriptor,
+        &class.members,
+        &wanted,
+    );
+    answer
+        .gaps
+        .extend(found.gaps.into_iter().map(Gap::of_referent));
+    for matched in found.builtins {
+        match builtin_locations(unit, &matched, &mut answer.texts) {
+            Some((targets, notes)) => {
+                answer.locations.extend(targets);
+                answer.gaps.extend(notes.into_iter().map(Gap::of_referent));
             }
+            None => answer.builtins.push(BuiltinMethod::of(matched)),
         }
-        for matched in &found.found {
-            let Some(path) = unit.path_of(matched.file) else {
-                answer.gaps.push(Gap::of_referent(format!(
-                    "the file of `{}` is not known",
-                    matched.class.as_written()
-                )));
-                continue;
-            };
-            match method_spans(
-                unit,
-                &path,
-                &matched.class,
-                &method.name,
-                &matched.ordinals,
-                matched.total,
-                &mut answer.texts,
-            ) {
-                Some((spans, gap)) => {
-                    answer.gaps.extend(gap.map(Gap::of_referent));
-                    answer
-                        .locations
-                        .extend(spans.into_iter().map(|span| Target {
-                            path: path.clone(),
-                            span: Some(span),
-                        }));
-                }
-                None => answer.gaps.push(Gap::of_referent(unreadable(&path))),
+    }
+    for matched in &found.found {
+        let Some(path) = unit.path_of(matched.file) else {
+            answer.gaps.push(Gap::of_referent(format!(
+                "the file of `{}` is not known",
+                matched.class.as_written()
+            )));
+            continue;
+        };
+        match method_spans(
+            unit,
+            &path,
+            &matched.class,
+            &method.name,
+            &matched.ordinals,
+            matched.total,
+            &mut answer.texts,
+        ) {
+            Some((spans, gap)) => {
+                answer.gaps.extend(gap.map(Gap::of_referent));
+                answer
+                    .locations
+                    .extend(spans.into_iter().map(|span| Target {
+                        path: path.clone(),
+                        span: Some(span),
+                    }));
             }
+            None => answer.gaps.push(Gap::of_referent(unreadable(&path))),
         }
-        sort_locations(&mut answer.locations);
-        answer
-    })
+    }
+    sort_locations(&mut answer.locations);
+    answer
 }
 
 /// The overloads the cursor means, as facts. When the class file and its
