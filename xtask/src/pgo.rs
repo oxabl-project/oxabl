@@ -217,7 +217,7 @@ fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
 /// the directory, so it works only in a directory that it made, or in an empty one.
 const MARKER: &str = ".build-pgo";
 
-fn claim_out(out: &Path) -> Result<(), String> {
+pub(crate) fn claim_out(out: &Path) -> Result<(), String> {
     if !out.join(MARKER).exists() {
         let empty = match fs::read_dir(out) {
             Ok(mut entries) => entries.next().is_none(),
@@ -237,7 +237,7 @@ fn claim_out(out: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot write {MARKER} in {}: {error}", out.display()))
 }
 
-fn remove_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn remove_dir(path: &Path) -> Result<(), String> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -323,7 +323,7 @@ fn command_output(program: &str, arguments: &[&str]) -> Option<String> {
 }
 
 /// Run `command`, and name it in the error when it fails.
-fn run_checked(command: &mut Command, what: &str) -> Result<(), String> {
+pub(crate) fn run_checked(command: &mut Command, what: &str) -> Result<(), String> {
     println!("build-pgo: {what}");
     let status = command
         .status()
@@ -336,7 +336,7 @@ fn run_checked(command: &mut Command, what: &str) -> Result<(), String> {
 }
 
 /// Build one tool of the checkout in the `release` profile and give the path of its binary.
-fn tool_binary(
+pub(crate) fn tool_binary(
     root: &Path,
     target: &Path,
     package: &str,
@@ -460,7 +460,7 @@ impl Places {
 }
 
 /// An `oxabl.toml` for `oxabl build --plan --probe` with the fake AVM as the worker.
-fn write_build_config(workspace: &Path, fake_avm: &Path) -> Result<(), String> {
+pub(crate) fn write_build_config(workspace: &Path, fake_avm: &Path) -> Result<(), String> {
     let path = workspace.join("oxabl.toml");
     let existing = fs::read_to_string(&path).unwrap_or_default();
     if existing.contains("[build") {

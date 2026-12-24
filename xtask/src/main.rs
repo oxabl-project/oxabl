@@ -5,6 +5,7 @@
 
 mod changed;
 mod checks;
+mod compare;
 mod jobs;
 mod lost_content;
 mod mutants;
@@ -19,7 +20,7 @@ use changed::{HEAVY_JOBS, Tests};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask ci [--list] [--verbose] [--changed [--base REF] [--lint-only]] [JOB...]\n       cargo xtask ci --is-version-only [--base REF]\n       cargo xtask lost-content <old-head> <new-head> [--base <ref>]\n       cargo xtask mutants [--diff [--base <ref>]] [cargo-mutants args...]\n       cargo xtask tigerstyle [--update]\n       cargo xtask test-timing [--update]\n       cargo xtask build-pgo [--out <dir>] [--features <list>] [--preset ci|medium|erp]";
+const USAGE: &str = "usage: cargo xtask ci [--list] [--verbose] [--changed [--base REF] [--lint-only]] [JOB...]\n       cargo xtask ci --is-version-only [--base REF]\n       cargo xtask lost-content <old-head> <new-head> [--base <ref>]\n       cargo xtask mutants [--diff [--base <ref>]] [cargo-mutants args...]\n       cargo xtask tigerstyle [--update]\n       cargo xtask test-timing [--update]\n       cargo xtask build-pgo [--out <dir>] [--features <list>] [--preset ci|medium|erp]\n       cargo xtask compare-binaries <a> <b> [--out <dir>] [--only <substring>]";
 const DEFAULT_BASE: &str = "origin/master";
 
 /// What every job and step needs to know about the run.
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
         Some((command, rest)) if command == "tigerstyle" => tigerstyle::run(rest),
         Some((command, rest)) if command == "test-timing" => test_timing::run(rest),
         Some((command, rest)) if command == "build-pgo" => pgo::run(rest),
+        Some((command, rest)) if command == "compare-binaries" => compare::run(rest),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
