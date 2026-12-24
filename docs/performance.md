@@ -128,9 +128,7 @@ machine with the same toolchain.
 
 ### The heap of a strict check
 
-The summaries of the programs that a run calls (`LintPipeline::build_run_effect_summaries`) live for the whole run. They keep no table of line starts, which only `explain` reads. On the generated `medium` workspace with `enable = ["strict"]`, `check -j 1` (DHAT on a build with the system allocator, `--cfg oxabl_system_allocator`), the heap peak went from 91.7 MB to 80.4 MB (-12%).
-
-The lint of a file takes the calls that this pass extracted for it, so `FileCalls::extract` does not walk the file again ([`shared-unit.md`](design/shared-unit.md), "The TX004 pass"). Generated `medium` and `erp`, strict, `-j 1`: instructions fell 3.5% (123.9 G to 119.6 G, and 1,646 G to 1,588 G). The heap peak of `medium` is 81.1 MB, 0.8% more, because a list lives from the pass to the lint of its file.
+A lint run keeps, for each program that a TX004 finding reached, the direct effects and calls of its units (`oxabl_pipeline::RunSummaries`, [`shared-unit.md`](design/shared-unit.md), "The TX004 pass"). Before, a first pass built the summaries of every program that a file ran. Without it, on the generated `medium` workspace with `enable = ["strict"]`, `check -j 1` (DHAT on a build with the system allocator, `--cfg oxabl_system_allocator`), the heap peak went from 84.9 MB to 63.1 MB and the instructions from 102.96 G to 87.94 G.
 
 ### The solves of `oxabl_nulls`
 
@@ -436,10 +434,9 @@ guards the counts. A change that lexes such a root a second time shows in
 `check-big` of `scripts/bench/cli.sh` as `tokenize` going from 2 full calls to
 3.
 
-TX004 costs 1,099 M instructions on the same `ci` workspace (575 M with the
-default rules): its first pass builds the effects of every root before the lint
-run, and the lint run builds the scopes again. The design is in
-`docs/design/shared-unit.md`, "The TX004 pass" (#251).
+TX004 reads a callee only when it is about to report a `RUN` in a transaction
+(`docs/design/shared-unit.md`, "The TX004 pass"). A workspace with no such `RUN`
+measures none of that work.
 
 ### Read the numbers
 

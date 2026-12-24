@@ -220,15 +220,7 @@ and the run reads them many times.
   text as written shows. The first index that asks then reads the target again
   and expands it if a list is not whole, but does not parse the text as written
   again. So the written text of a target is parsed once for the run.
-- **The expanded text of a target** is parsed once for the run too, when the
-  `TX004` pass runs. That pass parses each `RUN` target as expanded, before the
-  first root is linted, and offers the lists of that parse to the run
-  (`BatchIndex::offer_expanded_signatures`). The index expands the target and
-  takes the offered lists only for a text with the same hash (blake3). An
-  offered answer depends on that text and on nothing else: the tokens, the tree
-  and `ProgramSignatures::of` are functions of the text. A target whose two
-  expansions differ (another search path, `--no-preprocess`) is parsed by the
-  index. Without the pass, the index parses the expanded text itself, once.
+- **The expanded text of a target** is parsed once for the run when TX004 did not ask about the target first. An analysis of the effects of a target offers the lists of its parse to the run (`BatchIndex::offer_expanded_signatures`). The index expands the target and takes the offered lists only for a text with the same hash (blake3). An offered answer depends on that text and on nothing else: the tokens, the tree and `ProgramSignatures::of` are functions of the text. A target whose two expansions differ (another search path, `--no-preprocess`) is parsed by the index. Without an offer, the index parses the expanded text itself, once.
   This removed 4.7 G of 112.07 G instructions from a strict check of the
   generated `medium` workspace (616 targets, 74 MB of expanded text).
   An index with no `SharedFacts` (the daemon's feature queries) keeps none of
@@ -437,8 +429,8 @@ Each slice makes the bounds smaller.
    did not change the text and reads its tokens and tree; the format check
    (`format_with_tokens`) reads the unit when it is there. The `ExpandedUnit` of
    a root with includes has no second reader in `check`, so `check` does not
-   make it. Slice 5 uses it. TX004 does its work for a root twice (see
-   [The TX004 pass](#the-tx004-pass)); that part of #251 is not done.
+   make it. Slice 5 uses it. TX004 reads no root a second time (see
+   [The TX004 pass](#the-tx004-pass)).
 4. **The facts of a root from its raw unit**, if the measure in
    [The index](#the-index-facts_for) says it pays.
 5. **Done.** The daemon units (`expanded_unit`, `raw_unit`). One lex and one
@@ -450,68 +442,29 @@ Each slice makes the bounds smaller.
 
 ## The TX004 pass
 
-#251 asks for the work of TX004 to be done once for each root. It is not, and
-the reason is the design, not a missing call. TX004 needs the transitive effects
-of each callee, so a first pass (`build_workspace_effect_summaries_parallel`,
-`oxabl_pipeline::effects::direct`) expands, lexes and parses every root,
-and builds its flow graphs, scopes and database effects, before the first root
-is linted. The lint run of the root then lexes and parses its text again and
-builds its flow graphs and scopes again for the rules that read them (TX001 to
-TX003 and TX005 read the scopes, and TX004 reads them to find the transaction
-around a `RUN`). The two passes have the same text and different results, and
-one of them is not over when the other starts.
+TX004 reports a `RUN` inside a transaction, and is silent when the callee is known to write no database record. It needs that one fact, and only for a finding it is about to report. So a lint run (`oxabl check`, one cycle of `check --watch`) reads no callee before the lint. The handles of a run share one `oxabl_pipeline::RunSummaries`. The first finding that asks about a routine reads its program from disk, expands, parses and analyses it at the table level, and follows its calls. It stops at the first routine that writes or is not all known, because that fact reaches each caller. A `RUN` that TX004 reports names no routine of its own file, so the root that asks is never analysed a second time.
 
-Callgrind, release binary, `-j 1 --no-format`, the generated `ci` workspace
-(300 roots, no `RUN` in a transaction), instructions:
+Before, a first pass built the effects of every program that a file ran, before the first file was linted, and held them to the end of the run (#251). A run with no `RUN` in a transaction paid all of it.
 
-| Rules | Instructions |
-| --- | --- |
-| the default rules | 575 M |
-| `strict.transactions` without TX004 | 955 M |
-| TX004 alone | 1,674 M |
-| `strict.transactions` | 1,774 M |
+Two things are kept to the end of the run:
 
-TX004 alone adds 1,099 M. The first pass is 881 M of the 1,674 M (its
-`direct` calls are 695 M, of which the effects and their scopes are 424 M), the
-lint run of the roots is 782 M, and the scopes that TX004's rule builds in the
-lint run are 289 M. Doing the flow graphs and scopes once would save about the
-289 M, which is 17% of the run. It would also save the lex, parse and expansion
-of the first pass, about the same again. To do it, one of these must hold:
+- **Per program that a finding reached**: the kind, the name, the direct effects and calls, and the call targets of each unit. They depend on the text of the program and of its includes on disk, the preprocessor settings, the include paths, the `RUN` extensions, the .NET catalog and the schema. All are fixed for a run, and no rule setting is an input. `crates/oxabl_bench/tests/effects_fields_alloc.rs` bounds the bytes for each program.
+- **Per routine that a finding asked about**: whether it is known to write nothing. It depends on the programs that the routine reaches, and on nothing about the file that asked.
 
-- **Keep the products.** The first pass keeps each root's tokens, tree, flow
-  graphs and scopes until the lint run of the root reads them. Their size is
-  the size of the workspace's analysis (rule 3 forbids it: the peak must not
-  grow with the number of roots), and the lint run of a root can start only
-  after the first pass ends for all roots.
-- **Order the work.** Lint a root when the summaries of its callees are done
-  (the strongly connected components of the call graph, as `oxabl build`
-  schedules compile jobs), and compute the direct effects of a root and its lint
-  run in one visit of its worker. A root's units then live from its direct
-  effects to its lint run, and not longer. Callers that wait for a callee hold
-  their products, and a cycle must be cut. This is a design of its own, with its
-  own memory rules and its own tests of the order of the output.
-- **Make the first pass smaller.** The effects need the scopes and the scopes need
-  the flow graphs, so there is no cheaper first pass than the one that exists.
-  A pass that kept only what the summaries read (a root's call sites and
-  their transaction blocks, a few spans) would let TX004 read them and need no
-  scopes in the lint run, but TX001 to TX003 and TX005 still need the scopes.
+A thread reads a program one time, and other threads wait for it. Two threads can solve the same answer at once and get the same result, so the thread count changes no finding.
 
-None of these is a part of the raw unit. #251 stays open with this as its
-design.
+`build_workspace_effect_summaries` and the hover, `explain`, language server and daemon paths still build whole summaries. A lint run differs from them in one bound: the limit of 2,000,000 call edges (`MAX_EDGES`) applies to the routines that one callee reaches and not to the whole workspace.
 
-Three ways to stop the double work were measured on a generated workspace of 1,040 files with all `strict` rules, `check -j 1`. The pass costs 25.6 G of 107.7 G instructions in callgrind. A run with TX004 off takes 87.7 G against 102.9 G (`perf stat`), and that difference is smaller than the pass because the lint reuses its calls and parameter lists. The heap peak (DHAT) of the run is 84.9 MB.
+A program that TX004 asks about is parsed as expanded for its effects. When `strict.calls` also needs its expanded parameter lists and asked first, that text is parsed twice. This happens only for the callees of TX004 findings. `check_lex_parse_counts.rs` holds that no callee is analysed for a `RUN` outside a transaction.
 
-| Design | Upper bound of the gain | Heap peak |
+Measured with all `strict` rules, `check -j 1`, system allocator release build. The generated `medium` and `erp` workspaces have no `RUN` in a transaction, so these are the figures of a run that reads no callee:
+
+| Workspace | Instructions | Memory |
 | --- | --- | --- |
-| Keep the result of the pass for a file whose lint reads no field facts | none under `strict`: ST001 and two security rules read them in every file | not measured, nothing to keep |
-| Compute the field facts in the pass and keep the effects for the lint | 3.2 G, the table-level effects of the pass | 135.2 MB (+59%) |
-| Lint and summarise a file in one step | about 17 G: the expansion, tokens, tree, flow graphs, scopes and effects of the pass | 114.0 MB (+34%) with whole table-level effects kept, 88.7 MB (+4.5%) with summary nodes kept |
+| `medium` | 102.96 G to 87.94 G (-14.6%) | heap peak (DHAT) 84.9 MB to 63.1 MB |
+| `erp` | 1,345.7 G to 1,155.2 G (-14.2%) | peak RSS 1,003 MB to 205 MB |
 
-Only the third is worth building, and only with summary nodes. The heap figures of the third design were measured with the results of the pass still held, which that design no longer has. A run with no pass before the lint peaks at 63.1 MB and takes 87.75 G instructions, so the third design stays below the peak of today, and its gain is at most 14.7%. It is not built. A finding of TX004 is then known before the summary of its callee, so the report of a file with such a finding must wait for the summaries, and the pass no longer gives CL003 the parameter lists before the lint. The measured workspace has no `RUN` that TX004 reports, so it cannot show the cost of a design that lints such a file a second time.
-
-One product is kept: the calls of each file (`FileCalls`). The first pass of a lint run extracts them for the files whose effects it computes and for the files that have a `RUN`, and the lint of the file takes them from the summaries (`CalleeSummaries::take_file_calls`) instead of walking the file again. The summaries keep a list only for a file that the run lints: no one takes the list of a file that is read because another one runs it. A kept list is the same as a new one because `FileCalls::extract` reads only the expanded text, its tokens and its tree. The tokens are a function of the text, and the tree is a function of the tokens and the text (the pass parses without the comment table, which changes no statement). The lint gets the summaries of a file only when the fingerprint of its expansion (the text is part of it) is the one the pass read, so an edited file extracts its calls again. No rule setting, schema or thread count is an input. The bytes kept are bounded by the lists of the files that the run has not linted yet: the lint of a file takes its list and frees it with the rest of the file's analysis. A list has at most `MAX_SITES` calls and blockers.
-
-The other products of the first pass are not kept. The lint needs effects with field facts where the pass computes them without (`Detail::Tables`), and a kept tree, flow graphs or scopes would grow the peak by the size of the analysis of the workspace.
+A run with many such findings reads the programs that they reach, and at most what the first pass read.
 
 ## One read of each file
 
