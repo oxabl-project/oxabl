@@ -2788,6 +2788,7 @@ dependencies = [
  "notify",
  "notify-debouncer-full",
  "oxabl_analyze",
+ "oxabl_apimodel",
  "oxabl_ast",
  "oxabl_build",
  "oxabl_build_remote",
@@ -2902,6 +2903,26 @@ dependencies = [
  "oxabl_semantic",
  "oxabl_workspace",
  "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxabl_apimodel"
+version = "0.1.0"
+dependencies = [
+ "boon",
+ "codspeed-criterion-compat",
+ "oxabl_ast",
+ "oxabl_common",
+ "oxabl_index",
+ "oxabl_lexer",
+ "oxabl_parser",
+ "oxabl_preprocessor",
+ "oxabl_semantic",
+ "oxabl_workspace",
+ "rustc-hash",
+ "schemars",
  "serde",
  "serde_json",
 ]

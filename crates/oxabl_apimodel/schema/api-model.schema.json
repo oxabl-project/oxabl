@@ -1,0 +1,631 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ApiModel",
+  "type": "object",
+  "required": [
+    "format_version",
+    "includes",
+    "types",
+    "units"
+  ],
+  "properties": {
+    "format_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0.0
+    },
+    "includes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Include"
+      }
+    },
+    "types": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/TypeItem"
+      }
+    },
+    "units": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Unit"
+      }
+    }
+  },
+  "definitions": {
+    "Access": {
+      "type": "string",
+      "enum": [
+        "public",
+        "protected",
+        "private",
+        "package_private",
+        "package_protected"
+      ]
+    },
+    "Accessor": {
+      "type": "object",
+      "required": [
+        "access"
+      ],
+      "properties": {
+        "access": {
+          "$ref": "#/definitions/Access"
+        }
+      }
+    },
+    "Annotation": {
+      "description": "An annotation, raw.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "attributes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Attribute"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "qualifier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Attribute": {
+      "type": "object",
+      "required": [
+        "name",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "quoted": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "Define": {
+      "type": "object",
+      "required": [
+        "name",
+        "place",
+        "scope"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/definitions/Place"
+        },
+        "scope": {
+          "$ref": "#/definitions/DefineScope"
+        }
+      }
+    },
+    "DefineScope": {
+      "type": "string",
+      "enum": [
+        "global",
+        "scoped"
+      ]
+    },
+    "EnumValue": {
+      "type": "object",
+      "required": [
+        "name",
+        "place"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/definitions/Place"
+        },
+        "value": {
+          "description": "The text after `=`, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Extent": {
+      "description": "`EXTENT`: a size, or none for an indeterminate array.",
+      "type": "object",
+      "properties": {
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Include": {
+      "description": "An include file as an item of its own.",
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "defines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Define"
+          }
+        },
+        "included_by": {
+          "description": "The files that include this one.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "named_references": {
+          "description": "The `{&name}` references the file reads and does not define itself.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "path": {
+          "type": "string"
+        },
+        "positional_arguments": {
+          "description": "The `{1}`, `{2}`, ... the file reads.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        }
+      }
+    },
+    "Member": {
+      "type": "object",
+      "required": [
+        "access",
+        "complete",
+        "kind",
+        "name",
+        "place"
+      ],
+      "properties": {
+        "access": {
+          "$ref": "#/definitions/Access"
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Annotation"
+          }
+        },
+        "buffer_for": {
+          "description": "The table of a buffer, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "delegate": {
+          "description": "The delegate type of an event declared with `DELEGATE`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Extent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "get": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Accessor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Reason"
+          }
+        },
+        "is_abstract": {
+          "type": "boolean"
+        },
+        "is_final": {
+          "type": "boolean"
+        },
+        "is_override": {
+          "type": "boolean"
+        },
+        "is_static": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/MemberKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Parameter"
+          }
+        },
+        "place": {
+          "$ref": "#/definitions/Place"
+        },
+        "set": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Accessor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "description": "The return type of a method, the value type of a property or variable. Absent for `VOID` and for a member with no type.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TypeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "MemberKind": {
+      "type": "string",
+      "enum": [
+        "constructor",
+        "method",
+        "property",
+        "event",
+        "variable",
+        "buffer",
+        "temp_table",
+        "dataset"
+      ]
+    },
+    "Mode": {
+      "type": "string",
+      "enum": [
+        "input",
+        "output",
+        "input_output",
+        "return"
+      ]
+    },
+    "Parameter": {
+      "type": "object",
+      "required": [
+        "form",
+        "mode",
+        "name"
+      ],
+      "properties": {
+        "append": {
+          "type": "boolean"
+        },
+        "bind": {
+          "type": "boolean"
+        },
+        "buffer_for": {
+          "description": "The table of a buffer parameter.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by_reference": {
+          "type": "boolean"
+        },
+        "by_value": {
+          "type": "boolean"
+        },
+        "extent": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Extent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "form": {
+          "$ref": "#/definitions/ParameterForm"
+        },
+        "mode": {
+          "$ref": "#/definitions/Mode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "description": "Absent for the table, dataset and handle forms.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TypeRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ParameterForm": {
+      "type": "string",
+      "enum": [
+        "value",
+        "table",
+        "table_handle",
+        "dataset",
+        "dataset_handle",
+        "buffer"
+      ]
+    },
+    "ParseState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "parsed",
+            "unreadable",
+            "encrypted"
+          ]
+        },
+        {
+          "description": "The file, or its expanded text, has parse errors.",
+          "type": "string",
+          "enum": [
+            "errors"
+          ]
+        },
+        {
+          "description": "oxabl itself stopped on the file.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        }
+      ]
+    },
+    "Place": {
+      "description": "A line and column of a file, both from 1; the column counts characters.",
+      "type": "object",
+      "required": [
+        "column",
+        "file",
+        "line"
+      ],
+      "properties": {
+        "column": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Reason": {
+      "description": "Why an item is not whole.",
+      "type": "string",
+      "enum": [
+        "conditional_member",
+        "include_not_read",
+        "parse_errors",
+        "preprocessor_reference",
+        "undefined_reference"
+      ]
+    },
+    "SuperType": {
+      "description": "A name in `INHERITS` or `IMPLEMENTS`.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "description": "As written.",
+          "type": "string"
+        },
+        "resolved": {
+          "description": "The declared name of the type of the model that `name` resolves to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "TypeItem": {
+      "description": "A class, an interface or an enum.",
+      "type": "object",
+      "required": [
+        "complete",
+        "kind",
+        "name",
+        "place",
+        "unit"
+      ],
+      "properties": {
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Annotation"
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "implements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SuperType"
+          }
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Reason"
+          }
+        },
+        "inherits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SuperType"
+          }
+        },
+        "is_abstract": {
+          "type": "boolean"
+        },
+        "is_final": {
+          "type": "boolean"
+        },
+        "is_flags": {
+          "type": "boolean"
+        },
+        "is_serializable": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/TypeKind"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Member"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/definitions/Place"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EnumValue"
+          }
+        }
+      }
+    },
+    "TypeKind": {
+      "type": "string",
+      "enum": [
+        "class",
+        "interface",
+        "enum"
+      ]
+    },
+    "TypeRef": {
+      "description": "A declared type: exactly one field is present.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "A class or interface, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_type": {
+          "description": "An ABL data type, in upper case.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "like": {
+          "description": "The source of `LIKE`, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Unit": {
+      "description": "One file.",
+      "type": "object",
+      "required": [
+        "kind",
+        "parse",
+        "path"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/UnitKind"
+        },
+        "parse": {
+          "$ref": "#/definitions/ParseState"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "UnitKind": {
+      "type": "string",
+      "enum": [
+        "class",
+        "interface",
+        "enum",
+        "procedure",
+        "window",
+        "include"
+      ]
+    }
+  }
+}

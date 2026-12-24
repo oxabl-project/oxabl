@@ -1,0 +1,133 @@
+//! `oxabl doc --json`: the API model of a workspace on standard output or in a
+//! file.
+//!
+//! All fixtures are synthetic ABL.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+fn write(path: &Path, contents: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, contents).unwrap();
+}
+
+/// A workspace with a class, the interface it implements and an include.
+fn workspace() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write(
+        &dir.path().join("oxabl.toml"),
+        "[workspace]\nname = \"doc\"\n[workspace.sources]\ninclude_paths = [\"src\"]\n",
+    );
+    write(
+        &dir.path().join("src/acme/Greeter.cls"),
+        "CLASS acme.Greeter IMPLEMENTS acme.IGreets:\n  {acme/state.i mName}\nEND CLASS.\n",
+    );
+    write(
+        &dir.path().join("src/acme/IGreets.cls"),
+        "INTERFACE acme.IGreets:\nEND INTERFACE.\n",
+    );
+    write(
+        &dir.path().join("src/acme/state.i"),
+        "DEFINE VARIABLE {1} AS CHARACTER NO-UNDO.\n",
+    );
+    dir
+}
+
+/// Run `oxabl doc <args>` in `dir`; `(exit, stdout, stderr)`.
+fn doc(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(dir)
+        .arg("doc")
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    )
+}
+
+/// The `key` of each entry of `list` of the model in `json`.
+fn keys(json: &str, list: &str, key: &str) -> Vec<String> {
+    let model: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    model[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item[key].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_model_of_the_workspace_is_on_standard_output() {
+    let dir = workspace();
+    let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+    assert_eq!(exit, Some(0), "{stderr}");
+    assert_eq!(
+        keys(&stdout, "units", "path"),
+        [
+            "src/acme/Greeter.cls",
+            "src/acme/IGreets.cls",
+            "src/acme/state.i"
+        ]
+    );
+    assert_eq!(keys(&stdout, "includes", "path"), ["src/acme/state.i"]);
+    assert_eq!(
+        keys(&stdout, "types", "name"),
+        ["acme.Greeter", "acme.IGreets"]
+    );
+}
+
+#[test]
+fn paths_are_relative_to_the_workspace_from_any_directory() {
+    let dir = workspace();
+    let (exit, stdout, stderr) = doc(&dir.path().join("src/acme"), &["--json", "Greeter.cls"]);
+    assert_eq!(exit, Some(0), "{stderr}");
+    assert_eq!(keys(&stdout, "units", "path"), ["src/acme/Greeter.cls"]);
+}
+
+#[test]
+fn out_writes_the_same_bytes_to_a_new_and_to_an_old_file() {
+    let dir = workspace();
+    let (_, expected, _) = doc(dir.path(), &["--json"]);
+    for run in 0..2 {
+        let (exit, stdout, stderr) = doc(dir.path(), &["--json", "--out", "model.json"]);
+        assert_eq!(exit, Some(0), "run {run}: {stderr}");
+        assert_eq!(stdout, "", "run {run}");
+        let written = fs::read_to_string(dir.path().join("model.json")).unwrap();
+        assert_eq!(written, expected, "run {run}");
+    }
+}
+
+#[test]
+fn a_directory_with_no_abl_file_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+    assert_eq!(exit, Some(2), "{stderr}");
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("no ABL files found"), "{stderr}");
+}
+
+#[test]
+fn a_configuration_that_does_not_parse_is_a_configuration_error() {
+    let dir = workspace();
+    write(&dir.path().join("oxabl.toml"), "[workspace\n");
+    let (exit, stdout, stderr) = doc(dir.path(), &["--json"]);
+    assert_eq!(exit, Some(2), "{stderr}");
+    assert_eq!(stdout, "");
+}
+
+#[test]
+fn json_is_required() {
+    let dir = workspace();
+    let (exit, _, stderr) = doc(dir.path(), &[]);
+    assert_eq!(exit, Some(2), "{stderr}");
+    assert!(stderr.contains("--json"), "{stderr}");
+}

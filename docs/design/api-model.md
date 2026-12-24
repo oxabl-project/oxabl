@@ -1,0 +1,65 @@
+# The API model (`oxabl_apimodel`, `oxabl doc --json`)
+
+The model is one description of the surface of ABL code. A tool outside this repository reads its JSON form; it does not read the internal crates. Issue #879 is the specification. This document records the decisions that the code holds.
+
+## Format policy
+
+The JSON has a `format_version` (now 1). An added optional field keeps the version. A removed or changed field, and a removed or changed value of an enumeration, increases it. A reader ignores fields that it does not know. The Rust API is pre-1.0 and can change. The JSON Schema of the format is `crates/oxabl_apimodel/schema/api-model.schema.json`; the test `schema::` of the crate fails when a type changes and the file does not (`OXABL_BLESS=1` writes it again).
+
+A field is absent when it has nothing to say: `false`, an empty list and an absent value are not written.
+
+## Top level
+
+| Field | Holds |
+| --- | --- |
+| `format_version` | The version above. |
+| `units` | Each file: `path`, `kind` (`class`, `interface`, `enum`, `procedure`, `window`, `include`), `parse` (`parsed`, `errors`, `unreadable`, `encrypted`, `failed`). |
+| `includes` | Each `.i` file as an item: the positional arguments it reads, the `{&name}` references it reads, the names it defines, the files that include it. |
+| `types` | Classes, interfaces and enums with their members. |
+
+`parse` is `failed` when oxabl itself stopped on the file (a panic). The other files are still in the model.
+
+## Items
+
+A type has its `name` as declared, its `unit`, its `place`, `inherits` and `implements` (each `name` as written and `resolved` when the index resolves it to a type of the model), modifiers, `annotations`, `members` in declaration order, and for an enum `values`.
+
+A member has a `kind` (`constructor`, `method`, `property`, `event`, `variable`, `buffer`, `temp_table`, `dataset`), its `name`, `access`, modifiers, `type`, `extent`, `parameters`, `annotations` and `place`. A member with no access word is `public` for a method, constructor, property and event, and `private` for the data kinds. A property has `get` and `set`, each with its own access.
+
+An annotation is raw: `name`, `qualifier`, and `attributes` in order. Annotations are on the statement that follows them.
+
+## Places and paths
+
+A `place` is `file`, `line` and `column`, from 1. The column counts characters. A member that an include adds has the include as its file. A path is relative to the root with `/` on every system. A file outside the root is named relative to the include path that holds it.
+
+## Where the facts come from
+
+| Fact | Source |
+| --- | --- |
+| Declarations, spellings, modifiers | The tree of `oxabl_parser`. |
+| Include expansion, `&IF` branches, references | `oxabl_preprocessor::Preprocessor` with the workspace's include paths and predefined names. |
+| `SERIALIZABLE`, `FLAGS`, enum values, `GET`/`SET` access, `BY-REFERENCE` | The tokens of the declaration. The tree does not hold them. |
+| `resolved` | `ImportContext::resolve_class` over `oxabl_index::BatchIndex`. |
+
+A file with no preprocessor reference is read from its text as written. Any other file is read from its expanded text, and each place maps back to the file and line that hold it.
+
+## Completeness
+
+An item that the model cannot see whole has `complete: false` and `incomplete`, a sorted list of reasons. The model does not guess.
+
+| Reason | When |
+| --- | --- |
+| `parse_errors` | The unit, or its expanded text, has a parse error. |
+| `include_not_read` | The expansion could not read an include: not found, unreadable, encrypted, cycle, or a limit. |
+| `conditional_member` | An `&IF` is around a member declaration, in the file or in an include outside every body. Another compile may declare other members. |
+| `preprocessor_reference` | The name, type or parameters of a member, or the header of a type, come from a `{...}` reference. The model shows the value of this compile. |
+| `undefined_reference` | A `{&name}` or `{N}` outside every body has no definition and expanded to nothing. |
+
+A type is incomplete when the type itself has a reason. A member is incomplete when the member has one. `conditional_member`, `parse_errors`, `include_not_read` and `undefined_reference` are reasons of the type, because a member may be missing.
+
+## Order
+
+`units`, `includes` and every path list are sorted by path. `types` are sorted by the lower-case name, then the path. Members, parameters, enum values and annotations keep their declaration order. The same input gives the same bytes: no map is written in hash order, and the threads return their results by file index.
+
+## Limits
+
+The crate depends on library crates only; the CI job `check` (`cargo xtask ci check`) fails when it depends on `oxabl_daemon`, `oxabl_pipeline`, `oxabl_build`, `oxabl_dap`, `oxabl_lsp` or `oxabl`.

@@ -24,6 +24,7 @@ mod check_hygiene;
 mod ci_output;
 mod clean_cmd;
 mod display_path;
+mod doc_cmd;
 mod dotnet_cmd;
 mod effects_cmd;
 mod explain;
@@ -408,6 +409,16 @@ enum Cli {
     /// one. Exit 0 with a report, 2 for a configuration error, no schema, or a
     /// table the schema does not have.
     Effects(effects_cmd::EffectsArgs),
+    /// A model of the API of the workspace, as JSON.
+    ///
+    /// The model holds each file read (a unit), each include file with the
+    /// arguments it reads and the names it defines, and each class, interface
+    /// and enum with its members, annotations and places. It has its own
+    /// version (`format_version`) and a JSON Schema. An item that oxabl cannot
+    /// read whole has `"complete": false` and the reasons. Exit 0 with the
+    /// model, 1 when a file of it could not be read, 2 for a usage,
+    /// configuration or output error.
+    Doc(doc_cmd::DocArgs),
     /// The routines and members that nothing in the workspace calls.
     ///
     /// Reports the internal procedures and functions, and the public and
@@ -1543,6 +1554,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             schema,
         } => explain::run(&file, json, calls, &include_paths, schema.as_deref()),
         Cli::Effects(args) => effects_cmd::run(&args),
+        Cli::Doc(args) => doc_cmd::run(&args),
         Cli::Unused(args) => unused_cmd::run(&args),
         Cli::Format {
             path,

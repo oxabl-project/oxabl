@@ -173,6 +173,46 @@ pub fn fake_avm_has_no_oxabl_dependency(context: &Context) -> Outcome {
     )
 }
 
+/// The crates that run a language server, a daemon or a build, which the API model must not
+/// carry: a tool that embeds the model links the library crates only.
+const APIMODEL_FORBIDDEN: [&str; 6] = [
+    "oxabl",
+    "oxabl_build",
+    "oxabl_daemon",
+    "oxabl_dap",
+    "oxabl_lsp",
+    "oxabl_pipeline",
+];
+
+pub fn apimodel_depends_on_library_crates_only(context: &Context) -> Outcome {
+    let tree = cargo_tree(
+        context,
+        &[
+            "-p",
+            "oxabl_apimodel",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+        ],
+    )?;
+    require_listing(&tree, "oxabl_semantic ")?;
+    verdict(
+        &apimodel_offenders(&tree),
+        "oxabl_apimodel must depend on library crates only",
+    )
+}
+
+/// The lines of a `cargo tree --prefix none` listing that name a forbidden crate.
+fn apimodel_offenders(tree: &str) -> Vec<&str> {
+    tree.lines()
+        .filter(|line| {
+            let name = line.split_whitespace().next().unwrap_or_default();
+            APIMODEL_FORBIDDEN.contains(&name)
+        })
+        .collect()
+}
+
 /// The remote cache sits behind the `remote-cache` feature of the umbrella crate, so that no
 /// other build carries the network and crypto stack.
 pub fn only_the_feature_reaches_the_cache_client(context: &Context) -> Outcome {
@@ -324,6 +364,16 @@ fn cargo_tree(context: &Context, arguments: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_forbidden_dependency_of_the_api_model() {
+        let tree =
+            "oxabl_apimodel v0.1.0 (/w)\noxabl_ast v1.0.0\noxabl_pipeline v1.0.0\noxabl v1.0.0\n";
+        assert_eq!(
+            apimodel_offenders(tree),
+            ["oxabl_pipeline v1.0.0", "oxabl v1.0.0"]
+        );
+    }
 
     #[test]
     fn reads_uses_lines() {

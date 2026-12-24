@@ -513,6 +513,10 @@ fn check_job() -> Job {
                 checks::no_conflict_markers,
             ),
             check(
+                "API model depends on library crates only",
+                checks::apimodel_depends_on_library_crates_only,
+            ),
+            check(
                 "fake AVM depends on no oxabl crate",
                 checks::fake_avm_has_no_oxabl_dependency,
             ),

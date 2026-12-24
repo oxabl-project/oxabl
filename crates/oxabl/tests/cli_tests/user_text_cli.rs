@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-const COMMANDS: [&str; 23] = [
+const COMMANDS: [&str; 24] = [
     "check",
     "format",
     "fix",
@@ -15,6 +15,7 @@ const COMMANDS: [&str; 23] = [
     "init",
     "explain",
     "effects",
+    "doc",
     "unused",
     "build",
     "clean",
