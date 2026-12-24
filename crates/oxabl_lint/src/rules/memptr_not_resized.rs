@@ -40,7 +40,8 @@
 //!   itself on the back edge is judged by the paths that reach it from the
 //!   start as well;
 //! - a size that is the same constant as the one before (`SET-SIZE(m) = 10`
-//!   twice): the second does what the author expects;
+//!   twice) or the same identifier (`SET-SIZE(m) = n` twice): the second does
+//!   what the author expects, and the rule cannot know that the values differ;
 //! - a MEMPTR that a call, a `COPY-LOB`, an assignment or an `OUTPUT` argument
 //!   touches between the two statements, that is any use of the name other than
 //!   `GET-...` and `PUT-...` functions and the `SET-SIZE` statements;
@@ -48,6 +49,8 @@
 //!   that another routine also uses;
 //! - a file the parser had to recover from, or one with an include that did
 //!   not arrive.
+
+use std::ops::Range;
 
 use oxabl_ast::{
     DataType, Expression, ExpressionKind, Literal, NodeId, Span, Statement, StatementKind,
@@ -62,6 +65,7 @@ use oxabl_semantic::AnalysisContext;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::HD006;
+use super::pitfall_support::{holds_word, without_period};
 use super::syntactic::{Visitor, file_span, source_of, walk_block};
 
 /// Kebab-case rule name.
@@ -105,37 +109,24 @@ pub fn check_shared(
         ctx,
         candidates: Vec::new(),
         sites: Vec::new(),
+        sizes: FxHashMap::default(),
     };
     walk_block(&mut declared, ctx.pools, program);
     let Declared {
         candidates, sites, ..
     } = declared;
-    // The names that two statements size, one to a size other than 0.
-    let resized: Vec<String> = candidates
-        .iter()
-        .filter(|c| {
-            let mine = || sites.iter().filter(|s| s.name == c.name);
-            mine().count() >= 2 && mine().any(|s| s.size != Size::Zero)
-        })
-        .map(|c| c.name.clone())
-        .collect();
+    let by_name = sites_by_name(&sites);
+    let resized = resized_names(&candidates, &by_name);
     if resized.is_empty() {
         return Vec::new();
     }
     let flow = shared.flow(program, ctx);
-    // Which unit holds each statement.
-    let mut unit_of: FxHashMap<NodeId, UnitId> = FxHashMap::default();
-    for cfg in flow.units() {
-        for (_, node) in cfg.nodes() {
-            if let Some(stmt) = node.stmt {
-                unit_of.entry(stmt).or_insert(cfg.id());
-            }
-        }
-    }
+    let unit_of = units_of(flow);
     let mut used = Used {
         ctx,
         names: &resized,
         unit_of: &unit_of,
+        folded: String::new(),
         mentions: Vec::new(),
         neutral: FxHashSet::default(),
         current: None,
@@ -144,32 +135,77 @@ pub fn check_shared(
     let mentions = used.mentions;
     // A candidate is a MEMPTR variable of one routine that no other routine
     // names.
-    let tracked: Vec<(&Candidate, UnitId)> = candidates
-        .iter()
-        .filter(|c| resized.contains(&c.name))
-        .filter_map(|c| Some((c, *unit_of.get(&c.declaration)?)))
-        .filter(|&(c, unit)| {
-            !mentions
-                .iter()
-                .any(|m| m.name == c.name && m.unit != Some(unit))
-                && !sites
-                    .iter()
-                    .any(|s| s.name == c.name && unit_of.get(&s.stmt) != Some(&unit))
-        })
-        .collect();
+    let mut mentioned_in: FxHashMap<&str, Vec<Option<UnitId>>> = FxHashMap::default();
+    for m in &mentions {
+        let units = mentioned_in.entry(m.name.as_str()).or_default();
+        if !units.contains(&m.unit) {
+            units.push(m.unit);
+        }
+    }
+    let mut vars_of: FxHashMap<UnitId, Vec<&Candidate>> = FxHashMap::default();
+    for c in candidates.iter().filter(|c| resized.contains(&c.name)) {
+        let Some(&unit) = unit_of.get(&c.declaration) else {
+            continue;
+        };
+        let elsewhere = mentioned_in
+            .get(c.name.as_str())
+            .is_some_and(|units| units.iter().any(|u| *u != Some(unit)))
+            || by_name
+                .get(c.name.as_str())
+                .is_some_and(|mine| mine.iter().any(|s| unit_of.get(&s.stmt) != Some(&unit)));
+        if !elsewhere {
+            vars_of.entry(unit).or_default().push(c);
+        }
+    }
+    let facts = Facts {
+        sites: &sites,
+        mentions: &mentions,
+    };
     let mut out = Vec::new();
     for cfg in flow.units() {
-        let vars: Vec<&Candidate> = tracked
-            .iter()
-            .filter(|(_, unit)| *unit == cfg.id())
-            .map(|&(c, _)| c)
-            .collect();
-        if !vars.is_empty() {
-            judge(ctx, cfg, &vars, &sites, &mentions, &mut out);
+        if let Some(vars) = vars_of.get(&cfg.id()) {
+            judge(ctx, cfg, vars, &facts, &mut out);
         }
     }
     out.sort_by_key(|d| d.span.span.start);
     out
+}
+
+/// The names that two statements size, one to a size other than 0.
+fn resized_names(candidates: &[Candidate], by_name: &SitesByName) -> FxHashSet<String> {
+    candidates
+        .iter()
+        .filter(|c| {
+            by_name
+                .get(c.name.as_str())
+                .is_some_and(|mine| mine.len() >= 2 && mine.iter().any(|s| s.size != Size::Zero))
+        })
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// The `SET-SIZE` statements of the file, by the folded name of the variable.
+type SitesByName<'a> = FxHashMap<&'a str, Vec<&'a Site>>;
+
+fn sites_by_name(sites: &[Site]) -> SitesByName<'_> {
+    let mut by_name: SitesByName = FxHashMap::default();
+    for site in sites {
+        by_name.entry(site.name.as_str()).or_default().push(site);
+    }
+    by_name
+}
+
+/// Which unit holds each statement.
+fn units_of(flow: &oxabl_flow::FileFlow) -> FxHashMap<NodeId, UnitId> {
+    let mut unit_of: FxHashMap<NodeId, UnitId> = FxHashMap::default();
+    for cfg in flow.units() {
+        for (_, node) in cfg.nodes() {
+            if let Some(stmt) = node.stmt {
+                unit_of.entry(stmt).or_insert(cfg.id());
+            }
+        }
+    }
+    unit_of
 }
 
 /// A local `MEMPTR` variable.
@@ -185,6 +221,8 @@ struct Candidate {
 enum Size {
     Zero,
     Constant(i64),
+    /// A plain identifier, by its place among the names of the file.
+    Named(u32),
     Other,
 }
 
@@ -208,6 +246,8 @@ struct Declared<'a> {
     ctx: &'a AnalysisContext<'a>,
     candidates: Vec<Candidate>,
     sites: Vec<Site>,
+    /// The identifiers that a size is, folded, with their places.
+    sizes: FxHashMap<String, u32>,
 }
 
 /// The variable of `SET-SIZE(m)` when `target` is that call, with the argument.
@@ -250,6 +290,14 @@ impl Visitor for Declared<'_> {
                     let size = match pools.expr(*value).kind {
                         ExpressionKind::Literal(Literal::Integer(n)) if n.value == 0 => Size::Zero,
                         ExpressionKind::Literal(Literal::Integer(n)) => Size::Constant(n.value),
+                        ExpressionKind::Identifier(id) => {
+                            let next = u32::try_from(self.sizes.len()).unwrap_or(u32::MAX);
+                            let at = *self
+                                .sizes
+                                .entry(pools.ident(id).to_ascii_lowercase())
+                                .or_insert(next);
+                            Size::Named(at)
+                        }
                         _ => Size::Other,
                     };
                     self.sites.push(Site {
@@ -269,8 +317,10 @@ impl Visitor for Declared<'_> {
 /// The uses of the names in `names`.
 struct Used<'a> {
     ctx: &'a AnalysisContext<'a>,
-    names: &'a [String],
+    names: &'a FxHashSet<String>,
     unit_of: &'a FxHashMap<NodeId, UnitId>,
+    /// The name being looked up, folded: one buffer for every identifier.
+    folded: String,
     mentions: Vec<Mention>,
     /// Arguments that only read or write the memory of a MEMPTR.
     neutral: FxHashSet<oxabl_ast::NodeId>,
@@ -301,7 +351,8 @@ impl Visitor for Used<'_> {
         if (matches!(stmt.kind, StatementKind::Skipped { .. }) || stmt.skipped_tail.is_some())
             && let Some(text) = source_of(self.ctx.source, stmt.span)
         {
-            for name in self.names {
+            let names = self.names;
+            for name in names {
                 if holds_word(text, name) {
                     self.mention(name);
                 }
@@ -323,8 +374,11 @@ impl Visitor for Used<'_> {
                 }
             }
             ExpressionKind::Identifier(name) if !self.neutral.contains(&expr.id) => {
-                let written = pools.ident(name);
-                if let Some(known) = self.names.iter().find(|n| n.eq_ignore_ascii_case(written)) {
+                self.folded.clear();
+                self.folded.push_str(pools.ident(name));
+                self.folded.make_ascii_lowercase();
+                let names = self.names;
+                if let Some(known) = names.get(&self.folded) {
                     self.mention(known);
                 }
             }
@@ -339,8 +393,8 @@ enum State {
     /// No path reaches here: the identity of the join.
     Unreached,
     Unsized,
-    /// Sized, to this constant when every path agrees on one.
-    Sized(Option<i64>),
+    /// Sized, to this constant or name when every path agrees on one.
+    Sized(Option<Size>),
     /// Touched, or sized on some paths only.
     Unknown,
 }
@@ -362,22 +416,36 @@ struct Effects {
     sized: FxHashMap<NodeId, Vec<(usize, Size)>>,
 }
 
+/// How many variables one dataflow run follows. A fact holds one state for each
+/// of them at every node, so a routine with thousands of variables would hold
+/// all of them at once; runs of this many keep the facts small.
+const CHUNK: usize = 256;
+
+/// The dataflow over the variables `range` of a routine.
 struct Memptrs<'a> {
-    vars: usize,
+    range: Range<usize>,
     effects: &'a Effects,
 }
 
 impl Memptrs<'_> {
+    /// The place of variable `var` in a fact, when the run follows it.
+    fn slot(&self, var: usize) -> Option<usize> {
+        self.range.contains(&var).then(|| var - self.range.start)
+    }
+
     fn apply(&self, stmt: Option<NodeId>, fact: &mut [State], with_sizes: bool) {
         let Some(stmt) = stmt else { return };
         for &var in self.effects.touched.get(&stmt).into_iter().flatten() {
-            fact[var] = State::Unknown;
+            if let Some(at) = self.slot(var) {
+                fact[at] = State::Unknown;
+            }
         }
         if with_sizes {
             for &(var, size) in self.effects.sized.get(&stmt).into_iter().flatten() {
-                fact[var] = match size {
+                let Some(at) = self.slot(var) else { continue };
+                fact[at] = match size {
                     Size::Zero => State::Unsized,
-                    Size::Constant(n) => State::Sized(Some(n)),
+                    Size::Constant(_) | Size::Named(_) => State::Sized(Some(size)),
                     Size::Other => State::Sized(None),
                 };
             }
@@ -393,11 +461,11 @@ impl Analysis for Memptrs<'_> {
     }
 
     fn initial(&self, _cfg: &Cfg) -> Vec<State> {
-        vec![State::Unreached; self.vars]
+        vec![State::Unreached; self.range.len()]
     }
 
     fn boundary(&self, _cfg: &Cfg) -> Vec<State> {
-        vec![State::Unsized; self.vars]
+        vec![State::Unsized; self.range.len()]
     }
 
     fn join(&self, acc: &mut Vec<State>, other: &Vec<State>) {
@@ -417,28 +485,121 @@ impl Analysis for Memptrs<'_> {
     }
 }
 
+/// What the file says about the names that two statements size.
+struct Facts<'a> {
+    sites: &'a [Site],
+    mentions: &'a [Mention],
+}
+
 /// The findings of one routine.
 fn judge(
     ctx: &AnalysisContext,
     cfg: &Cfg,
     vars: &[&Candidate],
-    sites: &[Site],
-    mentions: &[Mention],
+    facts: &Facts,
     out: &mut Vec<Diagnostic>,
 ) {
-    let index = |name: &str| vars.iter().position(|v| v.name == name);
+    let places = places(vars);
+    let (effects, own) = routine_effects(cfg, &places, facts);
+    if own.iter().all(|s| s.size == Size::Zero) {
+        return;
+    }
+    let Some(verdict) = verdicts(cfg, &effects, &own, &places, vars.len()) else {
+        return;
+    };
+    for site in &own {
+        if verdict.get(&site.stmt).copied().unwrap_or(false) {
+            out.push(finding(ctx, site, &own));
+        }
+    }
+}
+
+/// Whether each `SET-SIZE` statement of `own` that sizes to something other than
+/// 0 does nothing on every path that reaches it. `None` when a run of the
+/// dataflow goes over its budget.
+fn verdicts(
+    cfg: &Cfg,
+    effects: &Effects,
+    own: &[&Site],
+    places: &FxHashMap<&str, usize>,
+    variables: usize,
+) -> Option<FxHashMap<NodeId, bool>> {
+    let reachable = cfg.reachable();
+    // A statement judged at every node that holds it, with the state before it.
+    let mut verdict: FxHashMap<NodeId, bool> = FxHashMap::default();
+    for start in (0..variables).step_by(CHUNK) {
+        let range = start..(start + CHUNK).min(variables);
+        let analysis = Memptrs {
+            range: range.clone(),
+            effects,
+        };
+        let mut solved = None;
+        for site in own.iter().filter(|s| s.size != Size::Zero) {
+            let var = places.get(site.name.as_str()).copied().unwrap_or(0);
+            let Some(at) = analysis.slot(var) else {
+                continue;
+            };
+            let solution = match &solved {
+                Some(solution) => solution,
+                None => solved.insert(solve_within(cfg, &analysis, default_budget(cfg)).ok()?),
+            };
+            let (mut all, mut any) = (true, false);
+            for &n in cfg.nodes_of(site.stmt) {
+                if !reachable.contains(n.index()) {
+                    continue;
+                }
+                any = true;
+                let mut before = solution.before(n).clone();
+                // The statement's own touches come first: `SET-SIZE(m) = f(m)`.
+                analysis.apply(Some(site.stmt), &mut before, false);
+                all &= no_effect(before[at], site.size);
+            }
+            verdict.insert(site.stmt, any && all);
+        }
+    }
+    Some(verdict)
+}
+
+/// Whether a `SET-SIZE` to `size` does nothing in the state `before`.
+fn no_effect(before: State, size: Size) -> bool {
+    match (before, size) {
+        // The same constant, or the same identifier, twice: the second does
+        // what the author expects.
+        (State::Sized(Some(Size::Constant(old))), Size::Constant(new)) => old != new,
+        (State::Sized(Some(Size::Named(old))), Size::Named(new)) => old != new,
+        (State::Sized(_), _) => true,
+        _ => false,
+    }
+}
+
+/// The place of each variable among `vars`, by name.
+fn places<'a>(vars: &[&'a Candidate]) -> FxHashMap<&'a str, usize> {
+    let mut places = FxHashMap::default();
+    for (at, var) in vars.iter().enumerate() {
+        places.entry(var.name.as_str()).or_insert(at);
+    }
+    places
+}
+
+/// What the statements of one routine do to its variables, and the `SET-SIZE`
+/// statements of those variables that the routine holds.
+fn routine_effects<'a>(
+    cfg: &Cfg,
+    places: &FxHashMap<&str, usize>,
+    facts: &Facts<'a>,
+) -> (Effects, Vec<&'a Site>) {
     let mut effects = Effects {
         touched: FxHashMap::default(),
         sized: FxHashMap::default(),
     };
-    for m in mentions {
-        if let (Some(stmt), Some(var)) = (m.stmt, index(&m.name)) {
+    for m in facts.mentions {
+        if let (Some(stmt), Some(&var)) = (m.stmt, places.get(m.name.as_str())) {
             effects.touched.entry(stmt).or_default().push(var);
         }
     }
     let mut own: Vec<&Site> = Vec::new();
-    for site in sites {
-        if let Some(var) = index(&site.name)
+    for site in facts.sites {
+        if let Some(&var) = places.get(site.name.as_str())
             && !cfg.nodes_of(site.stmt).is_empty()
         {
             effects
@@ -449,75 +610,30 @@ fn judge(
             own.push(site);
         }
     }
-    if own.iter().all(|s| s.size == Size::Zero) {
-        return;
+    (effects, own)
+}
+
+/// The finding for `site`, a `SET-SIZE` that does nothing, with a label on the
+/// statement that sized the variable before it.
+fn finding(ctx: &AnalysisContext, site: &Site, own: &[&Site]) -> Diagnostic {
+    let earlier = own
+        .iter()
+        .filter(|s| s.name == site.name && s.size != Size::Zero && s.span.start < site.span.start)
+        .max_by_key(|s| s.span.start);
+    let mut d = Diagnostic::warning(
+        HD006,
+        format!(
+            "`{}` already has a size, so this SET-SIZE does nothing",
+            original_name(ctx.source, site.span, &site.name)
+        ),
+        file_span(ctx, without_period(ctx, site.span)),
+    )
+    .with_help("Set the size to 0 first to free the block, then set the new size.".to_string());
+    if let Some(earlier) = earlier {
+        let at = without_period(ctx, earlier.span);
+        d = d.with_label(file_span(ctx, at), "sized here".to_string());
     }
-    let analysis = Memptrs {
-        vars: vars.len(),
-        effects: &effects,
-    };
-    let Ok(solution) = solve_within(cfg, &analysis, default_budget(cfg)) else {
-        return;
-    };
-    let reachable = cfg.reachable();
-    // A statement judged at every node that holds it, with the state before it.
-    let mut verdict: FxHashMap<NodeId, bool> = FxHashMap::default();
-    for site in &own {
-        if site.size == Size::Zero {
-            continue;
-        }
-        let var = index(&site.name).unwrap_or(0);
-        let mut all = true;
-        let mut any = false;
-        for &n in cfg.nodes_of(site.stmt) {
-            if !reachable.contains(n.index()) {
-                continue;
-            }
-            any = true;
-            let mut before = solution.before(n).clone();
-            // The statement's own touches come first: `SET-SIZE(m) = f(m)`.
-            analysis.apply(Some(site.stmt), &mut before, false);
-            let no_effect = match (before[var], site.size) {
-                (State::Sized(Some(old)), Size::Constant(new)) => old != new,
-                (State::Sized(_), _) => true,
-                _ => false,
-            };
-            all &= no_effect;
-        }
-        verdict.insert(site.stmt, any && all);
-    }
-    for site in &own {
-        if !verdict.get(&site.stmt).copied().unwrap_or(false) {
-            continue;
-        }
-        let earlier = own
-            .iter()
-            .filter(|s| {
-                s.name == site.name && s.size != Size::Zero && s.span.start < site.span.start
-            })
-            .max_by_key(|s| s.span.start);
-        let mut shown = site.span;
-        if ctx.source.as_bytes().get(shown.end as usize - 1) == Some(&b'.') {
-            shown.end -= 1;
-        }
-        let mut d = Diagnostic::warning(
-            HD006,
-            format!(
-                "`{}` already has a size, so this SET-SIZE does nothing",
-                original_name(ctx.source, site.span, &site.name)
-            ),
-            file_span(ctx, shown),
-        )
-        .with_help("Set the size to 0 first to free the block, then set the new size.".to_string());
-        if let Some(earlier) = earlier {
-            let mut at = earlier.span;
-            if ctx.source.as_bytes().get(at.end as usize - 1) == Some(&b'.') {
-                at.end -= 1;
-            }
-            d = d.with_label(file_span(ctx, at), "sized here".to_string());
-        }
-        out.push(d);
-    }
+    d
 }
 
 /// The name as the statement at `span` writes it, for a message.
@@ -540,16 +656,4 @@ fn holds_set_size(source: &str) -> bool {
         .as_bytes()
         .windows(8)
         .any(|w| w.eq_ignore_ascii_case(b"set-size"))
-}
-
-/// Whether `text` holds `word` as a whole word, in any letter case. `word` is
-/// folded to lower case.
-fn holds_word(text: &str, word: &str) -> bool {
-    let bytes = text.as_bytes();
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-    bytes.windows(word.len()).enumerate().any(|(at, w)| {
-        w.eq_ignore_ascii_case(word.as_bytes())
-            && (at == 0 || !is_word(bytes[at - 1]))
-            && !bytes.get(at + word.len()).copied().is_some_and(is_word)
-    })
 }

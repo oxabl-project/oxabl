@@ -50,8 +50,8 @@ fn the_message_names_the_find_and_labels_the_preselect() {
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert_eq!(
         diags[0].message,
-        "`FIND NEXT tt NO-ERROR` does not end this loop: at the end of the `PRESELECT` list it \
-         finds no record and raises nothing"
+        "`FIND NEXT tt NO-ERROR` does not end this loop: at the end of the `PRESELECT` list this \
+         `FIND` finds no record and raises nothing"
     );
     assert_eq!(
         labels(&src, &diags[0]),
@@ -161,4 +161,39 @@ fn nothing_is_reported_after_a_recovered_parse_or_a_lost_include() {
     assert!(check_with_recovered(run, ACCESS_SCHEMA, &broken).is_empty());
     let lost = format!("@\n{src}");
     assert!(check_lost_include(run, ACCESS_SCHEMA, &lost).is_empty());
+}
+
+#[test]
+fn a_statement_that_waits_for_the_user_is_a_way_out() {
+    // END-ERROR raises ENDKEY in these, and a `REPEAT` leaves on ENDKEY.
+    let looped = |statement: &str| {
+        format!("REPEAT PRESELECT EACH tt:\n  FIND NEXT tt NO-ERROR.\n  {statement}\nEND.")
+    };
+    assert_eq!(found(&looped("n = n + 1.")), [2], "the control reports");
+    for statement in [
+        "UPDATE tt.a.",
+        "SET tt.a.",
+        "PROMPT-FOR tt.a.",
+        "WAIT-FOR GO OF FRAME f1.",
+        "PAUSE.",
+        "READKEY.",
+        "CHOOSE ROW tt.a.",
+        "INSERT tt.",
+        "MESSAGE \"go on?\" UPDATE ok AS LOGICAL.",
+        "MESSAGE \"go on?\" SET ok AS LOGICAL.",
+    ] {
+        assert!(found(&looped(statement)).is_empty(), "{statement}");
+    }
+}
+
+#[test]
+fn a_read_or_an_assignment_of_the_buffer_after_the_find_does_not_end_the_loop() {
+    // OpenEdge 12.8.9: `tt.s = "q"` gave error 142 and `MESSAGE tt.a` gave
+    // error 91 on each pass, and the loop ran past the cap of 50 passes. The
+    // finding speaks about the `FIND` only.
+    for statement in ["tt.a = 5.", "MESSAGE tt.a."] {
+        let body =
+            format!("REPEAT PRESELECT EACH tt:\n  FIND NEXT tt NO-ERROR.\n  {statement}\nEND.");
+        assert_eq!(found(&body), [2], "{statement}");
+    }
 }

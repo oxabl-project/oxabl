@@ -9,19 +9,50 @@ use oxabl_semantic::{AnalysisContext, ResolvedType, Semantic, builtin::Catalog};
 
 use super::syntactic::source_of;
 
-/// The tokens of the text at `span`, in the coordinates of the whole source.
-/// Empty when the span is not text of the source.
+/// The tokens of the text at `span`, in the coordinates of the whole source, with
+/// no comment and no end marker: a rule that reads the token after one meets the
+/// word that the compiler meets. Empty when the span is not text of the source.
 pub(super) fn tokens_in(ctx: &AnalysisContext, span: Span) -> Vec<Token> {
     let Some(text) = source_of(ctx.source, span) else {
         return Vec::new();
     };
     let mut tokens = tokenize(text);
-    tokens.retain(|t| t.kind != oxabl_lexer::Kind::Eof);
+    tokens.retain(|t| !matches!(t.kind, oxabl_lexer::Kind::Eof | oxabl_lexer::Kind::Comment));
     for token in &mut tokens {
         token.start += span.start;
         token.end += span.start;
     }
     tokens
+}
+
+/// The tokens of the source from `start` to `end`, the end cut back to a
+/// character boundary of the source.
+pub(super) fn tokens_to(ctx: &AnalysisContext, start: u32, end: u32) -> Vec<Token> {
+    let end = ctx.source.floor_char_boundary(end as usize);
+    let end = u32::try_from(end).unwrap_or(u32::MAX);
+    tokens_in(ctx, Span { start, end })
+}
+
+/// `span` without the period that ends the statement it covers.
+pub(super) fn without_period(ctx: &AnalysisContext, span: Span) -> Span {
+    let last = span.end.checked_sub(1).map(|at| at as usize);
+    let period = last.is_some_and(|at| ctx.source.as_bytes().get(at) == Some(&b'.'));
+    Span {
+        end: span.end - u32::from(period),
+        ..span
+    }
+}
+
+/// Whether `text` holds `word` as a whole word, in any letter case. `word` is
+/// in lower case.
+pub(super) fn holds_word(text: &str, word: &str) -> bool {
+    let bytes = text.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    bytes.windows(word.len()).enumerate().any(|(at, w)| {
+        w.eq_ignore_ascii_case(word.as_bytes())
+            && (at == 0 || !is_word(bytes[at - 1]))
+            && !bytes.get(at + word.len()).copied().is_some_and(is_word)
+    })
 }
 
 /// Whether the text at `span` may not be all that the compiler reads: a

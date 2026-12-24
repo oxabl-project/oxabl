@@ -157,3 +157,54 @@ fn text_that_did_not_arrive_is_silent() {
     assert_eq!(check_lost_include(run, ACCESS_SCHEMA, &source).len(), 0);
     assert_eq!(found("SET-SIZE(m) = 10.\nSET-SIZE(m) = 20.").len(), 1);
 }
+
+#[test]
+fn the_same_identifier_twice_is_silent_like_the_same_constant() {
+    // The controls: another identifier, and a constant next to an identifier.
+    for body in [
+        "SET-SIZE(m) = n.\nSET-SIZE(m) = i.",
+        "SET-SIZE(m) = 10.\nSET-SIZE(m) = n.",
+        "SET-SIZE(m) = n.\nSET-SIZE(m) = 10.",
+    ] {
+        assert_eq!(found(body), [2], "{body}");
+    }
+    for body in [
+        "SET-SIZE(m) = n.\nSET-SIZE(m) = n.",
+        "SET-SIZE(m) = n.\nSET-SIZE(m) = N.",
+        "DO i = 1 TO 3:\n  SET-SIZE(m) = n.\nEND.",
+    ] {
+        assert_eq!(found(body), Vec::<usize>::new(), "{body}");
+    }
+}
+
+#[test]
+fn a_routine_with_more_variables_than_one_dataflow_run_follows_is_judged() {
+    // 600 variables: the dataflow follows them in runs of fewer. Each is sized
+    // twice, and every second one is freed in between.
+    let count = 600;
+    let mut source = String::new();
+    for i in 0..count {
+        source.push_str(&format!("DEFINE VARIABLE v{i} AS MEMPTR NO-UNDO.\n"));
+    }
+    for i in 0..count {
+        source.push_str(&format!("SET-SIZE(v{i}) = 10.\n"));
+        if i % 2 == 0 {
+            source.push_str(&format!("SET-SIZE(v{i}) = 0.\n"));
+        }
+        source.push_str(&format!("SET-SIZE(v{i}) = 20.\n"));
+    }
+    let diags = check(run, &source);
+    let named: Vec<usize> = diags
+        .iter()
+        .map(|d| {
+            let text = &source[d.span.span.start as usize..d.span.span.end as usize];
+            text.trim_start_matches("SET-SIZE(v")
+                .split(')')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .expect("a variable number")
+        })
+        .collect();
+    let odd: Vec<usize> = (0..count).filter(|i| i % 2 == 1).collect();
+    assert_eq!(named, odd);
+}

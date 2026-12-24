@@ -51,16 +51,19 @@
 //! `FIND CURRENT` and a `FIND` by key; a `FIND` inside a `REPEAT` or a
 //! `FOR EACH` of the routine, where the end of the records ends the loop, the
 //! usual idiom; a `FIND` that an `ON ENDKEY` phrase of a block around it
-//! covers; a routine with no `CATCH`; a `FIND` in a `CATCH` or `FINALLY`.
+//! covers; a routine with no `CATCH`; a `FIND` in a `CATCH` or `FINALLY`; a
+//! `FIND` in the body of an `ON` trigger, which runs later as a block of its own
+//! and which the `CATCH` of the routine around it does not see. A `FIND NEXT`
+//! in a trigger with a `DO` block and a `CATCH` of its own is judged by them.
 
-use oxabl_ast::{FindType, Span, Statement, StatementKind, StmtList};
+use oxabl_ast::{FindType, OnAction, OnKind, Span, Statement, StatementKind, StmtId, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::Kind;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::PF008;
-use super::pitfall_support::{may_differ, tokens_in};
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::pitfall_support::{holds_word, may_differ, tokens_to, without_period};
+use super::syntactic::{Visitor, file_span, walk_block, walk_statement};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "find-next-not-caught";
@@ -139,6 +142,19 @@ impl Visitor for Walker<'_> {
                 header: None,
                 body: *body,
             }),
+            // A trigger runs later, as a block of its own: the `CATCH` of the
+            // routine around it has nothing to do with it.
+            StatementKind::On {
+                kind:
+                    OnKind::UiEvent {
+                        action: OnAction::Block(body),
+                        ..
+                    }
+                    | OnKind::DbEvent {
+                        action: OnAction::Block(body),
+                        ..
+                    },
+            } => self.trigger(*body),
             // An ENDKEY in a handler is not the case of the rule.
             StatementKind::Catch { .. } | StatementKind::Finally { .. } => false,
             StatementKind::Find {
@@ -175,6 +191,18 @@ impl Walker<'_> {
         false
     }
 
+    /// Walk the body of a trigger, which no block and no routine around it
+    /// reaches. Its own blocks and their `CATCH`es count.
+    fn trigger(&mut self, body: StmtId) -> bool {
+        let pools = self.ctx.pools;
+        let outer = std::mem::take(&mut self.frames);
+        let outer_routine = std::mem::replace(&mut self.in_routine, true);
+        walk_statement(self, pools, pools.stmt(body));
+        self.frames = outer;
+        self.in_routine = outer_routine;
+        false
+    }
+
     /// The `CATCH` statement among the statements of `body`.
     fn catch_of(&self, body: StmtList) -> Option<Span> {
         self.ctx
@@ -206,11 +234,7 @@ impl Walker<'_> {
         if may_differ(ctx, stmt.span) {
             return;
         }
-        // Without the period that ends the statement.
-        let mut shown = stmt.span;
-        if ctx.source.as_bytes().get(shown.end as usize - 1) == Some(&b'.') {
-            shown.end -= 1;
-        }
+        let shown = without_period(ctx, stmt.span);
         let keyword = Span {
             start: catch.start,
             end: catch.start + 5,
@@ -235,32 +259,13 @@ impl Walker<'_> {
     }
 }
 
-/// Whether `text` holds `word` as a whole word, in any letter case. `word` is in
-/// lower case.
-fn holds_word(text: &str, word: &str) -> bool {
-    let bytes = text.as_bytes();
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-    bytes.windows(word.len()).enumerate().any(|(at, w)| {
-        w.eq_ignore_ascii_case(word.as_bytes())
-            && (at == 0 || !is_word(bytes[at - 1]))
-            && !bytes.get(at + word.len()).copied().is_some_and(is_word)
-    })
-}
-
 /// Whether the header of the block at `span` has an `ON ENDKEY` phrase, or cannot
 /// be read: the header ends at the first colon that a space or the end follows.
 fn has_endkey_phrase(ctx: &AnalysisContext, span: Span) -> bool {
-    let end = span.end.min(span.start.saturating_add(400));
-    let mut end = end as usize;
-    while !ctx.source.is_char_boundary(end) {
-        end -= 1;
-    }
-    let tokens = tokens_in(
+    let tokens = tokens_to(
         ctx,
-        Span {
-            start: span.start,
-            end: end as u32,
-        },
+        span.start,
+        span.end.min(span.start.saturating_add(400)),
     );
     let mut depth = 0u32;
     for (at, token) in tokens.iter().enumerate() {

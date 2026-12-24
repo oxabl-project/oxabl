@@ -59,6 +59,11 @@
 //! Rec NO-ERROR.` ran past 50 passes over five records, and without `NO-ERROR`
 //! the loop ran 5.
 //!
+//! A read of a field of `t` after the failed `FIND` (`MESSAGE t.a`, error 91) and
+//! an assignment of one (`t.s = "q"`, error 142) raised on each pass, and the loop
+//! still ran past 50 passes. They are not a way out, and the finding speaks about
+//! the `FIND` only.
+//!
 //! The last row shows that a test of `ERROR-STATUS` does not end the loop: the
 //! end of the list is ENDKEY, which `ERROR-STATUS:ERROR` does not report. The
 //! rule stays silent for it all the same, as for any loop that holds a way out
@@ -66,8 +71,11 @@
 //!
 //! - a loop that holds a test of `AVAILABLE` for any record, a `LEAVE`,
 //!   `RETURN`, `UNDO`, `QUIT`, `STOP` or `THROW`, a `WHILE` phrase, a test of
-//!   `ERROR-STATUS`, a `FIND` of the same buffer with no `NO-ERROR`, or a call
-//!   (`RUN`, a function or a method), which can raise;
+//!   `ERROR-STATUS`, a `FIND` of the same buffer with no `NO-ERROR`, a call
+//!   (`RUN`, a function or a method), which can raise, or a statement that waits
+//!   for the user (`UPDATE`, `SET`, `PROMPT-FOR`, `WAIT-FOR`, `PAUSE`,
+//!   `READKEY`, `CHOOSE`, `INSERT`, `MESSAGE ... UPDATE` or `SET`), where END-ERROR
+//!   raises ENDKEY and a `REPEAT` leaves on it;
 //! - a `FIND NEXT` of a buffer that no `PRESELECT` around it names;
 //! - a `FIND NEXT` in a `FOR EACH`, a `DO WHILE` or a counted `DO` inside the
 //!   `REPEAT`: that loop ends its own way;
@@ -118,12 +126,33 @@ pub fn check_shared(
     if !file.finds.iter().any(|f| f.next && f.no_error) {
         return Vec::new();
     }
+    let run = Run {
+        ctx,
+        shared,
+        program,
+    };
     let mut out = Vec::new();
+    // The blocks around the find, outer first. The finds and the blocks are in
+    // source order, so one sweep keeps the stack.
+    let mut open: Vec<&Block> = Vec::new();
+    let mut blocks = file.blocks.iter().peekable();
     for find in file.finds.iter().filter(|f| f.next && f.no_error) {
-        let Some((repeat, preselect)) = file.endless(find) else {
+        while let Some(block) = blocks.next_if(|b| b.span.start <= find.span.start) {
+            while open
+                .last()
+                .is_some_and(|top| top.span.end <= block.span.start)
+            {
+                open.pop();
+            }
+            open.push(block);
+        }
+        while open.last().is_some_and(|top| top.span.end < find.span.end) {
+            open.pop();
+        }
+        let Some((repeat, preselect)) = endless(&open, find) else {
             continue;
         };
-        if file.has_way_out(ctx, shared, program, repeat, find) {
+        if file.has_way_out(&run, repeat, find) {
             continue;
         }
         let at = quote(ctx.source, find.span);
@@ -131,8 +160,8 @@ pub fn check_shared(
             ctx,
             DB014,
             format!(
-                "`{at}` does not end this loop: at the end of the `PRESELECT` list it finds no \
-                 record and raises nothing"
+                "`{at}` does not end this loop: at the end of the `PRESELECT` list this `FIND` \
+                 finds no record and raises nothing"
             ),
             "Write `FIND NEXT` with no `NO-ERROR`, which ends the loop at the end of the list, or \
              test `AVAILABLE` after it and `LEAVE`."
@@ -147,6 +176,13 @@ pub fn check_shared(
     }
     out.sort_by_key(|d| d.span.span.start);
     out
+}
+
+/// The file and the analyses of the run that a judgement reads.
+struct Run<'a> {
+    ctx: &'a AnalysisContext<'a>,
+    shared: &'a crate::RunShared<'a>,
+    program: StmtList,
 }
 
 /// A `DO`, `REPEAT` or `FOR EACH` block of the file.
@@ -239,60 +275,72 @@ impl Visitor for File<'_> {
     }
 }
 
-impl File<'_> {
-    /// The loop that `find` is in and where the `PRESELECT` of its buffer
-    /// names it, when the innermost repeating block around it is a `REPEAT`
-    /// with no `WHILE`, and it or a block around it preselects the buffer.
-    fn endless(&self, find: &Find) -> Option<(&Block, Span)> {
-        let around = |b: &&Block| b.span.start <= find.span.start && find.span.end <= b.span.end;
-        let repeat = self.blocks.iter().filter(around).rfind(|b| b.iterating)?;
-        if !repeat.plain_repeat {
-            return None;
-        }
-        let preselect = self
-            .blocks
-            .iter()
-            .filter(around)
-            .flat_map(|b| &b.preselects)
-            .find(|(name, _)| *name == find.buffer)?;
-        Some((repeat, preselect.1))
+/// The loop that `find` is in and where the `PRESELECT` of its buffer names it,
+/// when the innermost repeating block among `around` (outer first) is a `REPEAT`
+/// with no `WHILE`, and it or a block around it preselects the buffer.
+fn endless<'b>(around: &[&'b Block], find: &Find) -> Option<(&'b Block, Span)> {
+    let repeat = around.iter().rfind(|b| b.iterating)?;
+    if !repeat.plain_repeat {
+        return None;
     }
+    let preselect = around
+        .iter()
+        .flat_map(|b| &b.preselects)
+        .find(|(name, _)| *name == find.buffer)?;
+    Some((repeat, preselect.1))
+}
 
+impl File<'_> {
     /// Whether the loop holds a way out that the rule cannot judge.
-    fn has_way_out(
-        &self,
-        ctx: &AnalysisContext,
-        shared: &crate::RunShared,
-        program: StmtList,
-        repeat: &Block,
-        find: &Find,
-    ) -> bool {
-        let inside = |at: u32| repeat.span.start <= at && at < repeat.span.end;
+    fn has_way_out(&self, run: &Run, repeat: &Block, find: &Find) -> bool {
+        let Run {
+            ctx,
+            shared,
+            program,
+        } = *run;
+        let (start, end) = (repeat.span.start, repeat.span.end);
         let tokens = shared.tokens(ctx);
-        let kinds = tokens.iter().any(|t| {
-            inside(t.start)
-                && matches!(
-                    t.kind,
-                    Kind::Leave
-                        | Kind::KwReturn
-                        | Kind::Undo
-                        | Kind::Quit
-                        | Kind::Stop
-                        | Kind::Throw
-                        | Kind::Available
-                        | Kind::ErrorStatus
-                        | Kind::KwWhile
-                )
-        });
-        kinds
-            || self
-                .finds
-                .iter()
-                .any(|f| !f.no_error && f.buffer == find.buffer && inside(f.span.start))
-            || shared
-                .calls(program, ctx)
-                .sites
-                .iter()
-                .any(|c| inside(c.at.start))
+        let first = tokens.partition_point(|t| t.start < start);
+        let kinds = tokens[first..]
+            .iter()
+            .take_while(|t| t.start < end)
+            .any(|t| is_way_out(t.kind));
+        let first = self.finds.partition_point(|f| f.span.start < start);
+        let finds = self.finds[first..]
+            .iter()
+            .take_while(|f| f.span.start < end)
+            .any(|f| !f.no_error && f.buffer == find.buffer);
+        kinds || finds || {
+            let sites = &shared.calls(program, ctx).sites;
+            let first = sites.partition_point(|c| c.at.start < start);
+            sites.get(first).is_some_and(|c| c.at.start < end)
+        }
     }
+}
+
+/// Whether a token of a loop can end it, or hands the decision to something
+/// that the rule cannot judge: a way out of the block, a test of the record or
+/// of the error status, a `WHILE`, or a statement that waits for the user, where
+/// END-ERROR raises ENDKEY and a `REPEAT` leaves on it.
+fn is_way_out(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Leave
+            | Kind::KwReturn
+            | Kind::Undo
+            | Kind::Quit
+            | Kind::Stop
+            | Kind::Throw
+            | Kind::Available
+            | Kind::ErrorStatus
+            | Kind::KwWhile
+            | Kind::Update
+            | Kind::Set
+            | Kind::PromptFor
+            | Kind::WaitFor
+            | Kind::Pause
+            | Kind::Readkey
+            | Kind::Choose
+            | Kind::Insert
+    )
 }

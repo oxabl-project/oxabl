@@ -94,3 +94,14 @@ fn a_declaration_beside_a_dynamic_one_is_not_read_as_dynamic() {
     let class = "CLASS C:\n  DEFINE PUBLIC PROPERTY P AS CHARACTER NO-UNDO EXTENT 3 GET. SET.\n  DEFINE PUBLIC PROPERTY Q AS CHARACTER NO-UNDO EXTENT GET. SET.\n  METHOD PUBLIC VOID Go():\n    IMPORT P.\n    IMPORT Q.\n  END METHOD.\nEND CLASS.\n";
     assert_eq!(found(class), ["Q"]);
 }
+
+#[test]
+fn a_comment_between_extent_and_its_number_does_not_make_it_dynamic() {
+    let with =
+        |extent: &str| format!("DEFINE VARIABLE w AS CHARACTER {extent} NO-UNDO.\nIMPORT w.\n");
+    // The control: no number, and the finding.
+    assert_eq!(found(&with("EXTENT")), ["w"]);
+    for extent in ["EXTENT 3", "EXTENT /* c */ 3", "EXTENT // c\n 3"] {
+        assert_eq!(found(&with(extent)), Vec::<String>::new(), "{extent}");
+    }
+}

@@ -39,7 +39,7 @@ pub(super) fn walk_block(v: &mut impl Visitor, p: &AstPools, stmts: StmtList) {
     }
 }
 
-fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
+pub(super) fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
     if !v.statement(stmt) {
         return;
     }

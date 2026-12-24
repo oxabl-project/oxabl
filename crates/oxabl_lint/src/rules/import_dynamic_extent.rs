@@ -50,9 +50,10 @@ use oxabl_ast::{
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::Kind;
 use oxabl_semantic::{AnalysisContext, Resolution, Semantic};
+use rustc_hash::FxHashSet;
 
 use super::PF009;
-use super::pitfall_support::tokens_in;
+use super::pitfall_support::tokens_to;
 use super::syntactic::{Visitor, file_span, source_of, walk_block};
 
 /// Kebab-case rule name.
@@ -90,7 +91,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
     let mut declarations = Declarations {
         ctx,
         wanted: declared.iter().map(|d| d.0).collect(),
-        dynamic: Vec::new(),
+        dynamic: FxHashSet::default(),
     };
     walk_block(&mut declarations, ctx.pools, program);
     let mut diags = Vec::new();
@@ -143,8 +144,8 @@ impl Visitor for Imports<'_> {
 /// The declarations among `wanted` that have `EXTENT` and no number.
 struct Declarations<'a> {
     ctx: &'a AnalysisContext<'a>,
-    wanted: Vec<NodeId>,
-    dynamic: Vec<NodeId>,
+    wanted: FxHashSet<NodeId>,
+    dynamic: FxHashSet<NodeId>,
 }
 
 impl Visitor for Declarations<'_> {
@@ -172,7 +173,7 @@ impl Visitor for Declarations<'_> {
             _ => false,
         };
         if dynamic {
-            self.dynamic.push(stmt.id);
+            self.dynamic.insert(stmt.id);
         }
         true
     }
@@ -196,17 +197,7 @@ fn declares_bare_extent(ctx: &AnalysisContext, span: Span, property: bool) -> bo
     if !holds_extent(text) && !(property && holds_extent(tail_of(ctx.source, span, WINDOW))) {
         return false;
     }
-    let mut end = (span.end.saturating_add(tail_len) as usize).min(ctx.source.len());
-    while !ctx.source.is_char_boundary(end) {
-        end -= 1;
-    }
-    let tokens = tokens_in(
-        ctx,
-        Span {
-            start: span.start,
-            end: end as u32,
-        },
-    );
+    let tokens = tokens_to(ctx, span.start, span.end.saturating_add(tail_len));
     let header: Vec<_> = tokens
         .iter()
         .take_while(|t| !matches!(t.kind, Kind::Period | Kind::Get | Kind::Set))

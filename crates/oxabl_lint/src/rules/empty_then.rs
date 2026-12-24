@@ -137,14 +137,12 @@ impl Walker<'_> {
 fn end_word_at(source: &str, at: u32) -> Option<Span> {
     let rest = source.get(at as usize..)?;
     let skipped = rest.len() - rest.trim_start().len();
-    let start = at as usize + skipped;
-    let word = source.get(start..start + 3)?;
-    let after = source.as_bytes().get(start + 3).copied();
+    let start = at + u32::try_from(skipped).ok()?;
+    let end = start + 3;
+    let word = source.get(start as usize..end as usize)?;
+    let after = source.as_bytes().get(end as usize).copied();
     let is_word = word.eq_ignore_ascii_case("end") && !after.is_some_and(is_word_byte);
-    is_word.then(|| Span {
-        start: start as u32,
-        end: start as u32 + 3,
-    })
+    is_word.then_some(Span { start, end })
 }
 
 /// The `THEN` or `ELSE` that ends just before `at`, with white space and block
@@ -166,13 +164,11 @@ fn keyword_before(source: &str, at: u32) -> Option<(Span, &'static str)> {
         let start = end.checked_sub(4)?;
         let spelled = source.get(start..end)?.eq_ignore_ascii_case(word);
         if spelled && (start == 0 || !is_word_byte(bytes[start - 1])) {
-            return Some((
-                Span {
-                    start: start as u32,
-                    end: end as u32,
-                },
-                name,
-            ));
+            let span = Span {
+                start: u32::try_from(start).ok()?,
+                end: u32::try_from(end).ok()?,
+            };
+            return Some((span, name));
         }
     }
     None

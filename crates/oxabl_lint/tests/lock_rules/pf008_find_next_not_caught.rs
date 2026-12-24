@@ -158,3 +158,42 @@ fn a_method_of_a_class_is_a_routine() {
     );
     assert_eq!(found(&source), ["FIND NEXT tt"]);
 }
+
+#[test]
+fn a_trigger_is_a_block_of_its_own_with_no_catch_around_it() {
+    // The control: the same `FIND NEXT` in the routine, with its `CATCH`.
+    assert_eq!(found(&in_do("FIND NEXT tt.")).len(), 1);
+    let trigger = procedure(&format!(
+        "  ON CHOOSE OF b DO:\n    FIND NEXT tt.\n  END.\n  {CATCH}"
+    ));
+    assert_eq!(found(&trigger), Vec::<String>::new(), "{trigger}");
+    let bare = procedure(&format!("  ON CHOOSE OF b FIND NEXT tt.\n  {CATCH}"));
+    assert_eq!(found(&bare), Vec::<String>::new(), "{bare}");
+    // A trigger with a block and a `CATCH` of its own is judged by them.
+    let own = procedure(&format!(
+        "  ON CHOOSE OF b DO ON ERROR UNDO, THROW:\n    FIND NEXT tt.\n    {CATCH}\n  END."
+    ));
+    assert_eq!(found(&own).len(), 1, "{own}");
+}
+
+#[test]
+fn a_comment_in_the_header_does_not_hide_the_endkey_phrase() {
+    let covered = |header: &str| {
+        procedure(&format!(
+            "  DO {header}:\n    FIND NEXT tt.\n    {CATCH}\n  END."
+        ))
+    };
+    // The control: no `ENDKEY` phrase, and the finding.
+    assert_eq!(
+        found(&covered("ON ERROR UNDO, THROW")).len(),
+        1,
+        "the control reports"
+    );
+    for header in [
+        "ON ERROR UNDO, THROW ON ENDKEY UNDO, LEAVE",
+        "ON ERROR UNDO, THROW ON /* keys */ ENDKEY UNDO, LEAVE",
+        "ON ERROR UNDO, THROW ON // keys\n ENDKEY UNDO, LEAVE",
+    ] {
+        assert_eq!(found(&covered(header)), Vec::<String>::new(), "{header}");
+    }
+}
