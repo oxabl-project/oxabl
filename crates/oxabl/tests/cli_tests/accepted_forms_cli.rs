@@ -342,3 +342,44 @@ fn the_parameter_of_a_getter_stays_in_the_getter() {
         ]
     );
 }
+
+/// A temp-table, a second buffer of it and an index, for the record phrases.
+const TABLES: &str = "define temp-table tt no-undo field f1 as integer index ix f1.\n\
+                      define buffer b for tt.\n";
+
+/// `TABLE-SCAN` is an option of a record phrase of `EACH`, at any place among
+/// the other options.
+#[test]
+fn table_scan_stands_anywhere_among_the_options_of_each() {
+    for statement in [
+        "for each tt table-scan: end.",
+        "for each tt no-lock table-scan: end.",
+        "for each tt table-scan no-lock: end.",
+        "for each tt table-scan where tt.f1 > 0: end.",
+        "for each tt table-scan by tt.f1: end.",
+        "for each tt table-scan transaction: end.",
+        "for each tt no-prefetch table-scan: end.",
+        "for each tt, each b table-scan no-lock: end.",
+        "for first tt, each b table-scan: end.",
+        "repeat preselect each tt table-scan: end.",
+        "do preselect each tt no-lock table-scan where tt.f1 > 0: end.",
+    ] {
+        no_findings(&format!("{TABLES}{statement}\n"));
+    }
+}
+
+/// The compiler refuses the word on every other record phrase, and a second one.
+#[test]
+fn table_scan_outside_a_phrase_of_each_is_a_finding() {
+    for statement in [
+        "find first tt table-scan.",
+        "for first tt table-scan: end.",
+        "for last tt table-scan: end.",
+        "for each tt table-scan table-scan: end.",
+        "repeat preselect first tt table-scan: end.",
+        "if can-find(first tt table-scan) then.",
+    ] {
+        let found = findings(&format!("{TABLES}{statement}\n"));
+        assert!(!found.is_empty(), "{statement}");
+    }
+}

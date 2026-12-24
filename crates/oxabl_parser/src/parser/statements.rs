@@ -104,6 +104,25 @@ enum Header {
     OpenQuery,
 }
 
+/// Whether a record phrase may still take `TABLE-SCAN`. The compiler takes the
+/// word once, on a phrase of `EACH` only, and not in `OPEN QUERY`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableScan {
+    Open,
+    /// Taken already, or a phrase that takes none: the word stays a name.
+    Closed,
+}
+
+impl TableScan {
+    fn of_qualifier(kind: Kind) -> Self {
+        if kind == Kind::Each {
+            Self::Open
+        } else {
+            Self::Closed
+        }
+    }
+}
+
 /// What follows the table name of a record phrase.
 struct RecordClauses {
     of_relation: Option<Identifier>,
@@ -945,7 +964,9 @@ impl Parser<'_> {
             let phrase_start = self.current;
             self.advance();
             let name = self.parse_record_name().ok()?;
-            let clauses = self.parse_record_clauses(Header::OpenQuery).ok()?;
+            let clauses = self
+                .parse_record_clauses(Header::OpenQuery, TableScan::Closed)
+                .ok()?;
             records.push(QueryRecord {
                 name,
                 of: clauses.of_relation,
@@ -3307,6 +3328,7 @@ impl Parser<'_> {
         loop {
             let phrase_start = self.current;
             // optional qualifier (EACH/FIRST/LAST)
+            let mut scan = TableScan::of_qualifier(self.peek().kind);
             if matches!(self.peek().kind, Kind::Each | Kind::First | Kind::Last) {
                 self.advance();
             }
@@ -3316,12 +3338,12 @@ impl Parser<'_> {
             self.skip_of_phrase()?;
             // the record phrase options may come before and after WHERE
             let mut lock = None;
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             if self.check(Kind::KwWhere) {
                 self.advance();
                 self.parse_expression_dropped();
             }
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             if let (Some(name), Some(phrase)) = (name, self.token_span(phrase_start, self.current))
             {
                 records.push(HeaderRecord {
@@ -3503,6 +3525,7 @@ impl Parser<'_> {
         self.advance(); // Consume FOR
         // FOR EACH / FOR FIRST / FOR LAST / FOR NEXT / FOR PREV are all valid.
         // Qualifier may also be omitted: FOR table WHERE ... is valid ABL.
+        let scan = TableScan::of_qualifier(self.peek().kind);
         if matches!(
             self.peek().kind,
             Kind::Each | Kind::First | Kind::Last | Kind::Next | Kind::Prev
@@ -3520,7 +3543,7 @@ impl Parser<'_> {
             of_relation,
             where_clause,
             lock,
-        } = self.parse_record_clauses(Header::ForEach)?;
+        } = self.parse_record_clauses(Header::ForEach, scan)?;
         let lock_type = lock.unwrap_or(LockType::ShareLock);
 
         // Everything from here to the block opener is skipped or parsed and
@@ -3552,7 +3575,11 @@ impl Parser<'_> {
 
     /// The part of a record phrase after its table name, for the first table of
     /// `FOR EACH` and for each table of `OPEN QUERY`.
-    fn parse_record_clauses(&mut self, header: Header) -> ParseResult<RecordClauses> {
+    fn parse_record_clauses(
+        &mut self,
+        header: Header,
+        mut scan: TableScan,
+    ) -> ParseResult<RecordClauses> {
         let query = header == Header::OpenQuery;
         // optional FIELDS / EXCEPT phrase
         self.skip_fields_phrase();
@@ -3574,7 +3601,7 @@ impl Parser<'_> {
         if query {
             self.skip_outer_join();
         }
-        let used_index_early = self.parse_record_options(&mut lock)?;
+        let used_index_early = self.parse_record_options(&mut lock, &mut scan)?;
         if query {
             self.skip_outer_join();
         }
@@ -3585,10 +3612,10 @@ impl Parser<'_> {
         if query {
             self.skip_outer_join();
         }
-        self.parse_record_options(&mut lock)?;
+        self.parse_record_options(&mut lock, &mut scan)?;
         if query {
             self.skip_outer_join();
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
         }
         // Optional NO-WAIT on the table
         if self.check(Kind::NoWait) {
@@ -3625,9 +3652,14 @@ impl Parser<'_> {
         }
     }
 
-    /// The record phrase options that stand in any order: the lock, `USE-INDEX <name>` and
-    /// `NO-PREFETCH`. A second lock is an error. Returns whether it read a `USE-INDEX`.
-    fn parse_record_options(&mut self, lock: &mut Option<LockType>) -> ParseResult<bool> {
+    /// The record phrase options that stand in any order: the lock, `USE-INDEX <name>`,
+    /// `NO-PREFETCH` and `TABLE-SCAN`. A second lock is an error. Returns whether it read
+    /// a `USE-INDEX`.
+    fn parse_record_options(
+        &mut self,
+        lock: &mut Option<LockType>,
+        scan: &mut TableScan,
+    ) -> ParseResult<bool> {
         let mut use_index = false;
         loop {
             if self.parse_record_lock(lock)? {
@@ -3640,6 +3672,13 @@ impl Parser<'_> {
                 Kind::UseIndex => {
                     use_index = true;
                     self.skip_use_index_clauses();
+                }
+                // Not a keyword of the lexer, as `OUTER-JOIN` is not.
+                _ if *scan == TableScan::Open
+                    && self.peek_text_eq_ignore_ascii_case("TABLE-SCAN") =>
+                {
+                    self.advance();
+                    *scan = TableScan::Closed;
                 }
                 _ => return Ok(use_index),
             }
@@ -3750,6 +3789,7 @@ impl Parser<'_> {
             self.advance(); // consume ','
             let phrase_start = self.current;
             // Optional qualifier (EACH, FIRST, LAST, NEXT, PREV) for joined table
+            let mut scan = TableScan::of_qualifier(self.peek().kind);
             if matches!(
                 self.peek().kind,
                 Kind::Each | Kind::First | Kind::Last | Kind::Next | Kind::Prev
@@ -3763,7 +3803,7 @@ impl Parser<'_> {
             self.skip_of_phrase()?;
             // each joined table has a record phrase of its own, with one lock
             let mut lock = None;
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             // optional OF clause after lock type (ABL allows: table NO-LOCK OF related)
             self.skip_of_phrase()?;
             // optional WHERE clause
@@ -3771,7 +3811,7 @@ impl Parser<'_> {
                 self.advance();
                 self.parse_expression_dropped();
             }
-            self.parse_record_options(&mut lock)?;
+            self.parse_record_options(&mut lock, &mut scan)?;
             if self.check(Kind::NoWait) {
                 self.advance();
             }
@@ -3870,7 +3910,8 @@ impl Parser<'_> {
         // In ABL, lock type may appear before or after the WHERE clause.
         // Parse an optional leading lock type, then WHERE, then trailing lock type.
         let mut lock = None;
-        self.parse_record_options(&mut lock)?;
+        let mut scan = TableScan::Closed;
+        self.parse_record_options(&mut lock, &mut scan)?;
 
         // parse optional where clause
         let where_clause = if self.check(Kind::KwWhere) {
@@ -3881,7 +3922,7 @@ impl Parser<'_> {
         };
 
         // the lock, USE-INDEX and NO-PREFETCH may also follow WHERE
-        self.parse_record_options(&mut lock)?;
+        self.parse_record_options(&mut lock, &mut scan)?;
         let lock_type = lock.unwrap_or(LockType::ShareLock);
 
         // parse optional NO-WAIT (can appear before or after NO-ERROR)
