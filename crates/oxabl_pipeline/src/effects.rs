@@ -15,7 +15,7 @@ use oxabl_index::{
 };
 use oxabl_lint::CalleeSummaries;
 use oxabl_semantic::{AnalysisContext, SourceContext};
-use oxabl_workspace::is_include_fragment;
+use oxabl_workspace::{FileSystem, is_include_fragment};
 
 use crate::{ExpandedUnit, Expansion, LintPipeline, PipelineConfig, ROOT_FILE_ID};
 
@@ -294,6 +294,49 @@ struct Reached {
     /// be read or analysed.
     by_path: HashMap<PathBuf, Option<usize>>,
     programs: HashMap<String, Option<Result<PathBuf, UnknownCall>>>,
+}
+
+/// What a walk over the programs of a run reads them with.
+#[derive(Clone, Copy)]
+struct Walk<'a, 'i> {
+    config: &'a PipelineConfig,
+    fs: &'a dyn FileSystem,
+    preprocess: bool,
+    /// The file that is already read, with its text.
+    root: Option<(&'a Path, &'a Expansion, Option<&'a ExpandedUnit>)>,
+    detail: oxabl_effects::Detail,
+    index: &'a BatchIndex<'i>,
+}
+
+/// Read `path` as far as `depth` asks, or `None` for a file that cannot be
+/// read or analysed.
+fn load(walk: &Walk<'_, '_>, path: &Path, depth: Depth) -> Option<Direct> {
+    let Walk {
+        config,
+        fs,
+        preprocess,
+        root,
+        detail,
+        index,
+    } = *walk;
+    oxabl_common::catch_panic(|| {
+        if let Some((_, expansion, unit)) = root.filter(|(r, _, _)| path == key(r)) {
+            return direct(config, path, Text { expansion, unit }, index, detail);
+        }
+        let text = fs.read(path).ok()?;
+        let run = LintPipeline::new(config, fs).with_preprocess(preprocess);
+        let expansion = run.with_file(path).expand(&text);
+        if depth == Depth::Calls {
+            return runs_only(path, &expansion);
+        }
+        let text = Text {
+            expansion: &expansion,
+            unit: None,
+        };
+        direct(config, path, text, index, detail)
+    })
+    .ok()
+    .flatten()
 }
 
 /// The expansion of a file, with its tokens and tree when the caller has them.
@@ -593,40 +636,14 @@ impl LintPipeline<'_> {
 
     /// Read the root, `known` and every program they call, breadth-first on
     /// up to `threads` threads.
-    fn reach(
-        &self,
-        root: Option<(&Path, &Expansion, Option<&ExpandedUnit>)>,
-        known: &[PathBuf],
-        threads: usize,
-        detail: oxabl_effects::Detail,
-        index: &BatchIndex<'_>,
-    ) -> Reached {
-        let config = self.config();
-        let fs = self.file_system();
-        let preprocess = self.preprocess();
-        let load = |path: &PathBuf, depth: Depth| {
-            oxabl_common::catch_panic(|| {
-                if let Some((_, expansion, unit)) = root.filter(|(r, _, _)| *path == key(r)) {
-                    direct(config, path, Text { expansion, unit }, index, detail)
-                } else {
-                    fs.read(path).ok().and_then(|text| {
-                        let run = LintPipeline::new(config, fs).with_preprocess(preprocess);
-                        let handle = run.with_file(path);
-                        let expansion = handle.expand(&text);
-                        if depth == Depth::Calls {
-                            return runs_only(path, &expansion);
-                        }
-                        let text = Text {
-                            expansion: &expansion,
-                            unit: None,
-                        };
-                        direct(config, path, text, index, detail)
-                    })
-                }
-            })
-            .ok()
-            .flatten()
-        };
+    fn reach(&self, walk: Walk<'_, '_>, known: &[PathBuf], threads: usize) -> Reached {
+        let Walk {
+            root,
+            detail,
+            index,
+            ..
+        } = walk;
+        let load = |path: &PathBuf, depth: Depth| load(&walk, path, depth);
         // A lint run asks only for the callee of a `RUN`, so a file that no
         // file runs needs no effects.
         let run_targets = (root.is_none() && detail == oxabl_effects::Detail::Tables)
@@ -738,7 +755,18 @@ impl LintPipeline<'_> {
             mut files,
             by_path,
             programs,
-        } = self.reach(root, known, threads, detail, index);
+        } = self.reach(
+            Walk {
+                config: self.config(),
+                fs: self.file_system(),
+                preprocess: self.preprocess(),
+                root,
+                detail,
+                index,
+            },
+            known,
+            threads,
+        );
         let mut bases = Vec::new();
         let mut size = 0u32;
         for f in &files {

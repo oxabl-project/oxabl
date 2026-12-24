@@ -200,8 +200,8 @@ fn order(cfg: &Cfg) -> Vec<NodeIx> {
 /// The place of each node in `order`, by its index.
 fn positions(order: &[NodeIx]) -> Vec<u32> {
     let mut position = vec![0; order.len()];
-    for (at, n) in order.iter().enumerate() {
-        position[n.index()] = at as u32;
+    for (at, n) in (0..).zip(order) {
+        position[n.index()] = at;
     }
     position
 }

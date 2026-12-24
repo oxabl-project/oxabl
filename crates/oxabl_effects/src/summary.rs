@@ -243,8 +243,11 @@ fn rows_of(nodes: &[Node]) -> (Vec<&str>, Vec<Vec<Row>>) {
     let distinct: FxHashSet<&str> = effects().map(|e| e.table.as_str()).collect();
     let mut names: Vec<&str> = distinct.into_iter().collect();
     names.sort_unstable();
-    let count = u32::try_from(names.len()).expect("fewer than 2^32 table names");
-    let places: FxHashMap<&str, u32> = names.iter().copied().zip(0..count).collect();
+    assert!(
+        u32::try_from(names.len()).is_ok(),
+        "a row names its table by a u32"
+    );
+    let places: FxHashMap<&str, u32> = names.iter().copied().zip(0..).collect();
     let row = |e: &SummaryEffect| Row {
         table: places[e.table.as_str()],
         op: e.op,
