@@ -1,5 +1,6 @@
 //! Transitive summaries over the call graph (section 8.6).
 
+use oxabl_common::test_tally;
 use oxabl_effects::summary::{self, Node, Partial, SummaryEffect, SummaryLock};
 use oxabl_effects::{EffectUnknown, Op};
 use oxabl_index::calls::{Callee, UnknownCall};
@@ -106,4 +107,41 @@ fn a_direct_effect_wins_over_the_same_inherited_one() {
     ];
     let s = summary::summarize(&nodes, &summary::graph_of(&nodes));
     assert_eq!(s[0].effects, [effect("Item", Op::Read, 0)]);
+}
+
+#[test]
+fn a_table_name_is_made_once_for_each_effect_of_a_summary() {
+    // Named out of order, and 0 calls 1 three times.
+    let nodes = vec![
+        node(
+            vec![effect("item", Op::Read, 0), effect("?zone", Op::Read, 0)],
+            vec![(Callee::Node(1), 0); 3],
+        ),
+        node(
+            vec![effect("order", Op::Read, 0), effect("bin", Op::Read, 0)],
+            Vec::new(),
+        ),
+    ];
+    let label = "three calls of one node";
+
+    let s = test_tally::within(
+        || label.to_string(),
+        || summary::summarize(&nodes, &summary::graph_of(&nodes)),
+    );
+
+    let tables = |n: usize| {
+        s[n].effects
+            .iter()
+            .map(|e| e.table.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tables(0), ["?zone", "bin", "item", "order"]);
+    assert_eq!(tables(1), ["bin", "order"]);
+    let made: usize = test_tally::counts()
+        .expect("a test build counts")
+        .into_iter()
+        .filter(|(of, event, _)| of == label && *event == "effects.summary_name")
+        .map(|(_, _, n)| n)
+        .sum();
+    assert_eq!(made, 6);
 }
