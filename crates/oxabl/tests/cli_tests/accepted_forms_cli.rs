@@ -13,7 +13,15 @@ fn findings(source: &str) -> Vec<String> {
 }
 
 fn findings_of(file: &str, source: &str) -> Vec<String> {
+    findings_in(&[], file, source)
+}
+
+/// As [`findings_of`], with the files of a project beside the source.
+fn findings_in(project: &[(&str, &str)], file: &str, source: &str) -> Vec<String> {
     let tmp = TempDir::new().unwrap();
+    for (name, text) in project {
+        fs::write(tmp.path().join(name), text).unwrap();
+    }
     fs::write(tmp.path().join(file), source).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .current_dir(tmp.path())
@@ -382,4 +390,45 @@ fn table_scan_outside_a_phrase_of_each_is_a_finding() {
         let found = findings(&format!("{TABLES}{statement}\n"));
         assert!(!found.is_empty(), "{statement}");
     }
+}
+
+/// `IMPORT` and `EXPORT` take a record. With no schema loaded, a name that
+/// nothing declares may be a table, as in `FIND`.
+#[test]
+fn import_and_export_of_a_record_need_no_schema() {
+    for statement in [
+        "import customer.",
+        "import customer no-error.",
+        "import customer except name.",
+        "export customer.",
+        "export delimiter \",\" customer.",
+        "define stream s. export stream s delimiter \",\" customer.",
+        "define stream s. import stream s customer.",
+    ] {
+        no_findings(&format!("{statement}\n"));
+    }
+}
+
+/// A list of names is a list of fields or variables, and a loaded schema says
+/// which names are tables.
+#[test]
+fn import_and_export_of_an_unknown_name_is_a_finding() {
+    for statement in ["import iOne iTwo.", "export iOne iTwo."] {
+        let found = findings(&format!("{statement}\n"));
+        assert_eq!(found.len(), 2, "{statement} {found:#?}");
+    }
+
+    let project = [
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"t\"\n[workspace.schema]\nfiles = [\"a.df\"]\n",
+        ),
+        (
+            "a.df",
+            "ADD TABLE \"customer\"\n  DUMP-NAME \"customer\"\n\n\
+             ADD FIELD \"name\" OF \"customer\" AS character\n  ORDER 10\n\n",
+        ),
+    ];
+    let found = findings_in(&project, "t.p", "import customer.\nexport nothere.\n");
+    assert_eq!(found, ["2 LINT0001 undefined symbol `nothere`"]);
 }

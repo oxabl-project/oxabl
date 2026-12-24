@@ -5170,6 +5170,13 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*items) {
                     self.walk_expression(e, scope, mode);
                 }
+                // One name alone may be a record: `IMPORT customer.`
+                if let [only] = self.ctx.pools.exprs(*items)
+                    && let item = self.ctx.pools.expr(*only)
+                    && matches!(item.kind, ExpressionKind::Identifier(_))
+                {
+                    self.soften_record_miss_without_schema(item.id);
+                }
             }
             StatementKind::Form { items, fields } => {
                 for &e in self.ctx.pools.exprs(*items) {
