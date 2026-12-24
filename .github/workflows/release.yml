@@ -55,8 +55,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # No tests: the merge queue ran the full suite on this code.
       - run: cargo build --workspace --release
 
@@ -68,8 +66,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The script waits out crates.io rate limits for up to 30 minutes, on top
       # of however long verifying and uploading every crate takes. This is a
       # backstop for a run that is stuck rather than waiting, and it has to be
@@ -161,8 +157,6 @@ jobs:
         env:
           TAG: ${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       - run: ./scripts/build-windows.ps1 dist
       - run: ./scripts/check-windows.ps1 dist/oxabl-x86_64-pc-windows-msvc.zip
       - name: Upload to the release

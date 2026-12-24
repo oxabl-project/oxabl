@@ -35,7 +35,7 @@ docker run --rm \
   -e "NAME=$name" \
   -e "PROFILE=$profile" \
   -w /src \
-  rust:1-alpine \
+  rust:1.100.1-alpine \
   sh -euc '
     apk add --no-cache musl-dev perl make cmake
     cargo build --profile "$PROFILE" --locked -p oxabl --features remote-cache,self-update

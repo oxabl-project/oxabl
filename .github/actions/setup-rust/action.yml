@@ -6,8 +6,11 @@ description: >-
 
 inputs:
   toolchain:
-    description: The toolchain to install and make the default (stable, nightly, 1.90.0).
-    default: stable
+    description: >-
+      The toolchain to install and make the default. A workflow names one only
+      for nightly: this default is the one place with the version of the
+      project, so a new Rust release changes nothing until a commit raises it.
+    default: 1.101.0
   components:
     description: Comma-separated rustup components (clippy, rustfmt).
     default: ""

@@ -24,6 +24,5 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           bins: cargo-audit@0.23.0
       - run: cargo xtask ci audit

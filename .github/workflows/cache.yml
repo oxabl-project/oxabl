@@ -28,7 +28,6 @@ jobs:
       # an entry for the lock files exists.
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           bins: cargo-nextest@0.9.152
           save-registry: true
 
@@ -47,8 +46,6 @@ jobs:
       # An entry for this key exists: nothing to build or save.
       - uses: ./.github/actions/setup-rust
         if: steps.musl-cache.outputs.cache-hit != 'true'
-        with:
-          toolchain: stable
       - if: steps.musl-cache.outputs.cache-hit != 'true'
         run: cargo xtask ci musl-binary
         env:

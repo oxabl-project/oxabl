@@ -2259,6 +2259,55 @@ mod tests {
         );
     }
 
+    /// A new Rust release changes no check until a commit raises the version: the setup action
+    /// has a full version as its default, and the container of the static binary names one of its
+    /// own, because the official image comes some days after a release. Only the fuzz workflow
+    /// names a toolchain, for nightly.
+    #[test]
+    fn the_rust_version_is_pinned() {
+        let root = context().root;
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).expect("the file exists");
+        let is_full = |version: &str| {
+            let numbers = version.split('.').map(str::parse::<u32>);
+            numbers.clone().count() == 3 && numbers.into_iter().all(|part| part.is_ok())
+        };
+        let action = read(".github/actions/setup-rust/action.yml");
+        let version = action
+            .lines()
+            .skip_while(|line| line.trim() != "toolchain:")
+            .find_map(|line| line.trim().strip_prefix("default: "))
+            .expect("the toolchain has a default");
+        assert!(is_full(version), "`{version}` is a full version");
+        let script = read("scripts/build-musl.sh");
+        let image = script
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("rust:")?
+                    .strip_suffix("-alpine \\")
+            })
+            .expect("the script names its image");
+        assert!(is_full(image), "`{image}` is a full version");
+        let mut read_workflows = 0;
+        for entry in std::fs::read_dir(root.join(".github/workflows")).expect("the workflows") {
+            let path = entry.expect("an entry").path();
+            let text = std::fs::read_to_string(&path).expect("the workflow is text");
+            read_workflows += 1;
+            let named = text
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("toolchain:"));
+            for toolchain in named {
+                let fuzz = path.file_name().is_some_and(|name| name == "fuzz.yml");
+                assert!(
+                    fuzz && toolchain.trim() == "nightly",
+                    "{} names the toolchain{toolchain}",
+                    path.display()
+                );
+            }
+        }
+        assert!(read_workflows > 5, "the test read the workflows");
+    }
+
     /// The self-update of extension 0.16.0 and older installs the release asset
     /// `oxabl-vscode-<version>.vsix` of the newest `oxabl_vscode-v*` tag. Those installs must
     /// find no update on GitHub, so no workflow names an asset of that form.
