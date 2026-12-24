@@ -263,7 +263,8 @@ impl<'a> Scope<'a> {
             by_name: OnceCell::new(),
             fields: table.fields.clone(),
             indexes: indexes.into_iter().map(|(i, _)| i).collect(),
-            whole: !unresolved,
+            // `declare` sets this from the member, which has every reason.
+            whole: false,
         };
         self.tables.insert(key, source);
         let reasons = if unresolved {

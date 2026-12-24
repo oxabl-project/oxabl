@@ -164,7 +164,6 @@ impl View {
             sites: &sites,
             varying_includes: &varying_includes,
             file_paths: FxHashMap::default(),
-            root: path,
             at: 0,
             segments: Vec::new(),
             splices: Vec::new(),
@@ -546,7 +545,6 @@ struct Walk<'a> {
     sites: &'a FxHashSet<(FileId, u32)>,
     varying_includes: &'a FxHashMap<PathBuf, Varying>,
     file_paths: FxHashMap<FileId, PathBuf>,
-    root: &'a Path,
     at: u32,
     segments: Vec<Segment>,
     splices: Vec<Splice>,
@@ -581,12 +579,10 @@ impl Walk<'_> {
                                     self.file_paths.insert(*file, path.clone());
                                 }
                             }
-                            let written_by = match self.file_paths.get(&site.file) {
-                                Some(path) => path.clone(),
-                                None if site.file == ROOT_FILE => self.root.to_path_buf(),
-                                None => parent.to_path_buf(),
-                            };
-                            self.includes.push((written_by, path.clone()));
+                            // A site with no file of its own is in a value of the parent's.
+                            let written_by = self.file_paths.get(&site.file);
+                            let written_by = written_by.map_or(parent, PathBuf::as_path);
+                            self.includes.push((written_by.to_path_buf(), path.clone()));
                             path.as_path()
                         }
                         None => parent,
