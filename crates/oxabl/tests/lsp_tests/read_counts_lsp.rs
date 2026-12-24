@@ -17,7 +17,7 @@ const ROOTS: usize = 40;
 #[test]
 fn a_workspace_pass_reads_an_include_of_many_programs_once() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     fs::write(
         root.join("oxabl.toml"),
         "[workspace]\nname = \"reads\"\n\n[workspace.sources]\ninclude_paths = [\".\"]\n",

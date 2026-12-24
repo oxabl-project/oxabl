@@ -778,12 +778,7 @@ files dropped with `posix_fadvise`) makes the serial read of the 150 MB of
 `erp/src` take 0.92 s instead of 0.08 to 0.10 s. `check` reads on all of its
 threads, so it overlaps this wait.
 
-The syscall count is higher than the file count, and it is not the walk. A
-root expands its includes, and each root that uses an include reads it again:
-`erp` has 14,380 files and `check src` makes 287,114 `openat` calls (20 for
-each file). On `medium`, 13,722 of the 16,675 `openat` calls of `check -j 1
-src` open an include, and `inc/lib/l0.i` is opened 785 times. Each include lookup also asks `statx` for
-each include path in order, and about half of the answers are `ENOENT`.
+The syscall count was higher than the file count, and it was not the walk: each root that used an include read it again, and asked `statx` for each include path before it. A run now keeps the text and the path answers of its includes (`CachedFileSystem`, `docs/design/shared-unit.md`, "One read of each file"). `check --json` of `erp` (14,380 files) went from 287,221 to 45,509 `openat` calls and from 870,175 to 70,836 `statx` calls, and its system CPU on one thread from 1.68 s to 0.48 s. A program is still looked up and read for its own analysis each time a stage asks. The share in the table above is from before this change.
 
 Tossed, with the numbers (`read_probe`, a throwaway program that read the 14,380
 files of `erp` three times, perf stat, three runs of each):
@@ -801,13 +796,7 @@ files of `erp` three times, perf stat, three runs of each):
   silent cut of a source file. Not measured, because the risk is not worth one
   cheap `read` call.
 
-What is left is the second path lookup of an include: `resolve_include` calls
-`exists` (one `statx` of the path), and the read opens the same path. A single
-"open, or not found" call would save one lookup for each include read, about
-14,500 of the 29,000 path `statx` calls of `check src` on `medium`. The
-most it can save is below 0.5% of the cycles, and it changes the
-`FileSystem` trait and the observations that `ObservingFileSystem` records, so
-it stays undone until a measurement says otherwise.
+What is left is the second path lookup of an include: `resolve_include` calls `exists` (one `statx` of the path), and the read opens the same path. A single "open, or not found" call would save that lookup. A run now makes it once for each include, not once for each use, so it is far too little to change the `FileSystem` trait and the observations that `ObservingFileSystem` records.
 
 Before a timing of anything that opens files, compare `openat` and `openat2`.
 On the machine of this measurement, `openat` took 4.6 to 6.9 µs and `openat2`
