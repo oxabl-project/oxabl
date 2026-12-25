@@ -74,6 +74,8 @@ It judges the same uses as the semantic tokens, by the same code. A call is one 
 
 A client of the pipeline asks for the reader (`LintPipeline::with_doc_comments`). The browser build does not, so the rule reports nothing there. When the rule runs, it analyses the file a second time, with the sites that navigation records.
 
+The handles of a run that owns its index share the set of the files that say nothing of deprecation, so `check` reads each of them once for each thread, not once for each root. A run with a supplied index keeps no such set, because it sees edits. On the generated `medium` workspace, which has no `@deprecated`, `check -j 1` takes 15.3 G instructions with the rule off and 39.3 G with it on (68.2 G with no set). The second analysis is 11 G of that.
+
 The editor reads the other files from disk, as it does for every diagnostic, and an include in a selected context reads them through the open buffers. The server records each file that it read a comment of, so a change of only a comment computes the diagnostics again.
 
 ## Not part of this

@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use oxabl_apimodel::{Deprecation, DocFile, DocReader};
 use oxabl_ast::{Span, StatementKind};
@@ -58,6 +59,23 @@ impl DeprecatedUses for LazyUses<'_, '_> {
         let (uses, files) = (self.read)(self.run, self.expansion, file_of);
         *self.files.borrow_mut() = files;
         uses
+    }
+}
+
+/// The files that say nothing of deprecation, so that the handles of one run
+/// read each of them once.
+#[derive(Clone, Default)]
+pub(crate) struct SilentFiles(Arc<Mutex<FxHashSet<PathBuf>>>);
+
+impl SilentFiles {
+    fn holds(&self, path: &Path) -> bool {
+        let files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        files.contains(path)
+    }
+
+    fn add(&self, path: &Path) {
+        let mut files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        files.insert(path.to_path_buf());
     }
 }
 
@@ -204,17 +222,23 @@ impl Navigation<'_, '_> {
             return;
         };
         read.push(path.to_path_buf());
+        let silent = self.run.silent_files();
+        if silent.is_some_and(|files| files.holds(path)) {
+            return;
+        }
         let Ok(text) = self.run.file_system().read(path) else {
             return;
         };
         // An include of the file can hold the comment.
-        if !may_deprecate(&text) && !text.contains('{') {
+        let file = (may_deprecate(&text) || text.contains('{'))
+            .then(|| DocFile::read(path, &text, &self.run.index_includes()))
+            .filter(|file| may_deprecate(file.text()));
+        let Some(file) = file else {
+            if let Some(files) = silent {
+                files.add(path);
+            }
             return;
-        }
-        let file = DocFile::read(path, &text, &self.run.index_includes());
-        if !may_deprecate(file.text()) {
-            return;
-        }
+        };
         let parsed = Text {
             text: file.text(),
             tokens: file.tokens(),
