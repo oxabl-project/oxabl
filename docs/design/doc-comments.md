@@ -36,6 +36,10 @@ A link `[Name]` or `{@link name}` is a link to a `file:` place only when the rul
 
 A method or property with no doc of its own that overrides a member of a base class, or implements a member of an interface, shows the doc of the nearest such member and names its type. A member with a doc of its own shows only that.
 
+A parameter with no comment of its own shows the text of the `@param` of its routine.
+
+A use of a value of a user `ENUM` (`Color:Red`) has no hover, because navigation does not resolve it. The value shows its doc on its declaration.
+
 Built-in names keep what they have.
 
 ## Deprecation
