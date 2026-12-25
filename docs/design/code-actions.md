@@ -20,6 +20,7 @@ oxabl_formatter::keyword_fix   the edits, and the guard that checks them
 oxabl_pipeline::SourceAction   the kinds and titles; FormatPipeline::source_action_edits
 oxabl_pipeline::usings         organize USINGs (the block, the scan, the guard)
 oxabl_pipeline::appbuilder     strip AppBuilder markup
+oxabl_pipeline::refactor       extract variable and inline variable
 oxabl_lsp::code_action         one handler, a list of providers
 oxabl (fix_cmd.rs)             oxabl fix
 ```
@@ -43,7 +44,11 @@ The handler returns `[]` when the buffer is not open, and when `format = false` 
 
 ## When the server computes
 
-A client asks for code actions at each cursor move, to show a light bulb. A source action costs one parse of the whole file, so the server computes it only when the client names its kind (`context.only`: the source action menu and `editor.codeActionsOnSave` of VS Code set it), or when `triggerKind` is `Invoked` or absent. An automatic request with no `only` gets none.
+A client asks for code actions at each cursor move, to show a light bulb. A source action costs one parse of the whole file, so the server computes it only when the client names its kind (`context.only`: the source action menu and `editor.codeActionsOnSave` of VS Code set it), or when `triggerKind` is `Invoked` or absent. An automatic request with no `only` gets none. The refactorings analyse the file and follow the same gate.
+
+## Refactorings
+
+`RefactorProvider` (`oxabl_lsp/src/refactor.rs`) has the kinds `refactor.extract.variable.oxabl` and `refactor.inline.variable.oxabl`. Their rules are in `docs/design/refactorings.md`. A refactoring that is not offered for a reason writes that reason to `window/logMessage`. A selection that is no expression, or a cursor that is on no local variable, gives no action and no message.
 
 ## Selection
 
