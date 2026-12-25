@@ -560,7 +560,19 @@ END CLASS.
 fn link_to(ws: &Workspace, label: &str, file: &str, text: &str, needle: &str) -> String {
     let at = text.find(needle).unwrap_or_else(|| panic!("no `{needle}`"));
     let line = text[..at].matches('\n').count() + 1;
-    format!("[{label}]({}#L{line})", file_uri(&ws.root.join(file)))
+    format!("[{label}]({}#L{line})", server_uri(&ws.root.join(file)))
+}
+
+/// The URI that the server writes for `path`: on Windows it codes the colon of the drive.
+#[cfg(unix)]
+fn server_uri(path: &std::path::Path) -> String {
+    file_uri(path)
+}
+
+#[cfg(windows)]
+fn server_uri(path: &std::path::Path) -> String {
+    let text = path.to_str().expect("a path that is text");
+    oxabl_lsp::uri::format_file_uri_windows(text).expect("a full path")
 }
 
 #[test]
