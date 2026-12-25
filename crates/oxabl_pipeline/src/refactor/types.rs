@@ -114,9 +114,7 @@ fn keeps_ten_places(unit: &Unit<'_>, expr: ExprId) -> bool {
         | E::Minus(a, b)
         | E::Multiply(a, b)
         | E::Divide(a, b)
-        | E::IfThenElse(_, a, b) => {
-            keeps_ten_places(unit, *a) && keeps_ten_places(unit, *b)
-        }
+        | E::IfThenElse(_, a, b) => keeps_ten_places(unit, *a) && keeps_ten_places(unit, *b),
         E::Negate(a) => keeps_ten_places(unit, *a),
         _ => false,
     }
