@@ -2,11 +2,12 @@
 //! "Profile-guided build").
 //!
 //! The steps are an instrumented `dist` build, a training run of the commands in [`TRAINING`] and
-//! one language server session on a generated workspace, `llvm-profdata merge`, and a second
-//! `dist` build that uses the merged profile. The release workflow runs it for the released Linux
+//! one language server session, a weighted `llvm-profdata merge`, and a second `dist` build that
+//! uses the merged profile. The release workflow runs it for the released Linux
 //! binary (`scripts/build-musl.sh`, `OXABL_PGO=1`) and publishes that binary only when
 //! `compare-binaries` finds no difference from the regular build.
 
+use crate::corpus::{copy_fixtures, copy_parser_inputs, enable_lints};
 use crate::tools::find_on_path;
 use std::ffi::OsString;
 use std::fs;
@@ -32,7 +33,7 @@ const DEFAULT_PRESET: &str = "ci";
 const INCLUDE_FINDINGS: &str = "100";
 
 /// Where a training command runs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Where {
     /// The generated workspace without findings.
     Clean,
@@ -42,6 +43,52 @@ enum Where {
     Build,
     /// The checkout: `resources/lsp_bench.p` and its includes.
     Checkout,
+    /// [`Where::Clean`] with the `strict` and `schema` rules.
+    StrictClean,
+    /// [`Where::Findings`] with the `strict` and `schema` rules.
+    StrictFindings,
+    /// The ABL fixtures of the repository.
+    Fixtures,
+    /// [`Where::Fixtures`] with the `strict` and `schema` rules.
+    StrictFixtures,
+    /// The benchmark inputs of `resources`.
+    Parser,
+    /// [`Where::Parser`] with the `strict` rules.
+    StrictParser,
+}
+
+/// The weight of the profiles of the small inputs with varied code. The generated workspaces
+/// repeat a few forms many times: without a weight, code that real programs run often counts as
+/// cold beside them.
+const VARIED_WEIGHT: u32 = 10;
+const WEIGHTS: [u32; 2] = [1, VARIED_WEIGHT];
+
+impl Where {
+    fn weight(self) -> u32 {
+        match self {
+            Where::Fixtures | Where::StrictFixtures | Where::Parser | Where::StrictParser => {
+                VARIED_WEIGHT
+            }
+            _ => 1,
+        }
+    }
+
+    /// The directory of the workspace below `work`. `scripts/bench/pgo-compare.py` names `clean`,
+    /// `findings` and `build`.
+    fn directory_name(self) -> &'static str {
+        match self {
+            Where::Clean => "clean",
+            Where::Findings => "findings",
+            Where::Build => "build",
+            Where::Checkout => "checkout",
+            Where::StrictClean => "strict-clean",
+            Where::StrictFindings => "strict-findings",
+            Where::Fixtures => "fixtures",
+            Where::StrictFixtures => "strict-fixtures",
+            Where::Parser => "parser",
+            Where::StrictParser => "strict-parser",
+        }
+    }
 }
 
 /// One training command: what it runs, and the code paths it covers.
@@ -53,62 +100,48 @@ struct Training {
     statuses: &'static [i32],
 }
 
+const fn training(
+    name: &'static str,
+    place: Where,
+    args: &'static [&'static str],
+    statuses: &'static [i32],
+) -> Training {
+    Training {
+        name,
+        place,
+        args,
+        statuses,
+    }
+}
+
+const CLEAN: &[i32] = &[0];
+const FINDINGS: &[i32] = &[1];
+const ANY_RESULT: &[i32] = &[0, 1];
+
 /// The commands of a training run. `docs/performance.md` lists the same paths: change both.
+#[rustfmt::skip]
 const TRAINING: &[Training] = &[
-    Training {
-        name: "check-j1",
-        place: Where::Clean,
-        args: &["check", "-j", "1", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "check-threads",
-        place: Where::Clean,
-        args: &["check", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "check-findings-j1",
-        place: Where::Findings,
-        args: &["check", "-j", "1", "--include-findings", "src"],
-        statuses: &[1],
-    },
-    Training {
-        name: "check-findings-threads",
-        place: Where::Findings,
-        args: &["check", "--include-findings", "src"],
-        statuses: &[1],
-    },
-    Training {
-        name: "check-file",
-        place: Where::Checkout,
-        args: &["check", "resources/lsp_bench.p", "-I", "resources"],
-        statuses: &[0, 1],
-    },
-    Training {
-        name: "format-check-j1",
-        place: Where::Clean,
-        args: &["format", "--check", "-j", "1", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "format-check-threads",
-        place: Where::Clean,
-        args: &["format", "--check", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "format-check-file",
-        place: Where::Checkout,
-        args: &["format", "--check", "resources/lsp_bench.p"],
-        statuses: &[0, 1],
-    },
-    Training {
-        name: "build-plan",
-        place: Where::Build,
-        args: &["build", "--plan", "--probe", "--json", "--all"],
-        statuses: &[0],
-    },
+    training("check-j1", Where::Clean, &["check", "-j", "1", "src"], CLEAN),
+    training("check-threads", Where::Clean, &["check", "src"], CLEAN),
+    training("check-findings-j1", Where::Findings, &["check", "-j", "1", "--include-findings", "src"], FINDINGS),
+    training("check-findings-threads", Where::Findings, &["check", "--include-findings", "src"], FINDINGS),
+    training("check-file", Where::Checkout, &["check", "resources/lsp_bench.p", "-I", "resources"], ANY_RESULT),
+    training("format-check-j1", Where::Clean, &["format", "--check", "-j", "1", "src"], CLEAN),
+    training("format-check-threads", Where::Clean, &["format", "--check", "src"], CLEAN),
+    training("format-check-file", Where::Checkout, &["format", "--check", "resources/lsp_bench.p"], ANY_RESULT),
+    training("build-plan", Where::Build, &["build", "--plan", "--probe", "--json", "--all"], CLEAN),
+    training("check-strict-j1", Where::StrictClean, &["check", "-j", "1", "src"], ANY_RESULT),
+    training("check-strict-json", Where::StrictClean, &["check", "--json", "src"], ANY_RESULT),
+    training("check-strict-findings-json-j1", Where::StrictFindings, &["check", "--json", "-j", "1", "src"], ANY_RESULT),
+    training("check-strict-findings", Where::StrictFindings, &["check", "src"], ANY_RESULT),
+    training("check-fixtures-j1", Where::Fixtures, &["check", "-j", "1", "."], ANY_RESULT),
+    training("check-fixtures-json", Where::Fixtures, &["check", "--json", "."], ANY_RESULT),
+    training("check-fixtures-strict-json-j1", Where::StrictFixtures, &["check", "--json", "-j", "1", "."], ANY_RESULT),
+    training("check-fixtures-strict", Where::StrictFixtures, &["check", "."], ANY_RESULT),
+    training("check-parser-j1", Where::Parser, &["check", "-j", "1", "."], ANY_RESULT),
+    training("check-parser-json", Where::Parser, &["check", "--json", "."], ANY_RESULT),
+    training("check-parser-strict-json-j1", Where::StrictParser, &["check", "--json", "-j", "1", "."], ANY_RESULT),
+    training("check-parser-strict", Where::StrictParser, &["check", "."], ANY_RESULT),
 ];
 
 struct Options {
@@ -430,9 +463,7 @@ fn cargo_oxabl(root: &Path, target: &Path, features: &str, flags: &str) -> Resul
 /// The directories that training commands run in.
 struct Places {
     root: PathBuf,
-    clean: PathBuf,
-    findings: PathBuf,
-    build: PathBuf,
+    work: PathBuf,
 }
 
 impl Places {
@@ -443,42 +474,51 @@ impl Places {
         generator: &Path,
         fake_avm: &Path,
     ) -> Result<Places, String> {
-        let work = out.join("work");
         let places = Places {
             root: root.to_owned(),
-            clean: work.join("clean"),
-            findings: work.join("findings"),
-            build: work.join("build"),
+            work: out.join("work"),
         };
-        for (directory, extra) in [
-            (&places.clean, &[][..]),
-            (
-                &places.findings,
-                &["--include-findings", INCLUDE_FINDINGS][..],
-            ),
-            (&places.build, &[][..]),
+        for (place, findings) in [
+            (Where::Clean, false),
+            (Where::Findings, true),
+            (Where::Build, false),
+            (Where::StrictClean, false),
+            (Where::StrictFindings, true),
         ] {
+            let directory = places.directory(place);
             let mut command = Command::new(generator);
-            command
-                .args(["--preset", preset])
-                .args(extra)
-                .arg(directory)
-                .stdout(Stdio::null());
+            command.args(["--preset", preset]);
+            if findings {
+                command.args(["--include-findings", INCLUDE_FINDINGS]);
+            }
+            command.arg(&directory).stdout(Stdio::null());
             run_checked(
                 &mut command,
                 &format!("gen-workspace {}", directory.display()),
             )?;
         }
-        write_build_config(&places.build, fake_avm)?;
+        write_build_config(&places.directory(Where::Build), fake_avm)?;
+        for place in [Where::Fixtures, Where::StrictFixtures] {
+            copy_fixtures(root, &places.directory(place))?;
+        }
+        for place in [Where::Parser, Where::StrictParser] {
+            copy_parser_inputs(root, &places.directory(place))?;
+        }
+        for place in [
+            Where::StrictClean,
+            Where::StrictFindings,
+            Where::StrictFixtures,
+        ] {
+            enable_lints(&places.directory(place), &["strict", "schema"])?;
+        }
+        enable_lints(&places.directory(Where::StrictParser), &["strict"])?;
         Ok(places)
     }
 
-    fn directory(&self, place: Where) -> &Path {
+    fn directory(&self, place: Where) -> PathBuf {
         match place {
-            Where::Clean => &self.clean,
-            Where::Findings => &self.findings,
-            Where::Build => &self.build,
-            Where::Checkout => &self.root,
+            Where::Checkout => self.root.clone(),
+            _ => self.work.join(place.directory_name()),
         }
     }
 }
@@ -531,13 +571,15 @@ fn without_table(text: &str, header: &str) -> String {
 
 /// Run every training command and the language server session with the instrumented binary.
 fn train(binary: &Path, places: &Places, raw: &Path) -> Result<(), String> {
-    let profile: OsString = raw.join("oxabl-%p-%m.profraw").into();
     for training in TRAINING {
         let directory = places.directory(training.place);
         let mut command = Command::new(binary);
         command
             .current_dir(directory)
-            .env("LLVM_PROFILE_FILE", &profile)
+            .env(
+                "LLVM_PROFILE_FILE",
+                profile_file(raw, training.place.weight()),
+            )
             .env("OXABL_SCHEMA_CACHE", "off")
             .args(training.args)
             .stdout(Stdio::null())
@@ -567,18 +609,14 @@ fn train(binary: &Path, places: &Places, raw: &Path) -> Result<(), String> {
     let mut command = Command::new("python3");
     command
         .current_dir(&places.root)
-        .env("LLVM_PROFILE_FILE", &profile)
+        .env("LLVM_PROFILE_FILE", profile_file(raw, 1))
         .env("OXABL_SCHEMA_CACHE", "off")
         .args(["-I", "scripts/bench/pgo-train-lsp.py"])
         .arg(binary)
-        .arg(&places.clean)
+        .arg(places.directory(Where::Clean))
         .arg(&runtime);
     run_checked(&mut command, "train lsp: scripts/bench/pgo-train-lsp.py")?;
-    let count = fs::read_dir(raw)
-        .map_err(|error| format!("cannot read {}: {error}", raw.display()))?
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("oxabl-"))
-        .count();
+    let count = weighted_profiles(raw)?.len();
     // One file for each training command, and two for the session: `oxabl lsp` and its daemon.
     if count < TRAINING.len() + 2 {
         return Err(format!(
@@ -589,9 +627,33 @@ fn train(binary: &Path, places: &Places, raw: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `LLVM_PROFILE_FILE` of a run with this weight: one directory below `raw` for each weight.
+fn profile_file(raw: &Path, weight: u32) -> OsString {
+    raw.join(format!("weight-{weight}/oxabl-%p-%m.profraw"))
+        .into()
+}
+
+/// The raw profiles below `raw`, each with its weight.
+fn weighted_profiles(raw: &Path) -> Result<Vec<(u32, PathBuf)>, String> {
+    let mut profiles = Vec::new();
+    for weight in WEIGHTS {
+        let directory = raw.join(format!("weight-{weight}"));
+        let failed = |error| format!("cannot read {}: {error}", directory.display());
+        for entry in fs::read_dir(&directory).map_err(failed)? {
+            profiles.push((weight, entry.map_err(failed)?.path()));
+        }
+    }
+    Ok(profiles)
+}
+
 fn merge(profdata: &Path, raw: &Path, merged: &Path) -> Result<(), String> {
     let mut command = Command::new(profdata);
-    command.arg("merge").arg("-o").arg(merged).arg(raw);
+    command.arg("merge").arg("-o").arg(merged);
+    for (weight, profile) in weighted_profiles(raw)? {
+        let mut input = OsString::from(format!("--weighted-input={weight},"));
+        input.push(profile);
+        command.arg(input);
+    }
     run_checked(&mut command, "llvm-profdata merge")
 }
 
@@ -697,5 +759,39 @@ mod tests {
         ] {
             assert!(has(name), "training lacks {name}");
         }
+        // The `ci` workspace alone gave a binary that was slower on real code than the regular
+        // one: it takes the other inputs, with and without `strict`.
+        for place in [
+            Where::StrictClean,
+            Where::StrictFindings,
+            Where::Fixtures,
+            Where::StrictFixtures,
+            Where::Parser,
+            Where::StrictParser,
+        ] {
+            assert!(
+                TRAINING.iter().any(|training| training.place == place),
+                "training lacks {place:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_raw_profile_keeps_the_weight_of_its_run() {
+        let raw = scratch("weights");
+        for weight in WEIGHTS {
+            let file = PathBuf::from(profile_file(&raw, weight));
+            let directory = file.parent().unwrap();
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join(format!("{weight}.profraw")), "").unwrap();
+        }
+        let profiles = weighted_profiles(&raw).unwrap();
+        assert_eq!(profiles.len(), WEIGHTS.len());
+        for (weight, file) in profiles {
+            assert!(file.ends_with(format!("{weight}.profraw")), "{file:?}");
+        }
+        assert_eq!(Where::Fixtures.weight(), VARIED_WEIGHT);
+        assert_eq!(Where::Clean.weight(), 1);
+        fs::remove_dir_all(&raw).unwrap();
     }
 }

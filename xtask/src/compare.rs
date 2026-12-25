@@ -10,6 +10,7 @@
 mod cases;
 mod masks;
 
+use crate::corpus::{copy_file, create_dir, enable_lints};
 use crate::pgo::{claim_out, remove_dir};
 use masks::MASKS;
 use std::collections::BTreeMap;
@@ -307,28 +308,9 @@ fn masked(name: &str, bytes: Vec<u8>) -> Vec<u8> {
 fn prepare(setup: &Setup, run: &Path) -> Result<(), String> {
     match setup {
         Setup::Nothing => Ok(()),
-        Setup::Strict => {
-            let path = run.join("oxabl.toml");
-            let read = fs::read_to_string(&path)
-                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-            fs::write(
-                &path,
-                format!("{read}\n[workspace.lint]\nenable = [\"strict\"]\n"),
-            )
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))
-        }
+        Setup::Strict => enable_lints(run, &["strict"]),
         Setup::Build(fake_avm) => crate::pgo::write_build_config(run, fake_avm),
     }
-}
-
-fn create_dir(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path).map_err(|error| format!("cannot create {}: {error}", path.display()))
-}
-
-fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
-    fs::copy(from, to)
-        .map(drop)
-        .map_err(|error| format!("cannot copy {}: {error}", from.display()))
 }
 
 fn entries(path: &Path) -> Result<Vec<fs::DirEntry>, String> {

@@ -737,7 +737,7 @@ Tries that did not help, with the numbers:
 
 ## Profile-guided build
 
-`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). The released Linux binary is made this way: the `binary` job of the release workflow runs it in the musl build container (`OXABL_PGO=1 ./scripts/build-musl.sh <out dir>`), and uploads the result only when the identity check passes. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it.
+`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, a weighted `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). The released Linux binary is made this way: the `binary` job of the release workflow runs it in the musl build container (`OXABL_PGO=1 ./scripts/build-musl.sh <out dir>`), and uploads the result only when the identity check passes. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it.
 
 ### Building a release binary again
 
@@ -756,7 +756,16 @@ The script pins the compiler by the image tag, not the packages that `apk` adds 
 
 ### The training list
 
-Training must cover each code path that is shipped: a path with no profile loses its inlining and layout, and a build can then be slower than a build with no profile. The commands run in a workspace that `scripts/bench/gen-workspace` generates (preset `ci` by default, `--preset` changes it), except the two `check-file` and `format-check-file` commands, which run on `resources/lsp_bench.p` in the checkout. `TRAINING` in `xtask/src/pgo.rs` is the list. Change both together.
+Training must cover each code path that is shipped: a path with no profile loses its inlining and layout, and a build can then be slower than a build with no profile. `TRAINING` in `xtask/src/pgo.rs` is the list. Change both together.
+
+The commands run on these inputs:
+
+- Workspaces that `scripts/bench/gen-workspace` generates (preset `ci` by default, `--preset` changes it), with and without findings.
+- The ABL fixtures of the repository with the schema of the `oxabl_effects` tests (weight 10).
+- The benchmark inputs of `resources`, each as a program of one workspace (weight 10).
+- `resources/lsp_bench.p` in the checkout, for the `check-file` and `format-check-file` commands.
+
+The generated workspaces alone are not enough: their code repeats a few forms many times. A binary trained on the `ci` workspace only ran up to 2.9% more instructions than the regular build on large real-world codebases kept outside the repository. The inputs with varied code are small, so their profiles count 10 times in the merge. Otherwise the code that only they reach counts as cold, and the compiler optimizes it for size.
 
 | Command | Path it covers |
 | --- | --- |
@@ -767,6 +776,9 @@ Training must cover each code path that is shipped: a path with no profile loses
 | `check resources/lsp_bench.p -I resources` | one file |
 | `format --check -j 1 src`, `format --check src`, `format --check resources/lsp_bench.p` | the formatter on one thread, all cores and one file |
 | `build --plan --probe --json --all` | the build planner with the fake AVM |
+| `check` with the `strict` and `schema` rules on the generated workspaces, `-j 1` and all cores, text and `--json` | the strict rules on regular code, with and without findings |
+| `check .` on the fixtures, text and `--json`, default rules and `strict` | rare statements, parse errors, includes with arguments, the schema |
+| `check .` on the benchmark inputs, text and `--json`, default rules and `strict` | long and dense programs |
 | `scripts/bench/pgo-train-lsp.py` | one language server session: open, 11 requests, edit and `documentSymbol` for each of 8 files, `workspace/symbol` |
 
 The daemon of the language server writes its profile only when it exits normally, so the script sets `OXABL_DAEMON_IDLE_TIMEOUT=1s`, sends `shutdown` and `exit`, and waits for the daemon to end. The command fails when fewer than one profile file for each training command and two for the session exist. Paths that no command covers: `conformance`, `explain`, `fix`, `rename`, the debugger, the compile views, and the remote cache.

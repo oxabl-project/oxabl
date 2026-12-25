@@ -1,9 +1,9 @@
 //! The corpora and the commands of `compare-binaries`.
 
-use super::{Case, Runner, Setup, copy_file, create_dir};
+use super::{Case, Runner, Setup};
+use crate::corpus::{copy_fixtures, create_dir};
 use crate::pgo::{remove_dir, run_checked, tool_binary};
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -11,9 +11,6 @@ const PRESETS: [&str; 2] = ["ci", "medium"];
 /// Findings in the hot includes of the workspaces with findings, as in the training of
 /// `build-pgo`.
 const INCLUDE_FINDINGS: &str = "100";
-const ABL_EXTENSIONS: [&str; 5] = ["p", "w", "cls", "i", "df"];
-/// The schema that the programs of the fixtures corpus are checked against.
-const FIXTURE_SCHEMA: &str = "crates/oxabl_effects/tests/fixtures/schema.df";
 
 const CLEAN: &[i32] = &[0];
 const FINDINGS: &[i32] = &[1];
@@ -176,62 +173,4 @@ fn fixture_cases(cases: &mut Vec<Case>, corpus: Corpus, files: &[String]) {
             }
         }
     }
-}
-
-/// Copy every tracked `.p`, `.w`, `.cls`, `.i` and `.df` file of the checkout to `to`, with an
-/// `oxabl.toml` for them, and give their paths.
-fn copy_fixtures(root: &Path, to: &Path) -> Result<Vec<String>, String> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(["ls-files", "-z"])
-        .output()
-        .map_err(|error| format!("cannot run git ls-files: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("git ls-files: {}", output.status));
-    }
-    let listed = String::from_utf8_lossy(&output.stdout).into_owned();
-    let files: Vec<String> = listed
-        .split_terminator('\0')
-        .filter(|path| is_abl(path))
-        .map(str::to_owned)
-        .collect();
-    if files.is_empty() {
-        return Err("the checkout has no ABL file".to_owned());
-    }
-    let mut include_paths = BTreeSet::from([".".to_owned()]);
-    for file in &files {
-        let target = to.join(file);
-        let parent = target.parent().unwrap_or(to);
-        create_dir(parent)?;
-        copy_file(&root.join(file), &target)?;
-        if let Some((directory, _)) = file.rsplit_once('/')
-            && file.ends_with(".i")
-        {
-            include_paths.insert(directory.to_owned());
-        }
-    }
-    let quoted: Vec<String> = include_paths
-        .iter()
-        .map(|path| format!("{path:?}"))
-        .collect();
-    let config = format!(
-        "[workspace]\nname = \"fixtures\"\n\n[workspace.sources]\ninclude_paths = [{}]\n\n\
-         [workspace.schema]\nfiles = [{FIXTURE_SCHEMA:?}]\n",
-        quoted.join(", ")
-    );
-    for (name, text) in [("oxabl.toml", config.as_str()), ("empty.df", "")] {
-        fs::write(to.join(name), text).map_err(|error| format!("cannot write {name}: {error}"))?;
-    }
-    Ok(files)
-}
-
-fn is_abl(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ABL_EXTENSIONS
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
 }

@@ -6,6 +6,7 @@
 mod changed;
 mod checks;
 mod compare;
+mod corpus;
 mod jobs;
 mod lost_content;
 mod mutants;
