@@ -621,3 +621,137 @@ fn a_client_that_takes_plain_text_gets_the_name_of_a_link() {
     assert_says(&hover, "Tally", &["Calls Step and again."]);
     assert!(!hover.contains("file:"), "{hover}");
 }
+
+const DRAWABLE: &str = "INTERFACE app.Drawable:\n    /** Draws it, see [Erase]. */\n    \
+    METHOD PUBLIC VOID Draw().\n\n    METHOD PUBLIC VOID Erase().\nEND INTERFACE.\n";
+
+const GROUND: &str = r#"CLASS app.Ground:
+    /** Scales by a number. */
+    METHOD PUBLIC VOID Scale(INPUT pdBy AS DECIMAL):
+    END METHOD.
+
+    /** Scales by a name. */
+    METHOD PUBLIC VOID Scale(INPUT pcBy AS CHARACTER):
+    END METHOD.
+
+    /** The label. */
+    DEFINE PUBLIC PROPERTY Label AS CHARACTER NO-UNDO GET. SET.
+
+    METHOD PUBLIC VOID Reset():
+    END METHOD.
+
+    /** Grows the ground. */
+    METHOD PUBLIC VOID Grow():
+    END METHOD.
+
+    /** Hidden in the ground. */
+    METHOD PRIVATE VOID Hidden():
+    END METHOD.
+END CLASS.
+"#;
+
+const MIDDLE: &str = "CLASS app.Middle INHERITS app.Ground:\n    \
+    METHOD PUBLIC OVERRIDE VOID Reset():\n    END METHOD.\nEND CLASS.\n";
+
+const SQUARE: &str = r#"CLASS app.Square INHERITS app.Middle IMPLEMENTS app.Drawable:
+    METHOD PUBLIC OVERRIDE VOID Scale(INPUT pcBy AS CHARACTER):
+    END METHOD.
+
+    DEFINE PUBLIC OVERRIDE PROPERTY Label AS CHARACTER NO-UNDO GET. SET.
+
+    METHOD PUBLIC OVERRIDE VOID Reset():
+    END METHOD.
+
+    /** Grows the square. */
+    METHOD PUBLIC OVERRIDE VOID Grow():
+    END METHOD.
+
+    METHOD PUBLIC VOID Hidden():
+    END METHOD.
+
+    METHOD PUBLIC VOID Draw():
+    END METHOD.
+
+    METHOD PUBLIC VOID Erase():
+    END METHOD.
+END CLASS.
+"#;
+
+const DRAWS: &str = "DEFINE VARIABLE oSquare AS app.Square NO-UNDO.\n\
+    oSquare = NEW app.Square().\noSquare:Draw().\noSquare:Scale(\"x\").\n";
+
+fn squares() -> Workspace {
+    let mut ws = Workspace::new(&[
+        ("draws.p", DRAWS),
+        ("app/Drawable.cls", DRAWABLE),
+        ("app/Ground.cls", GROUND),
+        ("app/Middle.cls", MIDDLE),
+        ("app/Square.cls", SQUARE),
+    ]);
+    ws.open("draws.p", DRAWS);
+    ws.open("app/Square.cls", SQUARE);
+    ws
+}
+
+#[test]
+fn an_override_with_no_comment_shows_the_comment_of_its_base() {
+    let mut ws = squares();
+    for (file, text, needle, from, said) in [
+        (
+            "app/Square.cls",
+            SQUARE,
+            "Scale(",
+            "app.Ground",
+            "Scales by a name.",
+        ),
+        (
+            "app/Square.cls",
+            SQUARE,
+            "Label AS",
+            "app.Ground",
+            "The label.",
+        ),
+        (
+            "app/Square.cls",
+            SQUARE,
+            "Draw()",
+            "app.Drawable",
+            "Draws it",
+        ),
+        ("draws.p", DRAWS, "Draw()", "app.Drawable", "Draws it"),
+        (
+            "draws.p",
+            DRAWS,
+            "Scale(",
+            "app.Ground",
+            "Scales by a name.",
+        ),
+    ] {
+        let hover = ws.hover(file, text, needle, 0);
+        assert_says(&hover, needle, &[&format!("From `{from}`:"), said]);
+        assert!(!hover.contains("Scales by a number."), "{hover}");
+    }
+    // A link of the doc of a base goes to a place in the base.
+    let erase = link_to(&ws, "Erase", "app/Drawable.cls", DRAWABLE, "Erase()");
+    let hover = ws.hover("draws.p", DRAWS, "Draw()", 0);
+    assert_says(&hover, "Draw", &[&erase]);
+}
+
+#[test]
+fn a_member_takes_no_comment_that_is_not_of_its_base() {
+    let mut ws = squares();
+    // A comment of its own is the only one.
+    let hover = ws.hover("app/Square.cls", SQUARE, "Grow()", 0);
+    assert_says(&hover, "Grow", &["Grows the square."]);
+    assert!(!hover.contains("Grows the ground."), "{hover}");
+    assert!(!hover.contains("From `"), "{hover}");
+    // No base has one, and a private member is no base.
+    for needle in ["Reset()", "Hidden()"] {
+        let hover = ws.hover("app/Square.cls", SQUARE, needle, 0);
+        assert!(!hover.contains("From `"), "{needle}: {hover}");
+        assert!(
+            !hover.contains("Hidden in the ground."),
+            "{needle}: {hover}"
+        );
+    }
+}

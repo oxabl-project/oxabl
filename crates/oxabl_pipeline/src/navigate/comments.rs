@@ -9,14 +9,13 @@ use std::sync::Arc;
 
 use oxabl_analyze::ExpandedFile;
 use oxabl_apimodel::{Doc, DocFile, DocReader, Origin, first_enum};
-use oxabl_ast::{Span, StatementKind, declared_name};
+use oxabl_ast::{Span, Statement, StatementKind, declared_name};
 use oxabl_common::VirtualSpan;
-use oxabl_lexer::Token;
-use oxabl_parser::Program;
 use oxabl_semantic::SymbolKind;
 
+use super::doc_inherit::{Member, Text};
 use super::doc_links::{Declaring, Places};
-use super::hover::{Hover, Source, member_named};
+use super::hover::{Hover, member_named};
 use super::{Navigation, search};
 use crate::doc_render;
 
@@ -74,13 +73,46 @@ impl Origin for Expanded<'_> {
     }
 }
 
-/// A text as the reader of docs takes it.
-struct Text<'t> {
-    text: &'t str,
-    tokens: &'t [Token],
-    program: &'t Program,
+/// The doc of one declaration as it is shown.
+pub(super) struct Shown {
+    pub doc: Doc,
+    pub places: Places,
+    /// The type that the doc is taken from, when it is not the declaration's.
+    pub from: Option<String>,
 }
 
+/// The docs of the declarations of one text, and each member of it that has
+/// none and can take that of a supertype.
+#[derive(Default)]
+struct Read {
+    docs: Vec<Doc>,
+    bare: Vec<Member>,
+}
+
+impl Read {
+    fn one(doc: Option<Doc>) -> Read {
+        Read {
+            docs: doc.into_iter().collect(),
+            bare: Vec::new(),
+        }
+    }
+
+    /// The doc of the declaration `statement` of `text`, whose name is `name`.
+    fn declaration(
+        &mut self,
+        reader: &DocReader<'_>,
+        text: &Text<'_>,
+        name: Span,
+        statement: Option<&Statement>,
+    ) {
+        match reader.declaration(name) {
+            Some(doc) => self.docs.push(doc),
+            None => self
+                .bare
+                .extend(statement.and_then(|statement| Member::of(text, statement))),
+        }
+    }
+}
 impl Navigation<'_, '_> {
     /// Add the doc comment of what `hover` is about. A comment is read here
     /// only, so a client that does not call this reads none.
@@ -99,92 +131,111 @@ impl Navigation<'_, '_> {
         let docs = self.docs_of(subject);
         let shown: Vec<String> = docs
             .iter()
-            .filter_map(|(doc, places)| doc_render::markdown(doc, places))
+            .filter_map(|shown| {
+                let doc = doc_render::markdown(&shown.doc, &shown.places)?;
+                Some(match &shown.from {
+                    Some(from) => doc_render::from_type(from, &doc),
+                    None => doc,
+                })
+            })
             .collect();
         (!shown.is_empty()).then(|| shown.join("\n\n---\n\n"))
     }
 
-    fn docs_of(&self, subject: &DocSubject) -> Vec<(Doc, Places)> {
+    fn docs_of(&self, subject: &DocSubject) -> Vec<Shown> {
         match subject {
             DocSubject::Local(name) => {
                 let name = Span {
                     start: name.start,
                     end: name.end,
                 };
-                self.in_unit(|reader, _| reader.declaration(name).into_iter().collect())
+                self.in_unit(|reader, text| {
+                    let member = text.class().and_then(|(_, body)| {
+                        text.program.pools.stmt_iter(body).find(|statement| {
+                            declared_name(&statement.kind).is_some_and(|own| own.span == name)
+                        })
+                    });
+                    let mut read = Read::default();
+                    read.declaration(reader, &text, name, member);
+                    read
+                })
             }
             DocSubject::Member { path, kind, name } => self.member_docs(path, *kind, name),
             DocSubject::Class(path) => self.in_file(path, |reader, file| {
-                let name = file.program.top_level().find_map(|statement| {
-                    matches!(
-                        statement.kind,
-                        StatementKind::Class { .. } | StatementKind::Interface { .. }
-                    )
-                    .then(|| declared_name(&statement.kind))?
-                });
-                name.map(|name| name.span)
-                    .or_else(|| Some(first_enum(file.text, file.tokens)?.name))
-                    .and_then(|name| reader.declaration(name))
-                    .into_iter()
-                    .collect()
+                let name = file
+                    .class()
+                    .and_then(|(statement, _)| declared_name(&statement.kind))
+                    .map(|name| name.span)
+                    .or_else(|| Some(first_enum(file.text, file.tokens)?.name));
+                Read::one(name.and_then(|name| reader.declaration(name)))
             }),
             DocSubject::Program(path) => {
-                self.in_file(path, |reader, _| reader.program_doc().into_iter().collect())
+                self.in_file(path, |reader, _| Read::one(reader.program_doc()))
             }
             DocSubject::Procedure { path, name } => self.in_file(path, |reader, file| {
-                let source = Source::new(file.text, file.tokens, &file.program.pools);
+                let source = file.source();
                 let found = file.program.top_level().find_map(|statement| {
                     let StatementKind::Procedure { name: own, .. } = &statement.kind else {
                         return None;
                     };
                     source.name(own).eq_ignore_ascii_case(name).then_some(own)
                 });
-                found
-                    .and_then(|own| reader.declaration(own.span))
-                    .into_iter()
-                    .collect()
+                Read::one(found.and_then(|own| reader.declaration(own.span)))
             }),
         }
     }
 
-    fn member_docs(&self, path: &Path, kind: SymbolKind, name: &str) -> Vec<(Doc, Places)> {
+    fn member_docs(&self, path: &Path, kind: SymbolKind, name: &str) -> Vec<Shown> {
         self.in_file(path, |reader, file| {
-            let source = Source::new(file.text, file.tokens, &file.program.pools);
-            let body =
-                file.program
-                    .top_level()
-                    .find_map(|statement| match statement.kind {
-                        StatementKind::Class { body, .. }
-                        | StatementKind::Interface { body, .. } => Some(body),
-                        _ => None,
-                    });
-            let Some(body) = body else {
+            let Some((_, body)) = file.class() else {
                 let value = first_enum(file.text, file.tokens).and_then(|found| {
                     found.values.into_iter().find(|v| {
                         file.text[v.start as usize..v.end as usize].eq_ignore_ascii_case(name)
                     })
                 });
-                return value
-                    .and_then(|value| reader.declaration(value))
-                    .into_iter()
-                    .collect();
+                return Read::one(value.and_then(|value| reader.declaration(value)));
             };
-            file.program
-                .pools
-                .stmt_iter(body)
-                .filter(|member| member_named(&source, member, kind, name))
-                .filter_map(|member| declared_name(&member.kind))
-                .filter_map(|own| reader.declaration(own.span))
-                .collect()
+            let source = file.source();
+            let mut read = Read::default();
+            for member in file.program.pools.stmt_iter(body) {
+                if member_named(&source, member, kind, name)
+                    && let Some(own) = declared_name(&member.kind)
+                {
+                    read.declaration(reader, &file, own.span, Some(member));
+                }
+            }
+            read
         })
+    }
+
+    /// `docs` with the places of their links; or, when the declarations have no
+    /// doc, those that the members of them take from a supertype.
+    fn shown(&self, read: Read, declaring: &Declaring<'_>) -> Vec<Shown> {
+        if !read.docs.is_empty() {
+            return self
+                .placed(read.docs, declaring)
+                .into_iter()
+                .map(|(doc, places)| Shown {
+                    doc,
+                    places,
+                    from: None,
+                })
+                .collect();
+        }
+        let mut taken: Vec<Shown> = Vec::new();
+        for member in &read.bare {
+            if let Some(found) = self.inherited_doc(member)
+                && !taken.iter().any(|other| other.doc == found.doc)
+            {
+                taken.push(found);
+            }
+        }
+        taken
     }
 
     /// `read` of the open unit, whose tokens and tree are read again for
     /// nothing.
-    fn in_unit(
-        &self,
-        read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Vec<Doc>,
-    ) -> Vec<(Doc, Places)> {
+    fn in_unit(&self, read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Read) -> Vec<Shown> {
         let origin = Expanded {
             expanded: self.expanded,
             root: self
@@ -204,15 +255,15 @@ impl Navigation<'_, '_> {
             statements: parsed.program.statements,
             pools: &parsed.program.pools,
         };
-        self.placed(docs, &declaring)
+        self.shown(docs, &declaring)
     }
 
     /// `read` of the file at `path` as the model reads it.
     fn in_file(
         &self,
         path: &Path,
-        read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Vec<Doc>,
-    ) -> Vec<(Doc, Places)> {
+        read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Read,
+    ) -> Vec<Shown> {
         if self
             .root_path()
             .is_some_and(|root| search::normalize_lexically(&root) == path)
@@ -234,6 +285,6 @@ impl Navigation<'_, '_> {
             statements: file.program().statements,
             pools: &file.program().pools,
         };
-        self.placed(docs, &declaring)
+        self.shown(docs, &declaring)
     }
 }

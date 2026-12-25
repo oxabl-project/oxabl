@@ -34,7 +34,7 @@ A link `[Name]` or `{@link name}` is a link to a `file:` place only when the rul
 | `completionItem/resolve` | Of the item. The list request reads no comment. |
 | Signature help | Of the routine and of each parameter. |
 
-A method or property with no doc of its own that overrides a member of a base class, or implements a member of an interface, shows the doc of the nearest such member and names its type. A member with a doc of its own shows only that.
+A method or property with no doc of its own that overrides a member of a base class, or implements a member of an interface, shows the doc of the nearest such member that has one, and names its type. "Nearest" reads the supertypes level by level, the base class before the interfaces. A method is in the place of another when both have the same parameters (`oxabl_index::hierarchy::same_signature`); of overloads that oxabl cannot tell apart it takes none. A `PRIVATE` or `STATIC` member takes no doc and gives none. A member with a doc of its own shows only that. A use shows the docs of each overload of the name that has one, and takes from a base only when none has.
 
 A parameter with no comment of its own shows the text of the `@param` of its routine.
 

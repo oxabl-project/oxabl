@@ -849,7 +849,7 @@ fn class_facts(text: &ClassText<'_>, stmt: &Statement) -> Option<ClassFacts> {
 
 /// The facts of the class that `stmt` declares among `program`, with the
 /// imports of the file whether or not a member names a class.
-pub(crate) fn class_of(
+pub fn class_of(
     program: StmtList,
     stmt: &Statement,
     pools: &AstPools,
@@ -1332,7 +1332,8 @@ fn collect_members(
 }
 
 /// The member a `METHOD` statement declares; `None` for another statement.
-pub(crate) fn method_member(
+#[must_use]
+pub fn method_member(
     stmt: &Statement,
     pools: &AstPools,
     tokens: &[Token],

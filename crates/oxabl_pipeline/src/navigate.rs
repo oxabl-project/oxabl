@@ -43,6 +43,7 @@ use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 
 mod comments;
 mod declarations;
+mod doc_inherit;
 mod doc_links;
 pub(crate) use doc_links::Places;
 mod doc_entry;

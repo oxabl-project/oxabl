@@ -113,6 +113,11 @@ pub(crate) fn markdown(doc: &Doc, places: &Places) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
+/// `doc` with a line that says which type it is taken from.
+pub(crate) fn from_type(name: &str, doc: &str) -> String {
+    format!("From {}:\n\n{doc}", inline_code(name))
+}
+
 fn deprecation(deprecated: &Deprecation, budget: &mut Budget, places: &Places) -> String {
     let mut out = String::from("**Deprecated**");
     if let Some(since) = &deprecated.since {
