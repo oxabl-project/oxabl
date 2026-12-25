@@ -43,6 +43,35 @@ pub fn child_lists<'a>(
             list(parameters);
         }
         StatementKind::DefineEvent { parameters, .. } => list(parameters),
+        StatementKind::Property(_)
+        | StatementKind::If { .. }
+        | StatementKind::Case { .. }
+        | StatementKind::PreprocIf(_) => branch_lists(pools, statement, f),
+        StatementKind::On {
+            kind:
+                OnKind::UiEvent {
+                    action: OnAction::Block(block),
+                    ..
+                }
+                | OnKind::DbEvent {
+                    action: OnAction::Block(block),
+                    ..
+                },
+        } => f(from_ref(block)),
+        StatementKind::Label { body, .. } => f(from_ref(body)),
+        _ => {}
+    }
+}
+
+/// [`child_lists`] of a statement that holds more than one list.
+fn branch_lists<'a>(
+    pools: &'a AstPools,
+    statement: &'a Statement,
+    mut f: impl FnMut(&'a [StmtId]),
+) {
+    use std::slice::from_ref;
+    let mut list = |list: &StmtList| f(pools.stmts(*list));
+    match &statement.kind {
         StatementKind::Property(def) => {
             // The parser reads GET before SET, and the parameters of each precede its body.
             list(&def.set_body.unwrap_or_default());
@@ -81,18 +110,6 @@ pub fn child_lists<'a>(
             }
             list(&preproc.then_branch);
         }
-        StatementKind::On {
-            kind:
-                OnKind::UiEvent {
-                    action: OnAction::Block(block),
-                    ..
-                }
-                | OnKind::DbEvent {
-                    action: OnAction::Block(block),
-                    ..
-                },
-        } => f(from_ref(block)),
-        StatementKind::Label { body, .. } => f(from_ref(body)),
         _ => {}
     }
 }
