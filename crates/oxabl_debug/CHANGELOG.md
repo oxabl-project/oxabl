@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/oxabl-project/oxabl/compare/oxabl_debug-v0.3.0...oxabl_debug-v0.4.0) (2026-12-25)
+
+
+### Features
+
+* **debug:** launch a class method, and confirm include breakpoints only where the AVM stops ([#967](https://github.com/oxabl-project/oxabl/issues/967)) ([f18c050](https://github.com/oxabl-project/oxabl/commit/f18c0508985ff0314974797ba77bf1d1e7a66a96))
+
+
+### Bug Fixes
+
+* **debug:** end or keep the AVM as asked, and refresh parameter hints ([#966](https://github.com/oxabl-project/oxabl/issues/966)) ([882af4a](https://github.com/oxabl-project/oxabl/commit/882af4a84113e8be8b67587e3bfdcd41e0f4c604))
+
 ## [0.3.0](https://github.com/oxabl-project/oxabl/compare/oxabl_debug-v0.2.0...oxabl_debug-v0.3.0) (2026-12-03)
 
 

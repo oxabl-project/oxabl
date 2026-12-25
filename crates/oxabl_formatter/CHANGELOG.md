@@ -1,5 +1,41 @@
 # Changelog
 
+## [6.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.4...oxabl_formatter-v6.0.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* refactorings, test databases from .df files, builds keyed by the schema a unit uses, and faster checks ([#1002](https://github.com/oxabl-project/oxabl/issues/1002))
+
+### Features
+
+* **cli:** find unused code and stale r-code, and show the calls of a file ([#975](https://github.com/oxabl-project/oxabl/issues/975)) ([d1cd64b](https://github.com/oxabl-project/oxabl/commit/d1cd64bb80b8c3f944934ea81b88580a03cf3e86))
+* **formatter:** remove the space before a period, a comma and a block colon ([#965](https://github.com/oxabl-project/oxabl/issues/965)) ([c6247ff](https://github.com/oxabl-project/oxabl/commit/c6247fff83c02b9b05742d08f65fe22af89536d9))
+* **parser:** model OPEN QUERY, and publish without a third test run ([#992](https://github.com/oxabl-project/oxabl/issues/992)) ([5479bfe](https://github.com/oxabl-project/oxabl/commit/5479bfe907d6184652c33e241c0b0a88be111e59))
+* refactorings, test databases from .df files, builds keyed by the schema a unit uses, and faster checks ([#1002](https://github.com/oxabl-project/oxabl/issues/1002)) ([b665be3](https://github.com/oxabl-project/oxabl/commit/b665be318b66f0760fc6abc9a27a5558db3bbcf8))
+
+
+### Bug Fixes
+
+* **parser:** parse the key-value, STATUS, SEEK, PAGE and READKEY statements, and take literal words as literals ([#991](https://github.com/oxabl-project/oxabl/issues/991)) ([58162bf](https://github.com/oxabl-project/oxabl/commit/58162bfc51e9cc6b8e189e581c2207262c099bba))
+
+
+### Performance Improvements
+
+* take back the slowdown of the new rules, and compare benchmarks before a merge ([#978](https://github.com/oxabl-project/oxabl/issues/978)) ([d0a88c9](https://github.com/oxabl-project/oxabl/commit/d0a88c9879666405e983a37869e30c407bf1503e))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+    * oxabl_parser bumped from 9.0.0 to 10.0.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+
 ## [5.0.4](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.3...oxabl_formatter-v5.0.4) (2026-12-19)
 
 

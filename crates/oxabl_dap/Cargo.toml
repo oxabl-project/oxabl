@@ -1,18 +1,18 @@
 [package]
 name = "oxabl_dap"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "A Debug Adapter Protocol server for classic AVM sessions, on top of oxabl_debug"
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_dap"
 
 [dependencies]
-oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
-oxabl_debug = { path = "../oxabl_debug", version = "0.3.0" }
-oxabl_index = { path = "../oxabl_index", version = "11.0.0" }
-oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
-oxabl_sys = { path = "../oxabl_sys", version = "0.2.0" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "7.0.0" }
+oxabl_ast = { path = "../oxabl_ast", version = "10.0.0" }
+oxabl_debug = { path = "../oxabl_debug", version = "0.4.0" }
+oxabl_index = { path = "../oxabl_index", version = "12.0.0" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "12.0.0" }
+oxabl_sys = { path = "../oxabl_sys", version = "0.2.1" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "8.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
