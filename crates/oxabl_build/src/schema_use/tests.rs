@@ -409,6 +409,8 @@ fn a_comment_that_a_compile_may_read_keeps_its_words() {
         "/* {x.v} carrier */",
         "/* a ~*/ carrier /* b */",
         "/* a \\ carrier */",
+        "\n// a note\ncarrier",
+        "\n// a note\r\ncarrier",
         "\n// carrier \"",
         "\n// carrier */",
         "\n// a *~/ carrier",
@@ -422,6 +424,7 @@ fn a_comment_that_a_compile_may_read_keeps_its_words() {
         // A `//` comment is part of the value that a define gives a name.
         "&SCOPED-DEFINE x a // carrier",
         "&GLOBAL-DEFINE x a ~\n// carrier",
+        "&GLOBAL-DEFINE x a ~\r\n// carrier",
         "&SCOPED-DEFINE x a /* b\n */ // carrier",
         "&scop x a /* b\n */ /* c\n */ // carrier",
         // A `//` comment that the compiler reads inside a comment does not
@@ -434,6 +437,8 @@ fn a_comment_that_a_compile_may_read_keeps_its_words() {
         "/* /**/// carrier */",
         // The bracket can be the second byte of a character.
         "\u{e9}]/* carrier */",
+        // So can the `~`, and then the `{` opens a reference.
+        "\u{e9}~{x.v\n/* carrier */ }",
         // No end.
         "/* carrier",
         "/* /* */ carrier",
