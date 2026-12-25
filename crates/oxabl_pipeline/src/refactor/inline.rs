@@ -7,7 +7,7 @@ use oxabl_lexer::{Kind, Token};
 use oxabl_semantic::{SymbolId, SymbolKind};
 
 use super::extract::{overload_free, unwrapped};
-use super::place::{can_raise, is_call_free, movable, operands, raise_safe};
+use super::place::{can_raise, is_call_free, movable, operands};
 use super::types::declared_type;
 use super::unit::Unit;
 use super::{Stop, refused};
@@ -29,13 +29,12 @@ pub(super) fn inline(unit: &Unit<'_>, cursor: usize) -> Result<Vec<RangeEdit>, S
     let reads: Vec<ExprId> = refs.iter().copied().filter(|&e| e != target).collect();
     let has_call = !is_call_free(unit, value);
     movable(unit, assignment, value, has_call)?;
-    raise_safe(unit, value)?;
     let raises = can_raise(unit, value);
     let readers = readers(unit, assignment, &reads, has_call)?;
     if raises && reads.len() > 1 {
         return Err(refused(
-            "the value has a call, reads a field or an element, and the variable is read more \
-             than once",
+            "the value can raise an error (a call, a field, an element or arithmetic), and \
+             the variable is read more than once",
         ));
     }
     let places: Vec<(StmtId, ExprId)> = readers.iter().copied().zip(reads.clone()).collect();

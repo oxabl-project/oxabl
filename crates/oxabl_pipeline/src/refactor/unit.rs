@@ -197,27 +197,6 @@ impl<'u> Unit<'u> {
         &self.tokens[from..to.max(from)]
     }
 
-    /// Whether the file says that an error leaves the block. Without it, the
-    /// program can go on with the next statement after an error.
-    pub fn errors_leave(&self) -> bool {
-        let words: Vec<&str> = self
-            .tokens
-            .iter()
-            .filter(|t| t.kind != Kind::Comment)
-            .map(|t| &self.expanded.text[t.start as usize..t.end as usize])
-            .collect();
-        words.windows(6).any(|w| {
-            let directive = w[0].eq_ignore_ascii_case("routine-level")
-                || (w[0].len() >= 9 && "block-level".starts_with(&w[0].to_ascii_lowercase()));
-            directive
-                && w[1].eq_ignore_ascii_case("on")
-                && w[2].eq_ignore_ascii_case("error")
-                && w[3].eq_ignore_ascii_case("undo")
-                && w[4] == ","
-                && w[5].eq_ignore_ascii_case("throw")
-        })
-    }
-
     /// The file and the whole program are ones that a refactoring can read.
     pub fn whole(&self) -> Result<(), Stop> {
         if !self.program.errors.is_empty() || self.result.diagnostics().parse_recovered {

@@ -22,9 +22,9 @@ fn an_extracted_variable_inlines_back_to_the_text_it_came_from() {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        // The second form lets a value that can raise an error move.
-        let thrown = format!("BLOCK-LEVEL ON ERROR UNDO, THROW.\n{text}");
-        for source in [text, thrown] {
+        // The edits must also keep the line breaks of a Windows file.
+        let lf = text.replace("\r\n", "\n");
+        for source in [lf.replace('\n', "\r\n"), lf] {
             let spans = expressions(&source);
             // Each request analyses the file: a large file gives a sample.
             let step = spans.len().div_ceil(PER_FILE).max(1);
@@ -62,7 +62,7 @@ fn an_extracted_variable_inlines_back_to_the_text_it_came_from() {
             }
         }
     }
-    assert!(inlined >= 500, "{extracted} extracted, {inlined} inlined");
+    assert!(inlined >= 700, "{extracted} extracted, {inlined} inlined");
 }
 
 /// Each ABL file under the `tests/fixtures` of a crate.

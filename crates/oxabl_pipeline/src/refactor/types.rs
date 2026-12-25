@@ -1,6 +1,6 @@
 //! The type of the variable that holds a value: the table "Types" of the design.
 
-use oxabl_ast::{ExprId, ExpressionKind, Literal, StatementKind, StmtId};
+use oxabl_ast::{ExprId, ExpressionKind, StatementKind, StmtId};
 use oxabl_lexer::Kind;
 use oxabl_semantic::{PrimitiveTy, ResolvedType, SymbolFlags, SymbolKind};
 
@@ -16,7 +16,7 @@ pub(super) struct Declared {
     pub arithmetic: bool,
 }
 
-fn primitive(unit: &Unit<'_>, expr: ExprId) -> Option<PrimitiveTy> {
+pub(super) fn primitive(unit: &Unit<'_>, expr: ExprId) -> Option<PrimitiveTy> {
     let id = unit.program.pools.expr(expr).id;
     match unit.semantic.types.get(id) {
         Some(ResolvedType::Primitive(ty)) => Some(*ty),
@@ -97,6 +97,9 @@ fn is_leaf(unit: &Unit<'_>, expr: ExprId) -> bool {
     )
 }
 
+/// Whether `expr` has at most 10 decimal places. `OpenEdge` rounds a `DECIMAL`
+/// literal and the result of each operation to 10 places. What a function or a
+/// method gives is not known.
 fn keeps_ten_places(unit: &Unit<'_>, expr: ExprId) -> bool {
     use ExpressionKind as E;
     if matches!(
@@ -106,16 +109,12 @@ fn keeps_ten_places(unit: &Unit<'_>, expr: ExprId) -> bool {
         return true;
     }
     match &unit.program.pools.expr(expr).kind {
-        E::Literal(Literal::Decimal(_)) => {
-            let span = unit.expr_span(expr);
-            unit.expanded
-                .text
-                .get(span.start as usize..span.end as usize)
-                .and_then(|text| text.split_once('.'))
-                .is_none_or(|(_, places)| places.trim_end_matches(')').len() <= 10)
-        }
-        E::Identifier(_) | E::FieldAccess { .. } | E::ArrayAccess { .. } => true,
-        E::Add(a, b) | E::Minus(a, b) | E::IfThenElse(_, a, b) => {
+        E::Literal(_) | E::Identifier(_) | E::FieldAccess { .. } | E::ArrayAccess { .. } => true,
+        E::Add(a, b)
+        | E::Minus(a, b)
+        | E::Multiply(a, b)
+        | E::Divide(a, b)
+        | E::IfThenElse(_, a, b) => {
             keeps_ten_places(unit, *a) && keeps_ten_places(unit, *b)
         }
         E::Negate(a) => keeps_ten_places(unit, *a),

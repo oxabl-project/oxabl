@@ -199,22 +199,15 @@ macro_rules! vars {
     };
 }
 
-/// An error leaves the block, so a value that can raise one can move.
-macro_rules! thrown {
-    ($($text:tt)+) => {
-        concat!("BLOCK-LEVEL ON ERROR UNDO, THROW.\n", $($text)+)
-    };
-}
-
 /// A function that the fixtures call.
 macro_rules! function {
     ($($rest:literal),+) => {
-        thrown!(vars!(
+        vars!(
             "FUNCTION f RETURNS INTEGER (INPUT p AS INTEGER):\n",
             "    RETURN p.\n",
             "END FUNCTION.\n",
             $($rest),+
-        ))
+        )
     };
 }
 
@@ -400,9 +393,14 @@ fn extract_refuses_a_type_that_a_variable_would_change() {
     project.refuses(
         EXTRACT,
         &[
-            (vars!("d = «d * d».\n"), "decimal places"),
-            (vars!("d = «a / 3».\n"), "decimal places"),
-            (vars!("d = «1.00000000001».\n"), "decimal places"),
+            (
+                vars!("FUNCTION g RETURNS DECIMAL ():\n    RETURN 1.\nEND.\nd = «g()».\n"),
+                "decimal places",
+            ),
+            (
+                vars!("FUNCTION g RETURNS DECIMAL ():\n    RETURN 1.\nEND.\nd = «g() * 2».\n"),
+                "decimal places",
+            ),
             (vars!("x = «LENGTH(c)».\n"), "does not know a type"),
             (
                 vars!("DEFINE VARIABLE h AS HANDLE NO-UNDO.\nh = «h».\n"),
@@ -647,7 +645,7 @@ fn what_the_assignment_writes_to_has_no_call_that_the_value_could_change() {
 }
 
 #[test]
-fn a_field_of_the_schema_keeps_its_case_and_can_raise() {
+fn a_field_of_the_schema_keeps_its_case_and_its_name() {
     let schema = "ADD TABLE \"item\"\n  AREA \"Data\"\n\n\
                   ADD FIELD \"num\" OF \"item\" AS integer\n  ORDER 5\n\n\
                   ADD FIELD \"code\" OF \"item\" AS character\n  FORMAT \"x(8)\"\n  \
@@ -659,24 +657,17 @@ fn a_field_of_the_schema_keeps_its_case_and_can_raise() {
         EXTRACT,
         &[
             (
-                thrown!(vars!("FIND FIRST item.\nc = «item.code».\n")),
+                vars!("FIND FIRST item.\nc = «item.code».\n"),
                 "case-sensitive",
             ),
             // A `LIKE` variable has no type, so its case is never lost.
             (
-                thrown!(vars!(
-                    "DEFINE VARIABLE s LIKE item.code NO-UNDO.\n",
-                    "c = «s».\n"
-                )),
+                vars!("DEFINE VARIABLE s LIKE item.code NO-UNDO.\n", "c = «s».\n"),
                 "does not know a type",
-            ),
-            (
-                vars!("FIND FIRST item.\nx = «item.num».\n"),
-                "can raise an error",
             ),
         ],
     );
-    let read = thrown!(vars!("FIND FIRST item.\nx = «item.num».\n"));
+    let read = vars!("FIND FIRST item.\nx = «item.num».\n");
     assert!(project.ask(read, EXTRACT).edited.is_some());
     // A field has the first name, so the variable gets the next one.
     project.allows(
@@ -698,13 +689,13 @@ fn a_value_that_reads_a_longchar_is_not_copied() {
     project.refuses(
         EXTRACT,
         &[(
-            thrown!(vars!(
+            vars!(
                 "DEFINE VARIABLE l AS LONGCHAR NO-UNDO.\n",
                 "FUNCTION g RETURNS CHARACTER (INPUT p AS LONGCHAR):\n",
                 "    RETURN \"\".\n",
                 "END FUNCTION.\n",
                 "c = «g(l)».\n"
-            )),
+            ),
             "reads a `LONGCHAR`",
         )],
     );
@@ -717,11 +708,11 @@ fn a_statement_that_reads_an_accumulated_value_is_left_alone() {
     project.refuses(
         EXTRACT,
         &[(
-            thrown!(vars!(
+            vars!(
                 "DEFINE TEMP-TABLE tt FIELD n AS INTEGER.\n",
                 "FOR EACH tt:\n    ACCUMULATE d + 1.5 (TOTAL).\nEND.\n",
                 "d = ACCUM TOTAL («d + 1.5»).\n"
-            )),
+            ),
             "accumulated",
         )],
     );
@@ -1046,65 +1037,143 @@ fn inline_refuses_what_another_preprocessor_branch_or_name_changes() {
     );
 }
 
+/// An error always leaves the block, so no directive is needed.
 #[test]
-fn a_value_that_can_raise_moves_only_when_an_error_leaves_the_block() {
+fn a_value_that_can_raise_moves_to_the_line_before_its_statement() {
     let mut project = Project::new();
-    let goes_on = "the program could go on";
     macro_rules! reads {
         ($($rest:literal),+) => {
+            vars!("DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n", $($rest),+)
+        };
+    }
+    project.allows(
+        EXTRACT,
+        &[
+            (
+                reads!("x = «n[a]».\n"),
+                reads!(
+                    "DEFINE VARIABLE newVariable AS INTEGER NO-UNDO.\n",
+                    "newVariable = n[a].\n",
+                    "x = newVariable.\n"
+                ),
+            ),
+            (
+                vars!("x = «a MODULO x».\n"),
+                vars!(
+                    "DEFINE VARIABLE newVariable AS INT64 NO-UNDO.\n",
+                    "newVariable = a MODULO x.\n",
+                    "x = newVariable.\n"
+                ),
+            ),
+            // `DECIMAL` rounds to 10 places at each operation.
+            (
+                vars!("d = «d * d».\n"),
+                vars!(
+                    "DEFINE VARIABLE newVariable AS DECIMAL NO-UNDO.\n",
+                    "newVariable = d * d.\n",
+                    "d = newVariable.\n"
+                ),
+            ),
+            (
+                vars!("d = «a / 3» * 3.\n"),
+                vars!(
+                    "DEFINE VARIABLE newVariable AS DECIMAL NO-UNDO.\n",
+                    "newVariable = a / 3.\n",
+                    "d = newVariable * 3.\n"
+                ),
+            ),
+            (
+                vars!("b = d = «1.00000000001».\n"),
+                vars!(
+                    "DEFINE VARIABLE newVariable AS DECIMAL NO-UNDO.\n",
+                    "newVariable = 1.00000000001.\n",
+                    "b = d = newVariable.\n"
+                ),
+            ),
+        ],
+    );
+    project.allows(
+        INLINE,
+        &[
+            (
+                reads!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = n[a].\nx = «v.\n"),
+                reads!("x = n[a].\n"),
+            ),
+            (
+                vars!("DEFINE VARIABLE v AS DECIMAL NO-UNDO.\nv = d / 3.\nd = «v.\n"),
+                vars!("d = (d / 3).\n"),
+            ),
+        ],
+    );
+}
+
+/// An error of the value must come before each later assignment, so a value
+/// that can raise has one read with only declarations before it. `+`, `-` and
+/// `*` of two `INTEGER` names or literals cannot overflow an `INT64`.
+#[test]
+fn inline_keeps_the_place_of_an_error_that_arithmetic_can_raise() {
+    let mut project = Project::new();
+    macro_rules! value {
+        ($type:literal, $value:literal, $($rest:literal),+) => {
             vars!(
                 "DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n",
-                "DEFINE TEMP-TABLE tt NO-UNDO FIELD k AS INTEGER.\n",
+                "DEFINE VARIABLE v AS ", $type, " NO-UNDO.\n",
+                "v = ", $value, ".\n",
                 $($rest),+
             )
         };
     }
+    macro_rules! over {
+        ($type:literal, $value:literal) => {
+            (value!($type, $value, "b = TRUE.\nx = «v.\n"), "between")
+        };
+    }
     project.refuses(
-        EXTRACT,
+        INLINE,
         &[
-            (reads!("x = «n[a]».\n"), goes_on),
-            (vars!("x = «ASC(c)».\n"), "does not know a type"),
+            over!("INTEGER", "n[1]"),
+            over!("INT64", "a + a + a"),
+            over!("INT64", "a + x"),
+            over!("INT64", "a * 3000000000"),
+            over!("INT64", "a MODULO 2"),
+            over!("DECIMAL", "a / 2"),
+            over!("DECIMAL", "d + 1.5"),
             (
-                vars!("FUNCTION g RETURNS INTEGER ():\n    RETURN 1.\nEND.\nx = «g()».\n"),
-                goes_on,
+                value!("CHARACTER", "c + \"x\"", "b = TRUE.\nc = «v.\n"),
+                "between",
+            ),
+            over!("INT64", "-a"),
+            (
+                value!("LOGICAL", "a / 2 > 1", "b = TRUE.\nb = «v.\n"),
+                "between",
+            ),
+            (
+                value!("INT64", "a MODULO 2", "x = v.\nx = «v.\n"),
+                "read more than once",
             ),
         ],
     );
-    project.refuses(
-        INLINE,
-        &[(
-            reads!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = n[a].\nx = «v.\n"),
-            goes_on,
-        )],
-    );
-    project.allows(
-        EXTRACT,
-        &[(
-            thrown!(reads!("x = «n[a]».\n")),
-            thrown!(reads!(
-                "DEFINE VARIABLE newVariable AS INTEGER NO-UNDO.\n",
-                "newVariable = n[a].\n",
-                "x = newVariable.\n"
-            )),
-        )],
-    );
+    macro_rules! kept {
+        ($value:literal, $inlined:literal) => {
+            (
+                value!("INT64", $value, "b = TRUE.\nx = «v.\nx = v.\n"),
+                vars!(
+                    "DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n",
+                    "b = TRUE.\nx = ",
+                    $inlined,
+                    ".\nx = ",
+                    $inlined,
+                    ".\n"
+                ),
+            )
+        };
+    }
     project.allows(
         INLINE,
-        &[(
-            thrown!(reads!(
-                "DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = n[a].\nx = «v.\n"
-            )),
-            thrown!(reads!("x = n[a].\n")),
-        )],
-    );
-    // A value that can raise does not move over another assignment.
-    project.refuses(
-        INLINE,
-        &[(
-            thrown!(reads!(
-                "DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = n[1].\nb = TRUE.\nx = «v.\n"
-            )),
-            "between",
-        )],
+        &[
+            kept!("a + 1", "(a + 1)"),
+            kept!("a - a", "(a - a)"),
+            kept!("2147483647 * a", "(2147483647 * a)"),
+        ],
     );
 }
