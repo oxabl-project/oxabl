@@ -183,6 +183,10 @@ crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
 crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
 crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
 
+# loader.rs: only a test of another crate (`schema_load_alloc` of oxabl_bench) counts the bytes that tell these apart
+crates/oxabl_schema/src/loader.rs: replace + with * in merge_field
+crates/oxabl_schema/src/loader.rs: replace grow_for_run with ()
+
 # loader.rs: unkilled: needs a file that names a table before its ADD TABLE and declares it again; no input found
 crates/oxabl_schema/src/loader.rs: replace && with || in Touch::merge
 crates/oxabl_schema/src/loader.rs: replace < with <= in Touch::merge
