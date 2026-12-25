@@ -1,8 +1,9 @@
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { runCommand, screenshot, waitForLanguage } from "../lib/editor.mjs";
 import { stopDaemons } from "../lib/daemon.mjs";
-import { startFakeDocs } from "../lib/fake-docs.mjs";
+import { startFakeDocs, stripedPng } from "../lib/fake-docs.mjs";
 import { startFakeGitHub } from "../lib/fake-github.mjs";
 import { check, sleep, waitFor } from "../lib/report.mjs";
 import { installVsix, launch, makeProfile } from "../lib/vscode.mjs";
@@ -24,6 +25,26 @@ const MAIN = [
 ].join("\n");
 
 const REF = "openedge-abl-reference-128";
+/** A server that no page of the site is on: the view must ask it for nothing. */
+async function startTrap() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    res.writeHead(200, { "content-type": "image/png" }).end(stripedPng(4, 4));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))),
+  };
+}
+
+/** The images that the class page names: one of the site, one of another server, one that the site redirects there. */
+const classImages = (trap) =>
+  `<p><img src="https://docs-be.progress.com/bundle/${REF}/page/shot.png?_LANG=enus" alt="A shot"></p>` +
+  `<p><img src="${trap}/bundle/${REF}/page/trap.png" alt="Elsewhere"></p>` +
+  `<p><img src="away.png" alt="Redirected"></p>`;
 const PAGES = {
   [`${REF}/SUBSTRING-function.html`]: "SUBSTRING function",
   [`${REF}/NAME-attribute.html`]: "NAME attribute",
@@ -112,6 +133,84 @@ function lineCol(text, needle, into = 1) {
   return { line: before.split("\n").length, col: at - before.lastIndexOf("\n") + into };
 }
 
+/** The files of the image cache in the profile. */
+function cachedImages(profile) {
+  return fs
+    .readdirSync(profile.userData, { recursive: true })
+    .filter((file) => file.endsWith(".img"))
+    .map((file) => path.join(profile.userData, file));
+}
+
+/** Change settings of the window as a person does in `settings.json`. */
+function changeSettings(profile, changes) {
+  const file = path.join(profile.userData, "User", "settings.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...changes }, null, 2));
+}
+
+const naturalWidths = (frame) => frame.locator("main#ox-page .ox-image img").evaluateAll((images) => images.map((i) => i.naturalWidth));
+
+/** The images of the class page in the webview: shown, refused, enlarged, re-encoded, and turned off. */
+async function checkImages(name, page, frame, profile, { imageRequests, trap }) {
+  const notes = () => frame.locator("main#ox-page .ox-image-note:visible").allTextContents();
+  const shown = await until("the image", async () => (await naturalWidths(frame)).includes(64), 30_000);
+  check(`${name}: the image of the page is shown`, shown, `natural widths: ${(await naturalWidths(frame)).join(" ")}`);
+  // The third is the `<img src="x">` of the class page.
+  await until("the notes of the refused images", async () => (await notes()).filter((t) => t.includes("does not load")).length === 3, 30_000);
+  const texts = await notes();
+  check(
+    `${name}: an image of another server and a redirect to one say why, with their alternative text`,
+    texts.some((t) => t.startsWith("Elsewhere (")) && texts.some((t) => t.startsWith("Redirected (")),
+    texts.join(" | "),
+  );
+  check(
+    `${name}: the images of the page are asked for once, from the documentation site`,
+    imageRequests().sort().join(" ") === [`/bundle/${REF}/page/away.png?_LANG=enus`, `/bundle/${REF}/page/shot.png?_LANG=enus`].join(" "),
+    imageRequests().join(" | "),
+  );
+  check(`${name}: no request goes to another server`, trap.requests.length === 0, trap.requests.join(" | "));
+  const addresses = await frame.locator("img").evaluateAll((images) => images.map((i) => i.getAttribute("src")).filter(Boolean));
+  check(`${name}: every image of the webview is a data URL`, addresses.every((a) => a.startsWith("data:")), addresses.join(" | ").slice(0, 200));
+
+  const webp = () => cachedImages(profile).filter((file) => fs.readFileSync(file, "latin1").startsWith("{") && fs.readFileSync(file, "latin1").includes('"type":"image/webp"'));
+  const encoded = await until("the re-encoded image", async () => webp().length === 1, 30_000);
+  check(`${name}: the image is kept re-encoded as WebP`, encoded, cachedImages(profile).map((f) => fs.readFileSync(f, "latin1").split("\n")[0]).join(" | "));
+
+  const zoom = frame.locator("main#ox-page .ox-zoom").first();
+  const dialog = frame.locator("#ox-zoomed");
+  await zoom.click();
+  const large = await until("the large image", async () => (await dialog.locator("img").evaluate((i) => i.naturalWidth)) === 64 && (await dialog.isVisible()), 10_000);
+  check(`${name}: a click opens the image large`, large);
+  await dialog.locator("img").click();
+  check(`${name}: a click closes the large image`, await until("closed", async () => !(await dialog.isVisible()), 10_000));
+  await zoom.focus();
+  await page.keyboard.press("Enter");
+  check(`${name}: Enter on the image opens it large`, await until("open", async () => dialog.isVisible(), 10_000));
+  await screenshot(page, `${name}-image-large`);
+  await page.keyboard.press("Escape");
+  check(`${name}: Escape closes it`, await until("closed", async () => !(await dialog.isVisible()), 10_000));
+  check(`${name}: the focus goes back to the image`, await zoom.evaluate((b) => document.activeElement === b));
+
+  changeSettings(profile, { "workbench.colorTheme": "Default High Contrast" });
+  const contrast = () => zoom.evaluate((b) => getComputedStyle(b).borderTopColor);
+  const bordered = await until("the high contrast border", async () => !["rgba(0, 0, 0, 0)", "transparent"].includes(await contrast()), 30_000);
+  check(`${name}: a high contrast theme shows the border of an image`, bordered, await contrast());
+  await screenshot(page, `${name}-images-high-contrast`);
+
+  const asked = imageRequests().length;
+  changeSettings(profile, { "oxabl.docs.images": false });
+  let after;
+  const off = await until(
+    "the page with images off",
+    async () => (after = await pageFrame(page)) !== undefined && (await after.locator(".ox-image-note", { hasText: "turned off" }).count()) === 4,
+    30_000,
+  );
+  check(`${name}: with the setting off the page shows no image`, off && (await naturalWidths(after)).length === 0);
+  check(`${name}: with the setting off no image is asked for`, imageRequests().length === asked, imageRequests().slice(asked).join(" | "));
+  changeSettings(profile, { "oxabl.docs.images": true });
+  const back = await until("the images again", async () => (after = await pageFrame(page)) !== undefined && (await naturalWidths(after)).includes(64), 30_000);
+  check(`${name}: with the setting on again the saved image shows`, back);
+}
+
 export async function docsView(ctx) {
   const name = "docs-view";
   const oxabl = process.env.OXABL_E2E_OXABL;
@@ -137,7 +236,17 @@ export async function docsView(ctx) {
   }
   installVsix(ctx.exe, profile, ctx.vsix);
   const server = await startFakeGitHub();
-  const docs = await startFakeDocs({ pages: PAGES, tocs: TOCS });
+  const trap = await startTrap();
+  const classKey = `${REF}/Progress.Lang.Object-class.html`;
+  const docs = await startFakeDocs({
+    pages: { ...PAGES, [classKey]: { html: PAGES[classKey].html + classImages(trap.url) } },
+    tocs: TOCS,
+    images: {
+      [`${REF}/shot.png`]: stripedPng(64, 48),
+      [`${REF}/away.png`]: { location: `${trap.url}/away.png` },
+    },
+  });
+  const imageRequests = () => docs.requests.filter((u) => u.includes(".png"));
   const vs = await launch(ctx.exe, profile, {
     open: ["src/main.p"],
     env: { OXABL_UPDATE_API_URL: server.url, OXABL_DOCS_API_URL: docs.url, XDG_RUNTIME_DIR: runtimeDir },
@@ -203,6 +312,8 @@ export async function docsView(ctx) {
         (await frame.evaluate(() => [...document.scripts].some((s) => s.textContent.includes("__pageScriptRan")))) === false,
       );
       check(`${name}: the page text has no event handler and no script link`, (await frame.locator("[onerror], [onclick], a[href^='javascript']").count()) === 0);
+      await checkImages(name, page, frame, profile, { imageRequests, trap });
+      frame = await pageFrame(page);
       const before = pageRequests().length;
       await frame.locator("main#ox-page a", { hasText: "Equals" }).click();
       const followed = await until("the linked page", async () => pageRequests().slice(before).includes(`/bundle/${REF}/page/Equals-method.html`), 30_000);
@@ -247,6 +358,7 @@ export async function docsView(ctx) {
     await sleep(1500);
     await stopDaemons(name, runtimeDir);
     await docs.close();
+    await trap.close();
     await server.close();
   }
 }

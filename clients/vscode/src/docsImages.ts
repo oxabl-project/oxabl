@@ -204,7 +204,7 @@ const NOTES: Record<ImageFailure, string> = {
   failed: "This image could not be loaded.",
   "too-large": "This image is too large to show.",
   unsupported: "This image has a type that the view does not show.",
-  refused: "This image is not from the documentation site.",
+  refused: "This image has an address that the view does not load.",
   "over-page-limit": "This page has too many images to show them all.",
 };
 

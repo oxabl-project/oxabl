@@ -144,7 +144,7 @@ An image from a page is untrusted input. The shown types are GIF, PNG, JPEG and 
 
 ### What the person sees
 
-The page shows at once. Each image is a box with its alternative text, of the size that `width` and `height` of the page give, when they give one. The images come in one by one. A box that gets no image keeps the alternative text and says why: it is offline, it could not be loaded, it is too large, its type is not shown, its address is not the documentation site's, the page has too many images, or the images are turned off. **Website** in the bar opens the page on the site.
+The page shows at once. Each image is a box with its alternative text, of the size that `width` and `height` of the page give, when they give one. The images come in one by one. A box that gets no image keeps the alternative text and says why: it is offline, it could not be loaded, it is too large, its type is not shown, the view does not load its address, the page has too many images, or the images are turned off. **Website** in the bar opens the page on the site.
 
 Closing the panel and opening another page stop the requests: the ones that wait are never sent, and the ones that run are cut.
 
@@ -171,8 +171,9 @@ An image is a file `<bundle>/images/<SHA-256 of bundle and name>` below the cach
 ## Tests
 
 - `clients/vscode/src/docs*.test.ts` run against a local stub server (`docsStub.ts`, synthetic pages): the tree, a page, the cache (a second open sends no request, also from a new service), the age limit, offline with and without a cached page, a page the version lacks, the request headers, no request from the cache readers (also for the hover description, with the cache filled by the stub and a count of requests), the cache size limit, a damaged answer, a damaged cached table, a cache that cannot be written, a long page name, the choice of a version, the offers for a missing page, the search (typos, prefixes, numbers, the bound on the work of a query), and the sanitizer with a hostile page and a random-text sweep.
+- `clients/vscode/src/docsImages.test.ts` runs the images against the stub with synthetic images: the types and the request headers, one request for one image, the cache (age limit, offline, a damaged entry, the size limit), the setting off, each answer that is not an image to show, the addresses that are not asked, redirects, the limits of a page, a cancel, and the checks of a re-encoded image.
 - `crates/oxabl/tests/lsp_tests/doc_entry_lsp.rs` asks `oxabl/docEntry` of a real `oxabl lsp` for each kind of name, and for names that must give no page (a member of the workspace's class, or of a class that is not found, with the name of a handle attribute).
-- The scenario `docs-view` of `clients/vscode/test/e2e` runs the command in a real VS Code against a fake API: the right pages are asked for, a second open sends no request, and the page's script does not run.
+- The scenario `docs-view` of `clients/vscode/test/e2e` runs the command in a real VS Code against a fake API: the right pages are asked for, a second open sends no request, and the page's script does not run. It also checks that an image of the page shows in the webview as a `data:` URL, that no request goes to another server, that the image is kept re-encoded, the large view with mouse and keyboard, a high contrast theme, and the setting off.
 
 ## Not in this change
 
