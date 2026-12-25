@@ -74,6 +74,8 @@ CLASS app.Shape:
 
     /** Builds a shape. */
     CONSTRUCTOR PUBLIC Shape():
+        DEFINE VARIABLE hAny AS HANDLE NO-UNDO.
+        hAny:NotKnown(1).
     END CONSTRUCTOR.
 
     /** Gives the area.
@@ -130,6 +132,14 @@ impl Workspace {
     /// text of `name`.
     #[track_caller]
     fn hover(&mut self, name: &str, text: &str, needle: &str, nth: usize) -> String {
+        let answer = self.hover_answer(name, text, needle, nth);
+        answer["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no hover on `{needle}`: {answer}"))
+            .to_string()
+    }
+
+    fn hover_answer(&mut self, name: &str, text: &str, needle: &str, nth: usize) -> Value {
         let at = text
             .match_indices(needle)
             .nth(nth)
@@ -141,17 +151,13 @@ impl Workspace {
             "line": text[..at].matches('\n').count(),
             "character": text[start..at].encode_utf16().count(),
         });
-        let answer = self.session.request(
+        self.session.request(
             "textDocument/hover",
             json!({
                 "textDocument": {"uri": file_uri(&self.root.join(name))},
                 "position": position,
             }),
-        );
-        answer["result"]["contents"]["value"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no hover on `{needle}`: {answer}"))
-            .to_string()
+        )
     }
 }
 
@@ -286,6 +292,11 @@ fn a_class_its_members_and_an_enum_show_their_comments() {
         let hover = ws.hover("app/Shape.cls", SHAPE, needle, nth);
         assert_says(&hover, needle, &[said]);
     }
+    let call = ws.hover_answer("app/Shape.cls", SHAPE, "NotKnown(", 0);
+    assert!(
+        !call.to_string().contains("CONSTRUCTOR"),
+        "a call in the body is not the constructor: {call}"
+    );
     ws.open("app/Color.cls", COLOR);
     for (needle, said) in [
         ("app.Color", "The colors of a shape."),

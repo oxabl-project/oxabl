@@ -252,13 +252,16 @@ impl Navigation<'_, '_> {
             })
         });
         if let Some(constructor) = constructor {
-            // The name of a constructor is the word before its parameters.
-            let next = parsed
+            // Its name is the word before its parameters, the first list of the
+            // statement. A later word before a list is a call in its body.
+            let name = parsed
                 .tokens
                 .iter()
-                .skip_while(|t| t.start < word.end)
-                .find(|t| t.kind != Kind::Comment)?;
-            if next.kind == Kind::LeftParen {
+                .filter(|t| t.kind != Kind::Comment)
+                .skip_while(|t| t.start < constructor.span.start)
+                .take_while(|t| t.kind != Kind::LeftParen)
+                .last()?;
+            if name.start == word.start {
                 let at = VirtualSpan::new(constructor.span.start, constructor.span.start);
                 return Some((code(&source.signature(constructor)?), at));
             }
@@ -372,7 +375,8 @@ impl Navigation<'_, '_> {
         self.symbol_subject(sym)
     }
 
-    /// The routine a site names, as [`Self::site_hover`] reads the site.
+    /// Where the doc of what a site names is, as [`Self::site_hover`] reads the
+    /// site.
     pub(super) fn site_doc(&self, target: &SiteTarget, span: VirtualSpan) -> Option<DocSubject> {
         let references = &self.model.semantic.references;
         let resolved = |resolution: &Resolution| match resolution {
@@ -430,6 +434,7 @@ impl Navigation<'_, '_> {
             .then_some(DocSubject::Local(symbol.name_span))
     }
 
+    /// The routine a site names, as [`Self::site_hover`] reads the site.
     fn site_routine(&self, target: &SiteTarget, span: VirtualSpan) -> Option<Routine> {
         let references = &self.model.semantic.references;
         match target {
