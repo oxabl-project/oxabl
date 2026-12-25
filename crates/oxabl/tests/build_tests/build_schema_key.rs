@@ -481,6 +481,57 @@ fn a_schema_file_that_does_not_load_whole_holds_the_whole_schema() {
 }
 
 #[test]
+fn a_database_with_no_file_beside_two_with_one_holds_the_whole_schema() {
+    let others = ["stock", "audit"]
+        .map(|ldb| json!({ "ldb": ldb, "schema": [["db", "_db-type=PROGRESS"]] }));
+    let files = "[workspace.schema]\nfiles = [\"schema/ledger.df\", \"schema/stock.df\"]";
+    let workspace = workspace(files, &UNITS);
+    workspace.write("schema/stock.df", "ADD TABLE \"bin\"\n\n");
+    workspace.preprocessor("databases = [\"ledger\", \"stock\", \"audit\"]");
+
+    let (compiled, reason) = after_an_unused_table(&workspace, json!({}), &others);
+
+    assert_eq!(compiled, ALL);
+    let reason = reason.unwrap_or_default();
+    assert!(reason.contains("the database audit"), "{reason}");
+}
+
+#[test]
+fn a_schema_file_that_is_not_there_holds_the_whole_schema() {
+    let files = "[workspace.schema]\nfiles = [\"schema/ledger.df\", \"schema/gone.df\"]";
+    let workspace = workspace(files, &UNITS);
+    workspace.databases(&["ledger"]);
+
+    let (compiled, reason) = after_an_unused_table(&workspace, json!({}), &[]);
+
+    assert_eq!(compiled, ALL);
+    let reason = reason.unwrap_or_default();
+    assert!(reason.contains("gone.df"), "{reason}");
+}
+
+/// The files of the only database can have any name, and one can declare a table
+/// again.
+#[test]
+fn files_of_other_names_and_a_second_declaration_keep_the_part() {
+    let files = "[workspace.schema]\nfiles = [\"schema/one.df\", \"schema/two.df\"]";
+    let workspace = workspace(files, &UNITS);
+    workspace.databases(&["ledger"]);
+    let mut schema = Schema::start();
+    let apply = |schema: &Schema| {
+        workspace.write("schema/one.df", &schema.df());
+        workspace.write("schema/two.df", &schema.df());
+        schema.apply(&workspace);
+    };
+    apply(&schema);
+    workspace.build().succeeded();
+    schema.field("history", "stamp");
+    apply(&schema);
+
+    assert_eq!(workspace.plan().get("schema_key_reason"), None);
+    assert_eq!(compiled(&workspace), NOTHING);
+}
+
+#[test]
 fn a_name_that_is_not_ascii_holds_the_whole_schema() {
     let workspace = workspace(DF, &UNITS);
     let mut schema = Schema::start();
