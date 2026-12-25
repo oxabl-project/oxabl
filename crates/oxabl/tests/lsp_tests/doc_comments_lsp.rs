@@ -930,3 +930,182 @@ fn a_resolved_item_of_a_plain_text_client_is_plain_text() {
     assert!(doc.contains("Deprecated. 3.0 Use Sum."), "{doc}");
     assert!(!doc.contains("```") && !doc.contains("**"), "{doc}");
 }
+
+impl Workspace {
+    /// The signature help at the end of `text`, which is what `name` holds
+    /// now.
+    #[track_caller]
+    fn signatures(&mut self, name: &str, text: &str) -> Vec<Value> {
+        let line = text.matches('\n').count();
+        let character = text
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .encode_utf16()
+            .count();
+        let answer = self.session.request(
+            "textDocument/signatureHelp",
+            json!({
+                "textDocument": {"uri": file_uri(&self.root.join(name))},
+                "position": {"line": line, "character": character},
+            }),
+        );
+        answer["result"]["signatures"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no signatures after {text:?}: {answer}"))
+            .clone()
+    }
+}
+
+/// The text of the documentation of `value`, or the empty text.
+fn docs(value: &Value) -> &str {
+    value["documentation"]["value"].as_str().unwrap_or("")
+}
+
+const CALLS: &str = "/** Adds up.\n    @param piB The second number. */\n\
+    FUNCTION AddUp RETURNS INTEGER (\n    \
+    INPUT piA AS INTEGER, /* The first number. */\n    INPUT piB AS INTEGER):\n    \
+    RETURN piA + piB.\nEND FUNCTION.\n\n/** Sweeps.\n    @param pcRoom The room. */\n\
+    PROCEDURE Sweep:\n    DEFINE INPUT PARAMETER pcRoom AS CHARACTER NO-UNDO.\n\
+    END PROCEDURE.\n\nDEFINE VARIABLE oShape AS app.Shape NO-UNDO.\n\
+    DEFINE VARIABLE oBox AS app.Box NO-UNDO.\n\
+    DEFINE VARIABLE hLib AS HANDLE NO-UNDO.\nRUN util/lib.p PERSISTENT SET hLib.\n";
+
+const GREET: &str = "/* Says hello. */\n\nDEFINE INPUT PARAMETER pcWho AS CHARACTER NO-UNDO. \
+    // Who to greet.\nMESSAGE pcWho.\n";
+
+const LIB: &str = "PROCEDURE Wave:\n    /* Waves a hand. */\n    \
+    DEFINE INPUT PARAMETER piTimes AS INTEGER NO-UNDO. // How often.\nEND PROCEDURE.\n";
+
+const BOX: &str = "CLASS app.Box INHERITS app.Shape:\n    \
+    METHOD PUBLIC OVERRIDE DECIMAL Area(INPUT pdScale AS DECIMAL):\n        \
+    RETURN 1.\n    END METHOD.\nEND CLASS.\n";
+
+const TOOL: &str = "CLASS app.Tool:\n    /** Makes a plain one. */\n    \
+    CONSTRUCTOR PUBLIC Tool():\n    END CONSTRUCTOR.\n\n    /** Makes one of a size. */\n    \
+    CONSTRUCTOR PUBLIC Tool(INPUT piSize AS INTEGER):\n    END CONSTRUCTOR.\n\n    \
+    /** Cuts a number. */\n    METHOD PUBLIC VOID Cut(INPUT piAt AS INTEGER):\n    \
+    END METHOD.\n\n    /** Cuts a text. */\n    \
+    METHOD PUBLIC VOID Cut(INPUT pcAt AS CHARACTER):\n    END METHOD.\nEND CLASS.\n";
+
+fn calls(capabilities: Value) -> Workspace {
+    let mut ws = Workspace::with(
+        &[
+            ("calls.p", CALLS),
+            ("app/Shape.cls", SHAPE),
+            ("app/Box.cls", BOX),
+            ("app/Tool.cls", TOOL),
+            ("greet.p", GREET),
+            ("util/lib.p", LIB),
+        ],
+        capabilities,
+    );
+    ws.open("calls.p", CALLS);
+    ws
+}
+
+/// The call cases: the text after [`CALLS`], what the doc of the signature
+/// says and what that of the last parameter says.
+const CALLED: [(&str, &str, &str); 6] = [
+    ("MESSAGE AddUp(1, ", "Adds up.", "The second number."),
+    ("MESSAGE AddUp(", "Adds up.", "The second number."),
+    ("RUN Sweep(", "Sweeps.", "The room."),
+    ("RUN greet.p(", "Says hello.", "Who to greet."),
+    ("RUN Wave IN hLib (", "Waves a hand.", "How often."),
+    ("oBox:Area(", "From `app.Shape`", "The scale to use."),
+];
+
+#[test]
+fn signature_help_shows_the_doc_of_the_routine_and_of_each_parameter() {
+    let mut ws = calls(json!({}));
+    let shape = [("oShape:Area(", "Gives the area.", "The scale to use.")];
+    for (typed, said, parameter) in CALLED.into_iter().chain(shape) {
+        let text = format!("{CALLS}{typed}");
+        ws.change("calls.p", &text);
+        let signatures = ws.signatures("calls.p", &text);
+        assert_eq!(signatures.len(), 1, "{typed}: {signatures:?}");
+        let signature = &signatures[0];
+        assert!(docs(signature).contains(said), "{typed}: {signature}");
+        let last = signature["parameters"].as_array().unwrap().last().unwrap();
+        assert!(docs(last).contains(parameter), "{typed}: {signature}");
+    }
+    let text = format!("{CALLS}MESSAGE AddUp(");
+    ws.change("calls.p", &text);
+    let signatures = ws.signatures("calls.p", &text);
+    let first = &signatures[0]["parameters"][0];
+    assert!(docs(first).contains("The first number."), "{first}");
+}
+
+#[test]
+fn each_overload_shows_its_own_doc() {
+    let mut ws = calls(json!({}));
+    for (typed, wanted) in [
+        (
+            "DEFINE VARIABLE o AS app.Tool NO-UNDO.\no = NEW app.Tool(",
+            [
+                ("Tool()", "Makes a plain one."),
+                ("piSize", "Makes one of a size."),
+            ],
+        ),
+        (
+            "DEFINE VARIABLE o AS app.Tool NO-UNDO.\no:Cut(",
+            [("piAt", "Cuts a number."), ("pcAt", "Cuts a text.")],
+        ),
+    ] {
+        let text = format!("{CALLS}{typed}");
+        ws.change("calls.p", &text);
+        let signatures = ws.signatures("calls.p", &text);
+        assert_eq!(signatures.len(), 2, "{typed}: {signatures:?}");
+        for (label, said) in wanted {
+            let signature = signatures
+                .iter()
+                .find(|s| s["label"].as_str().is_some_and(|l| l.contains(label)))
+                .unwrap_or_else(|| panic!("no `{label}`: {signatures:?}"));
+            assert!(docs(signature).contains(said), "{typed}: {signature}");
+        }
+    }
+}
+
+#[test]
+fn a_signature_of_a_plain_text_client_is_plain_text() {
+    let mut ws = calls(json!({"textDocument": {"signatureHelp":
+        {"signatureInformation": {"documentationFormat": ["plaintext"]}}}}));
+    let text = format!("{CALLS}oBox:Area(");
+    ws.change("calls.p", &text);
+    let signatures = ws.signatures("calls.p", &text);
+    for value in [&signatures[0], &signatures[0]["parameters"][0]] {
+        assert_eq!(value["documentation"]["kind"], "plaintext", "{value}");
+        assert!(!docs(value).contains(['`', '*']), "{value}");
+    }
+}
+
+const OWN: &str = "CLASS app.Own:\n    /** Starts empty. */\n    CONSTRUCTOR PUBLIC Own():\n    \
+    END CONSTRUCTOR.\n\n    /** Starts full.\n        @param piN How full. */\n    \
+    CONSTRUCTOR PUBLIC Own(INPUT piN AS INTEGER):\n    END CONSTRUCTOR.\n\n    \
+    /** Puts one.\n        @param piN The thing. */\n    \
+    METHOD PUBLIC VOID Put(INPUT piN AS INTEGER):\n    END METHOD.\n\n    \
+    METHOD PUBLIC VOID Go():\n        ";
+
+#[test]
+fn a_call_inside_the_class_shows_the_docs_of_its_own_members() {
+    let mut ws = Workspace::new(&[]);
+    ws.open("app/Own.cls", OWN);
+    for (typed, label, said) in [
+        ("Put(", "Put(", "Puts one."),
+        ("NEW app.Own(", "piN", "Starts full."),
+        ("NEW app.Own(", "Own()", "Starts empty."),
+    ] {
+        let text = format!("{OWN}{typed}");
+        ws.change("app/Own.cls", &text);
+        let signatures = ws.signatures("app/Own.cls", &text);
+        let signature = signatures
+            .iter()
+            .find(|s| s["label"].as_str().is_some_and(|l| l.contains(label)))
+            .unwrap_or_else(|| panic!("no `{label}`: {signatures:?}"));
+        assert!(docs(signature).contains(said), "{typed}: {signature}");
+        if said == "Starts full." {
+            let parameter = &signature["parameters"][0];
+            assert!(docs(parameter).contains("How full."), "{signature}");
+        }
+    }
+}

@@ -46,6 +46,7 @@ mod declarations;
 mod doc_inherit;
 mod doc_items;
 mod doc_links;
+mod doc_signature;
 pub(crate) use doc_links::Places;
 mod doc_entry;
 pub(crate) use doc_entry::class_page_url;
@@ -59,6 +60,7 @@ pub use doc_entry::{
     DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind, member_doc_entry,
 };
 pub use doc_items::ItemDoc;
+pub use doc_signature::SignatureDocAt;
 pub use hover::Hover;
 pub use semantic::{SemanticKind, SemanticModifiers, SemanticToken};
 pub use signature::{

@@ -50,6 +50,12 @@ A member with no doc of its own shows that of a supertype, as on hover ("Where a
 
 An item is marked as deprecated on resolve only: a mark in the list would read a comment for each of up to 200 items, from as many files. The mark is the tag `Deprecated`, or the `deprecated` property for a client with no tag support. A name with more than one declaration is marked only when each of them is deprecated.
 
+## Signature help
+
+Each signature adds the doc of its routine after the text that it has, for a routine that a file declares: a function, a method, a constructor, an internal procedure and the program of a `RUN`. A built-in keeps what it has. Each parameter shows its own comment or the `@param` of its routine, else the `@param` of the doc that the routine shows, which can be that of a supertype. An include in a parameter list has no doc.
+
+The docs are read after the signatures are built, by a call that only the daemon makes. So inlay hints read no comment and the browser bundle does not hold the reader. Of the methods or constructors of one name in another file, a signature takes the doc of the one whose signature reads the same. A client that does not list `markdown` in `signatureInformation.documentationFormat` gets plain text.
+
 ## Deprecation
 
 `@deprecated` and `@Deprecated` are read as `api-model.md` says.

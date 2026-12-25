@@ -1476,8 +1476,8 @@ struct Negotiated {
     outline: outline_includes::Settings,
     /// Whether the client takes `DocumentSymbol[]` rather than a flat list.
     hierarchical_symbols: bool,
-    /// Whether the client shows the text of a hover only as it is.
-    hover_plain: bool,
+    /// What the client shows only as plain text.
+    plain: navigation::PlainText,
     /// Whether the client takes `textDocument/inactiveRegions`.
     inactive_regions: bool,
     /// Whether the client takes `relatedInformation` on a diagnostic.
@@ -1578,6 +1578,14 @@ fn finish_handshake(
         .and_then(|c| c.hover.as_ref())
         .and_then(|c| c.content_format.as_ref())
         .is_some_and(|formats| !formats.contains(&lsp_types::MarkupKind::Markdown));
+    let signature_docs_plain = init
+        .capabilities
+        .text_document
+        .as_ref()
+        .and_then(|c| c.signature_help.as_ref())
+        .and_then(|c| c.signature_information.as_ref())
+        .and_then(|c| c.documentation_format.as_ref())
+        .is_some_and(|formats| !formats.contains(&lsp_types::MarkupKind::Markdown));
     let related_information = init
         .capabilities
         .text_document
@@ -1666,7 +1674,10 @@ fn finish_handshake(
             semantic,
             outline: outline_includes::Settings::from_init(init.initialization_options.as_ref()),
             hierarchical_symbols,
-            hover_plain,
+            plain: navigation::PlainText {
+                hover: hover_plain,
+                signature: signature_docs_plain,
+            },
             inactive_regions,
             related_information,
             code_action_literals,
@@ -1949,7 +1960,7 @@ impl<'c> Server<'c> {
             semantic,
             outline,
             hierarchical_symbols,
-            hover_plain,
+            plain,
             inactive_regions,
             related_information,
             code_action_literals,
@@ -2002,7 +2013,7 @@ impl<'c> Server<'c> {
             highlight_turns: navigation::HighlightTurns::default(),
             context_events,
             context_results,
-            hovers: navigation::HoverGate::new(hover_plain),
+            hovers: navigation::HoverGate::new(plain),
             completion,
             completions: completion::Gates::default(),
             references: references::InFlight::default(),
@@ -3643,7 +3654,7 @@ mod tests {
                 semantic: semantic_tokens::Options::from_client(&Default::default(), None),
                 outline: outline_includes::Settings::default(),
                 hierarchical_symbols: false,
-                hover_plain: false,
+                plain: navigation::PlainText::default(),
                 inactive_regions: false,
                 related_information: false,
                 code_action_literals: false,

@@ -2176,6 +2176,9 @@ fn navigate(
             NavigationQuery::SignatureHelp { file, offset } => {
                 let file = unit.spelled(file);
                 answer.signature_help = unit.navigation.signature_help(&file, *offset);
+                if let Some(help) = &mut answer.signature_help {
+                    unit.navigation.add_signature_docs(help);
+                }
             }
             NavigationQuery::SemanticTokens { file, range } => {
                 let file = unit.spelled(file);

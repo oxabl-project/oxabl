@@ -84,18 +84,31 @@ pub(super) struct Shown {
     pub deprecated: bool,
 }
 
+impl Shown {
+    fn own(doc: Doc, places: Places, deprecated: bool) -> Shown {
+        Shown {
+            doc,
+            places,
+            from: None,
+            deprecated,
+        }
+    }
+}
+
 /// The docs of the declarations of one text, and each member of it that has
 /// none and can take that of a supertype.
 #[derive(Default)]
-struct Read {
+pub(super) struct Read {
     docs: Vec<Doc>,
+    /// The doc of each parameter of a routine that has one, by its name.
+    pub params: Vec<(String, Doc)>,
     bare: Vec<Member>,
     /// A declaration of the name has no doc of its own.
     partial: bool,
 }
 
 impl Read {
-    fn one(doc: Option<Doc>) -> Read {
+    pub(super) fn one(doc: Option<Doc>) -> Read {
         Read {
             docs: doc.into_iter().collect(),
             ..Read::default()
@@ -103,7 +116,7 @@ impl Read {
     }
 
     /// The doc of the declaration `statement` of `text`, whose name is `name`.
-    fn declaration(
+    pub(super) fn declaration(
         &mut self,
         reader: &DocReader<'_>,
         text: &Text<'_>,
@@ -120,6 +133,13 @@ impl Read {
         }
     }
 }
+/// The docs that one subject has, as they are shown.
+#[derive(Default)]
+pub(super) struct Docs {
+    pub docs: Vec<Shown>,
+    pub params: Vec<(String, Shown)>,
+}
+
 /// `docs` as Markdown, each with the type that it is taken from.
 pub(super) fn markdown_of(docs: &[Shown]) -> Option<String> {
     let shown: Vec<String> = docs
@@ -154,7 +174,7 @@ impl Navigation<'_, '_> {
     }
 
     pub(super) fn docs_of(&self, subject: &DocSubject) -> Vec<Shown> {
-        match subject {
+        let found = match subject {
             DocSubject::Local(name) => {
                 let name = Span {
                     start: name.start,
@@ -193,10 +213,11 @@ impl Navigation<'_, '_> {
                 });
                 Read::one(found.and_then(|own| reader.declaration(own.span)))
             }),
-        }
+        };
+        found.docs
     }
 
-    fn member_docs(&self, path: &Path, kind: SymbolKind, name: &str) -> Vec<Shown> {
+    fn member_docs(&self, path: &Path, kind: SymbolKind, name: &str) -> Docs {
         self.in_file(path, |reader, file| {
             let Some((_, body)) = file.class() else {
                 let value = first_enum(file.text, file.tokens).and_then(|found| {
@@ -221,19 +242,23 @@ impl Navigation<'_, '_> {
 
     /// `docs` with the places of their links; or, when the declarations have no
     /// doc, those that the members of them take from a supertype.
-    fn shown(&self, read: Read, declaring: &Declaring<'_>) -> Vec<Shown> {
+    fn shown(&self, read: Read, declaring: &Declaring<'_>) -> Docs {
+        let params = read
+            .params
+            .into_iter()
+            .filter_map(|(name, doc)| {
+                let (doc, places) = self.placed(vec![doc], declaring).pop()?;
+                Some((name, Shown::own(doc, places, false)))
+            })
+            .collect();
         if !read.docs.is_empty() {
             let deprecated = !read.partial && read.docs.iter().all(|doc| doc.deprecated.is_some());
-            return self
+            let docs = self
                 .placed(read.docs, declaring)
                 .into_iter()
-                .map(|(doc, places)| Shown {
-                    doc,
-                    places,
-                    from: None,
-                    deprecated,
-                })
+                .map(|(doc, places)| Shown::own(doc, places, deprecated))
                 .collect();
+            return Docs { docs, params };
         }
         let mut taken: Vec<Shown> = Vec::new();
         for member in &read.bare {
@@ -243,12 +268,15 @@ impl Navigation<'_, '_> {
                 taken.push(found);
             }
         }
-        taken
+        Docs {
+            docs: taken,
+            params,
+        }
     }
 
     /// `read` of the open unit, whose tokens and tree are read again for
     /// nothing.
-    fn in_unit(&self, read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Read) -> Vec<Shown> {
+    pub(super) fn in_unit(&self, read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Read) -> Docs {
         let origin = Expanded {
             expanded: self.expanded,
             root: self
@@ -272,11 +300,11 @@ impl Navigation<'_, '_> {
     }
 
     /// `read` of the file at `path` as the model reads it.
-    fn in_file(
+    pub(super) fn in_file(
         &self,
         path: &Path,
         read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Read,
-    ) -> Vec<Shown> {
+    ) -> Docs {
         if self
             .root_path()
             .is_some_and(|root| search::normalize_lexically(&root) == path)
@@ -284,7 +312,7 @@ impl Navigation<'_, '_> {
             return self.in_unit(read);
         }
         let Ok(text) = self.run.file_system().read(path) else {
-            return Vec::new();
+            return Docs::default();
         };
         let file = DocFile::read(path, &text, &self.run.index_includes());
         let parsed = Text {

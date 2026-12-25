@@ -10,7 +10,7 @@ use lsp_server::{Request, RequestId, Response};
 use lsp_types::{PositionEncodingKind, SignatureHelpParams};
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::db::NavigationQuery;
-use oxabl_pipeline::SignatureHelp;
+use oxabl_pipeline::{SignatureHelp, plain_text};
 use serde_json::{Value, json};
 
 use crate::position::position_to_byte;
@@ -38,9 +38,16 @@ impl Server<'_> {
             .cloned()
             .unwrap_or_else(|| path.clone());
         let query = NavigationQuery::SignatureHelp { file: path, offset };
-        self.spawn_navigation(req.id, root, None, None, query, |answer, encoding, _| {
-            Ok(render(answer.signature_help, encoding))
-        })
+        // The callback is a plain function, so each form has its own.
+        if self.hovers.plain.signature {
+            self.spawn_navigation(req.id, root, None, None, query, |answer, encoding, _| {
+                Ok(render(answer.signature_help, encoding, true))
+            })
+        } else {
+            self.spawn_navigation(req.id, root, None, None, query, |answer, encoding, _| {
+                Ok(render(answer.signature_help, encoding, false))
+            })
+        }
     }
 }
 
@@ -55,7 +62,7 @@ fn invalid(id: RequestId, message: &str) -> Response {
 /// The LSP answer. Built by hand: `activeSignature` is left out when the
 /// arguments pick no overload, and a parameter that is not there is `null`,
 /// which a typed answer cannot say.
-fn render(help: Option<SignatureHelp>, encoding: &PositionEncodingKind) -> Value {
+fn render(help: Option<SignatureHelp>, encoding: &PositionEncodingKind, plain: bool) -> Value {
     let Some(help) = help else {
         return Value::Null;
     };
@@ -66,6 +73,10 @@ fn render(help: Option<SignatureHelp>, encoding: &PositionEncodingKind) -> Value
             label[..at].encode_utf16().count()
         }
     };
+    let markup = |markdown: &str| match plain {
+        true => json!({"kind": "plaintext", "value": plain_text(markdown)}),
+        false => json!({"kind": "markdown", "value": markdown}),
+    };
     let signatures: Vec<Value> = help
         .signatures
         .iter()
@@ -73,11 +84,16 @@ fn render(help: Option<SignatureHelp>, encoding: &PositionEncodingKind) -> Value
             let parameters: Vec<Value> = signature
                 .parameters
                 .iter()
-                .map(|range| {
-                    json!({"label": [
+                .enumerate()
+                .map(|(at, range)| {
+                    let mut out = json!({"label": [
                         units(&signature.label, range.start),
                         units(&signature.label, range.end),
-                    ]})
+                    ]});
+                    if let Some(Some(doc)) = signature.parameter_docs.get(at) {
+                        out["documentation"] = markup(doc);
+                    }
+                    out
                 })
                 .collect();
             let mut out = json!({
@@ -86,7 +102,7 @@ fn render(help: Option<SignatureHelp>, encoding: &PositionEncodingKind) -> Value
                 "activeParameter": signature.active_parameter,
             });
             if let Some(documentation) = &signature.documentation {
-                out["documentation"] = json!({"kind": "markdown", "value": documentation});
+                out["documentation"] = markup(documentation);
             }
             out
         })
@@ -116,6 +132,8 @@ mod tests {
                 label,
                 active_parameter: Some(1),
                 documentation: None,
+                parameter_docs: Vec::new(),
+                doc: None,
             }],
             active_signature: None,
         }
@@ -123,12 +141,12 @@ mod tests {
 
     #[test]
     fn the_parameter_offsets_follow_the_position_encoding() {
-        let utf16 = render(Some(help()), &PositionEncodingKind::UTF16);
+        let utf16 = render(Some(help()), &PositionEncodingKind::UTF16, false);
         assert_eq!(
             utf16["signatures"][0]["parameters"][1]["label"],
             json!([5, 10])
         );
-        let utf8 = render(Some(help()), &PositionEncodingKind::UTF8);
+        let utf8 = render(Some(help()), &PositionEncodingKind::UTF8, false);
         assert_eq!(
             utf8["signatures"][0]["parameters"][1]["label"],
             json!([6, 11])
@@ -139,13 +157,16 @@ mod tests {
     fn no_active_signature_is_left_out_and_no_parameter_is_null() {
         let mut none = help();
         none.signatures[0].active_parameter = None;
-        let answer = render(Some(none), &PositionEncodingKind::UTF16);
+        let answer = render(Some(none), &PositionEncodingKind::UTF16, false);
         assert!(answer.get("activeSignature").is_none(), "{answer}");
         assert!(answer["activeParameter"].is_null(), "{answer}");
         assert!(
             answer["signatures"][0]["activeParameter"].is_null(),
             "{answer}"
         );
-        assert_eq!(render(None, &PositionEncodingKind::UTF16), Value::Null);
+        assert_eq!(
+            render(None, &PositionEncodingKind::UTF16, false),
+            Value::Null
+        );
     }
 }

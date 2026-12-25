@@ -36,6 +36,7 @@ use oxabl_semantic::{
     reachable_overloads,
 };
 
+use super::doc_signature::{RoutineAt, SignatureDocAt};
 use super::folding::{Entry, Loaded, class_may_hide_members};
 use super::hover::{
     Source, doc_markdown, find_declaration, find_doc, full_function_name, parameters_of, type_name,
@@ -65,7 +66,7 @@ pub struct SignatureHelp {
 }
 
 /// One declaration a call may reach.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignatureInfo {
     pub label: String,
     /// The bytes of each parameter in `label`. An include that declares
@@ -76,6 +77,11 @@ pub struct SignatureInfo {
     pub active_parameter: Option<usize>,
     /// Markdown.
     pub documentation: Option<String>,
+    /// The doc of each entry of `parameters`, as Markdown. Empty until
+    /// [`super::Navigation::add_signature_docs`] reads them.
+    pub parameter_docs: Vec<Option<String>>,
+    /// Where the doc comment of the routine is, when a file declares it.
+    pub doc: Option<SignatureDocAt>,
 }
 
 /// One declaration, as the resolver reads it.
@@ -101,6 +107,8 @@ struct Sig {
     /// reach a declaration that oxabl does not know, so no declaration is
     /// picked and none gets a hint.
     open_set: bool,
+    /// The declaration that the doc comments are of; `None` for a built-in.
+    declared_at: Option<RoutineAt>,
 }
 
 /// One entry of the parameter list: a parameter, or an include.
@@ -118,6 +126,20 @@ impl Sig {
     /// it, so that the answer may name it active and give hints.
     fn pickable(&self) -> bool {
         self.modes_known && !self.open_set
+    }
+
+    /// The name of each entry of the parameter list; `None` for an include
+    /// and an unnamed parameter.
+    fn entry_names(&self) -> Vec<Option<String>> {
+        let mut first = 0;
+        self.slots
+            .iter()
+            .map(|slot| {
+                let name = self.params.get(first).and_then(|p| p.name.clone());
+                first += slot.width;
+                name.filter(|_| slot.include.is_none())
+            })
+            .collect()
     }
 
     /// The entry that takes argument `at`, and whether `at` is the first
@@ -372,7 +394,7 @@ fn param_mode(direction: &ParameterDirection) -> Option<ParamMode> {
     }
 }
 
-fn param_name(source: &Source, statement: &Statement) -> Option<String> {
+pub(super) fn param_name(source: &Source, statement: &Statement) -> Option<String> {
     let StatementKind::DefineParameter { param_type, .. } = &statement.kind else {
         return None;
     };
@@ -631,13 +653,15 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         )
         .folded(&folding);
         let found = find_declaration(&parsed.program.pools, parsed.program.statements, name)?;
-        sig_of(
+        let mut sig = sig_of(
             &source,
             found.statement,
             parsed.program.statements,
             None,
             None,
-        )
+        )?;
+        sig.declared_at = Some(RoutineAt::Local(name));
+        Some(sig)
     }
 
     /// The declarations of method `name` in class file `file` that match the
@@ -684,7 +708,12 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
                     .is_some_and(|text| same_list(text, analysed))
                 {
                     matched = true;
-                    out.push(sig_clone(sig));
+                    let mut sig = sig_clone(sig);
+                    sig.declared_at = Some(RoutineAt::Method {
+                        path: path.clone(),
+                        name: name.to_string(),
+                    });
+                    out.push(sig);
                 }
             }
             if !matched {
@@ -760,6 +789,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
                 access,
                 self.caller_class().as_deref(),
                 &|at| view.written_here(at),
+                &|_| RoutineAt::Constructor { path: path.clone() },
             );
         }
         if symbol.declaration == NodeId::DUMMY {
@@ -794,6 +824,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             ConstructorAccess::Own,
             None,
             &|_| true,
+            &RoutineAt::constructor_of_unit,
         )
     }
 
@@ -920,6 +951,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
                 ConstructorAccess::Own,
                 None,
                 &|_| true,
+                &RoutineAt::constructor_of_unit,
             );
         }
         let parent = inherits.as_ref()?;
@@ -999,7 +1031,14 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         let includes = raw.includes_in(from, to, &[]);
         let view = loaded.view(self.nav, path, !includes.is_empty())?;
         let found = find_declaration(view.pools, view.statements, view.locate(*span)?)?;
-        let sig = sig_of(&view.source(), found.statement, view.statements, None, None)?;
+        let source = view.source();
+        let mut sig = sig_of(&source, found.statement, view.statements, None, None)?;
+        if let StatementKind::Procedure { name, .. } = &found.statement.kind {
+            sig.declared_at = Some(RoutineAt::Procedure {
+                path: path.clone(),
+                name: source.name(name).to_string(),
+            });
+        }
         accounts_for(&sig, &includes).then(|| vec![sig])
     }
 
@@ -1017,13 +1056,14 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         }
         let includes = program_includes(&raw, statements);
         let view = loaded.view(self.nav, path, !includes.is_empty())?;
-        let sig = signature(
+        let mut sig = signature(
             &view.source(),
             written,
             None,
             parameters_of(view.pools, view.statements),
             None,
         )?;
+        sig.declared_at = Some(RoutineAt::Program(path.to_path_buf()));
         // An include in the main block that declares no parameter may still
         // declare something the compiler reads as one.
         accounts_for(&sig, &includes).then(|| vec![sig])
@@ -1169,6 +1209,7 @@ fn constructors(
     access: ConstructorAccess,
     caller: Option<&str>,
     written_here: &dyn Fn(u32) -> bool,
+    declared_at: &dyn Fn(u32) -> RoutineAt,
 ) -> Option<Vec<Sig>> {
     let short = class.rsplit('.').next().unwrap_or(class);
     let mut sigs: Vec<Sig> = Vec::new();
@@ -1188,7 +1229,9 @@ fn constructors(
             continue;
         }
         if access.reaches(*declared, class, caller)? {
-            sigs.push(sig_of(source, member, StmtList::EMPTY, Some(short), None)?);
+            let mut sig = sig_of(source, member, StmtList::EMPTY, Some(short), None)?;
+            sig.declared_at = Some(declared_at(member.span.start));
+            sigs.push(sig);
         }
     }
     if !any {
@@ -1209,6 +1252,8 @@ fn builtin_table_sigs(full: &str, doc: &crate::keyword_docs::KeywordDoc) -> Opti
                 parameters: parameter_ranges(builtin),
                 active_parameter: None,
                 documentation: Some(documentation.clone()),
+                parameter_docs: Vec::new(),
+                doc: None,
             },
             params: builtin
                 .params
@@ -1232,6 +1277,7 @@ fn builtin_table_sigs(full: &str, doc: &crate::keyword_docs::KeywordDoc) -> Opti
             max_args: builtin.max_args,
             modes_known: false,
             open_set: false,
+            declared_at: None,
         })
         .collect();
     (!sigs.is_empty()).then_some(sigs)
@@ -1239,7 +1285,7 @@ fn builtin_table_sigs(full: &str, doc: &crate::keyword_docs::KeywordDoc) -> Opti
 
 /// The first class or interface in `statements`: the statement, its name and
 /// its body.
-fn class_of<'s>(
+pub(super) fn class_of<'s>(
     source: &Source<'s>,
     statements: StmtList,
 ) -> Option<(&'s Statement, String, StmtList)> {
@@ -1253,6 +1299,16 @@ fn class_of<'s>(
             }
             _ => None,
         })
+}
+
+/// The label of the signature of the method or constructor `statement`;
+/// `class` names the constructor's class.
+pub(super) fn label_of(
+    source: &Source,
+    statement: &Statement,
+    class: Option<&str>,
+) -> Option<String> {
+    sig_of(source, statement, StmtList::EMPTY, class, None).map(|sig| sig.info.label)
 }
 
 /// The signature of a procedure, function, method or constructor.
@@ -1360,7 +1416,7 @@ fn accounts_for(sig: &Sig, includes: &[Span]) -> bool {
 /// The parameters of the function `statement`: those of its `FORWARD` (or
 /// `IN`) prototype, those its body defines, or, for a definition that leaves
 /// out its list after a `FORWARD` in `scope`, those of that prototype.
-fn function_parameters<'a>(
+pub(super) fn function_parameters<'a>(
     source: &Source<'a>,
     statement: &Statement,
     scope: StmtList,
@@ -1467,8 +1523,8 @@ fn signature(
         info: SignatureInfo {
             label,
             parameters: ranges,
-            active_parameter: None,
             documentation: owner.map(|class| format!("Declared in {class}.")),
+            ..SignatureInfo::default()
         },
         params,
         slots,
@@ -1477,6 +1533,7 @@ fn signature(
         max_args: None,
         modes_known: true,
         open_set: false,
+        declared_at: None,
     })
 }
 
@@ -1520,6 +1577,8 @@ fn builtin_sig(row: MemberView<'_>, call: Option<Vec<CallParam>>, open_set: bool
             parameters: ranges,
             active_parameter: None,
             documentation: Some(documentation),
+            parameter_docs: Vec::new(),
+            doc: None,
         },
         params,
         slots: params_slots(row.params().len()),
@@ -1528,6 +1587,7 @@ fn builtin_sig(row: MemberView<'_>, call: Option<Vec<CallParam>>, open_set: bool
         max_args: None,
         modes_known: !docs_only,
         open_set,
+        declared_at: None,
     })
 }
 
@@ -1586,6 +1646,7 @@ fn sig_clone(sig: &Sig) -> Sig {
         max_args: sig.max_args,
         modes_known: sig.modes_known,
         open_set: sig.open_set,
+        declared_at: sig.declared_at.clone(),
     }
 }
 
@@ -1702,8 +1763,11 @@ impl Navigation<'_, '_> {
                     }
                     None => None,
                 };
+                let names = sig.entry_names();
+                let doc = sig.declared_at.map(|at| SignatureDocAt::new(at, names));
                 SignatureInfo {
                     active_parameter,
+                    doc,
                     ..sig.info
                 }
             })
@@ -1950,6 +2014,8 @@ mod tests {
                 parameters: Vec::new(),
                 active_parameter: None,
                 documentation: None,
+                parameter_docs: Vec::new(),
+                doc: None,
             },
             params: Vec::new(),
             slots: Vec::new(),
@@ -1958,6 +2024,7 @@ mod tests {
             max_args: None,
             modes_known,
             open_set: false,
+            declared_at: None,
         }
     }
 

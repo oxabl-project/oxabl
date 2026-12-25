@@ -122,7 +122,7 @@ impl Server<'_> {
             ticket: Some(self.hovers.ticket(&req.id)),
             ..Gate::default()
         };
-        let render: Render = match self.hovers.plain {
+        let render: Render = match self.hovers.plain.hover {
             true => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, true)),
             false => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, false)),
         };
@@ -408,11 +408,18 @@ pub(crate) type Render = fn(
     &ClientUriMap,
 ) -> serde_json::Result<serde_json::Value>;
 
+/// The requests whose text the client takes only as plain text.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PlainText {
+    pub hover: bool,
+    /// The documentation of a signature.
+    pub signature: bool,
+}
+
 /// Runs hover requests one at a time and drops the ones nobody waits for.
 #[derive(Clone, Default)]
 pub(crate) struct HoverGate {
-    /// Whether the client takes only plain text.
-    plain: bool,
+    pub(crate) plain: PlainText,
     inner: Arc<GateInner>,
 }
 
@@ -436,7 +443,7 @@ pub(crate) struct HoverTicket {
 }
 
 impl HoverGate {
-    pub(crate) fn new(plain: bool) -> Self {
+    pub(crate) fn new(plain: PlainText) -> Self {
         Self {
             plain,
             ..Self::default()

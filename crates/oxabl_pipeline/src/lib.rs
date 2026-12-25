@@ -169,8 +169,8 @@ pub use lint::{
 pub use navigate::{
     ArgumentKeyword, CallAt, Callee, CalleeParameter, DocBundle, DocEntry, DocEntryKind, DocMember,
     DocMemberKind, Highlight, Hover, ItemDoc, Link, Navigation, NavigationModel, SemanticKind,
-    SemanticModifiers, SemanticToken, SignatureHelp, SignatureInfo, Target, close_open_call,
-    member_doc_entry, same_declarations,
+    SemanticModifiers, SemanticToken, SignatureDocAt, SignatureHelp, SignatureInfo, Target,
+    close_open_call, member_doc_entry, same_declarations,
 };
 pub use outline::{OutlineKind, OutlineSymbol, outline, outline_of};
 pub use outline_includes::{
