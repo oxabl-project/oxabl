@@ -765,7 +765,7 @@ The commands run on these inputs:
 - The benchmark inputs of `resources`, each as a program of one workspace (weight 10).
 - `resources/lsp_bench.p` in the checkout, for the `check-file` and `format-check-file` commands.
 
-The generated workspaces alone are not enough: their code repeats a few forms many times. A binary trained on the `ci` workspace only ran up to 2.9% more instructions than the regular build on large real-world codebases kept outside the repository. The inputs with varied code are small, so their profiles count 10 times in the merge. Otherwise the code that only they reach counts as cold, and the compiler optimizes it for size.
+The generated workspaces alone are not enough: their code repeats a few forms many times. A binary trained on the `ci` workspace only ran up to 2.2% more instructions than the regular build on large real-world codebases kept outside the repository. The inputs with varied code are small, so their profiles count 10 times in the merge. Otherwise the code that only they reach counts as cold, and the compiler optimizes it for size.
 
 | Command | Path it covers |
 | --- | --- |
@@ -795,32 +795,41 @@ The daemon socket of the language server case is below `XDG_RUNTIME_DIR`, else `
 
 ### The result
 
-`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`) and of the median wall time (`hyperfine`). The `big` surfaces need `target/pgo/work/big.p`: the `resources/bench_parser_*.abl` files, 40 times. The measurement below is of version 11.0.0 with the `remote-cache,self-update` features, 5 runs, on a 24-thread host that had other work, so read the instructions and not the wall times. A ratio below 1 is a gain.
+`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`) and of the median wall time (`hyperfine`). The `big` surfaces need `target/pgo/work/big.p`: the `resources/bench_parser_*.abl` files, 40 times. The measurement below is of version 11.0.0 with the `remote-cache,self-update` features (gnu 3 runs, musl 5 runs), on a 24-thread host that had other work, so it gives the instructions only. A ratio below 1 is a gain.
 
-| Surface | Trained | gnu instructions | musl instructions | musl wall time |
-| --- | --- | --- | --- | --- |
-| `check -j 1 src` | yes | 0.869 | 0.867 | 0.851 |
-| `check src` | yes | 0.872 | 0.868 | 0.788 |
-| `check -j 1 --include-findings src` | yes | 0.901 | 0.912 | 0.846 |
-| `check --include-findings src` | yes | 0.902 | 0.912 | 0.860 |
-| `check resources/lsp_bench.p -I resources` | yes | 0.894 | 0.893 | 0.801 |
-| `format --check -j 1 src` | yes | 0.907 | 0.915 | 0.794 |
-| `format --check src` | yes | 0.911 | 0.905 | 1.011 |
-| `format --check resources/lsp_bench.p` | yes | 0.922 | 0.929 | 0.923 |
-| `build --plan --probe --json --all` | yes | 0.845 | 0.894 | 0.827 |
-| `explain resources/lsp_bench.p -I resources` | no | 0.962 | 0.950 | 1.178 |
-| `conformance -j 1 big.p` | no | 0.923 | 0.924 | 1.050 |
-| `check big.p` | no | 0.951 | 0.957 | 0.948 |
-| `check -j 1 src` with `strict` | no | 0.986 | 0.979 | 0.945 |
-| `check src` with `strict` | no | 0.986 | 0.979 | 0.851 |
-| `check schema/app.df` | no | 0.994 | 1.000 | 0.718 |
-| `format --check schema/app.df` | no | 0.989 | 0.996 | 1.173 |
-| `doc --json src` | no | 0.947 | 0.951 | 0.957 |
-| `effects --index-report src` | no | 0.922 | 0.917 | 0.717 |
-| `effects --relations --json src` | no | 0.922 | 0.917 | 0.845 |
-| `db diff --format df empty.df schema/app.df` | no | 1.005 | 1.012 | 0.992 |
+| Surface | Trained | gnu instructions | musl instructions |
+| --- | --- | --- | --- |
+| `check -j 1 src` | yes | 0.879 | 0.879 |
+| `check src` | yes | 0.883 | 0.877 |
+| `check -j 1 --include-findings src` | yes | 0.910 | 0.918 |
+| `check --include-findings src` | yes | 0.912 | 0.919 |
+| `check resources/lsp_bench.p -I resources` | yes | 0.899 | 0.900 |
+| `format --check -j 1 src` | yes | 0.915 | 0.917 |
+| `format --check src` | yes | 0.898 | 0.922 |
+| `format --check resources/lsp_bench.p` | yes | 0.924 | 0.928 |
+| `build --plan --probe --json --all` | yes | 0.787 | 0.923 |
+| `explain resources/lsp_bench.p -I resources` | no | 0.929 | 0.918 |
+| `conformance -j 1 big.p` | no | 0.909 | 0.900 |
+| `check big.p` | no | 0.932 | 0.932 |
+| `check -j 1 src` with `strict` | yes | 0.909 | 0.903 |
+| `check src` with `strict` | yes | 0.910 | 0.904 |
+| `check schema/app.df` | no | 0.932 | 0.969 |
+| `format --check schema/app.df` | no | 0.984 | 0.983 |
+| `doc --json src` | no | 0.954 | 0.948 |
+| `effects --index-report src` | no | 0.903 | 0.897 |
+| `effects --relations --json src` | no | 0.904 | 0.898 |
+| `db diff --format df empty.df schema/app.df` | no | 1.002 | 1.009 |
 
-The released musl binary gains as the gnu binary does: 7 to 13% fewer instructions on the trained commands, and 0 to 8% on the others. `db diff` is the worst case, at 1.2% more, which is below the limit of 2% that a path may lose. `strict` rules, `doc --json`, `effects` and the `.df` commands are not in the training list, because none of them is slower without it. The profile-guided musl binary is 53,600,568 bytes and the regular one 52,751,920 (+1.6%). The profile moves the inlining: in a gnu build, `tokenize` took `match_keyword`, `read_next_token` and `read_identifier_or_keyword` (together 12.3% of the user-space cycles of `check -j 1`) into one frame of 12.6%.
+The released musl binary gains as the gnu binary does: 7 to 12% fewer instructions on the trained commands, and 2 to 10% fewer on the others, except `db diff`. `db diff` is the worst case, at 0.9% more, which is below the limit of 2% that a path may lose. The profile-guided musl binary is 55,044,680 bytes and the regular one 52,751,920 (+4.3%).
+
+The generated workspaces do not stand for real code, so the musl binary is also measured on two large real-world codebases kept outside the repository, which are not in the training. Instructions of `check --json . -j 4`, profile-guided against regular:
+
+| Codebase | default rules | `strict` |
+| --- | --- | --- |
+| first | 0.930 | 0.924 |
+| second | 0.930 | 0.935 |
+
+A training on the `ci` workspace only gave 1.010, 1.016 (first) and 0.948, 1.022 (second). Measure real code again before you change the training list.
 
 ### Windows
 
