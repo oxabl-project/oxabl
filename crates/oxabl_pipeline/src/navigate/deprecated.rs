@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use oxabl_apimodel::{Deprecation, DocFile, DocReader};
 use oxabl_ast::{Span, StatementKind};
@@ -62,23 +61,6 @@ impl DeprecatedUses for LazyUses<'_, '_> {
     }
 }
 
-/// The files that say nothing of deprecation, so that the handles of one run
-/// read each of them once.
-#[derive(Clone, Default)]
-pub(crate) struct SilentFiles(Arc<Mutex<FxHashSet<PathBuf>>>);
-
-impl SilentFiles {
-    fn holds(&self, path: &Path) -> bool {
-        let files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        files.contains(path)
-    }
-
-    fn add(&self, path: &Path) {
-        let mut files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        files.insert(path.to_path_buf());
-    }
-}
-
 /// A site that names a deprecated declaration.
 pub(super) struct DeprecatedSite {
     pub span: VirtualSpan,
@@ -87,19 +69,23 @@ pub(super) struct DeprecatedSite {
     deprecation: Deprecation,
 }
 
-/// Whether `text` holds the word of `@deprecated` and `@Deprecated`.
+/// Whether `text` holds `@deprecated` or `@Deprecated`. It runs over each file
+/// that a unit names at each request, so it jumps from `@` to `@`.
 fn may_deprecate(text: &str) -> bool {
     const WORD: &[u8] = b"deprecated";
-    // The first byte is compared alone first: this runs over the whole unit.
-    text.as_bytes()
-        .windows(WORD.len())
-        .any(|part| part[0] | 0x20 == WORD[0] && part.eq_ignore_ascii_case(WORD))
+    let text = text.as_bytes();
+    memchr::memchr_iter(b'@', text).any(|at| {
+        text[at + 1..]
+            .trim_ascii_start()
+            .get(..WORD.len())
+            .is_some_and(|word| word.eq_ignore_ascii_case(WORD))
+    })
 }
 
 impl Navigation<'_, '_> {
     /// Each site that names a deprecated declaration. A comment is read only of
-    /// a text that holds the word, and each file is read once. `read` takes the
-    /// paths that were read.
+    /// a text that holds the tag itself, and each file is read once. `read` takes
+    /// the paths that were read.
     pub(super) fn deprecated_sites(&self, read: &mut Vec<PathBuf>) -> Vec<DeprecatedSite> {
         let unit_may = may_deprecate(&self.expanded.text);
         let symbols = &self.model.semantic.symbols;
@@ -222,23 +208,15 @@ impl Navigation<'_, '_> {
             return;
         };
         read.push(path.to_path_buf());
-        let silent = self.run.silent_files();
-        if silent.is_some_and(|files| files.holds(path)) {
-            return;
-        }
         let Ok(text) = self.run.file_system().read(path) else {
             return;
         };
-        // An include of the file can hold the comment.
-        let file = (may_deprecate(&text) || text.contains('{'))
-            .then(|| DocFile::read(path, &text, &self.run.index_includes()))
-            .filter(|file| may_deprecate(file.text()));
-        let Some(file) = file else {
-            if let Some(files) = silent {
-                files.add(path);
-            }
+        // Not the includes of the file: to read them costs a parse of each file
+        // that the unit names, at each request.
+        if !may_deprecate(&text) {
             return;
-        };
+        }
+        let file = DocFile::read(path, &text, &self.run.index_includes());
         let parsed = Text {
             text: file.text(),
             tokens: file.tokens(),
@@ -291,5 +269,26 @@ fn add_deprecation<'s>(
     };
     if let Some(deprecation) = deprecation {
         found.insert(subject, deprecation);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_deprecate;
+
+    #[test]
+    fn each_form_of_the_tag_is_found() {
+        for text in [
+            "/** @deprecated */",
+            "/** a@b.c @Deprecated */",
+            "@Deprecated(since=\"1\").",
+            "@ DEPRECATED.",
+            "@deprecated",
+        ] {
+            assert!(may_deprecate(text), "{text}");
+        }
+        for text in ["", "@", "@deprecate", "/* deprecated */", "@author é"] {
+            assert!(!may_deprecate(text), "{text}");
+        }
     }
 }

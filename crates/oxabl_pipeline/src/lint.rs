@@ -90,7 +90,7 @@ use oxabl_analyze::{
     expand_source_with,
 };
 
-use crate::navigate::{FileOf, LazyUses, ReadUses, SilentFiles};
+use crate::navigate::{FileOf, LazyUses, ReadUses};
 use crate::once_per_path::OncePerPath;
 use crate::search_outlines::SearchOutlines;
 use crate::unit::{ExpandedUnit, LazyRawUnit};
@@ -765,8 +765,6 @@ pub struct LintPipeline<'a> {
     class_catalog: Option<&'a (dyn crate::completion::ClassCatalog + Sync)>,
     /// See [`LintPipeline::with_doc_comments`].
     doc_comments: Option<(ReadUses, Option<FileOf<'a>>)>,
-    /// Shared by the handles of one run.
-    silent_files: SilentFiles,
     /// See [`LintPipeline::with_deferred_class_listing`].
     defer_class_listing: bool,
     /// See [`LintPipeline::with_usage`].
@@ -860,7 +858,6 @@ impl<'a> SharedRun<'a> {
             closures: Some(&self.closures),
             class_catalog: None,
             doc_comments: None,
-            silent_files: SilentFiles::default(),
             defer_class_listing: false,
             usage: false,
         }
@@ -1069,7 +1066,6 @@ impl<'a> LintPipeline<'a> {
             closures: None,
             class_catalog: None,
             doc_comments: None,
-            silent_files: SilentFiles::default(),
             defer_class_listing: false,
             usage: false,
         }
@@ -1120,15 +1116,6 @@ impl<'a> LintPipeline<'a> {
     pub fn with_doc_comments(mut self, file_of: Option<FileOf<'a>>) -> Self {
         self.doc_comments = Some((crate::navigate::read_uses, file_of));
         self
-    }
-
-    /// The files that need no second read for a doc comment. A supplied index
-    /// sees edits, so a run with one keeps none.
-    pub(crate) fn silent_files(&self) -> Option<&SilentFiles> {
-        match self.index {
-            RunIndex::External(_) => None,
-            RunIndex::Owned(_) | RunIndex::Shared(_) => Some(&self.silent_files),
-        }
     }
 
     /// Keep the findings that need a whole class listing
@@ -1390,7 +1377,6 @@ impl<'a> LintPipeline<'a> {
             closures: self.closures,
             class_catalog: self.class_catalog,
             doc_comments: self.doc_comments,
-            silent_files: self.silent_files.clone(),
             defer_class_listing: self.defer_class_listing,
             usage: self.usage,
         }

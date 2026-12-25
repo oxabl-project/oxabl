@@ -451,3 +451,43 @@ fn a_doc_comment_on_hover_lexes_and_parses_nothing_more() {
     });
     assert_eq!(with, without, "(lexed bytes, parses, parsed bytes)");
 }
+
+/// The tokens of a program look for `@deprecated` in each program that it runs.
+/// One that does not hold the word is not parsed, also when it has an include.
+#[test]
+fn semantic_tokens_parse_no_run_target_that_does_not_hold_the_word() {
+    let dir = workspace(true);
+    let target = format!("{{defs.i}}\n{}", program(200));
+    std::fs::write(
+        dir.path().join("defs.i"),
+        "DEFINE VARIABLE d AS INTEGER NO-UNDO.\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("target.p"), &target).unwrap();
+    let text = "DEFINE VARIABLE iOwn AS INTEGER NO-UNDO.\niOwn = 1.\nRUN target.p.\n";
+    let path = dir.path().join("main.p");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, _) = Session::start_with_params(dir.path(), init_params(false));
+    session.open(&path, text);
+    let uri = file_uri(&path);
+    let tokens = |session: &mut Session| {
+        let params = json!({"textDocument": {"uri": uri}});
+        let answer = session.request("textDocument/semanticTokens/full", params);
+        let data = answer["result"]["data"].as_array().map_or(0, Vec::len);
+        assert!(data > 0, "no tokens: {answer}");
+    };
+    // The daemon also parses the target in the background, for its index and its
+    // pass, so one request can count that. A parse for each request is in all.
+    let least = (0..5)
+        .map(|_| {
+            let before = counts(&mut session);
+            tokens(&mut session);
+            counts(&mut session).since(before).parsed
+        })
+        .min();
+    assert!(
+        least < Some(target.len() as u64),
+        "each request parsed the target ({} bytes) for its comments: {least:?}",
+        target.len()
+    );
+}

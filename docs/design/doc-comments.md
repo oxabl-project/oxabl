@@ -62,7 +62,7 @@ The docs are read after the signatures are built, by a call that only the daemon
 
 A semantic token has the modifier `deprecated` on a use of a deprecated declaration. A declaration itself does not have it. A name with more than one declaration is deprecated only when each of them says so.
 
-A comment is read only of a text that holds the word `deprecated`, in any case (a file that has an include can have the word in the include). A unit that does not hold the word and names no other file is not looked at again after one scan of its text. The comments of other files are read from the open buffers when a file is open. The server records those files, so a change to one asks the client for the tokens again.
+A comment is read only of a text that holds `@deprecated`, in any case. For the open unit that is the expanded text. For another file it is the file as written: an `@deprecated` that only an include of that file holds marks no use. To read the includes needs a parse of each file that the unit names, at each request after an edit (76 ms for a program that runs 100 programs with an include, 7 to 9 ms without it, 3 ms with no doc comments at all). A unit that does not hold it and names no other file is not looked at again after one scan of its text. The comments of other files are read from the open buffers when a file is open. The server records those files, so a change to one asks the client for the tokens again.
 
 The cost on a procedure file of 10,000 lines (`semantic_tokens_bench`): with no `@deprecated`, about 0.2 ms for a request of 1.3 ms; with one, about 7 ms, because each of about 5,000 declarations is looked up. A request after an edit also analyses the file (4 to 6 ms).
 
@@ -73,8 +73,6 @@ The lint rule `deprecated-use` (DP001, group `deprecation`) reports a use of a d
 It judges the same uses as the semantic tokens, by the same code. A call is one finding, at the name. A use of a member inside its class is no finding, and neither is a use in a declaration or a program that is itself deprecated.
 
 A client of the pipeline asks for the reader (`LintPipeline::with_doc_comments`). The browser build does not, so the rule reports nothing there. When the rule runs, it analyses the file a second time, with the sites that navigation records.
-
-The handles of a run that owns its index share the set of the files that say nothing of deprecation, so `check` reads each of them once for each thread, not once for each root. A run with a supplied index keeps no such set, because it sees edits. On the generated `medium` workspace, which has no `@deprecated`, `check -j 1` takes 15.3 G instructions with the rule off and 39.3 G with it on (68.2 G with no set). The second analysis is 11 G of that.
 
 The editor reads the other files from disk, as it does for every diagnostic, and an include in a selected context reads them through the open buffers. The server records each file that it read a comment of, so a change of only a comment computes the diagnostics again.
 

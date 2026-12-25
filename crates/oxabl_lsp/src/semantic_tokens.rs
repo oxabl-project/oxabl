@@ -618,8 +618,6 @@ fn encode_answer(
     encode(&answer.tokens, &rope, &text, encoding)
 }
 
-/// Record the include files that the analysis of `uri` read, replacing the
-/// list of the analysis before.
 /// The readers of an answer from the cached analysis of a buffer: the includes
 /// of the buffer, and the files of the doc comments that the answer read.
 fn record_cached_readers(
@@ -635,6 +633,8 @@ fn record_cached_readers(
     record_readers(shared, uri, dependencies.iter().flatten().chain(docs));
 }
 
+/// Record the files that the analysis of `uri` read, replacing the list of the
+/// analysis before.
 fn record_readers<'a>(shared: &Shared, uri: &Uri, files: impl IntoIterator<Item = &'a PathBuf>) {
     lock(&shared.readers).insert(
         uri.clone(),
