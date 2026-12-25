@@ -77,6 +77,7 @@ const RAISING: [Row; 10] = [
     Row {
         name: "field with no record",
         define: "DEFINE TEMP-TABLE tt NO-UNDO FIELD k AS INTEGER.\n",
+        set: "FIND FIRST tt NO-ERROR.\n",
         value: "tt.k",
         ..ROW
     },
@@ -107,9 +108,9 @@ const RAISING: [Row; 10] = [
     },
     Row {
         name: "date out of range",
-        define: "DEFINE VARIABLE dt AS DATE NO-UNDO.\n",
+        define: "DEFINE VARIABLE dt AS DATE NO-UNDO.\nDEFINE VARIABLE big AS INT64 NO-UNDO INITIAL 9223372036854775807.\n",
         set: "dt = DATE(12, 31, 9999).\n",
-        value: "dt + 100000000",
+        value: "dt - big",
         held: "DATE",
         result: "DATE",
         ..ROW
@@ -254,22 +255,22 @@ const CONTEXTS: [(&str, &str); 16] = [
     ),
     (
         "trigger",
-        "DEFINE BUTTON act LABEL \"act\".\nON CHOOSE OF act DO:\n{body}END.\nAPPLY \"CHOOSE\" TO act.\n",
+        "ON CLOSE OF THIS-PROCEDURE DO:\n{body}END.\nAPPLY \"CLOSE\" TO THIS-PROCEDURE.\n",
     ),
     (
         "CATCH",
-        "DO:\n    UNDO, THROW NEW Progress.Lang.AppError(\"x\", 1).\n    CATCH e AS Progress.Lang.Error:\n{body}    END CATCH.\nEND.\n",
+        "RUN p.\nPROCEDURE p:\n    DO ON ERROR UNDO, THROW:\n        UNDO, THROW NEW Progress.Lang.AppError(\"x\", 1).\n    END.\n    CATCH e AS Progress.Lang.Error:\n{body}    END CATCH.\nEND PROCEDURE.\n",
     ),
     (
         "FINALLY",
-        "DO:\n    FINALLY:\n{body}    END FINALLY.\nEND.\n",
+        "RUN p.\nPROCEDURE p:\n    FINALLY:\n{body}    END FINALLY.\nEND PROCEDURE.\n",
     ),
 ];
 
 /// Each other statement that a value can move out of: its name, what it needs,
 /// its text with `@` for the value, and whether the block goes on after it. What
 /// the caller of a `RETURN` does is not a claim of the design.
-const STATEMENTS: [(&str, &str, &str, Option<bool>); 7] = [
+const STATEMENTS: [(&str, &str, &str, Option<bool>); 6] = [
     (
         "IF",
         "",
@@ -289,12 +290,6 @@ const STATEMENTS: [(&str, &str, &str, Option<bool>); 7] = [
         "RUN q (INPUT @).\n",
         Some(false),
     ),
-    (
-        "argument of a call statement",
-        "FUNCTION q RETURNS LOGICAL (INPUT p AS INTEGER):\n    PUT UNFORMATTED \"SAYS q \" p SKIP.\n    RETURN TRUE.\nEND FUNCTION.\n",
-        "q(@).\n",
-        Some(false),
-    ),
     ("RETURN of a function", "", "RETURN @.\n", None),
     ("RETURN of a procedure", "", "RETURN STRING(@).\n", None),
 ];
@@ -309,6 +304,61 @@ const RETURNING: [(&str, &str); 2] = [
         "RETURN of a procedure",
         "PROCEDURE p:\n{body}END PROCEDURE.\nRUN p.\nPUT UNFORMATTED \"SAYS got \" RETURN-VALUE SKIP.\n",
     ),
+];
+
+/// `q` prints what it got, so the output shows a call that ran with `?`.
+const Q: &str = "FUNCTION q RETURNS INTEGER (INPUT p AS INTEGER):\n    PUT UNFORMATTED \"SAYS q \" p SKIP.\n    RETURN p.\nEND FUNCTION.\n";
+
+/// An error in the argument of a `FUNCTION`: the block goes on, so oxabl moves
+/// no value that can raise out of such an argument or into it.
+const IN_A_FUNCTION: [&str; 7] = [
+    "q(n[i]).\n",
+    "xResult = q(n[i]).\n",
+    "xResult = q(n[i]) + 1.\n",
+    "xResult = q(q(n[i])).\n",
+    "IF q(n[i]) = 1 THEN PUT UNFORMATTED \"SAYS then\" SKIP.\nELSE PUT UNFORMATTED \"SAYS else\" SKIP.\n",
+    "CASE q(n[i]):\n    WHEN 1 THEN PUT UNFORMATTED \"SAYS when\" SKIP.\n    OTHERWISE PUT UNFORMATTED \"SAYS otherwise\" SKIP.\nEND CASE.\n",
+    "xResult = n[q(n[i])].\n",
+];
+
+/// Where the whole call `q(n[i])`, or a condition with it, moves out: the text
+/// with `@` for it, what moves and the type of the variable.
+const WHOLE_CALL: [(&str, &str, &str); 5] = [
+    ("xResult = @.\n", "q(n[i])", "INTEGER"),
+    ("xResult = @ + 1.\n", "q(n[i])", "INTEGER"),
+    (
+        "IF @ = 1 THEN PUT UNFORMATTED \"SAYS then\" SKIP.\nELSE PUT UNFORMATTED \"SAYS else\" SKIP.\n",
+        "q(n[i])",
+        "INTEGER",
+    ),
+    (
+        "IF @ THEN PUT UNFORMATTED \"SAYS then\" SKIP.\nELSE PUT UNFORMATTED \"SAYS else\" SKIP.\n",
+        "q(n[i]) = 1",
+        "LOGICAL",
+    ),
+    (
+        "CASE @:\n    WHEN 1 THEN PUT UNFORMATTED \"SAYS when\" SKIP.\n    OTHERWISE PUT UNFORMATTED \"SAYS otherwise\" SKIP.\nEND CASE.\n",
+        "q(n[i])",
+        "INTEGER",
+    ),
+];
+
+/// A class with a method and a property to give an argument to.
+const TAKER: &str = "CLASS Taker:\nDEFINE PUBLIC PROPERTY Kept AS INTEGER NO-UNDO GET. SET.\nMETHOD PUBLIC INTEGER m(INPUT v AS INTEGER):\nRETURN v.\nEND METHOD.\nEND CLASS.\n";
+
+/// What the statements of `LEAVING` need.
+const TAKING: &str = "DEFINE VARIABLE t AS Taker NO-UNDO.\nDEFINE VARIABLE made AS Progress.Lang.AppError NO-UNDO.\nDEFINE VARIABLE h AS HANDLE NO-UNDO.\nDEFINE TEMP-TABLE ttRow NO-UNDO FIELD k AS INTEGER.\nPROCEDURE p:\n    DEFINE INPUT PARAMETER v AS INTEGER NO-UNDO.\n    PUT UNFORMATTED \"SAYS p \" v SKIP.\nEND PROCEDURE.\nt = NEW Taker().\nh = BUFFER ttRow:HANDLE.\n";
+
+/// An error in an argument that does leave the block.
+const LEAVING: [&str; 8] = [
+    "t:m(n[i]).\n",
+    "xResult = t:m(n[i]).\n",
+    "NEW Taker():m(n[i]).\n",
+    "made = NEW Progress.Lang.AppError(\"x\", n[i]).\n",
+    "RUN p (INPUT n[i]).\n",
+    "h:FIND-FIRST(\"WHERE ttRow.k = \" + STRING(n[i])).\n",
+    "xResult = LENGTH(STRING(n[i])).\n",
+    "t:Kept = n[i].\n",
 ];
 
 const DIRECTIVES: [&str; 2] = [
@@ -348,6 +398,19 @@ fn program(row: Row, directive: &str, context: &str, statements: &str) -> String
     )
 }
 
+fn ran(said: &[String]) -> bool {
+    said.iter().any(|said| said == "in")
+}
+
+/// A program that has `define` before the statements, in the main block.
+fn element_program(define: &str, context: &str, statements: &str) -> String {
+    format!(
+        "{}{define}{}PUT UNFORMATTED \"SAYS end\" SKIP.\nQUIT.\n",
+        definitions(ELEMENT),
+        context.replace("{body}", &body(statements)),
+    )
+}
+
 struct Avm {
     target: Target,
     workspace: Compile,
@@ -368,11 +431,15 @@ impl Avm {
     /// The `SAYS` texts that `source` printed.
     fn said(&self, source: &str) -> Vec<String> {
         let printed = self.workspace.run_program(&self.target, source);
-        printed
+        let said: Vec<String> = printed
             .lines()
             .filter_map(|line| line.split_once("SAYS "))
             .map(|(_, said)| said.to_string())
-            .collect()
+            .collect();
+        if !said.iter().any(|said| said == "in") {
+            eprintln!("EVIDENCE the program did not run:\n{source}\n{printed}");
+        }
+        said
     }
 
     /// Compares what the two programs print. `goes_on` says whether the
@@ -380,11 +447,27 @@ impl Avm {
     fn compare(&mut self, name: &str, programs: [String; 2], goes_on: Option<bool>) {
         let [direct, split] = programs.map(|source| self.said(&source));
         eprintln!("EVIDENCE {name}: {direct:?} {split:?}");
-        let ran = direct.iter().any(|said| said == "in");
         let after = direct.iter().any(|said| said.starts_with("after"));
-        if !ran || goes_on.is_some_and(|goes_on| goes_on != after) || direct != split {
+        if !ran(&direct) || !ran(&split) {
+            self.failures.push(format!(
+                "{name}: a program did not run: direct {direct:?}, split {split:?}"
+            ));
+        } else if goes_on.is_some_and(|goes_on| goes_on != after) || direct != split {
             self.failures
                 .push(format!("{name}: direct {direct:?}, split {split:?}"));
+        }
+    }
+
+    /// The block goes on after the statement of `source`.
+    fn goes_on(&mut self, name: &str, source: &str) {
+        let said = self.said(source);
+        eprintln!("EVIDENCE {name}: {said:?}");
+        if !ran(&said) {
+            self.failures
+                .push(format!("{name}: the program did not run: {said:?}"));
+        } else if !said.iter().any(|said| said.starts_with("after")) {
+            self.failures
+                .push(format!("{name}: the block did not go on: {said:?}"));
         }
     }
 
@@ -407,15 +490,31 @@ impl Avm {
             ELEMENT.value,
             text.replace('@', "xValue")
         );
-        let programs = [text.replace('@', ELEMENT.value), split].map(|statements| {
-            let body = body(&statements);
-            format!(
-                "{}{define}{}PUT UNFORMATTED \"SAYS end\" SKIP.\nQUIT.\n",
-                definitions(ELEMENT),
-                context.replace("{body}", &body),
-            )
-        });
+        let programs = [text.replace('@', ELEMENT.value), split]
+            .map(|statements| element_program(define, context, &statements));
         self.compare(name, programs, goes_on);
+    }
+
+    /// A method of the own class by its bare name, with an element outside its
+    /// array as the argument.
+    fn compare_own_method(&mut self) {
+        let main = "DEFINE VARIABLE holder AS Own NO-UNDO.\nholder = NEW Own().\nholder:act() NO-ERROR.\nPUT UNFORMATTED \"SAYS end\" SKIP.\nQUIT.\n";
+        let said = ["m(n[i]).\n", "xValue = n[i].\nm(xValue).\n"].map(|statements| {
+            let class = format!(
+                "CLASS Own:\n{}METHOD PUBLIC INTEGER m(INPUT v AS INTEGER):\nRETURN v.\nEND METHOD.\nMETHOD PUBLIC VOID act():\n{}END METHOD.\nEND CLASS.\n",
+                definitions(ELEMENT),
+                body(statements)
+            );
+            self.workspace.write("Own.cls", &class);
+            self.said(main)
+        });
+        let [direct, split] = said;
+        eprintln!("EVIDENCE own method: {direct:?} {split:?}");
+        let after = direct.iter().any(|said| said.starts_with("after"));
+        if !ran(&direct) || !ran(&split) || after || direct != split {
+            self.failures
+                .push(format!("own method: direct {direct:?}, split {split:?}"));
+        }
     }
 
     /// The same comparison in a method of a class.
@@ -433,9 +532,13 @@ impl Avm {
         });
         let [direct, split] = said;
         eprintln!("EVIDENCE {}, method: {direct:?} {split:?}", row.name);
-        let ran = direct.iter().any(|said| said == "in");
         let after = direct.iter().any(|said| said.starts_with("after"));
-        if !ran || after || direct != split {
+        if !ran(&direct) || !ran(&split) {
+            self.failures.push(format!(
+                "{}, method: a program did not run: direct {direct:?}, split {split:?}",
+                row.name
+            ));
+        } else if after || direct != split {
             self.failures.push(format!(
                 "{}, method: direct {direct:?}, split {split:?}",
                 row.name
@@ -463,6 +566,46 @@ fn a_value_that_raises_leaves_the_block_in_both_forms() {
     for statement in STATEMENTS {
         avm.compare_statement(statement);
     }
+    assert!(avm.failures.is_empty(), "{}", avm.failures.join("\n"));
+}
+
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn an_error_in_the_argument_of_a_function_does_not_leave_the_block() {
+    let mut avm = Avm::new();
+    for statement in IN_A_FUNCTION {
+        for context in [CONTEXTS[0], CONTEXTS[1]] {
+            let name = format!("{statement}{}", context.0);
+            avm.goes_on(&name, &element_program(Q, context.1, statement));
+        }
+    }
+    for (statement, value, held) in WHOLE_CALL {
+        let direct = statement.replace('@', value);
+        let split = format!("xMoved = {value}.\n{}", statement.replace('@', "xMoved"));
+        let define = format!("{Q}DEFINE VARIABLE xMoved AS {held} NO-UNDO.\n");
+        let programs =
+            [direct, split].map(|statements| element_program(&define, "{body}", &statements));
+        avm.compare(statement, programs, Some(true));
+    }
+    assert!(avm.failures.is_empty(), "{}", avm.failures.join("\n"));
+}
+
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn an_error_in_another_argument_leaves_the_block() {
+    let mut avm = Avm::new();
+    avm.workspace.write("Taker.cls", TAKER);
+    for statement in LEAVING {
+        let split = format!(
+            "xValue = {}.\n{}",
+            ELEMENT.value,
+            statement.replace(ELEMENT.value, "xValue")
+        );
+        let programs = [statement.to_string(), split]
+            .map(|statements| element_program(TAKING, "{body}", &statements));
+        avm.compare(statement, programs, Some(false));
+    }
+    avm.compare_own_method();
     assert!(avm.failures.is_empty(), "{}", avm.failures.join("\n"));
 }
 
