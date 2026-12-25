@@ -172,3 +172,65 @@ fn parse_wants_two_binaries_that_exist() {
     assert!(parse(&words(&["absent-a", "absent-b"]), root).is_err());
     assert!(parse(&words(&["--bogus"]), root).is_err());
 }
+
+/// A language server that publishes the diagnostics of an edit after a delay, as a debounce does.
+#[cfg(unix)]
+const LATE_SERVER: &str = r#"#!/usr/bin/env python3
+import json, os, sys, threading
+
+lock = threading.Lock()
+
+
+def send(message):
+    body = json.dumps(dict(message, jsonrpc="2.0")).encode()
+    with lock:
+        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        sys.stdout.buffer.flush()
+
+
+def publish(document):
+    params = {"uri": document["uri"], "version": document["version"], "diagnostics": []}
+    send({"method": "textDocument/publishDiagnostics", "params": params})
+
+
+while True:
+    length = int(sys.stdin.buffer.readline().split(b":")[1])
+    sys.stdin.buffer.readline()
+    message = json.loads(sys.stdin.buffer.read(length))
+    method = message.get("method")
+    if method == "textDocument/didOpen":
+        publish(message["params"]["textDocument"])
+    elif method == "textDocument/didChange":
+        threading.Timer(1.0, publish, [message["params"]["textDocument"]]).start()
+    elif method == "exit":
+        os._exit(0)
+    elif "id" in message:
+        send({"id": message["id"], "result": None})
+"#;
+
+/// Without the wait, two runs of one binary record different diagnostics.
+#[cfg(unix)]
+#[test]
+fn the_session_waits_for_the_diagnostics_of_each_edit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("late");
+    let server = scratch.0.join("server");
+    fs::write(&server, LATE_SERVER).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    let transcript = scratch.0.join("transcript.jsonl");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/bench/pgo-train-lsp.py");
+    let status = Command::new("python3")
+        .arg("-I")
+        .arg(script)
+        .arg("--transcript")
+        .arg(&transcript)
+        .arg(&server)
+        .arg(scratch.0.join("template"))
+        .arg(scratch.0.join("runtime"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let read = fs::read_to_string(&transcript).unwrap();
+    assert!(read.contains("\"version\": 101"), "{read}");
+}

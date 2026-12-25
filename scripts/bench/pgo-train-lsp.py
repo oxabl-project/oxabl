@@ -9,7 +9,8 @@ directory must be short (the daemon socket is in it) and is used only by this
 run. The script opens `<files>` programs and classes of `src` (8 by default),
 asks each of them the common requests (outline, semantic tokens, hover,
 definition, completion, references, formatting, code actions, document links),
-edits one of them, and then ends the session.
+edits one of them, and then ends the session. It waits for the diagnostics of
+each open and each edit, so that two runs do the same work and record the same.
 
 The daemon exits by itself one second after the client has gone, so that it
 writes its profile (a daemon that a signal kills writes none). The script waits
@@ -23,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -85,7 +87,18 @@ class Client:
         if message.get("method") == "textDocument/publishDiagnostics":
             params = message["params"]
             self.diagnostics[params["uri"]] = params
+        elif "method" in message and "id" in message:
+            self.send({"jsonrpc": "2.0", "id": message["id"], "result": None})
         return message
+
+    def await_diagnostics(self, uri, version):
+        """Read until the server has published the diagnostics of this version."""
+        # A server that publishes nothing must fail the run, not hang it.
+        watchdog = threading.Timer(120, self.proc.kill)
+        watchdog.start()
+        while self.diagnostics.get(uri, {}).get("version") != version:
+            self.read()
+        watchdog.cancel()
 
     def notify(self, method, params):
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
@@ -99,8 +112,6 @@ class Client:
             if message.get("id") == ident and "method" not in message:
                 self.answers.append({"method": method, "params": params, "answer": message})
                 return message
-            if "method" in message and "id" in message:
-                self.send({"jsonrpc": "2.0", "id": message["id"], "result": None})
 
     def daemon_pids(self):
         pids = []
@@ -140,6 +151,7 @@ def main():
         uri = path.as_uri()
         client.notify("textDocument/didOpen", {"textDocument": {
             "uri": uri, "languageId": "abl", "version": version, "text": text}})
+        client.await_diagnostics(uri, version)
         lines = text.count("\n")
         pos = {"line": min(lines, 12), "character": 8}
         for method, params in REQUESTS:
@@ -152,6 +164,7 @@ def main():
             "contentChanges": [{"range": {"start": {"line": 0, "character": 0},
                                           "end": {"line": 0, "character": 0}}, "text": " "}]})
         client.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        client.await_diagnostics(uri, version + 100)
     if answered == 0 or failed > answered:
         sys.exit(f"pgo-train-lsp: {failed} requests failed, {answered} answered")
     client.request("workspace/symbol", {"query": "p1"})

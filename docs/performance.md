@@ -779,7 +779,7 @@ The generated workspaces alone are not enough: their code repeats a few forms ma
 | `check` with the `strict` and `schema` rules on the generated workspaces, `-j 1` and all cores, text and `--json` | the strict rules on regular code, with and without findings |
 | `check .` on the fixtures, text and `--json`, default rules and `strict` | rare statements, parse errors, includes with arguments, the schema |
 | `check .` on the benchmark inputs, text and `--json`, default rules and `strict` | long and dense programs |
-| `scripts/bench/pgo-train-lsp.py` | one language server session: open, 11 requests, edit and `documentSymbol` for each of 8 files, `workspace/symbol` |
+| `scripts/bench/pgo-train-lsp.py` | one language server session: open, 11 requests, edit and `documentSymbol` for each of 8 files, `workspace/symbol`. It waits for the diagnostics of each open and edit, so `compare-binaries` records the same ones in each run |
 
 The daemon of the language server writes its profile only when it exits normally, so the script sets `OXABL_DAEMON_IDLE_TIMEOUT=1s`, sends `shutdown` and `exit`, and waits for the daemon to end. The command fails when fewer than one profile file for each training command and two for the session exist. Paths that no command covers: `conformance`, `explain`, `fix`, `rename`, the debugger, the compile views, and the remote cache.
 
