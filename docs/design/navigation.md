@@ -84,7 +84,8 @@ With two or more databases, a qualified name and a bound name go to the `.df` fi
 the name at the cursor with the same walk as go to definition
 (`Navigation::innermost`), so the two never disagree about what a name means.
 The answer is short Markdown: one ABL code block, and a line that says where the
-name is declared when that helps.
+name is declared when that helps. The doc comment of the declaration follows it
+(`doc-comments.md`).
 
 | The name is | Hover |
 | --- | --- |

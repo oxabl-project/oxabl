@@ -10,7 +10,7 @@ The reader stays in `oxabl_apimodel`, and `oxabl_pipeline` depends on that crate
 
 ## When a comment is read
 
-A comment is read on a request, for one declaration at a time. `check` reads no comment for a feature of this page, and the facts of a file keep no comment.
+A comment is read on a request, for one declaration at a time. `check` reads a comment only for the rule `deprecated-use`, when it is on, and the facts of a file keep no comment.
 
 A declaration of the open unit is read from the tokens and the tree that the unit already has, so no comment of a revision is lexed again. A declaration of another file is read from that file as the model reads it: as written, or expanded when it has a preprocessor reference. An open, unsaved buffer counts, because the reader takes the file system of the request.
 

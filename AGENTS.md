@@ -33,6 +33,8 @@ A lint rule that reports what OpenEdge does at run time rests on a program that 
 
 The refactorings (`oxabl_pipeline::refactor`, `docs/design/refactorings.md`) never change what a program does. Each rule is an allow-list: a form that it does not name is refused. A new allowed form has a test in `refactor_lsp` with the whole text after the edit, and each refusal has one beside a control.
 
+Doc comments have one reader, `oxabl_apimodel::DocReader`, for `oxabl doc`, the editor and `deprecated-use` (`docs/design/doc-comments.md`). A comment is read on a request for one declaration, never for each file of a check, and the facts of a file keep none.
+
 `oxabl db up` loads `.df` files only into databases that the same run made, and `oxabl db down` removes only what `up` made (`docs/design/build-tool/test-databases.md`, "Safety"). A change to either keeps every rule of that section.
 
 ## Build and test
