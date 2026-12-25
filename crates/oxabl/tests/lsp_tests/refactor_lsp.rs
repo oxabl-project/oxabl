@@ -180,15 +180,22 @@ macro_rules! vars {
     };
 }
 
+/// An error leaves the block, so a value that can raise one can move.
+macro_rules! thrown {
+    ($($text:tt)+) => {
+        concat!("BLOCK-LEVEL ON ERROR UNDO, THROW.\n", $($text)+)
+    };
+}
+
 /// A function that the fixtures call.
 macro_rules! function {
     ($($rest:literal),+) => {
-        vars!(
+        thrown!(vars!(
             "FUNCTION f RETURNS INTEGER (INPUT p AS INTEGER):\n",
             "    RETURN p.\n",
             "END FUNCTION.\n",
             $($rest),+
-        )
+        ))
     };
 }
 
@@ -769,5 +776,68 @@ fn inline_refuses_what_another_preprocessor_branch_or_name_changes() {
                 "between",
             ),
         ],
+    );
+}
+
+#[test]
+fn a_value_that_can_raise_moves_only_when_an_error_leaves_the_block() {
+    let mut project = Project::new();
+    let goes_on = "the program could go on";
+    macro_rules! reads {
+        ($($rest:literal),+) => {
+            vars!(
+                "DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n",
+                "DEFINE TEMP-TABLE tt NO-UNDO FIELD k AS INTEGER.\n",
+                $($rest),+
+            )
+        };
+    }
+    project.refuses(
+        EXTRACT,
+        &[
+            (reads!("x = «n[a]».\n"), goes_on),
+            (vars!("x = «ASC(c)».\n"), "does not know a type"),
+            (
+                vars!("FUNCTION g RETURNS INTEGER ():\n    RETURN 1.\nEND.\nx = «g()».\n"),
+                goes_on,
+            ),
+        ],
+    );
+    project.refuses(
+        INLINE,
+        &[(
+            reads!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = n[a].\nx = «v.\n"),
+            goes_on,
+        )],
+    );
+    project.allows(
+        EXTRACT,
+        &[(
+            thrown!(reads!("x = «n[a]».\n")),
+            thrown!(reads!(
+                "DEFINE VARIABLE newVariable AS INTEGER NO-UNDO.\n",
+                "newVariable = n[a].\n",
+                "x = newVariable.\n"
+            )),
+        )],
+    );
+    project.allows(
+        INLINE,
+        &[(
+            thrown!(reads!(
+                "DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = n[a].\nx = «v.\n"
+            )),
+            thrown!(reads!("x = n[a].\n")),
+        )],
+    );
+    // A value that can raise does not move over another assignment.
+    project.refuses(
+        INLINE,
+        &[(
+            thrown!(reads!(
+                "DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = n[1].\nb = TRUE.\nx = «v.\n"
+            )),
+            "between",
+        )],
     );
 }

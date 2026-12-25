@@ -5,6 +5,7 @@ use oxabl_ast::{ExprId, ExpressionKind, ParameterDirection, RunTarget, Statement
 use oxabl_lexer::Kind;
 use oxabl_semantic::SymbolKind;
 
+use super::types::reads_field;
 use super::unit::Unit;
 use super::{Stop, refused};
 
@@ -67,6 +68,33 @@ pub(super) fn movable(
         }
     }
     written(unit, parts.written, value_has_call)
+}
+
+/// Whether to evaluate `value` can raise an error: a call, a field of a record
+/// that is not there, or an element outside its array.
+pub(super) fn can_raise(unit: &Unit<'_>, value: ExprId) -> bool {
+    !is_call_free(unit, value) || reads_field(unit, value) || has_element(unit, value)
+}
+
+fn has_element(unit: &Unit<'_>, expr: ExprId) -> bool {
+    matches!(
+        unit.program.pools.expr(expr).kind,
+        ExpressionKind::ArrayAccess { .. }
+    ) || operands(unit, expr)
+        .into_iter()
+        .any(|child| has_element(unit, child))
+}
+
+/// A value that can raise an error moves to another statement only when the
+/// error leaves the block: else the statement after it runs with no value.
+pub(super) fn raise_safe(unit: &Unit<'_>, value: ExprId) -> Result<(), Stop> {
+    if can_raise(unit, value) && !unit.errors_leave() {
+        return Err(refused(
+            "the value can raise an error, and the program could go on without the value: the file \
+             has no `BLOCK-LEVEL ON ERROR UNDO, THROW`",
+        ));
+    }
+    Ok(())
 }
 
 /// What an assignment writes is safe to leave after the value.

@@ -5,7 +5,7 @@ use std::ops::Range;
 use oxabl_ast::{ExprId, ExpressionKind, Span, StmtId};
 use oxabl_lexer::Kind;
 
-use super::place::{is_call_free, movable, path};
+use super::place::{is_call_free, movable, path, raise_safe};
 use super::types::declared_type;
 use super::unit::Unit;
 use super::{Stop, refused};
@@ -27,6 +27,7 @@ pub(super) fn extract(unit: &Unit<'_>, selection: Range<usize>) -> Result<Vec<Ra
         .to_source(span)
         .ok_or_else(|| refused("the expression holds an include or a preprocessor name"))?;
     let declared = declared_type(unit, expr, &[(stmt, expr)])?;
+    raise_safe(unit, expr)?;
     if declared.arithmetic {
         overload_free(unit, stmt, expr)?;
     }

@@ -7,8 +7,8 @@ use oxabl_lexer::{Kind, Token};
 use oxabl_semantic::{ScopeKind, SymbolId, SymbolKind};
 
 use super::extract::{overload_free, unwrapped};
-use super::place::{is_call_free, movable, operands};
-use super::types::{declared_type, reads_field};
+use super::place::{can_raise, is_call_free, movable, operands, raise_safe};
+use super::types::declared_type;
 use super::unit::Unit;
 use super::{Stop, refused};
 use crate::RangeEdit;
@@ -29,10 +29,13 @@ pub(super) fn inline(unit: &Unit<'_>, cursor: usize) -> Result<Vec<RangeEdit>, S
     let reads: Vec<ExprId> = refs.iter().copied().filter(|&e| e != target).collect();
     let has_call = !is_call_free(unit, value);
     movable(unit, assignment, value, has_call)?;
+    raise_safe(unit, value)?;
+    let raises = can_raise(unit, value);
     let readers = readers(unit, assignment, &reads, has_call)?;
-    if (has_call || reads_field(unit, value)) && reads.len() > 1 {
+    if raises && reads.len() > 1 {
         return Err(refused(
-            "the value has a call or reads a field, and the variable is read more than once",
+            "the value has a call, reads a field or an element, and the variable is read more \
+             than once",
         ));
     }
     let places: Vec<(StmtId, ExprId)> = readers.iter().copied().zip(reads.clone()).collect();
@@ -48,7 +51,7 @@ pub(super) fn inline(unit: &Unit<'_>, cursor: usize) -> Result<Vec<RangeEdit>, S
             overload_free(unit, stmt, read)?;
         }
     }
-    between(unit, assignment, &readers, value, has_call)?;
+    between(unit, assignment, &readers, value, raises)?;
     edits(unit, &variable, assignment, value, &reads)
 }
 
@@ -285,7 +288,7 @@ fn between(
     assignment: StmtId,
     readers: &[StmtId],
     value: ExprId,
-    has_call: bool,
+    raises: bool,
 ) -> Result<(), Stop> {
     let Some((block, assigned_at)) = unit.block(assignment) else {
         return Ok(());
@@ -310,7 +313,8 @@ fn between(
                     &unit.expanded.text[span.start as usize..span.end as usize],
                 )
             }
-            StatementKind::Assignment { target, value } if !has_call => {
+            // An error of the value would now come after this assignment.
+            StatementKind::Assignment { target, value } if !raises => {
                 let other = unit.symbol_of(*target).is_some_and(|s| {
                     unit.semantic.symbols.get(s).kind == SymbolKind::Variable && !read.contains(&s)
                 });

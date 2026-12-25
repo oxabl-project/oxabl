@@ -40,6 +40,7 @@ Extract moves an expression to the line before its statement. Inline moves the v
 | Not below `AND`, `OR`, a branch of `IF ... THEN ... ELSE`, or `CAN-FIND` | oxabl does not assume that ABL evaluates these |
 | No call, method call, attribute, `NEW` or `CAN-FIND` in any other part of the statement | It can change a value that the moved expression reads. oxabl assumes no evaluation order, so a part after the expression counts too |
 | If the moved expression has a call: each other part is a literal, and an assignment target is a plain variable | The call can change what another part reads, or which record a target names |
+| A value that can raise an error (a call, a field, an element) moves only in a file with `BLOCK-LEVEL ON ERROR UNDO, THROW` or `ROUTINE-LEVEL ON ERROR UNDO, THROW` | Without it, the program can go on after an error (measured for a `FIND` in a main block, `docs/design/build-tool/testing.md`). The next statement would then run with a variable that got no value |
 | A bare name or field is not moved into or out of the argument of a call, and neither is an element or an attribute that is the whole argument | The parameter can be `OUTPUT`, or the argument can be a name and not a value |
 
 A call is each function call, built-in or not.
@@ -87,7 +88,7 @@ The cursor is on a local variable or in its declaration.
 | No declaration between them has a name that the value writes | A new name can change what the value means |
 | No `&IF` around a read or between the assignment and a read | The other branch is not analysed |
 | The overload rule of the table "Types" holds at each read | A value has a static type of its own, which can differ from the type of the variable |
-| A value with a call or a field read has one read; a value with a call has only declarations between | It runs once, and it reads the same data |
+| A value that can raise an error has one read, and only declarations before it | It runs once, it reads the same data, and no other assignment comes before its error |
 | The declaration and the assignment are alone on their lines, with no comment | A comment would lose its subject |
 | At least one read | With no read, inline is a removal of code, which is another action |
 
