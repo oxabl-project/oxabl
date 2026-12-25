@@ -12,6 +12,16 @@ use oxabl_semantic::{Resolution, Semantic, SymbolId};
 use super::{Stop, refused};
 use crate::{LintPipeline, LintResult, RangeEdit};
 
+/// What the analysis of one file made.
+pub(super) struct Analysed<'u> {
+    pub expanded: &'u ExpandedFile,
+    /// The tokens of the expanded text.
+    pub tokens: &'u [Token],
+    pub program: &'u Program,
+    pub semantic: &'u Semantic,
+    pub result: &'u LintResult,
+}
+
 pub(super) struct Unit<'u> {
     pub run: &'u LintPipeline<'u>,
     pub source: &'u str,
@@ -31,15 +41,14 @@ pub(super) struct Unit<'u> {
 }
 
 impl<'u> Unit<'u> {
-    pub fn new(
-        run: &'u LintPipeline<'u>,
-        source: &'u str,
-        expanded: &'u ExpandedFile,
-        tokens: &'u [Token],
-        program: &'u Program,
-        semantic: &'u Semantic,
-        result: &'u LintResult,
-    ) -> Self {
+    pub fn new(run: &'u LintPipeline<'u>, source: &'u str, analysed: Analysed<'u>) -> Self {
+        let Analysed {
+            expanded,
+            tokens,
+            program,
+            semantic,
+            result,
+        } = analysed;
         let mut unit = Unit {
             run,
             source,

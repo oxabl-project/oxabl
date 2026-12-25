@@ -14,7 +14,7 @@ use oxabl_common::{InternalPanic, catch_panic};
 use oxabl_workspace::is_include_fragment;
 
 use crate::{LintPipeline, RangeEdit};
-use unit::Unit;
+use unit::{Analysed, Unit};
 
 /// One refactoring of oxabl.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,14 @@ fn outcomes(
     let Some(semantic) = result.semantic() else {
         return what.iter().map(|&r| (r, Outcome::NotHere)).collect();
     };
-    let unit = Unit::new(run, source, expanded, &tokens, &program, semantic, &result);
+    let analysed = Analysed {
+        expanded,
+        tokens: &tokens,
+        program: &program,
+        semantic,
+        result: &result,
+    };
+    let unit = Unit::new(run, source, analysed);
     what.iter()
         .map(|&refactoring| {
             let edits = match refactoring {

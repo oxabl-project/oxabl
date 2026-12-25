@@ -175,29 +175,40 @@ fn parts(unit: &Unit<'_>, stmt: StmtId, target: ExprId) -> Result<Parts, Stop> {
             let rest = [in_handle, persistent_handle, async_handle, event_procedure];
             parts.others.extend(rest.into_iter().filter_map(|e| *e));
         }
-        S::ExpressionStatement(call) => match &pools.expr(*call).kind {
-            ExpressionKind::FunctionCall { arguments, .. } => {
-                for &argument in pools.exprs(*arguments) {
-                    name_argument(unit, argument, target)?;
-                    parts.values.push(argument);
-                }
-            }
-            ExpressionKind::MethodCall {
-                object, arguments, ..
-            } => {
-                parts.others.push(*object);
-                for &argument in pools.exprs(*arguments) {
-                    if argument == target {
-                        name_argument(unit, argument, target)?;
-                    }
-                    parts.values.push(argument);
-                }
-            }
-            _ => return Err(refused(NOT_A_VALUE)),
-        },
+        S::ExpressionStatement(call) => call_statement(unit, &mut parts, *call, target)?,
         _ => return Err(refused(NOT_A_VALUE)),
     }
     Ok(parts)
+}
+
+fn call_statement(
+    unit: &Unit<'_>,
+    parts: &mut Parts,
+    call: ExprId,
+    target: ExprId,
+) -> Result<(), Stop> {
+    let pools = &unit.program.pools;
+    match &pools.expr(call).kind {
+        ExpressionKind::FunctionCall { arguments, .. } => {
+            for &argument in pools.exprs(*arguments) {
+                name_argument(unit, argument, target)?;
+                parts.values.push(argument);
+            }
+        }
+        ExpressionKind::MethodCall {
+            object, arguments, ..
+        } => {
+            parts.others.push(*object);
+            for &argument in pools.exprs(*arguments) {
+                if argument == target {
+                    name_argument(unit, argument, target)?;
+                }
+                parts.values.push(argument);
+            }
+        }
+        _ => return Err(refused(NOT_A_VALUE)),
+    }
+    Ok(())
 }
 
 fn assignment(

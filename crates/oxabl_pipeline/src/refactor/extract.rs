@@ -73,7 +73,10 @@ fn selected(unit: &Unit<'_>, selection: Range<usize>) -> Result<ExprId, Stop> {
             let Some(inner) = unwrapped(whole) else {
                 return false;
             };
-            at += 1 + (inner.len() - inner.trim_start().len()) as u32;
+            let Ok(blank) = u32::try_from(inner.len() - inner.trim_start().len()) else {
+                return false;
+            };
+            at += 1 + blank;
             whole = inner.trim();
         }
     };
