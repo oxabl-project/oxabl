@@ -55,31 +55,9 @@ impl<'a> Tree<'a> {
         &self.view.text[span.start as usize..span.end as usize]
     }
 
-    /// The header of `stmt`: from its start to the `:` or `.` that follows the
-    /// offset `after` outside parentheses, or to its end.
+    /// [`Comments::statement_header`] of `stmt`.
     pub fn header(&self, stmt: &Statement, after: u32) -> Span {
-        let mut depth = 0u32;
-        let rest = Span {
-            start: after,
-            end: stmt.span.end,
-        };
-        let end = self.view.tokens_in(rest).find(|t| {
-            match t.kind {
-                Kind::LeftParen => depth += 1,
-                Kind::RightParen => depth = depth.saturating_sub(1),
-                // In `acme.Name` the period ends nothing.
-                Kind::Colon | Kind::Period => {
-                    let next = self.view.text[t.end as usize..].chars().next();
-                    return depth == 0 && !next.is_some_and(|c| c.is_alphanumeric() || c == '_');
-                }
-                _ => {}
-            }
-            false
-        });
-        Span {
-            start: stmt.span.start,
-            end: end.map_or(stmt.span.end, |t| t.end),
-        }
+        self.comments().statement_header(stmt.span, after)
     }
 
     pub fn has_word(&self, span: Span, kind: Kind) -> bool {
@@ -250,22 +228,28 @@ impl<'a> Tree<'a> {
     }
 
     pub fn annotations(&self, list: &[&oxabl_ast::Annotation]) -> Vec<Annotation> {
-        list.iter()
-            .map(|a| Annotation {
-                name: self.name(a.name),
-                qualifier: a.qualifier.map(|q| self.name(q)),
-                attributes: a
-                    .attributes
-                    .iter()
-                    .map(|attribute| Attribute {
-                        name: self.name(attribute.name),
-                        value: attribute.value.as_str().to_string(),
-                        quoted: matches!(attribute.value, oxabl_ast::AnnotationValue::String(_)),
-                    })
-                    .collect(),
-            })
-            .collect()
+        annotations(self.pools, list)
     }
+}
+
+/// The annotations of `list` as the model holds them.
+pub(crate) fn annotations(pools: &AstPools, list: &[&oxabl_ast::Annotation]) -> Vec<Annotation> {
+    let name = |id| pools.ident(id).to_string();
+    list.iter()
+        .map(|a| Annotation {
+            name: name(a.name),
+            qualifier: a.qualifier.map(name),
+            attributes: a
+                .attributes
+                .iter()
+                .map(|attribute| Attribute {
+                    name: name(attribute.name),
+                    value: attribute.value.as_str().to_string(),
+                    quoted: matches!(attribute.value, oxabl_ast::AnnotationValue::String(_)),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 fn mode(direction: ParameterDirection) -> Mode {

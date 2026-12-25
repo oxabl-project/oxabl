@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, DataType, HandleParamKind, Identifier, OnKind,
     ParameterType, PropertyDef, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef,
-    TempTableField, TypeSource,
+    TempTableField, TypeSource, child_lists, declared_name,
 };
 use oxabl_common::VirtualSpan;
 use oxabl_flow::UnitKind;
@@ -35,7 +35,7 @@ use super::folding::{Entry, Folding, Loaded};
 use super::{Navigation, Parsed, Target, search};
 use crate::effects::{Elsewhere, Routine};
 use crate::keyword_docs::{DocKind, FUNCTION_ABBREVIATIONS, KEYWORD_DOCS, KeywordDoc};
-use crate::outline::{access_name, children, data_type_name, direction_name};
+use crate::outline::{access_name, data_type_name, direction_name};
 use crate::schema_hover::{code, field_in, inline, plain, table_in};
 
 /// The answer to a hover request.
@@ -952,7 +952,7 @@ pub(super) fn find_declaration<'a>(
             if let StatementKind::VariableDeclarationList(list) = &statement.kind {
                 stack.push((pools.stmts(*list), inner));
             }
-            children(pools, statement, |list| stack.push((list, inner)));
+            child_lists(pools, statement, |list| stack.push((list, inner)));
         }
     }
     None
@@ -995,34 +995,12 @@ fn declares<'a>(
             })
         });
     }
-    let name = match &statement.kind {
-        StatementKind::VariableDeclaration { name, .. }
-        | StatementKind::Procedure { name, .. }
-        | StatementKind::Function { name, .. }
-        | StatementKind::Method { name, .. }
-        | StatementKind::DefineBuffer { name, .. }
-        | StatementKind::DefineDataSource { name, .. }
-        | StatementKind::DefineEvent { name, .. }
-        | StatementKind::DefineStream { name }
-        | StatementKind::DefineFrame { name, .. }
-        | StatementKind::DefineWidget { name }
-        | StatementKind::Class { name, .. }
-        | StatementKind::Interface { name, .. } => name,
-        StatementKind::DefineParameter { param_type, .. } => match param_type {
-            ParameterType::Variable { name, .. }
-            | ParameterType::Handle { name, .. }
-            | ParameterType::Buffer { name, .. } => name,
-        },
-        StatementKind::Property(def) => &def.name,
-        StatementKind::DefineDataset(def) => &def.name,
-        StatementKind::DefineTempTable(def) => {
-            if let Some(field) = def.fields.iter().find(|field| field.name.span == span) {
-                return Some(found(Some(field)));
-            }
-            &def.name
-        }
-        _ => return None,
-    };
+    if let StatementKind::DefineTempTable(def) = &statement.kind
+        && let Some(field) = def.fields.iter().find(|field| field.name.span == span)
+    {
+        return Some(found(Some(field)));
+    }
+    let name = declared_name(&statement.kind)?;
     (name.span == span).then(|| found(None))
 }
 
@@ -1162,7 +1140,7 @@ fn statement_starts(pools: &AstPools, statements: StmtList) -> Vec<u32> {
             if let StatementKind::VariableDeclarationList(list) = &statement.kind {
                 stack.push(pools.stmts(*list));
             }
-            children(pools, statement, |list| stack.push(list));
+            child_lists(pools, statement, |list| stack.push(list));
         }
     }
     starts.sort_unstable();

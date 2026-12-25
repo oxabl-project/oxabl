@@ -11,11 +11,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::comment::{finish, pick};
 use crate::declaration::{Tree, array};
-use crate::members::{body_doc, data_member};
+use crate::members::data_member;
 use crate::model::{
-    Access, Doc, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared,
+    Access, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared,
     SharedKind, SharedScope, TypeRef,
 };
+use crate::reader::within;
 use crate::tables::Scope;
 
 /// The item of the file `unit`. `unit_reasons` hold for the whole file, and
@@ -67,7 +68,7 @@ pub(crate) fn program(
         }
         if let Some(mut routine) = routine(tree, stmt, conditional) {
             routine.annotations = tree.annotations(here);
-            let body = routine_body(tree, stmt);
+            let body = within(tree.comments(), stmt);
             routine.doc = pick(above(), body).map(Box::new);
             routines.add(routine);
         } else if let Some(mut shared) = shared(tree, stmt) {
@@ -94,16 +95,6 @@ pub(crate) fn program(
     item.incomplete = reasons.into_iter().collect();
     finish_docs(tree, &mut item);
     item
-}
-
-/// The doc first in the body of the procedure or function `stmt`.
-fn routine_body(tree: Tree<'_>, stmt: &Statement) -> Option<Doc> {
-    match &stmt.kind {
-        StatementKind::Procedure { name, .. } | StatementKind::Function { name, .. } => {
-            body_doc(tree, tree.header(stmt, name.span.end))
-        }
-        _ => None,
-    }
 }
 
 /// The doc of the file, and what each routine says about its doc, once a

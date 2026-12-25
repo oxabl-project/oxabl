@@ -25,6 +25,7 @@ mod members;
 mod model;
 mod paths;
 mod program;
+mod reader;
 mod routes;
 mod tables;
 mod types;
@@ -40,7 +41,9 @@ pub use model::{
     RouteReason, RouteSource, Routine, RoutineKind, Serialization, Shared, SharedKind, SharedScope,
     SourceKind, SuperType, TempTable, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
 };
+pub use comment::Origin;
 pub use oxabl_workspace::{HttpMethod, RouteConvention};
+pub use reader::{DocFile, DocReader};
 pub use routes::{RouteFile, RouteFileKind, RouteSearch, route_files};
 
 use paths::Paths;
