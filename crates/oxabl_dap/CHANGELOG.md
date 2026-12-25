@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.4.0](https://github.com/oxabl-project/oxabl/compare/oxabl_dap-v0.3.0...oxabl_dap-v0.4.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* the API model of a workspace (oxabl doc), and faster strict checks and builds ([#1001](https://github.com/oxabl-project/oxabl/issues/1001))
+
+### Features
+
+* **cli:** find unused code and stale r-code, and show the calls of a file ([#975](https://github.com/oxabl-project/oxabl/issues/975)) ([d1cd64b](https://github.com/oxabl-project/oxabl/commit/d1cd64bb80b8c3f944934ea81b88580a03cf3e86))
+* **debug:** launch a class method, and confirm include breakpoints only where the AVM stops ([#967](https://github.com/oxabl-project/oxabl/issues/967)) ([f18c050](https://github.com/oxabl-project/oxabl/commit/f18c0508985ff0314974797ba77bf1d1e7a66a96))
+* the API model of a workspace (oxabl doc), and faster strict checks and builds ([#1001](https://github.com/oxabl-project/oxabl/issues/1001)) ([910990e](https://github.com/oxabl-project/oxabl/commit/910990eced78010d78c6f8e13be63af635b88def))
+
+
+### Bug Fixes
+
+* **dap:** connect to the AVM after it has started the wrapper ([#815](https://github.com/oxabl-project/oxabl/issues/815)) ([#970](https://github.com/oxabl-project/oxabl/issues/970)) ([a300523](https://github.com/oxabl-project/oxabl/commit/a300523aad87a4b4ca6974750223cb5f3b048414))
+* **debug:** end or keep the AVM as asked, and refresh parameter hints ([#966](https://github.com/oxabl-project/oxabl/issues/966)) ([882af4a](https://github.com/oxabl-project/oxabl/commit/882af4a84113e8be8b67587e3bfdcd41e0f4c604))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_debug bumped from 0.3.0 to 0.4.0
+    * oxabl_index bumped from 11.0.0 to 12.0.0
+    * oxabl_semantic bumped from 11.0.0 to 12.0.0
+    * oxabl_sys bumped from 0.2.0 to 0.2.1
+    * oxabl_workspace bumped from 7.0.0 to 8.0.0
+
 ## [0.3.0](https://github.com/oxabl-project/oxabl/compare/oxabl_dap-v0.2.0...oxabl_dap-v0.3.0) (2026-12-03)
 
 

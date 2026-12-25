@@ -1,23 +1,23 @@
 [package]
 name = "oxabl_build"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 license = "MIT"
 description = "The oxabl build tool: graph store, incremental refresh, planner, AVM worker pool and worker protocol"
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_build"
 
 [dependencies]
-oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
-oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
-oxabl_effects = { path = "../oxabl_effects", version = "0.6.0" }
-oxabl_index = { path = "../oxabl_index", version = "11.0.0" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
-oxabl_parser = { path = "../oxabl_parser", version = "9.0.0" }
-oxabl_pipeline = { path = "../oxabl_pipeline", version = "9.0.0" }
-oxabl_schema = { path = "../oxabl_schema", version = "0.9.0" }
-oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
-oxabl_sys = { path = "../oxabl_sys", version = "0.2.0" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "7.0.0" }
+oxabl_ast = { path = "../oxabl_ast", version = "10.0.0" }
+oxabl_common = { path = "../oxabl_common", version = "6.0.0" }
+oxabl_effects = { path = "../oxabl_effects", version = "0.7.0" }
+oxabl_index = { path = "../oxabl_index", version = "12.0.0" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "7.0.0" }
+oxabl_parser = { path = "../oxabl_parser", version = "10.0.0" }
+oxabl_pipeline = { path = "../oxabl_pipeline", version = "10.0.0" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.10.0" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "12.0.0" }
+oxabl_sys = { path = "../oxabl_sys", version = "0.2.1" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "8.0.0" }
 blake3 = "1"
 encoding_rs = "0.8"
 rusqlite = { version = "0.41", features = ["bundled"] }
@@ -32,10 +32,10 @@ rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 # Arms `test_tally`, so a test counts the work of a run.
-oxabl_common = { path = "../oxabl_common", version = "5.0.0", features = [
+oxabl_common = { path = "../oxabl_common", version = "6.0.0", features = [
     "test-panics",
 ] }
-oxabl_analyze = { path = "../oxabl_analyze", version = "9.0.0" }
+oxabl_analyze = { path = "../oxabl_analyze", version = "10.0.0" }
 tempfile = "3"
 
 # Not on the workspace lints yet: its counts are in tigerstyle-ratchet.txt
