@@ -4,6 +4,7 @@ mod diagnostic;
 mod field_classes;
 mod file_id;
 mod file_span;
+mod file_uri;
 mod lint_severity;
 pub mod lock;
 mod panic_guard;
@@ -30,6 +31,9 @@ pub use diagnostic::{
 pub use field_classes::{ClassSet, FieldClass, FieldClasses, FieldPattern};
 pub use file_id::{FileId, FileSet};
 pub use file_span::FileSpan;
+pub use file_uri::{
+    components, drive_letter, file_uri, format_file_uri_windows, push_components, unix_file_uri,
+};
 pub use lint_severity::{LintLayer, LintRuleRef, LintSeverityMap};
 pub use panic_guard::{
     HOLD_TIME, INJECTION_ENABLED, InternalPanic, TEST_ABORT_MARKER, TEST_BOUND_MARKER,
