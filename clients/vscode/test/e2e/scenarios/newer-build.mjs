@@ -23,6 +23,8 @@ const OTHER_MESSAGES = [
   "Restarting server failed",
   "Connection to server got closed",
   "crashed",
+  "connection to server is erroring",
+  "failed.",
 ];
 
 const alive = (pid) => {
@@ -93,7 +95,13 @@ export async function newerBuild(ctx) {
         written_ms: Date.now(),
       }),
     );
+    // The person types while the server ends: the messages that it does not get must not hide the
+    // reason (`src/serverExit.ts`).
+    await page.locator(".monaco-editor .view-lines").first().click();
+    const typed = page.keyboard.type("x".repeat(150), { delay: 5 });
+    await sleep(200);
     process.kill(daemon.pid, "SIGTERM");
+    await typed;
 
     const told = await waitFor(
       "the reload message",
