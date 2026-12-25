@@ -43,6 +43,8 @@ use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 
 mod comments;
 mod declarations;
+mod doc_links;
+pub(crate) use doc_links::Places;
 mod doc_entry;
 pub(crate) use doc_entry::class_page_url;
 mod folding;
@@ -1854,19 +1856,7 @@ impl Navigation<'_, '_> {
         let mut spans = Vec::new();
         for class in symbols.iter() {
             for member in &class.children {
-                let is_member = matches!(
-                    member.kind,
-                    OutlineKind::Method
-                        | OutlineKind::Property
-                        | OutlineKind::Event
-                        | OutlineKind::Variable
-                        | OutlineKind::Buffer
-                        | OutlineKind::TempTable
-                        | OutlineKind::Dataset
-                        | OutlineKind::DataSource
-                        | OutlineKind::EnumMember
-                );
-                if is_member && member.name.eq_ignore_ascii_case(name) {
+                if names_a_member(member.kind) && member.name.eq_ignore_ascii_case(name) {
                     spans.push(member.selection_span);
                 }
             }
@@ -1891,6 +1881,22 @@ impl Navigation<'_, '_> {
             .insert(path.to_path_buf(), outlined.clone());
         outlined
     }
+}
+
+/// Whether a child of a class in an outline of this kind is a member.
+pub(crate) fn names_a_member(kind: OutlineKind) -> bool {
+    matches!(
+        kind,
+        OutlineKind::Method
+            | OutlineKind::Property
+            | OutlineKind::Event
+            | OutlineKind::Variable
+            | OutlineKind::Buffer
+            | OutlineKind::TempTable
+            | OutlineKind::Dataset
+            | OutlineKind::DataSource
+            | OutlineKind::EnumMember
+    )
 }
 
 /// Whether a class member of this kind can be named from another file.

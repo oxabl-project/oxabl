@@ -24,7 +24,7 @@ The body of a doc is Markdown that anyone could have written. The editor does no
 
 The order is: deprecation, body, parameters, return value, throws, see also. A doc shows at most 6000 characters of the comment. A longer doc ends with "The comment is cut here." A comment of more than 64 KiB is not read, and the editor says so.
 
-A link `[Name]` or `{@link name}` is a link to a `file:` place only when the rules of `api-model.md`, "Links and findings", give it a target. Else it is text.
+A link `[Name]` or `{@link name}` is a link to a `file:` place only when the rules of `api-model.md`, "Links and findings", give it a target. Else it is text. A link to a member that its type does not have is text too. The place is the `file:` URI of the declaring file with `#L<line>`. The path is the one of the analysis, so on a mapped Windows drive it is the network path. The editor reads only the types that the links of a shown doc ask for.
 
 ## Where a doc shows
 

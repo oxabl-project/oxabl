@@ -15,6 +15,7 @@ use oxabl_lexer::Token;
 use oxabl_parser::Program;
 use oxabl_semantic::SymbolKind;
 
+use super::doc_links::{Declaring, Places};
 use super::hover::{Hover, Source, member_named};
 use super::{Navigation, search};
 use crate::doc_render;
@@ -96,11 +97,14 @@ impl Navigation<'_, '_> {
     /// one.
     pub(crate) fn doc_markdown_of(&self, subject: &DocSubject) -> Option<String> {
         let docs = self.docs_of(subject);
-        let shown: Vec<String> = docs.iter().filter_map(doc_render::markdown).collect();
+        let shown: Vec<String> = docs
+            .iter()
+            .filter_map(|(doc, places)| doc_render::markdown(doc, places))
+            .collect();
         (!shown.is_empty()).then(|| shown.join("\n\n---\n\n"))
     }
 
-    fn docs_of(&self, subject: &DocSubject) -> Vec<Doc> {
+    fn docs_of(&self, subject: &DocSubject) -> Vec<(Doc, Places)> {
         match subject {
             DocSubject::Local(name) => {
                 let name = Span {
@@ -143,7 +147,7 @@ impl Navigation<'_, '_> {
         }
     }
 
-    fn member_docs(&self, path: &Path, kind: SymbolKind, name: &str) -> Vec<Doc> {
+    fn member_docs(&self, path: &Path, kind: SymbolKind, name: &str) -> Vec<(Doc, Places)> {
         self.in_file(path, |reader, file| {
             let source = Source::new(file.text, file.tokens, &file.program.pools);
             let body =
@@ -177,7 +181,10 @@ impl Navigation<'_, '_> {
 
     /// `read` of the open unit, whose tokens and tree are read again for
     /// nothing.
-    fn in_unit(&self, read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Vec<Doc>) -> Vec<Doc> {
+    fn in_unit(
+        &self,
+        read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Vec<Doc>,
+    ) -> Vec<(Doc, Places)> {
         let origin = Expanded {
             expanded: self.expanded,
             root: self
@@ -191,7 +198,13 @@ impl Navigation<'_, '_> {
             program: parsed.program,
         };
         let reader = DocReader::new(file.text, file.tokens, file.program, Some(&origin));
-        read(&reader, file)
+        let docs = read(&reader, file);
+        let declaring = Declaring {
+            path: self.root_path().unwrap_or_default(),
+            statements: parsed.program.statements,
+            pools: &parsed.program.pools,
+        };
+        self.placed(docs, &declaring)
     }
 
     /// `read` of the file at `path` as the model reads it.
@@ -199,7 +212,7 @@ impl Navigation<'_, '_> {
         &self,
         path: &Path,
         read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Vec<Doc>,
-    ) -> Vec<Doc> {
+    ) -> Vec<(Doc, Places)> {
         if self
             .root_path()
             .is_some_and(|root| search::normalize_lexically(&root) == path)
@@ -215,6 +228,12 @@ impl Navigation<'_, '_> {
             tokens: file.tokens(),
             program: file.program(),
         };
-        read(&file.reader(), parsed)
+        let docs = read(&file.reader(), parsed);
+        let declaring = Declaring {
+            path: path.to_path_buf(),
+            statements: file.program().statements,
+            pools: &file.program().pools,
+        };
+        self.placed(docs, &declaring)
     }
 }

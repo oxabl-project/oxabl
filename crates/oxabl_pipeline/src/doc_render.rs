@@ -3,10 +3,15 @@
 //! The comment is data that anyone could have written. Its Markdown is parsed
 //! and written again from the parts that are allowed: paragraphs, headings,
 //! lists, emphasis and code. All other text is escaped, so no HTML and no link
-//! of a comment reaches a client.
+//! of a comment reaches a client. A `[Name]` that has a place in the workspace
+//! becomes a link to it.
 
 use oxabl_apimodel::{Deprecation, Doc, FindingKind};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+};
+
+use crate::navigate::Places;
 
 /// The characters of one comment that are shown.
 const MAX_SHOWN_CHARS: usize = 6000;
@@ -40,14 +45,15 @@ impl Budget {
 
 /// `doc` as Markdown: the deprecation, the body, the parameters, the return
 /// value, the errors and the references. `None` when it says nothing.
-pub(crate) fn markdown(doc: &Doc) -> Option<String> {
+pub(crate) fn markdown(doc: &Doc, places: &Places) -> Option<String> {
+    let rewrite = |text: &str| rewrite(text, places);
     let mut budget = Budget {
         left: MAX_SHOWN_CHARS,
         cut: false,
     };
     let mut parts = Vec::new();
     if let Some(deprecated) = &doc.deprecated {
-        parts.push(deprecation(deprecated, &mut budget));
+        parts.push(deprecation(deprecated, &mut budget, places));
     }
     if let Some(body) = &doc.body {
         parts.push(rewrite(budget.take(body)));
@@ -107,15 +113,15 @@ pub(crate) fn markdown(doc: &Doc) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-fn deprecation(deprecated: &Deprecation, budget: &mut Budget) -> String {
+fn deprecation(deprecated: &Deprecation, budget: &mut Budget, places: &Places) -> String {
     let mut out = String::from("**Deprecated**");
     if let Some(since) = &deprecated.since {
         out.push_str(" since ");
-        out.push_str(&one_line(&rewrite(budget.take(since))));
+        out.push_str(&one_line(&rewrite(budget.take(since), places)));
     }
     out.push('.');
     if let Some(message) = &deprecated.message {
-        let message = one_line(&rewrite(budget.take(message)));
+        let message = one_line(&rewrite(budget.take(message), places));
         if !message.is_empty() {
             out.push(' ');
             out.push_str(&message);
@@ -187,8 +193,10 @@ fn escape(text: &str, out: &mut String) {
 }
 
 /// The Markdown of a comment, written again from the parts that are allowed.
-#[derive(Default)]
-struct Writer {
+struct Writer<'p> {
+    places: &'p Places,
+    /// The place of the open link.
+    link: Option<String>,
     out: String,
     /// The next number of each open list; `None` for a list of bullets.
     lists: Vec<Option<u64>>,
@@ -196,7 +204,7 @@ struct Writer {
     code: Option<(String, String)>,
 }
 
-impl Writer {
+impl Writer<'_> {
     /// Start a block: a blank line after what is written, or the next line in a
     /// list.
     fn block(&mut self) {
@@ -257,7 +265,16 @@ impl Writer {
             }
             Tag::Emphasis => self.out.push('*'),
             Tag::Strong => self.out.push_str("**"),
-            // A link or an image gives its text only.
+            Tag::Link {
+                link_type:
+                    LinkType::ShortcutUnknown | LinkType::ReferenceUnknown | LinkType::CollapsedUnknown,
+                dest_url,
+                ..
+            } => {
+                self.out.push('[');
+                self.link = Some(dest_url.to_string());
+            }
+            // Another link or an image gives its text only.
             _ => {}
         }
     }
@@ -279,6 +296,11 @@ impl Writer {
             }
             TagEnd::Emphasis => self.out.push('*'),
             TagEnd::Strong => self.out.push_str("**"),
+            TagEnd::Link => {
+                if let Some(place) = self.link.take() {
+                    self.out.push_str(&format!("]({place})"));
+                }
+            }
             _ => {}
         }
     }
@@ -286,17 +308,59 @@ impl Writer {
     fn text(&mut self, text: &str) {
         match &mut self.code {
             Some((code, _)) => code.push_str(text),
-            None => escape(text, &mut self.out),
+            None => self.prose(text),
         }
+    }
+
+    /// Text of a paragraph, where `{@link name label}` can stand.
+    fn prose(&mut self, mut text: &str) {
+        const OPEN: &str = "{@link";
+        let mut from = 0;
+        while let Some(at) = text[from..].find(OPEN).map(|at| from + at) {
+            from = at + OPEN.len();
+            let Some((inside, rest)) = text[from..].split_once('}') else {
+                break;
+            };
+            let inside = inside.trim();
+            let (name, label) = inside
+                .split_once(char::is_whitespace)
+                .unwrap_or((inside, ""));
+            let Some(place) = self.places.get(name) else {
+                continue;
+            };
+            escape(&text[..at], &mut self.out);
+            self.out.push('[');
+            let label = label.trim();
+            escape(if label.is_empty() { name } else { label }, &mut self.out);
+            self.out.push_str(&format!("]({place})"));
+            text = rest;
+            from = 0;
+        }
+        escape(text, &mut self.out);
     }
 }
 
 /// `body` written again from the parts of it that are allowed.
-fn rewrite(body: &str) -> String {
-    let mut writer = Writer::default();
+fn rewrite(body: &str, places: &Places) -> String {
+    let mut writer = Writer {
+        places,
+        link: None,
+        out: String::new(),
+        lists: Vec::new(),
+        code: None,
+    };
+    // A `[name]` with no URL that has a place; `values[i]` is a subscript.
+    let placed = |link: BrokenLink<'_>| -> Option<(CowStr<'_>, CowStr<'_>)> {
+        let subscript = body[..link.span.start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let place = places.get(link.reference.as_ref())?;
+        (!subscript).then(|| (place.clone().into(), "".into()))
+    };
     // Text comes in pieces; the escaping looks at its neighbours.
     let mut pending = String::new();
-    for event in Parser::new_ext(body, Options::empty()) {
+    for event in Parser::new_with_broken_link_callback(body, Options::empty(), Some(placed)) {
         if let Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) = &event {
             pending.push_str(text);
             continue;

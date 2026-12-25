@@ -464,10 +464,10 @@ END FUNCTION.
 fn bodies(value: &Value, found: &mut Vec<(String, String)>) {
     match value {
         Value::Object(map) => {
-            if let (Some(name), Some(body)) = (map.get("name"), map.get("doc")) {
-                if let (Some(name), Some(body)) = (name.as_str(), body["body"].as_str()) {
-                    found.push((name.to_string(), body.to_string()));
-                }
+            if let (Some(name), Some(body)) = (map.get("name"), map.get("doc"))
+                && let (Some(name), Some(body)) = (name.as_str(), body["body"].as_str())
+            {
+                found.push((name.to_string(), body.to_string()));
             }
             map.values().for_each(|v| bodies(v, found));
         }
@@ -528,4 +528,96 @@ fn a_client_that_takes_plain_text_gets_plain_text() {
     // A link of a built-in name keeps its address.
     let hover = ws.hover("main.p", main, "DEFINE", 0);
     assert_says(&hover, "DEFINE", &["Progress documentation (https://"]);
+}
+
+const BASE: &str = "CLASS app.Base:\n    METHOD PUBLIC VOID Grow():\n    END METHOD.\nEND CLASS.\n";
+
+const LINKED: &str = r#"USING app.Color.
+
+/** Has [Area], [Grow], [Color:Green] and {@link app.Base the base}.
+    Not [Nope], not [Color:Nope] and not values[Area]. */
+CLASS app.Linked INHERITS app.Base:
+    /** Its area. See [app.Color]. */
+    METHOD PUBLIC DECIMAL Area():
+        RETURN 1.
+    END METHOD.
+END CLASS.
+"#;
+
+/// The Markdown of a link with `label` to the line of `needle` in the file.
+fn link_to(ws: &Workspace, label: &str, file: &str, text: &str, needle: &str) -> String {
+    let at = text.find(needle).unwrap_or_else(|| panic!("no `{needle}`"));
+    let line = text[..at].matches('\n').count() + 1;
+    format!("[{label}]({}#L{line})", file_uri(&ws.root.join(file)))
+}
+
+#[test]
+fn a_link_of_a_class_goes_to_its_place() {
+    let main = "DEFINE VARIABLE oLinked AS app.Linked NO-UNDO.\n\
+                oLinked = NEW app.Linked().\noLinked:Area().\n";
+    let files = [
+        ("main.p", main),
+        ("app/Linked.cls", LINKED),
+        ("app/Base.cls", BASE),
+        ("app/Color.cls", COLOR),
+    ];
+    let mut ws = Workspace::new(&files);
+    ws.open("main.p", main);
+    ws.open("app/Linked.cls", LINKED);
+
+    let said = [
+        link_to(&ws, "Area", "app/Linked.cls", LINKED, "Area()"),
+        link_to(&ws, "Grow", "app/Base.cls", BASE, "Grow()"),
+        link_to(&ws, "Color:Green", "app/Color.cls", COLOR, "Green"),
+        link_to(&ws, "the base", "app/Base.cls", BASE, "app.Base"),
+    ];
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    // From the open class and from a program that names it.
+    for (file, text, needle) in [
+        ("app/Linked.cls", LINKED, "app.Linked INHERITS"),
+        ("main.p", main, "app.Linked NO-UNDO"),
+    ] {
+        let hover = ws.hover(file, text, needle, 0);
+        assert_says(&hover, needle, &said);
+        assert_says(
+            &hover,
+            needle,
+            &[r"\[Nope\]", r"\[Color:Nope\]", r"values\[Area\]"],
+        );
+        assert_eq!(hover.matches("](file:").count(), said.len(), "{hover}");
+    }
+
+    let color = link_to(&ws, "app.Color", "app/Color.cls", COLOR, "app.Color");
+    let hover = ws.hover("main.p", main, "Area()", 0);
+    assert_says(&hover, "Area", &[&color]);
+}
+
+#[test]
+fn a_link_of_a_program_goes_to_its_routine_or_data() {
+    let main = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n\n\
+                /** Adds to [iCount] with {@link next_Step}, not [iNone]. */\n\
+                PROCEDURE Tally:\nEND PROCEDURE.\n\n\
+                PROCEDURE next_Step:\nEND PROCEDURE.\n\n\
+                RUN Tally.\n";
+    let mut ws = Workspace::new(&[("main.p", main)]);
+    ws.open("main.p", main);
+    let hover = ws.hover("main.p", main, "Tally.", 0);
+    let said = [
+        link_to(&ws, "iCount", "main.p", main, "iCount"),
+        link_to(&ws, "next_Step", "main.p", main, "next_Step:"),
+    ];
+    assert_says(&hover, "Tally", &[&said[0], &said[1], r"\[iNone\]"]);
+}
+
+#[test]
+fn a_client_that_takes_plain_text_gets_the_name_of_a_link() {
+    let capabilities = json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}});
+    let main = "/** Calls [Step] and {@link Step again}. */\n\
+                PROCEDURE Tally:\nEND PROCEDURE.\n\n\
+                PROCEDURE Step:\nEND PROCEDURE.\n\nRUN Tally.\n";
+    let mut ws = Workspace::with(&[("main.p", main)], capabilities);
+    ws.open("main.p", main);
+    let hover = ws.hover("main.p", main, "Tally.", 0);
+    assert_says(&hover, "Tally", &["Calls Step and again."]);
+    assert!(!hover.contains("file:"), "{hover}");
 }
