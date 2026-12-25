@@ -2,9 +2,10 @@
 //! file is read; its member is looked up when every type is in the model.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use oxabl_index::BatchIndex;
-use oxabl_semantic::{ClassResolution, ImportContext};
+use oxabl_semantic::{ClassResolution, ImportContext, WorkspaceIndex};
 
 use crate::doc::link_parts;
 use crate::model::{
@@ -73,10 +74,7 @@ pub(crate) fn name_types(
 ) {
     let mut name = |doc: &mut Doc| {
         for link in &mut doc.links {
-            let (written, _) = link_parts(&link.text);
-            if let ClassResolution::Class(class) = imports.resolve_class(written, index) {
-                link.class = Some(class.name.as_str().to_string());
-            }
+            name_type(link, imports, index);
         }
     };
     for item in types {
@@ -87,27 +85,48 @@ pub(crate) fn name_types(
     }
 }
 
-/// What a link can find in one type of the model.
-struct Members {
-    name: String,
-    /// Lower-case name to declared name.
-    own: BTreeMap<String, String>,
-    /// The folded names of the supertypes.
-    parents: Vec<String>,
-    /// Every member it has is in `own` or in a type of `parents`.
-    whole: bool,
+fn name_type(link: &mut DocLink, imports: &ImportContext, index: &dyn WorkspaceIndex) {
+    let (written, _) = link_parts(&link.text);
+    if let ClassResolution::Class(class) = imports.resolve_class(written, index) {
+        link.class = Some(class.name.as_written().to_string());
+    }
 }
 
-enum Found<'a> {
-    Member(&'a str, &'a str),
+/// What a link can find in one type.
+pub struct LinkedType {
+    /// The declared name of the type.
+    pub name: String,
+    /// The members: lower-case name to declared name.
+    pub own: BTreeMap<String, String>,
+    /// The names of the supertypes, for [`LinkTypes::linked_type`].
+    pub parents: Vec<String>,
+    /// Every member it has is in `own` or in a type of `parents`.
+    pub whole: bool,
+}
+
+/// The types that a link can name.
+pub trait LinkTypes {
+    /// The type of the full name `name`, spelled as its source has it.
+    fn linked_type(&self, name: &str) -> Option<Rc<LinkedType>>;
+}
+
+enum Found {
+    /// The declared names of the type and of its member.
+    Member(String, String),
     Missing,
-    /// The model does not see every member.
+    /// Not every member is seen.
     Unknown,
 }
 
 /// The types of the model by lower-case name.
 #[derive(Default)]
-struct Names(BTreeMap<String, Members>);
+struct Names(BTreeMap<String, Rc<LinkedType>>);
+
+impl LinkTypes for Names {
+    fn linked_type(&self, name: &str) -> Option<Rc<LinkedType>> {
+        self.0.get(&name.to_ascii_lowercase()).cloned()
+    }
+}
 
 impl Names {
     fn new(types: &[TypeItem]) -> Self {
@@ -129,155 +148,175 @@ impl Names {
             names
                 .0
                 .entry(item.name.to_ascii_lowercase())
-                .or_insert_with(|| Members {
-                    name: item.name.clone(),
-                    own,
-                    parents,
-                    whole,
+                .or_insert_with(|| {
+                    Rc::new(LinkedType {
+                        name: item.name.clone(),
+                        own,
+                        parents,
+                        whole,
+                    })
                 });
         }
         names
     }
+}
 
-    /// The member `wanted` of the type `of` or of a type that it inherits.
-    fn member<'a>(&'a self, of: &str, wanted: &str) -> Found<'a> {
-        let wanted = wanted.to_ascii_lowercase();
-        let mut whole = !OBJECT_MEMBERS.contains(&wanted.as_str());
-        let mut seen = BTreeSet::new();
-        let mut queue = vec![of.to_ascii_lowercase()];
-        let mut at = 0;
-        // Each type once, so a cycle of `INHERITS` ends.
-        while at < queue.len() {
-            match self.0.get(&queue[at]) {
-                Some(members) => {
-                    if let Some(declared) = members.own.get(&wanted) {
-                        return Found::Member(&members.name, declared);
-                    }
-                    whole &= members.whole;
-                    for parent in &members.parents {
-                        if seen.insert(parent.clone()) {
-                            queue.push(parent.clone());
-                        }
+/// The member `wanted` of the type `of` or of a type that it inherits.
+fn member_of(types: &dyn LinkTypes, of: &str, wanted: &str) -> Found {
+    let wanted = wanted.to_ascii_lowercase();
+    let mut whole = !OBJECT_MEMBERS.contains(&wanted.as_str());
+    let mut seen = BTreeSet::new();
+    let mut queue = vec![of.to_string()];
+    let mut at = 0;
+    // Each type once, so a cycle of `INHERITS` ends.
+    while at < queue.len() {
+        match types.linked_type(&queue[at]) {
+            Some(members) => {
+                if let Some(declared) = members.own.get(&wanted) {
+                    return Found::Member(members.name.clone(), declared.clone());
+                }
+                whole &= members.whole;
+                for parent in &members.parents {
+                    if seen.insert(parent.clone()) {
+                        queue.push(parent.clone());
                     }
                 }
-                None => whole = false,
             }
-            at += 1;
+            None => whole = false,
         }
-        if whole {
-            Found::Missing
-        } else {
-            Found::Unknown
-        }
+        at += 1;
+    }
+    if whole {
+        Found::Missing
+    } else {
+        Found::Unknown
     }
 }
 
 /// Where the links of one doc stand.
-enum Scope<'a> {
+pub enum LinkScope<'a> {
     /// In a type of this name.
     Type(&'a str),
-    /// In a program with these routines and data, lower-case to declared.
+    /// In a program with these routines and data, lower-case to declared, and
+    /// whether they are all of them.
     Program(&'a BTreeMap<String, String>, bool),
     Include,
 }
 
-enum TypeFound<'a> {
-    Model(&'a str),
+enum TypeFound {
+    Model(String),
     /// A class of the workspace that the model does not hold.
     Outside,
     No,
 }
 
-impl Names {
-    fn type_of<'a>(&'a self, link: &DocLink, written: &str, scope: &Scope<'_>) -> TypeFound<'a> {
-        let folded = written.to_ascii_lowercase();
-        // A class names itself without its package.
-        if let Scope::Type(own) = scope {
-            let short = own.rsplit('.').next().unwrap_or(own);
-            if short.eq_ignore_ascii_case(written)
-                && let Some(found) = self.0.get(&own.to_ascii_lowercase())
-            {
-                return TypeFound::Model(&found.name);
-            }
-        }
-        let class = link.class.as_ref().map(|c| c.to_ascii_lowercase());
-        let found = class
-            .as_ref()
-            .and_then(|c| self.0.get(c))
-            .or_else(|| self.0.get(&folded));
-        match (found, class) {
-            (Some(found), _) => TypeFound::Model(&found.name),
-            (None, Some(_)) => TypeFound::Outside,
-            (None, None) => TypeFound::No,
+fn type_of(
+    types: &dyn LinkTypes,
+    link: &DocLink,
+    written: &str,
+    scope: &LinkScope<'_>,
+) -> TypeFound {
+    // A class names itself without its package.
+    if let LinkScope::Type(own) = scope {
+        let short = own.rsplit('.').next().unwrap_or(own);
+        if short.eq_ignore_ascii_case(written)
+            && let Some(found) = types.linked_type(own)
+        {
+            return TypeFound::Model(found.name.clone());
         }
     }
+    let class = link.class.as_deref();
+    let found = class
+        .and_then(|c| types.linked_type(c))
+        .or_else(|| types.linked_type(written));
+    match (found, class) {
+        (Some(found), _) => TypeFound::Model(found.name.clone()),
+        (None, Some(_)) => TypeFound::Outside,
+        (None, None) => TypeFound::No,
+    }
+}
 
-    /// Set the target of `link`. `true` when the model knows that it has none.
-    fn target(&self, link: &mut DocLink, scope: &Scope<'_>) -> bool {
-        let text = link.text.clone();
-        let (name, member) = link_parts(&text);
-        if let Some(wanted) = member {
-            return match self.type_of(link, name, scope) {
-                TypeFound::Model(of) => match self.member(of, wanted) {
-                    Found::Member(owner, declared) => {
-                        link.ty = Some(owner.to_string());
-                        link.member = Some(declared.to_string());
-                        false
-                    }
-                    found => {
-                        link.ty = Some(of.to_string());
-                        matches!(found, Found::Missing)
-                    }
-                },
-                TypeFound::Outside => false,
-                // In a program or an include the index gave nothing to check.
-                TypeFound::No => !matches!(scope, Scope::Include),
-            };
-        }
-        let folded = name.to_ascii_lowercase();
-        let mut known_missing = false;
-        match scope {
-            Scope::Type(own) => {
-                let short = own.rsplit('.').next().unwrap_or(own);
-                let itself = own.eq_ignore_ascii_case(name) || short.eq_ignore_ascii_case(name);
-                if !itself {
-                    match self.member(own, name) {
-                        Found::Member(owner, declared) => {
-                            link.ty = Some(owner.to_string());
-                            link.member = Some(declared.to_string());
-                            return false;
-                        }
-                        Found::Missing => known_missing = true,
-                        Found::Unknown => {}
-                    }
+/// Set the target of `link`. `true` when the model knows that it has none.
+fn target(types: &dyn LinkTypes, link: &mut DocLink, scope: &LinkScope<'_>) -> bool {
+    let text = link.text.clone();
+    let (name, member) = link_parts(&text);
+    if let Some(wanted) = member {
+        return match type_of(types, link, name, scope) {
+            TypeFound::Model(of) => match member_of(types, &of, wanted) {
+                Found::Member(owner, declared) => {
+                    link.ty = Some(owner);
+                    link.member = Some(declared);
+                    false
                 }
-            }
-            Scope::Program(own, whole) => {
-                if let Some(declared) = own.get(&folded) {
-                    link.member = Some(declared.clone());
-                    return false;
+                found => {
+                    link.ty = Some(of);
+                    matches!(found, Found::Missing)
                 }
-                known_missing = *whole;
-            }
-            Scope::Include => {}
-        }
-        match self.type_of(link, name, scope) {
-            TypeFound::Model(of) => {
-                link.ty = Some(of.to_string());
-                false
-            }
+            },
             TypeFound::Outside => false,
-            TypeFound::No => known_missing,
-        }
+            // In a program or an include the index gave nothing to check.
+            TypeFound::No => !matches!(scope, LinkScope::Include),
+        };
     }
+    let folded = name.to_ascii_lowercase();
+    let mut known_missing = false;
+    match scope {
+        LinkScope::Type(own) => {
+            let short = own.rsplit('.').next().unwrap_or(own);
+            let itself = own.eq_ignore_ascii_case(name) || short.eq_ignore_ascii_case(name);
+            if !itself {
+                match member_of(types, own, name) {
+                    Found::Member(owner, declared) => {
+                        link.ty = Some(owner);
+                        link.member = Some(declared);
+                        return false;
+                    }
+                    Found::Missing => known_missing = true,
+                    Found::Unknown => {}
+                }
+            }
+        }
+        LinkScope::Program(own, whole) => {
+            if let Some(declared) = own.get(&folded) {
+                link.member = Some(declared.clone());
+                return false;
+            }
+            known_missing = *whole;
+        }
+        LinkScope::Include => {}
+    }
+    match type_of(types, link, name, scope) {
+        TypeFound::Model(of) => {
+            link.ty = Some(of);
+            false
+        }
+        TypeFound::Outside => false,
+        TypeFound::No => known_missing,
+    }
+}
 
+/// Give one `link` its target by the rules of the model: it is written where
+/// `imports` hold, in `scope`. A link with no target keeps `ty` and `member`
+/// empty.
+pub fn link_target(
+    link: &mut DocLink,
+    types: &dyn LinkTypes,
+    imports: &ImportContext,
+    index: &dyn WorkspaceIndex,
+    scope: &LinkScope<'_>,
+) {
+    name_type(link, imports, index);
+    target(types, link, scope);
+}
+
+impl Names {
     /// Give each link of `doc` its target. A marked doc keeps every link and
     /// reports those that are broken; another keeps those with a target.
-    fn resolve(&self, doc: &mut Doc, scope: &Scope<'_>) {
+    fn resolve(&self, doc: &mut Doc, scope: &LinkScope<'_>) {
         let marked = doc.marked;
         let mut broken = Vec::new();
         doc.links.retain_mut(|link| {
-            let missing = self.target(link, scope);
+            let missing = target(self, link, scope);
             if missing && marked {
                 broken.push(Finding {
                     kind: FindingKind::UnresolvedLink,
@@ -312,7 +351,7 @@ pub(crate) fn link(types: &mut [TypeItem], programs: &mut [ProgramItem], include
     let names = Names::new(types);
     for item in types {
         let own = item.name.clone();
-        type_docs(item, &mut |doc| names.resolve(doc, &Scope::Type(&own)));
+        type_docs(item, &mut |doc| names.resolve(doc, &LinkScope::Type(&own)));
     }
     for item in programs {
         let routines = item.routines.iter().map(|r| &r.name);
@@ -323,12 +362,12 @@ pub(crate) fn link(types: &mut [TypeItem], programs: &mut [ProgramItem], include
             .collect();
         let whole = item.complete;
         program_docs(item, &mut |doc| {
-            names.resolve(doc, &Scope::Program(&own, whole));
+            names.resolve(doc, &LinkScope::Program(&own, whole));
         });
     }
     for include in includes {
         if let Some(doc) = include.doc.as_deref_mut() {
-            names.resolve(doc, &Scope::Include);
+            names.resolve(doc, &LinkScope::Include);
         }
     }
 }

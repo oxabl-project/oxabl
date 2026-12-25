@@ -33,6 +33,7 @@ mod unit;
 mod view;
 
 pub use comment::Origin;
+pub use links::{LinkScope, LinkTypes, LinkedType, link_target};
 pub use model::{
     Access, Accessor, Annotation, ApiModel, Attribute, Dataset, Define, DefineScope, Deprecation,
     Doc, DocLink, DocParam, DocTag, DocThrows, EnumValue, Extent, External, FORMAT_VERSION, Field,
