@@ -188,6 +188,8 @@ mod tests {
                     lsp_types::CodeActionKind::new("source.organizeImports"),
                     lsp_types::CodeActionKind::new("source.organizeImports.oxabl"),
                     lsp_types::CodeActionKind::new("source.stripAppBuilder.oxabl"),
+                    lsp_types::CodeActionKind::new("refactor.extract.variable.oxabl"),
+                    lsp_types::CodeActionKind::new("refactor.inline.variable.oxabl"),
                 ])
             ),
             other => panic!("expected code action options, got {other:?}"),

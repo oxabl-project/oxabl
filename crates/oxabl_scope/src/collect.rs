@@ -7,7 +7,7 @@ use oxabl_ast::{
     HeaderStrength, NodeId, OnAction, OnKind, ParameterType, RunTarget, Span, Statement,
     StatementKind as SK, StmtList, StreamOperation, StreamTarget, TriggerReferencing,
 };
-use oxabl_flow::{BlockId, BlockKind, Cfg, FileFlow, UnitId, UnitKind};
+use oxabl_flow::{BlockId, Cfg, FileFlow, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Token as LexToken, is_callable_kind};
 use oxabl_schema::{
     BlockKind as Binder, Operand, StatementForm, TriggerEvent, record_function_operand,
@@ -118,6 +118,10 @@ pub(crate) struct RawRef {
     /// The statement of a reference that a token scan found.
     pub stmt: Option<NodeId>,
 }
+
+// A walk keeps one for each record reference until they are resolved.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RawRef>() <= 184);
 
 #[derive(Debug, Clone)]
 pub(crate) struct RawRead {
@@ -1356,7 +1360,6 @@ impl<'a> Collector<'a> {
     ) {
         let cfg = self.cfg(unit);
         let b = cfg.block_of(s.id).unwrap_or(parent);
-        let kind = cfg.block(b).kind;
         let header = Span {
             start: s.span.start,
             end: self
@@ -1375,7 +1378,7 @@ impl<'a> Collector<'a> {
         {
             self.where_span = Some(self.pools.expr(*where_clause).span);
         }
-        let phrases = self.header(s, header, unit, parent, b, kind, enclosing);
+        let phrases = self.header(s, header, unit, parent, b, enclosing);
         self.where_span = None;
         let pushed = !phrases.is_empty();
         if pushed {
@@ -1416,7 +1419,6 @@ impl<'a> Collector<'a> {
         unit: UnitId,
         parent: BlockId,
         b: BlockId,
-        kind: BlockKind,
         enclosing: &SmallVec<[BlockId; 4]>,
     ) -> SmallVec<[u32; 2]> {
         let range = self.range(header);
@@ -1425,7 +1427,8 @@ impl<'a> Collector<'a> {
         let mut own: SmallVec<[u32; 2]> = SmallVec::new();
         let mut consumed: SmallVec<[Span; 4]> = SmallVec::new();
         let context = self.context(enclosing);
-        let is_for = matches!(kind, BlockKind::For(_));
+        // By the statement: a loop directly in a class body has no flow block of its own.
+        let is_for = matches!(s.kind, SK::ForEach { .. });
         // Record phrases: (name token index, read kind, phrase token range).
         let mut phrases: SmallVec<[(usize, ReadKind, std::ops::Range<usize>); 2]> = SmallVec::new();
         let mut strong: SmallVec<[usize; 2]> = SmallVec::new();

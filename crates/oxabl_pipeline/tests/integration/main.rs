@@ -28,6 +28,7 @@ mod observations;
 mod outline;
 mod outline_includes;
 mod predefined_names;
+mod refactor_round_trip;
 mod reference_search;
 mod relations;
 mod reverse;

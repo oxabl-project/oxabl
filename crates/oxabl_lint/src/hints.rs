@@ -143,7 +143,7 @@ pub fn database_hints(
         }
     }
     if kinds.scope {
-        for w in scope_widened::reported_scopes(scopes, program, ctx) {
+        for w in scope_widened::reported_scopes(scopes, program, ctx, shared) {
             let unit = scopes.unit(w.scope.unit);
             let first = w.widened[0];
             hints.push(DatabaseHint::Scope {

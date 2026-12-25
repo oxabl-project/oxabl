@@ -22,7 +22,15 @@ pub fn put(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// The compile time of an r-code file. `FAKE_AVM_COMPILED_AT=<nanoseconds>` fixes it, so that
+/// two runs write the same bytes.
 fn nanoseconds() -> u128 {
+    if let Some(fixed) = std::env::var("FAKE_AVM_COMPILED_AT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        return fixed;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos())

@@ -17,6 +17,13 @@ use crate::session::Session;
 /// The marker in a `.df` file that makes a load fail, with the text after it.
 const LOAD_ERROR: &str = "FAKE-LOAD-ERROR";
 
+/// The marker in a `.df` file that holds its load until the file named after
+/// it exists in the working directory of the worker.
+const LOAD_HOLD: &str = "FAKE-LOAD-HOLD";
+
+/// How many times a held load looks for its file, 10 ms apart, before it goes on.
+const HOLD_TRIES: usize = 12_000;
+
 /// A database path as two spellings of it share: slashes, no `.db` at the end.
 fn plain(path: &str) -> &str {
     path.strip_suffix(".db").unwrap_or(path)
@@ -162,6 +169,19 @@ impl Session {
         }
     }
 
+    /// Logs `hold <ldb>` and waits for the file that the rest of the marker's line names.
+    fn hold_load(&self, ldb: &str, rest: &str) {
+        let line = rest.lines().next().unwrap_or_default();
+        let release = Path::new(line.trim().trim_matches('"'));
+        log::append(self.faults.log.as_deref(), &format!("hold {ldb}"));
+        for _ in 0..HOLD_TRIES {
+            if release.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// `LOADDF <req> <ldb> <file>`.
     pub fn load_df(&mut self, out: &mut impl Write, line: &Line) -> io::Result<()> {
         if self.faults.exit_on_df {
@@ -186,6 +206,9 @@ impl Session {
             let number = text[..at].matches('\n').count() + 1;
             let message = format!("** load error at line {number}:{reason}");
             return emit(out, "LOADERR", &[req.as_bytes(), message.as_bytes()]);
+        }
+        if let Some(at) = text.find(LOAD_HOLD) {
+            self.hold_load(&ldb, &text[at + LOAD_HOLD.len()..]);
         }
         let mut databases = self.model.databases.iter_mut();
         let Some(database) = databases.find(|d| d.ldb.eq_ignore_ascii_case(&ldb)) else {

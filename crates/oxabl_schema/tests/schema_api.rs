@@ -4,7 +4,10 @@
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
 
-use oxabl_schema::{Schema, SchemaLoader, TableId, fold_atom, metaschema};
+use oxabl_common::FileId;
+use oxabl_schema::{
+    DatabaseFile, DatabaseFiles, Schema, SchemaLoader, TableId, fold_atom, metaschema,
+};
 use oxabl_workspace::InMemoryFileSystem;
 
 fn load(files: &[(&str, &str)]) -> Schema {
@@ -167,4 +170,49 @@ fn a_sequence_knows_the_file_that_declares_it() {
         assert_eq!(sequence.display_name, name);
     }
     assert!(schema.sequence_source(&fold_atom("third")).is_none());
+}
+
+/// A schema lives for the whole run, so a vector that grew while the files
+/// were read must not keep its spare capacity.
+#[test]
+fn a_loaded_schema_keeps_no_spare_capacity() {
+    let mut first = String::from("ADD TABLE \"t\"\n\n");
+    for n in 0..5 {
+        first.push_str(&format!(
+            "ADD FIELD \"f{n}\" OF \"t\" AS integer\n  LENGTH 1\n\n"
+        ));
+    }
+    for n in 0..5 {
+        first.push_str(&format!(
+            "ADD INDEX \"i{n}\" ON \"t\"\n  INDEX-FIELD \"f{n}\" ASCENDING\n\n"
+        ));
+    }
+    let second = "ADD FIELD \"late\" OF \"t\" AS integer\n\n\
+                  ADD INDEX \"late\" ON \"t\"\n  INDEX-FIELD \"late\" ASCENDING\n\n";
+    let one = load(&[("/a.df", &first), ("/b.df", second)]);
+    let databases =
+        [("first", 1, "/a.df"), ("second", 2, "/b.df")].map(|(name, id, path)| DatabaseFiles {
+            name: name.to_string(),
+            files: vec![DatabaseFile {
+                id: FileId::new(id),
+                path: PathBuf::from(path),
+            }],
+        });
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(PathBuf::from("/a.df"), first.clone());
+    fs.insert(PathBuf::from("/b.df"), first.clone());
+    let (two, _) = SchemaLoader::load_databases(&databases, &[], &fs);
+    for schema in [&one, &two] {
+        for (_, table) in schema.tables() {
+            assert_eq!(table.fields.capacity(), table.fields.len(), "fields");
+            assert_eq!(table.indexes.capacity(), table.indexes.len(), "indexes");
+            for index in &table.indexes {
+                assert_eq!(index.fields.capacity(), index.fields.len(), "index fields");
+            }
+            for field in &table.fields {
+                assert_eq!(field.extras.capacity(), field.extras.len(), "extras");
+            }
+        }
+    }
+    assert_eq!(one.tables().count() + two.tables().count(), 3);
 }

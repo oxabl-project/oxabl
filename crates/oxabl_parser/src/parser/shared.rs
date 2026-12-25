@@ -89,8 +89,6 @@ struct Entry {
 #[derive(Debug)]
 struct State {
     in_interface: bool,
-    /// The short names that `USING` statements imported.
-    imports: Box<[Box<str>]>,
 }
 
 /// The statements of one region, as one parse made them.
@@ -286,7 +284,6 @@ struct Untouched {
     errors: usize,
     unclosed_blocks: usize,
     unclosed_pending: u32,
-    imports: usize,
     trigger_phrases: usize,
     too_deep: bool,
 }
@@ -399,26 +396,15 @@ impl<'a> Parser<'a> {
     }
 
     fn sharing_state(&self) -> State {
-        let imports = self
-            .imported_classes
-            .iter()
-            .map(|&(start, end)| self.slice(start, end).into())
-            .collect();
         State {
             in_interface: self.in_interface,
-            imports,
         }
     }
 
     /// Whether the statements of `run` parse here as they did where it was
     /// recorded.
     fn fits_state(&mut self, run: &Run) -> bool {
-        let imports = self.imported_classes.iter();
         self.in_interface == run.state.in_interface
-            && self.imported_classes.len() == run.state.imports.len()
-            && imports
-                .zip(&run.state.imports)
-                .all(|(&(start, end), name)| *self.slice(start, end) == **name)
             && run
                 .method_words
                 .iter()
@@ -497,7 +483,6 @@ impl<'a> Parser<'a> {
             errors: self.errors.len(),
             unclosed_blocks: self.unclosed_blocks.len(),
             unclosed_pending: self.unclosed_pending,
-            imports: self.imported_classes.len(),
             trigger_phrases: self.trigger_phrases.len(),
             too_deep: self.limit_error.is_some() || self.too_deep_recorded,
         }

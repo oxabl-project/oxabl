@@ -97,6 +97,11 @@ pub struct Material<'a> {
     pub source: ClosureSource<'a>,
     pub propath: &'a [(String, EntryDigest)],
     pub environment: blake3::Hash,
+    /// The identity of the record of the environment, which the stored
+    /// component of the environment holds; the key does not hold it.
+    pub record: blake3::Hash,
+    /// The encoded section `schema` or `schema-whole`.
+    pub schema: &'a [u8],
     pub settings: &'a CompileSettings,
     pub worker: blake3::Hash,
 }
@@ -165,14 +170,16 @@ fn sections(material: &Material<'_>) -> (Vec<u8>, [usize; SECTIONS]) {
         bytes.str(kind);
     }
     ends[5] = bytes.len();
-    bytes.section("worker").hash(&material.worker);
+    bytes.raw(material.schema);
     ends[6] = bytes.len();
+    bytes.section("worker").hash(&material.worker);
+    ends[7] = bytes.len();
     (bytes.finish(), ends)
 }
 
 /// The compile key of `material`, and the digest of each of its sections,
-/// which the planner compares to name what changed. The environment section is
-/// the environment identity itself.
+/// which the planner compares to name what changed. The component of the
+/// environment is the identity of its record, which names the record.
 pub fn identity(material: &Material<'_>) -> (blake3::Hash, Components) {
     let (bytes, ends) = sections(material);
     let mut digests = [[0u8; 32]; SECTIONS];
@@ -182,7 +189,7 @@ pub fn identity(material: &Material<'_>) -> (blake3::Hash, Components) {
         start = end;
     }
     assert_eq!(start, bytes.len());
-    digests[ENVIRONMENT_SECTION] = *material.environment.as_bytes();
+    digests[ENVIRONMENT_SECTION] = *material.record.as_bytes();
     (derive(KEY_CONTEXT, &bytes), digests)
 }
 
@@ -225,6 +232,8 @@ mod tests {
             source: ClosureSource::Tree(&tree),
             propath: &propath,
             environment: blake3::Hash::from_bytes([5; 32]),
+            record: blake3::Hash::from_bytes([7; 32]),
+            schema: b"schema",
             settings: &settings,
             worker: blake3::Hash::from_bytes([6; 32]),
         };
@@ -232,7 +241,7 @@ mod tests {
         let digests = components.map(|digest| blake3::Hash::from_bytes(digest).to_hex());
         assert_eq!(
             key.to_hex().as_str(),
-            "330fbc2efab26fce0e5d99440e8a9f768da51e998d96857672d3a68ed90dc0d9"
+            "939ce8ef56a8a0c0533e4ea55fd8f98b17d18693d703bba96890576b9577348a"
         );
         assert_eq!(
             digests.map(|hex| hex[..16].to_string()),
@@ -240,9 +249,10 @@ mod tests {
                 "e869969f8077ed5e",
                 "a46c4f772848b1e9",
                 "7e1a603887870716",
-                "0505050505050505",
+                "0707070707070707",
                 "f51eaa0c6844141c",
                 "47205245b8fef67e",
+                "20fdd34e632861ac",
                 "d60253dc3e806068",
             ]
         );

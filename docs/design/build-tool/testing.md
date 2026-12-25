@@ -707,6 +707,8 @@ fails; it never skips.
   Its modules `signature_campaign` and `signature_build` prove the class signature of the
   compile key on a real AVM; [compile-key.md](compile-key.md#the-mutation-campaign) has
   their variables.
+  Its module `schema::series` does the same for the schema key over a scratch database
+  that it changes ([compile-key.md](compile-key.md#schema-and-source-edits-compared-with-clean-builds)).
 - `crates/oxabl/tests/build_openedge_scratch.rs` creates scratch databases from the empty
   database of the installation and loads `.df` edits into them, never touching existing
   databases. Variables: `OXABL_OPENEDGE_EXEC` (the exec prefix as a JSON array with

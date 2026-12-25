@@ -133,7 +133,7 @@ fn a1_the_capability_lists_quickfix() {
     let fixture = Fixture::new(CONF_TX, &[]);
     assert_eq!(
         fixture.session.initialized["result"]["capabilities"]["codeActionProvider"],
-        json!({"codeActionKinds": ["quickfix", "source.fixKeywordCase.oxabl", "source.expandAbbreviations.oxabl", "source.organizeImports", "source.organizeImports.oxabl", "source.stripAppBuilder.oxabl"], "resolveProvider": false})
+        json!({"codeActionKinds": ["quickfix", "source.fixKeywordCase.oxabl", "source.expandAbbreviations.oxabl", "source.organizeImports", "source.organizeImports.oxabl", "source.stripAppBuilder.oxabl", "refactor.extract.variable.oxabl", "refactor.inline.variable.oxabl"], "resolveProvider": false})
     );
 }
 

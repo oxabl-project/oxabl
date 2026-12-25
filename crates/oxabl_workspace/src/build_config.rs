@@ -62,6 +62,9 @@ pub struct BuildConfig {
     /// What a compile key holds of a class that a unit only uses.
     pub class_key: ClassKey,
 
+    /// What a compile key holds of the database schema.
+    pub schema_key: SchemaKey,
+
     /// Directories for the optional compiler outputs.
     pub outputs: BuildOutputs,
 
@@ -98,6 +101,7 @@ impl Default for BuildConfig {
             ]),
             encrypted_reads: BTreeMap::new(),
             class_key: ClassKey::Signature,
+            schema_key: SchemaKey::Unit,
             outputs: BuildOutputs::default(),
             compile: BuildCompile::default(),
             workers: BuildWorkers::default(),
@@ -137,6 +141,19 @@ pub enum ClassKey {
     Signature,
     /// The bytes of the source.
     Source,
+}
+
+/// What a compile key holds of the database schema.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SchemaKey {
+    /// The tables and sequences that the unit can name: a change of another
+    /// table does not compile the unit. Only in an environment where this is
+    /// proven; elsewhere the key holds the whole schema.
+    #[default]
+    Unit,
+    /// The whole schema of each connected database.
+    Whole,
 }
 
 /// The form of the cross-reference output.

@@ -183,6 +183,8 @@ impl SchemaLoader {
             schema.record_source_file(file_id, path.clone());
         }
 
+        schema.shrink();
+
         // The catalog is enabled for any load that went through this
         // function, empty result or not. It is safe to do unconditionally
         // because it is borrowed rather than merged: `is_empty`, `len` and
@@ -301,7 +303,8 @@ impl SchemaLoader {
 
         let mut aliases = aliases.to_vec();
         sort_aliases(&mut aliases);
-        let schema = Schema::join(parts, aliases, parsed.source_files());
+        let mut schema = Schema::join(parts, aliases, parsed.source_files());
+        schema.shrink();
         if let Some((cache, key)) = &keyed
             && let Some(entry) = schema.encode(&diagnostics)
         {
@@ -690,8 +693,8 @@ impl Fold<'_> {
 struct Items {
     tables: Peekable<std::vec::IntoIter<Table>>,
     sequences: Peekable<std::vec::IntoIter<Sequence>>,
-    fields: Peekable<std::vec::IntoIter<PendingField>>,
-    indexes: Peekable<std::vec::IntoIter<PendingIndex>>,
+    fields: std::vec::IntoIter<PendingField>,
+    indexes: std::vec::IntoIter<PendingIndex>,
 }
 
 impl Items {
@@ -707,11 +710,17 @@ impl Items {
         while let Some(sequence) = self.sequences.next_if(|s| in_run(s.source)) {
             merge_sequence(fold, schema, sequence);
         }
-        while let Some(pending) = self.fields.next_if(|p| in_run(p.field.source)) {
-            merge_field(fold, schema, pending);
+        while let Some(first) = self.fields.as_slice().first()
+            && in_run(first.field.source)
+            && let Some(pending) = self.fields.next()
+        {
+            merge_field(fold, schema, pending, self.fields.as_slice());
         }
-        while let Some(pending) = self.indexes.next_if(|p| in_run(p.index.source)) {
-            merge_index(fold, schema, pending);
+        while let Some(first) = self.indexes.as_slice().first()
+            && in_run(first.index.source)
+            && let Some(pending) = self.indexes.next()
+        {
+            merge_index(fold, schema, pending, self.indexes.as_slice());
         }
     }
 }
@@ -772,8 +781,8 @@ fn fold_outcome(
     let mut items = Items {
         tables: outcome.tables.into_iter().peekable(),
         sequences: outcome.sequences.into_iter().peekable(),
-        fields: outcome.fields.into_iter().peekable(),
-        indexes: outcome.indexes.into_iter().peekable(),
+        fields: outcome.fields.into_iter(),
+        indexes: outcome.indexes.into_iter(),
     };
     for change in outcome.changes {
         items.merge_before(&mut fold, schema, change.source.span.start);
@@ -783,10 +792,10 @@ fn fold_outcome(
 
     fold.declared_here = None;
     for pending in std::mem::take(&mut fold.deferred_fields) {
-        merge_field(&mut fold, schema, pending);
+        merge_field(&mut fold, schema, pending, &[]);
     }
     for pending in std::mem::take(&mut fold.deferred_indexes) {
-        merge_index(&mut fold, schema, pending);
+        merge_index(&mut fold, schema, pending, &[]);
     }
     schema.compact();
     Ingested {
@@ -866,7 +875,25 @@ fn merge_sequence(fold: &mut Fold<'_>, schema: &mut Schema, sequence: Sequence) 
     }
 }
 
-fn merge_field(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingField) {
+/// Make room for `run` records of one table that come together. A `.df` gives
+/// the records of a table together, so this grows a vector once. The exact size
+/// is taken only when it at least doubles the vector: records of two tables that
+/// take turns would else copy the vector for each record.
+fn grow_for_run<T>(records: &mut Vec<T>, run: usize) {
+    if run >= records.len() {
+        records.reserve_exact(run);
+    } else {
+        records.reserve(run);
+    }
+}
+
+/// `following` are the records that the file gives after `pending`.
+fn merge_field(
+    fold: &mut Fold<'_>,
+    schema: &mut Schema,
+    pending: PendingField,
+    following: &[PendingField],
+) {
     let PendingField {
         table,
         table_display,
@@ -947,11 +974,20 @@ fn merge_field(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingField) 
             t.fields[existing_idx] = field;
         }
     } else {
+        if t.fields.len() == t.fields.capacity() {
+            let run = following.iter().take_while(|next| next.table == table);
+            grow_for_run(&mut t.fields, 1 + run.count());
+        }
         t.fields.push(field);
     }
 }
 
-fn merge_index(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingIndex) {
+fn merge_index(
+    fold: &mut Fold<'_>,
+    schema: &mut Schema,
+    pending: PendingIndex,
+    following: &[PendingIndex],
+) {
     let PendingIndex {
         table,
         table_display,
@@ -997,6 +1033,10 @@ fn merge_index(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingIndex) 
         t.indexes[existing_idx] = index;
         t.settle_added_index(existing_idx);
     } else {
+        if t.indexes.len() == t.indexes.capacity() {
+            let run = following.iter().take_while(|next| next.table == table);
+            grow_for_run(&mut t.indexes, 1 + run.count());
+        }
         t.indexes.push(index);
         t.settle_added_index(t.indexes.len() - 1);
     }

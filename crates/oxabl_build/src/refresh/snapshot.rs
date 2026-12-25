@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -7,6 +7,7 @@ use oxabl_common::test_tally;
 use oxabl_workspace::{EncodedFileSystem, FileSystem, SourceDecoding};
 
 use super::probe::{directory_hash, unreadable_hash};
+use crate::store::{ContentWords, words_of};
 use oxabl_pipeline::tokens::{TokenKey, may_hide_text, token_hash};
 
 /// What the refresh knows about the bytes of one file: their hash, and the
@@ -27,18 +28,43 @@ pub struct SnapshotFs {
     decoding: SourceDecoding,
     key: TokenKey,
     known: RwLock<HashMap<PathBuf, Known>>,
+    /// The content hashes whose words the store holds.
+    stored_words: HashSet<[u8; 32]>,
+    /// The words of the other contents that this refresh read.
+    words: Mutex<HashMap<[u8; 32], Vec<u8>>>,
     drift: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl SnapshotFs {
-    pub fn new(decoding: SourceDecoding, key: TokenKey) -> Self {
+    pub fn new(decoding: SourceDecoding, key: TokenKey, stored_words: HashSet<[u8; 32]>) -> Self {
         SnapshotFs {
             inner: EncodedFileSystem::new(decoding),
             decoding,
             key,
             known: RwLock::default(),
+            stored_words,
+            words: Mutex::default(),
             drift: Mutex::default(),
         }
+    }
+
+    /// The words of the contents that the store does not hold, sorted by hash.
+    pub fn take_words(&self) -> Vec<ContentWords> {
+        let words = std::mem::take(&mut *self.words.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut words: Vec<_> = words.into_iter().collect();
+        words.sort_unstable_by_key(|(hash, _)| *hash);
+        words
+    }
+
+    /// Keep what `bytes`, which hash to `hash`, show about schema names. A
+    /// compile key reads it, so it is taken from the bytes that were hashed.
+    fn learn_words(&self, hash: [u8; 32], bytes: &[u8]) {
+        let lock = || self.words.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stored_words.contains(&hash) || lock().contains_key(&hash) {
+            return;
+        }
+        let words = words_of(bytes);
+        lock().insert(hash, words);
     }
 
     /// Record what the refresh knows of `path`.
@@ -75,10 +101,12 @@ impl SnapshotFs {
             };
         }
         match std::fs::read(path) {
-            Ok(bytes) => Known {
-                hash: *blake3::hash(&bytes).as_bytes(),
-                tokens: self.tokens_of_bytes(bytes),
-            },
+            Ok(bytes) => {
+                let hash = *blake3::hash(&bytes).as_bytes();
+                self.learn_words(hash, &bytes);
+                let tokens = self.tokens_of_bytes(bytes);
+                Known { hash, tokens }
+            }
             Err(_) => Known {
                 hash: unreadable_hash(),
                 tokens: None,
@@ -118,6 +146,7 @@ impl SnapshotFs {
         let mut bytes = Vec::with_capacity(file.metadata()?.len() as usize);
         file.read_to_end(&mut bytes)?;
         let hash = *blake3::hash(&bytes).as_bytes();
+        self.learn_words(hash, &bytes);
         let agrees = self
             .known
             .read()

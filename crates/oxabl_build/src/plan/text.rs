@@ -1,3 +1,4 @@
+use super::Kept;
 use super::decide::Plan;
 use super::reasons::{Reason, list};
 
@@ -53,9 +54,7 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
     );
     if all {
         lines.extend(plan.unchanged.iter().map(|path| {
-            let reason = plan.kept.get(path).map_or_else(String::new, |classes| {
-                format!("same class signature: {}", list(classes))
-            });
+            let reason = plan.kept.get(path).map_or_else(String::new, kept_reason);
             ("unchanged", path.as_str(), reason)
         }));
     }
@@ -99,12 +98,7 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
         thousands(plan.rebuild.len()),
         thousands(plan.unchanged.len()),
     ));
-    if !plan.kept.is_empty() {
-        out.push_str(&format!(
-            " ({} with a changed class of the same signature)",
-            thousands(plan.kept.len())
-        ));
-    }
+    push_kept(&mut out, plan);
     if !plan.skipped.is_empty() {
         out.push_str(&format!(", {} skipped", thousands(plan.skipped.len())));
     }
@@ -115,16 +109,43 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
     if let Some(stored) = &plan.stored_environment {
         out.push_str(&format!(", environment from build at {}", stored.at));
     }
-    if let Some(reason) = plan
-        .keys
-        .as_ref()
-        .and_then(|keys| keys.keyed.class_key_reason.as_deref())
-    {
-        out.push_str(&format!(", {reason}"));
+    if let Some(keys) = &plan.keys {
+        let reasons = [&keys.keyed.class_key_reason, &keys.keyed.schema_key_reason];
+        for reason in reasons.into_iter().flatten() {
+            out.push_str(&format!(", {reason}"));
+        }
     }
     if !committed {
         out.push_str(" (not committed)");
     }
     out.push('\n');
     out
+}
+
+fn kept_reason(kept: &Kept) -> String {
+    let mut parts = Vec::with_capacity(2);
+    if !kept.classes.is_empty() {
+        parts.push(format!("same class signature: {}", list(&kept.classes)));
+    }
+    if kept.schema {
+        parts.push("same part of the schema".to_string());
+    }
+    parts.join("; ")
+}
+
+/// How many of the unchanged units have something behind their key that changed.
+fn push_kept(out: &mut String, plan: &Plan) {
+    let classes = plan.kept.values().filter(|kept| !kept.classes.is_empty());
+    let schema = plan.kept.values().filter(|kept| kept.schema);
+    for (count, what) in [
+        (
+            classes.count(),
+            "with a changed class of the same signature",
+        ),
+        (schema.count(), "with the same part of a changed schema"),
+    ] {
+        if count > 0 {
+            out.push_str(&format!(" ({} {what})", thousands(count)));
+        }
+    }
 }

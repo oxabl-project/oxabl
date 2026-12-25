@@ -23,8 +23,8 @@
 //!   word before a `:` that a member follows (a static access, `Format:Instance`).
 //!   A class is found by its file name, so `NEW LOG()` and `NEW Log()` are
 //!   different programs, and `AS VARIABLE` is not `AS Variable`.
-//! - **A type after `AS` or `RETURNS`, or in a method header.** A word that is not
-//!   a built-in data type is a class. An abbreviation of a built-in data type that
+//! - **A type after `AS`, `RETURNS` or `VAR`, or in a method header.** A word
+//!   that is not a built-in data type is a class. An abbreviation of a built-in data type that
 //!   is written in the case of a class (`Log`, `Int`) is a class too when the file
 //!   has, or may have, a `USING`: a statement, or an include reference that can
 //!   bring one. `int`, `INT`, `integer`, `INTEGER` and `Integer` stay keywords. A
@@ -32,6 +32,9 @@
 //!   exists, so a class named like a built-in type, in a file with no `USING`, is
 //!   a limit. A system handle in the case of a class (`Session`) is a class in
 //!   the same files.
+//! - **Other class places.** The argument of `GET-CLASS`, the arguments of a
+//!   generic type (`List<Map>`), the name of a constructor or destructor, and a
+//!   parameter with a type and no name in a `FUNCTION` header (`(INPUT Map)`).
 //! - **Command text.** The words after `UNIX`, `DOS` and `OS-COMMAND` (after their
 //!   `SILENT`, `NO-WAIT` and `NO-CONSOLE` options), and the program and arguments
 //!   after `THROUGH` up to its first option, go to the shell as written. A
@@ -55,6 +58,7 @@ pub(crate) fn operand_names(source: &str, toks: &[Token], sig: &[usize]) -> Vec<
         toks,
         sig,
         may_use: may_have_using(toks, sig),
+        var_heads: Some(var_statements(source, toks)).filter(|heads| heads.contains(&true)),
     };
     for p in 0..sig.len() {
         if is_word(source, &toks[sig[p]]) && rules.is_class(p) {
@@ -62,6 +66,12 @@ pub(crate) fn operand_names(source: &str, toks: &[Token], sig: &[usize]) -> Vec<
         }
     }
     cast_types(toks, sig, &mut names);
+    if toks.iter().any(|t| t.kind == Kind::LessThan) {
+        rules.generic_arguments(&mut names);
+    }
+    if toks.iter().any(|t| t.kind == Kind::Function) {
+        rules.unnamed_parameters(&mut names);
+    }
     command_words(source, toks, sig, &mut names);
     names
 }
@@ -89,6 +99,7 @@ fn command_words(source: &str, toks: &[Token], sig: &[usize], names: &mut [bool]
         toks,
         sig,
         may_use: false,
+        var_heads: None,
     };
     let text = |p: usize| toks[sig[p]].slice(source);
     for p in 0..sig.len() {
@@ -314,7 +325,13 @@ struct Rules<'a> {
     toks: &'a [Token],
     sig: &'a [usize],
     may_use: bool,
+    /// By token: whether it is the head of a `VAR` statement. `None` for a file with none.
+    var_heads: Option<Vec<bool>>,
 }
+
+/// The most tokens read for one generic argument list, and for the header of a
+/// `FUNCTION` up to its parameters.
+const LOOK_AHEAD_TOKENS_MAX: usize = 128;
 
 impl Rules<'_> {
     fn kind(&self, p: usize) -> Kind {
@@ -330,7 +347,140 @@ impl Rules<'_> {
     }
 
     fn is_class(&self, p: usize) -> bool {
-        self.is_new_operand(p) || self.is_static_receiver(p) || self.is_type_after_as(p)
+        self.is_new_operand(p)
+            || self.is_static_receiver(p)
+            || self.is_type_after_as(p)
+            || self.is_get_class_argument(p)
+            || self.is_constructor_name(p)
+    }
+
+    fn is_get_class_argument(&self, p: usize) -> bool {
+        p >= 2
+            && self.kind(p - 1) == Kind::LeftParen
+            && self.toks[self.sig[p - 2]]
+                .slice(self.source)
+                .eq_ignore_ascii_case("get-class")
+    }
+
+    /// The name before the `(` of a constructor or destructor: its class.
+    fn is_constructor_name(&self, p: usize) -> bool {
+        if p + 1 >= self.sig.len() || self.kind(p + 1) != Kind::LeftParen {
+            return false;
+        }
+        (0..p)
+            .rev()
+            .map(|q| self.kind(q))
+            .find(|&kind| !crate::declared::is_modifier(kind))
+            .is_some_and(|kind| matches!(kind, Kind::Constructor | Kind::Destructor))
+    }
+
+    /// Whether the word at `p` is the type of a `VAR` statement.
+    fn is_var_type(&self, p: usize) -> bool {
+        let Some(var_heads) = &self.var_heads else {
+            return false;
+        };
+        (0..p)
+            .rev()
+            .find(|&q| !(crate::declared::is_modifier(self.kind(q)) || self.kind(q) == Kind::Class))
+            .is_some_and(|q| var_heads[self.sig[q]])
+    }
+
+    /// Flags the words between the `<` and `>` of each generic type.
+    fn generic_arguments(&self, names: &mut [bool]) {
+        for p in 1..self.sig.len() {
+            if self.kind(p) != Kind::LessThan || !self.touches(p - 1, p) || !self.is_word_at(p - 1)
+            {
+                continue;
+            }
+            if let Some(end) = self.generic_end(p) {
+                for q in (p + 1..end).filter(|&q| self.is_word_at(q)) {
+                    names[self.sig[q]] = true;
+                }
+            }
+        }
+    }
+
+    /// The `>` that closes the `<` at `open`, when only names, `.`, `,` and
+    /// nested lists stand between them: a comparison has other tokens there.
+    fn generic_end(&self, open: usize) -> Option<usize> {
+        let mut depth = 1usize;
+        let mut name_next = true;
+        let end = self.sig.len().min(open + LOOK_AHEAD_TOKENS_MAX);
+        for q in open + 1..end {
+            if name_next {
+                if !self.is_word_at(q) {
+                    return None;
+                }
+                name_next = false;
+                continue;
+            }
+            match self.kind(q) {
+                Kind::Comma => name_next = true,
+                Kind::LessThan => {
+                    depth += 1;
+                    name_next = true;
+                }
+                Kind::Period if self.touches(q - 1, q) => name_next = true,
+                Kind::GreaterThan => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(q);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn unnamed_parameters(&self, names: &mut [bool]) {
+        for p in 0..self.sig.len() {
+            if self.kind(p) != Kind::Function {
+                continue;
+            }
+            let end = self.sig.len().min(p + LOOK_AHEAD_TOKENS_MAX);
+            let open = (p + 1..end)
+                .take_while(|&q| !self.ends_statement(q))
+                .find(|&q| self.kind(q) == Kind::LeftParen);
+            if let Some(open) = open {
+                self.unnamed_parameters_in(open, names);
+            }
+        }
+    }
+
+    /// Flags each parameter of the list at `open` that is a type alone.
+    fn unnamed_parameters_in(&self, open: usize, names: &mut [bool]) {
+        let mut depth = 0usize;
+        for q in open..self.sig.len() {
+            match self.kind(q) {
+                Kind::LeftParen => depth += 1,
+                Kind::RightParen if depth == 1 => return,
+                Kind::RightParen => depth -= 1,
+                Kind::Function => return,
+                _ if self.ends_statement(q) => return,
+                kind => {
+                    let alone = depth == 1
+                        && q + 1 < self.sig.len()
+                        && matches!(self.kind(q + 1), Kind::Comma | Kind::RightParen)
+                        && matches!(
+                            self.kind(q - 1),
+                            Kind::LeftParen
+                                | Kind::Comma
+                                | Kind::Input
+                                | Kind::Output
+                                | Kind::InputOutput
+                        );
+                    if alone && self.is_word_at(q) && !is_builtin_type(kind) {
+                        names[self.sig[q]] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `p` is a period that ends a statement, not one inside a name.
+    fn ends_statement(&self, p: usize) -> bool {
+        self.kind(p) == Kind::Period && (p + 1 >= self.sig.len() || !self.touches(p, p + 1))
     }
 
     fn is_new_operand(&self, p: usize) -> bool {
@@ -394,11 +544,13 @@ impl Rules<'_> {
         is_system_handle(word) && !(self.may_use && has_class_case(word) && !word.contains('-'))
     }
 
-    /// The word after `AS` or `RETURNS`, or the return type of a method header
-    /// (`METHOD PUBLIC Foo Bar()`).
+    /// The word after `AS`, `RETURNS` or `VAR`, or the return type of a method
+    /// header (`METHOD PUBLIC Foo Bar()`).
     fn is_type_after_as(&self, p: usize) -> bool {
         if p == 0
-            || !(matches!(self.kind(p - 1), Kind::KwAs | Kind::Returns) || self.is_method_type(p))
+            || !(matches!(self.kind(p - 1), Kind::KwAs | Kind::Returns)
+                || self.is_method_type(p)
+                || self.is_var_type(p))
         {
             return false;
         }
@@ -450,6 +602,7 @@ pub(crate) fn member_words(source: &str, toks: &[Token]) -> Vec<bool> {
         toks,
         sig: &sig,
         may_use: false,
+        var_heads: None,
     };
     let mut members = vec![false; toks.len()];
     for p in 0..sig.len() {

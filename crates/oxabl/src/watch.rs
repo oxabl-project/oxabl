@@ -223,17 +223,10 @@ fn cycle(
         .with_deferred_producers(&producers)
         .with_shared_facts(&facts)
         .with_class_catalog(&classes);
-    // TX004 asks for the summaries of its callees. Build them once for the
-    // whole walk and share them, as each handle would otherwise build its own
-    // from the one file it happens to see first. Rebuilt every pass, so the
-    // next pass sees the edit.
     let lint_runs = channels.diagnostics && !opts.no_lint;
-    let summaries = (lint_runs && lint.callee_summaries_enabled())
-        .then(|| std::sync::Arc::new(lint.build_run_effect_summaries(&indexed, opts.jobs)));
-    let lint = match &summaries {
-        Some(s) => lint.with_effect_summaries(std::sync::Arc::clone(s)),
-        None => lint,
-    };
+    // TX004 asks for the summaries of its callees, which this cycle shares.
+    let summaries = std::sync::Arc::new(oxabl_pipeline::RunSummaries::default());
+    let lint = lint.with_run_summaries(std::sync::Arc::clone(&summaries));
 
     let fragments: Vec<(PathBuf, PathBuf)> = if lint_runs && opts.path.is_dir() {
         walk_include_fragments_excluding(
@@ -262,14 +255,10 @@ fn cycle(
             &indexed,
             opts.jobs,
             || {
-                let handle = LintPipeline::new(&config, &fs)
+                LintPipeline::new(&config, &fs)
                     .with_preprocess(opts.preprocess)
                     .with_deferred_producers(&producers)
-                    .with_shared_facts(&facts);
-                match &summaries {
-                    Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
-                    None => handle,
-                }
+                    .with_shared_facts(&facts)
             },
             |_, _, _| (),
         );
@@ -328,15 +317,12 @@ fn cycle(
         config.decoding,
         &lint,
         || {
-            let handle = LintPipeline::new(&config, &fs)
+            LintPipeline::new(&config, &fs)
                 .with_preprocess(opts.preprocess)
                 .with_deferred_producers(&producers)
                 .with_shared_facts(&facts)
-                .with_class_catalog(&classes);
-            match &summaries {
-                Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
-                None => handle,
-            }
+                .with_class_catalog(&classes)
+                .with_run_summaries(std::sync::Arc::clone(&summaries))
         },
         &tasks,
         |lint, texts, task| pass.run(lint, texts, task),

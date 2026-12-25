@@ -18,7 +18,7 @@ runs it for 60 seconds per target; `workflow_dispatch` takes the seconds.
 | --- | --- |
 | `lex` | `tokenize` never panics, ends with one `Eof`, and its spans are ordered and on character boundaries. `TokenCache::tokenize` gives the same tokens when a region of the input (the first two bytes choose it) stands in its place, at the start of a text or between two other parts, and is met, kept and found. |
 | `preprocess_parse` | The raw parse, and the parse of the preprocessed text, never panic. |
-| `lint` | `LintPipeline::run` on one file (preprocess, parse, analyse, every rule) never panics. |
+| `lint` | `LintPipeline::run` on one file (preprocess, parse, analyse, every rule) never panics, with the default rules and no schema, and with the strict rules and a schema. |
 | `format` | `try_format_source` never panics, and formatting its own output changes nothing. |
 | `df_format` | On a fuzzed `.df` text, `parse_df_tree` prints the text back byte for byte, `format_df` never panics, and when it formats, the loader reads the output as the same model (`oxabl_schema::test_support::model_text`, which lists every value and does not depend on the printer or on the guard of the formatter) with the same diagnostics (without their places) and formatting the output changes nothing (`docs/design/schema-edit.md`, "Format"). |
 | `outline` | `outline` never panics, its spans and names obey the rules of `docs/design/document-outline.md`, and a second run gives the same outline. |

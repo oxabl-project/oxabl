@@ -169,22 +169,34 @@ export async function buildOpen(ctx) {
 /** Ten saves while a build runs. */
 export async function buildBurstSave(ctx) {
   const name = "build-burst-save";
-  await session(ctx, name, { config: { builds: [LONG_BUILD, QUICK_BUILD] } }, async ({ page, log }) => {
+  // Longer than the time between two saves here, also on a slow machine.
+  const settings = { "oxabl.build.debounce": 2_000 };
+  await session(ctx, name, { config: { builds: [LONG_BUILD, QUICK_BUILD] }, settings }, async ({ page, log }) => {
     await waitForBuilds(`${name}: the first build`, log, 1);
     await focusEditor(page);
     for (let i = 0; i < 10; i++) {
       await editAndSave(page);
       await sleep(60);
     }
-    await waitForExits(`${name}: the build after the burst to end`, log, 2);
-    await sleep(2_000);
-    burstChecks(name, log());
+    const completed = () => buildStarts(log()).filter((s) => exitCode(log(), s) === 0);
+    await waitFor(`${name}: a build after the burst to complete`, () => completed().length > 0);
+    await sleep(3_000);
+
+    // The first save starts a build at once. The second save stops it, and can do that before
+    // its process runs, so the log shows two builds or three.
+    const starts = buildStarts(log());
+    const sigs = signals(log());
+    check(`${name}: the build that ran, at most one for the first save, and one after the burst`, starts.length === 2 || starts.length === 3, `${starts.length}`);
+    check(`${name}: one build completed for the ten saves`, completed().length === 1, JSON.stringify(buildExits(log())));
+    check(`${name}: the build that ran got exactly one SIGINT`, sigs.filter((s) => s.pid === starts[0].pid).length === 1 && exitCode(log(), starts[0]) === 130, JSON.stringify(sigs));
+    check(`${name}: the build that completed is the last one`, exitCode(log(), starts.at(-1)) === 0, JSON.stringify(buildExits(log())));
   });
 }
 
 /**
  * The watcher event of a save follows the save. It must not cancel the build of that
  * save. That it adds no wait is a case of `builds.test.ts`, which measures no time.
+ * More saves with no edit write the file again, and must keep the build too.
  */
 export async function buildSaveKeepsItsBuild(ctx) {
   const name = "build-save-keeps-its-build";
@@ -196,7 +208,14 @@ export async function buildSaveKeepsItsBuild(ctx) {
     await sleep(1_000);
     await focusEditor(page);
     await editAndSave(page);
+    await waitForBuilds(`${name}: the build of the save`, log, 2);
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press("Control+S");
+      await sleep(200);
+    }
     await waitForExits(`${name}: the build of the save to end`, log, 2, 30_000);
+    // VS Code writes the file at each of these saves; the extension compares the content.
+    await waitForLog(profile, `build: a save with the same content keeps the build: ${path.join(profile.workspace, "sample.p")}`);
     // The extension drops the watcher event, so it neither cancels the build nor pushes it back.
     await waitForLog(profile, `build: a disk event changes nothing: ${path.join(profile.workspace, "sample.p")}`);
     const exits = buildExits(log());
@@ -281,6 +300,9 @@ export async function buildConfigRefused(ctx) {
     check(`${name}: a configuration the binary refuses runs no build`, buildStarts(log()).length === 0, `${buildStarts(log()).length} builds`);
   });
 }
+
+/** The exit code of the build that `start` logged, `undefined` while it runs. */
+const exitCode = (log, start) => buildExits(log).find((e) => e.pid === start?.pid)?.code;
 
 function burstChecks(name, log) {
   const starts = buildStarts(log);

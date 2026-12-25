@@ -1207,6 +1207,7 @@ fn the_keyed_document_adds_the_propaths_and_the_environment() {
             "format",
             "propaths",
             "removed",
+            "schema_key_reason",
             "store",
             "summary",
             "units",

@@ -24,7 +24,7 @@ use oxabl_ast::{
 use oxabl_lexer::{Kind, Token, is_callable_kind};
 use smallvec::SmallVec;
 
-use super::{ParamIds, ParseError, ParseResult, Parser, Program, tok_span};
+use super::{ParamIds, ParseError, ParseResult, Parser, Program, TypePlace, tok_span};
 
 /// Returns true if the given Kind can start a new top-level statement.
 ///
@@ -360,6 +360,36 @@ impl Parser<'_> {
             && !oxabl_lexer::is_reserved_keyword(self.peek().slice(self.source))
     }
 
+    /// Whether a keyword starts an assignment or a static access, not its own
+    /// statement. Most statements stop at the kind of the next token.
+    fn keyword_starts_expression(&self) -> bool {
+        if self.peek().kind == Kind::Identifier {
+            return false;
+        }
+        match self.peek_at(1).kind {
+            Kind::Equals | Kind::LeftBracket => self.keyword_names_assignment_target(),
+            Kind::Colon => self.statement_starts_with_static_access(),
+            _ => false,
+        }
+    }
+
+    /// A class named like a statement keyword, before a static member:
+    /// `Method:Of().`. The head of a block keeps its `:`, so that a colon
+    /// against the body still reads as one error.
+    fn statement_starts_with_static_access(&self) -> bool {
+        self.is_static_access_ahead()
+            && !matches!(
+                self.peek().kind,
+                Kind::Do
+                    | Kind::KwFor
+                    | Kind::Repeat
+                    | Kind::Case
+                    | Kind::Catch
+                    | Kind::Finally
+                    | Kind::End
+            )
+    }
+
     fn parse_statement_inner(&mut self) -> ParseResult<StmtId> {
         // Skip empty statements
         if self.check(Kind::Period) {
@@ -376,7 +406,7 @@ impl Parser<'_> {
             return self.parse_expression_statement();
         }
         // An unreserved statement keyword that names a variable: `empty = true.`
-        if self.keyword_names_assignment_target() {
+        if self.keyword_starts_expression() {
             return self.parse_expression_statement();
         }
         // CATCH / FINALLY blocks — must be checked before the block-label heuristic because
@@ -1096,6 +1126,12 @@ impl Parser<'_> {
 
     /// `ENUM class-name: DEFINE ENUM ... END ENUM.` — skipped to `END [ENUM].`.
     fn parse_enum_statement(&mut self) -> ParseResult<StmtId> {
+        self.advance(); // consume ENUM
+        // The name is read whole: an enum called `end` is not the end of its body.
+        let unnamed = self.check(Kind::End) && self.check_at(1, Kind::KwEnum);
+        if !unnamed && self.is_class_word(self.peek()) {
+            self.parse_class_qualified_name()?;
+        }
         self.synchronize();
         // Skip until `END [ENUM].`; the lexer makes `END ENUM` as two tokens.
         while !self.at_end() {
@@ -1127,10 +1163,15 @@ impl Parser<'_> {
             || self.check_at(at, Kind::Like)
             || self.peek_at(at).kind == Kind::Identifier
             || (self.check_at(at, Kind::Progress) && self.check_at(at + 1, Kind::Period))
-            || (self.check_at(at, Kind::Class) && Self::is_word_kind(self.peek_at(at + 1).kind))
-            || (Self::is_word_kind(self.peek_at(at).kind)
-                && self.is_imported_class(self.peek_at(at))
-                && Self::can_be_identifier(self.peek_at(at + 1).kind))
+            || (self.check_at(at, Kind::Class) && self.is_class_word(self.peek_at(at + 1)))
+            // A keyword class name: `VAR Method m.`, `VAR Method[] m.`
+            || (self.is_class_word(self.peek_at(at)) && self.check_at(at + 1, Kind::LeftBracket))
+            || (self.is_class_word(self.peek_at(at))
+                && Self::can_be_identifier(self.peek_at(at + 1).kind)
+                && matches!(
+                    self.peek_at(at + 2).kind,
+                    Kind::Period | Kind::Comma | Kind::Equals | Kind::Eof
+                ))
     }
 
     /// The most modifiers a `VAR` statement can hold: one for each group.
@@ -1862,7 +1903,7 @@ impl Parser<'_> {
                 span: self.current_span(),
             });
         }
-        let type_source = TypeSource::Explicit(self.parse_data_type()?);
+        let type_source = TypeSource::Explicit(self.parse_data_type_at(TypePlace::BeforeName)?);
         let extent = self.parse_var_extent()?;
         let shape = VarShape {
             type_source,
@@ -6805,7 +6846,7 @@ impl Parser<'_> {
             self.advance();
         }
         // Parse return type
-        let return_type = self.parse_data_type()?;
+        let return_type = self.parse_data_type_at(TypePlace::Returned)?;
         // Consume optional EXTENT [n] on the return type (e.g. "CHARACTER EXTENT 5")
         if self.check(Kind::Extent) {
             self.advance();
@@ -6993,7 +7034,7 @@ impl Parser<'_> {
         self.advance(); // consume first part
         while self.check(Kind::Period) {
             // Check if next is an identifier (part of class name) vs statement terminator
-            if Self::can_be_identifier(self.peek_at(1).kind) {
+            if Self::can_be_identifier(self.peek_at(1).kind) || self.word_touches_period() {
                 self.advance(); // consume dot
                 self.advance(); // consume next part
             } else {
@@ -7418,13 +7459,25 @@ impl Parser<'_> {
         }
     }
 
+    /// `ABSTRACT` and `FINAL` before the name of a class, as (abstract, final).
+    /// One of them is a modifier only when a name follows it: `CLASS Final:`
+    /// declares a class called `Final`.
+    fn parse_modifiers_before_class_name(&mut self) -> (bool, bool) {
+        let (mut is_abstract, mut is_final) = (false, false);
+        while matches!(self.peek().kind, Kind::Abstract | Kind::Final)
+            && self.is_class_word(self.peek_at(1))
+        {
+            is_abstract |= self.check(Kind::Abstract);
+            is_final |= self.check(Kind::Final);
+            self.advance();
+        }
+        (is_abstract, is_final)
+    }
+
     fn parse_class(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CLASS
 
-        // Parse optional ABSTRACT/FINAL flags (before name, in any order)
-        let mut is_abstract = false;
-        let mut is_final = false;
-        self.parse_class_modifiers(&mut is_abstract, &mut is_final);
+        let (mut is_abstract, mut is_final) = self.parse_modifiers_before_class_name();
 
         // Parse class name (dotted). Use parse_class_qualified_name() so that reserved
         // keywords used as namespace prefixes (e.g. `do.widgetobj`) are accepted.
@@ -7662,7 +7715,7 @@ impl Parser<'_> {
             self.advance();
             None
         } else {
-            Some(self.parse_data_type()?)
+            Some(self.parse_data_type_at(TypePlace::BeforeName)?)
         };
         let extent = if return_type.is_some() {
             self.parse_extent_clause()
@@ -7921,7 +7974,7 @@ impl Parser<'_> {
         }
 
         // Skip the class name (constructor name must match class — semantic concern)
-        if Self::can_be_identifier(self.peek().kind) {
+        if self.is_class_word(self.peek()) {
             self.advance();
         }
 
@@ -7981,7 +8034,7 @@ impl Parser<'_> {
         }
 
         // Skip class name
-        if Self::can_be_identifier(self.peek().kind) {
+        if self.is_class_word(self.peek()) {
             self.advance();
         }
 
@@ -8030,7 +8083,12 @@ impl Parser<'_> {
         // Build the type name from dotted identifiers. The whole name or its
         // first part can be quoted: `USING "ap.*".`, `USING "ap".*.`.
         let quoted = self.parse_quoted_class_name();
-        if quoted.is_none() && !Self::can_be_identifier(self.peek().kind) {
+        // A reserved word starts the name only with its period against it, so a
+        // `USING` with no name before the next statement stays an error.
+        let joined = self.is_class_word(self.peek())
+            && self.peek_at(1).kind == Kind::Period
+            && self.peek_at(1).start == self.peek().end;
+        if quoted.is_none() && !joined && !Self::can_be_identifier(self.peek().kind) {
             return Err(ParseError {
                 message: "Expected type name after USING".to_string(),
                 span: self.current_span(),
@@ -8045,7 +8103,6 @@ impl Parser<'_> {
         // Tracks the end of the name itself, so the recorded span stops before
         // any `FROM PROPATH` clause and the statement terminator.
         let mut name_end = first_span.end;
-        let mut short_start = first_span.start;
 
         // Consume .segment parts, including .* wildcard
         while self.check(Kind::Period) {
@@ -8055,18 +8112,15 @@ impl Parser<'_> {
             // A period is a name separator only if the next token touches it: a period
             // followed by white space ends the statement.
             let is_name_segment = self.peek_at(1).start == self.token_at(self.current).end
-                && Self::can_be_identifier(next_kind)
-                && !matches!(
-                    next_kind,
-                    Kind::IncludeReference | Kind::IncludeArgReference | Kind::Preprop
-                );
+                && (Self::can_be_identifier(next_kind) || self.is_class_word(self.peek_at(1)))
+                // `{...}` is a reference; the word `preprop` is a name.
+                && self.source.as_bytes().get(self.peek_at(1).start as usize) != Some(&b'{');
             if is_name_segment {
                 self.advance(); // consume .
                 let seg = self.advance();
                 type_name.push('.');
                 type_name.push_str(seg.slice(self.source));
                 name_end = seg.end;
-                short_start = seg.start;
             } else if next_kind == Kind::Star {
                 self.advance(); // consume .
                 let star = self.advance(); // consume *
@@ -8087,10 +8141,6 @@ impl Parser<'_> {
         };
 
         self.expect_period("Expected '.' after USING statement")?;
-
-        if !type_name.ends_with('*') {
-            self.imported_classes.push((short_start, name_end));
-        }
 
         let id = self.node_id();
         Ok(self.stmt(StatementKind::Using {
@@ -8132,20 +8182,11 @@ impl Parser<'_> {
     // CREATE WIDGET-POOL [pool] [PERSISTENT] [NO-ERROR].
     fn parse_create_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CREATE
-        let resume = (
-            self.current,
-            self.errors.len(),
-            self.stmt_start_token,
-            self.imported_classes.len(),
-        );
+        let resume = (self.current, self.errors.len(), self.stmt_start_token);
         // The same tokens fail the same way again. Only a CREATE that met the
         // nesting limit can parse when tried again less deep, and the file
         // reports that limit (`limit_error`).
-        #[cfg(test)]
-        let memo = !self.reread_failed_creates;
-        #[cfg(not(test))]
-        let memo = true;
-        if memo && let Some(error) = self.failed_creates.get(&resume.0).cloned() {
+        if let Some(error) = self.failed_creates.get(&resume.0).cloned() {
             return Ok(self.recover_create_as_skipped(resume, error));
         }
 
@@ -8217,7 +8258,7 @@ impl Parser<'_> {
     /// rest of the block.
     fn recover_create_as_skipped(
         &mut self,
-        (resume, error_count, anchor, import_count): (usize, usize, usize, usize),
+        (resume, error_count, anchor): (usize, usize, usize),
         mut error: ParseError,
     ) -> StmtId {
         // A tail that runs to the end of the text fails there, far from its
@@ -8228,7 +8269,6 @@ impl Parser<'_> {
             error.span = tok_span(create);
         }
         self.errors.truncate(error_count);
-        self.imported_classes.truncate(import_count);
         self.failed_creates.insert(resume, error.clone());
         self.record_error(error);
         self.stmt_start_token = anchor;

@@ -69,15 +69,21 @@ mod build_rename;
 mod build_run_cli;
 mod build_runtime_fake;
 mod build_sample_check;
+mod build_schema_key;
 mod build_schema_reuse;
 mod build_startup;
 mod build_store;
 mod build_store_identity;
+mod build_store_words;
 mod build_view_cli;
 mod build_wrapper;
 mod build_yield;
 #[cfg(unix)]
 mod check_delta;
+#[cfg(unix)]
+mod db_up;
+#[cfg(windows)]
+mod db_up_windows;
 mod schema_drift;
 #[cfg(unix)]
 mod schema_scratch;

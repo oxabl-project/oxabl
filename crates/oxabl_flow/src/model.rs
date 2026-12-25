@@ -293,6 +293,10 @@ pub struct Block {
     pub catch_type: Option<String>,
 }
 
+// Each block of each routine has one.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Block>() <= 392);
+
 impl Block {
     /// How this block handles `condition`, or `None` when it passes it on.
     pub fn handling(&self, condition: Condition) -> Option<&Handling> {
@@ -536,3 +540,7 @@ pub struct Cfg {
     pub(crate) stmt_nodes: FxHashMap<NodeId, SmallVec<[NodeIx; 1]>>,
     pub(crate) stmt_block: FxHashMap<NodeId, BlockId>,
 }
+
+// Each routine has one.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Cfg>() <= 272);

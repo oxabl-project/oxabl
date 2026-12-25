@@ -659,36 +659,29 @@ fn new_shared_said_at(source: &str) -> impl Iterator<Item = usize> {
     const NEW: &[u8] = b"new";
     let bytes = source.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'$' | b'%');
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        while let Some(found) = bytes[at..]
-            .windows(NEW.len())
-            .position(|w| w.eq_ignore_ascii_case(NEW))
-        {
-            let start = at + found;
-            let end = start + NEW.len();
-            at = start + 1;
-            let alone = (start == 0 || !word(bytes[start - 1]) && bytes[start - 1] != b'&')
-                && bytes.get(end).is_none_or(|b| !word(*b));
-            if !alone {
-                continue;
-            }
-            let rest = &bytes[end..];
-            let next = rest
-                .iter()
-                .position(|b| !b.is_ascii_whitespace())
-                .map_or(&[][..], |skip| &rest[skip..]);
-            let starts =
-                |w: &[u8]| next.len() >= w.len() && next[..w.len()].eq_ignore_ascii_case(w);
-            if next.is_empty()
-                || matches!(next[0], b'/' | b'{' | b'&' | b'~')
-                || starts(b"shared")
-                || starts(b"global")
-            {
-                return Some(start);
-            }
+    // Searched by the last letter, which is rare in source text.
+    memchr::memchr2_iter(b'w', b'W', bytes).filter_map(move |last| {
+        let end = last + 1;
+        let start = end.checked_sub(NEW.len())?;
+        if !bytes[start..end].eq_ignore_ascii_case(NEW) {
+            return None;
         }
-        None
+        let alone = (start == 0 || !word(bytes[start - 1]) && bytes[start - 1] != b'&')
+            && bytes.get(end).is_none_or(|b| !word(*b));
+        if !alone {
+            return None;
+        }
+        let rest = &bytes[end..];
+        let next = rest
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .map_or(&[][..], |skip| &rest[skip..]);
+        let starts = |w: &[u8]| next.len() >= w.len() && next[..w.len()].eq_ignore_ascii_case(w);
+        (next.is_empty()
+            || matches!(next[0], b'/' | b'{' | b'&' | b'~')
+            || starts(b"shared")
+            || starts(b"global"))
+        .then_some(start)
     })
 }
 
@@ -738,6 +731,23 @@ mod tests {
             "{&new} SHARED",
         ] {
             assert!(!says_new_shared(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn new_shared_is_said_at_each_word_new_that_stands_alone() {
+        let at = |text: &str| new_shared_said_at(text).collect::<Vec<_>>();
+        assert_eq!(
+            at("NEW SHARED a. new global b. nEw /* c */ SHARED d. New"),
+            [0, 14, 28, 50]
+        );
+        assert_eq!(
+            at("renew shared, news shared, anew, new-shared, &new shared"),
+            [] as [usize; 0]
+        );
+        assert_eq!(at("new nnew shared newnew shared w new shared ne"), [32]);
+        for text in ["", "w", "ew", "we shared", "n"] {
+            assert!(at(text).is_empty(), "{text}");
         }
     }
 

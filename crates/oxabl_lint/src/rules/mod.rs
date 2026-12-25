@@ -65,6 +65,7 @@ pub mod sensitive_field_serialized;
 pub mod set_parameter_output;
 pub mod shared_state;
 pub mod signature_mismatch;
+pub(crate) mod statement_index;
 pub mod super_procedure;
 pub mod table_write_policy;
 pub mod time_format_decimal;

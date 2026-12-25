@@ -107,6 +107,9 @@ See all of oxabl's major features with screenshots at [oxabl.org/vscode](https:/
     - Organise USINGs (removes unused ones)
     - Expand abbreviations (def -> define)
     - Strip AppBuilder markup
+- Refactorings
+    - Extract to variable
+    - Inline variable
 - Format
     - Format document
     - Format selection

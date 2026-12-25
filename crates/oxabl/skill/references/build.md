@@ -78,6 +78,8 @@ Plan output (`reason` is the first that applies: `new`, `named`, `source-changed
 
 With `--probe`, a unit can stay unchanged although a class it uses changed. `--all` then shows `same class signature: <class>`. The unit compiles against the declarations of the class, and they did not change. A build compiles a sample of these units (`[build.verify].sample`, default 0.02; `sample` in the report) and compares their r-code. `error[class-signature-mismatch]` means that one differed: the build compiled them all again, and a `ci` build fails. Report it to the oxabl project and set `[build].class_key = "source"` until it is fixed.
 
+A compile key holds only the tables and sequences that its unit can name, where OpenEdge proves it (12.8.9 on Linux x86-64, PROGRESS databases that the `.df` files of `[workspace.schema]` describe). Elsewhere it holds the whole schema, and `schema_key_reason` in the plan says why. After a schema change `--probe --all` shows `same part of the schema` for a unit that stays. A build compiles a sample of these units too. `error[schema-key-mismatch]` means that one differed: report it and set `[build].schema_key = "whole"` until it is fixed.
+
 ```text
 rebuild    src/update.p  named: inc/defs.i
 1 to rebuild, 1 unchanged, store generation 1

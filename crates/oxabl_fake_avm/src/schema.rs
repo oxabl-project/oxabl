@@ -14,6 +14,33 @@ struct Entry {
     name: String,
     records: u64,
     text: String,
+    /// What the `NAME` lines of a table say: a kind and a name or ABL text.
+    names: Vec<(&'static str, String)>,
+}
+
+/// The characters of one `NAME` line, as the worker cuts a long text.
+const PIECE: usize = 2000;
+
+/// The names and ABL texts of a `table` or `field` record.
+fn names_of(record: &[String]) -> Vec<(&'static str, String)> {
+    let kind = record.first().map(String::as_str);
+    let mut names = Vec::new();
+    if kind == Some("field")
+        && let Some(field) = record.get(2)
+    {
+        names.push(("field", field.clone()));
+    }
+    if matches!(kind, Some("table" | "field")) {
+        for pair in record {
+            let text = pair
+                .strip_prefix("_valexp=")
+                .or_else(|| pair.strip_prefix("_view-as="));
+            if let Some(text) = text.filter(|text| !text.is_empty() && *text != "?") {
+                names.push(("text", text.to_string()));
+            }
+        }
+    }
+    names
 }
 
 /// The entry that a record belongs to: `db`, `system` for a system table,
@@ -46,6 +73,7 @@ fn entries(database: &Database) -> Vec<Entry> {
         name: String::new(),
         records: 0,
         text: String::new(),
+        names: Vec::new(),
     }];
     for record in &database.schema {
         let (kind, name) = entry_of(record);
@@ -60,12 +88,14 @@ fn entries(database: &Database) -> Vec<Entry> {
                     name,
                     records: 0,
                     text: String::new(),
+                    names: Vec::new(),
                 });
                 entries.len() - 1
             }
         };
         entries[at].records += 1;
         entries[at].text.push_str(&canonical_line(record));
+        entries[at].names.extend(names_of(record));
     }
     entries
 }
@@ -75,6 +105,58 @@ fn sha256_hex(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The `SENT` line of one entry and the `NAME` lines before it.
+#[derive(Clone)]
+struct Sent {
+    fields: [Vec<u8>; 4],
+    names: Vec<(&'static str, &'static [u8], Vec<u8>)>,
+}
+
+/// Each name and text in pieces, with `1` while the next piece goes on.
+fn pieces(names: &[(&'static str, String)]) -> Vec<(&'static str, &'static [u8], Vec<u8>)> {
+    let mut lines = Vec::new();
+    for (what, text) in names {
+        let characters: Vec<char> = text.chars().collect();
+        let count = characters.len().div_ceil(PIECE);
+        for (at, piece) in characters.chunks(PIECE).enumerate() {
+            let more: &[u8] = if at + 1 < count { b"1" } else { b"0" };
+            let piece: String = piece.iter().collect();
+            lines.push((*what, more, piece.into_bytes()));
+        }
+    }
+    lines
+}
+
+/// The `NAME` and `SENT` lines of the entries. With `lose` the first `NAME`
+/// line of them is not written.
+fn write_entries(
+    out: &mut impl Write,
+    ldb: &[u8],
+    lines: &[Sent],
+    noise: bool,
+    mut lose: bool,
+) -> io::Result<()> {
+    for (n, line) in lines.iter().enumerate() {
+        if noise && n % 3 == 0 {
+            writeln!(out, "noise between schema entries")?;
+        }
+        let [kind, name, records, sha] = &line.fields;
+        for (what, more, text) in &line.names {
+            if std::mem::take(&mut lose) {
+                continue;
+            }
+            emit(out, "NAME", &[ldb, name, what.as_bytes(), more, text])?;
+        }
+        let names = line.names.len().to_string();
+        emit(
+            out,
+            "SENT",
+            &[ldb, kind, name, records, sha, names.as_bytes()],
+        )?;
+    }
+    Ok(())
 }
 
 /// Emits the `SENT` lines of share `part` of `parts`, then `SCHEMA-END`. With
@@ -112,15 +194,16 @@ pub fn emit_image(
         }
         _ => part == 0,
     });
-    let mut lines: Vec<[Vec<u8>; 4]> = all
+    let mut lines: Vec<Sent> = all
         .into_iter()
-        .map(|entry| {
-            [
+        .map(|entry| Sent {
+            fields: [
                 entry.kind.as_bytes().to_vec(),
                 entry.name.into_bytes(),
                 entry.records.to_string().into_bytes(),
                 sha256_hex(&entry.text).into_bytes(),
-            ]
+            ],
+            names: pieces(&entry.names),
         })
         .collect();
     let mut count = lines.len();
@@ -135,9 +218,9 @@ pub fn emit_image(
             lines.push(first);
             count += 1;
         }
-        Some("bad-hash") if !lines.is_empty() => lines[0][3] = b"not-a-hash".to_vec(),
+        Some("bad-hash") if !lines.is_empty() => lines[0].fields[3] = b"not-a-hash".to_vec(),
         Some("no-system-entry") => {
-            lines.retain(|line| line[0] != b"system");
+            lines.retain(|line| line.fields[0] != b"system");
             count = lines.len();
         }
         _ => {}
@@ -145,12 +228,7 @@ pub fn emit_image(
     if let Some(delay) = faults.schema_delay {
         std::thread::sleep(delay);
     }
-    for (n, [kind, name, records, sha]) in lines.iter().enumerate() {
-        if faults.noise && n % 3 == 0 {
-            writeln!(out, "noise between schema entries")?;
-        }
-        emit(out, "SENT", &[ldb, kind, name, records, sha])?;
-    }
+    write_entries(out, ldb, &lines, faults.noise, fault == Some("lost-name"))?;
     emit(
         out,
         "SCHEMA-END",

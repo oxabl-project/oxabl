@@ -449,19 +449,66 @@ impl Parser<'_> {
         Ok(self.spanned_expr(lo, hi, ExpressionKind::MemberAccess { object, member }))
     }
 
+    /// Which argument of the call whose `(` is the token at `open` names a type.
+    fn type_argument_position(&self, open: usize) -> Option<usize> {
+        let callee = self.token_at(open.checked_sub(1)?);
+        match callee.kind {
+            Kind::Cast | Kind::TypeOf => Some(1),
+            Kind::Identifier if callee.slice(self.source).eq_ignore_ascii_case("get-class") => {
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+
+    /// A class named like a keyword where a call takes a type, which the
+    /// expression grammar cannot read: `CAST(o, Do)`, `CAST(o, Do.Widget)`.
+    #[inline(always)]
+    fn parse_keyword_type_operand(&mut self, open: usize, position: usize) -> Option<ExprId> {
+        // Most arguments are a plain name or a literal, which are no type word.
+        if matches!(
+            self.peek().kind,
+            Kind::Identifier | Kind::IntegerLiteral | Kind::StringLiteral
+        ) {
+            return None;
+        }
+        self.parse_keyword_type_word(open, position)
+    }
+
+    fn parse_keyword_type_word(&mut self, open: usize, position: usize) -> Option<ExprId> {
+        if self.type_argument_position(open) != Some(position) || !self.is_class_word(self.peek()) {
+            return None;
+        }
+        let (token, next) = (self.peek(), self.peek_at(1));
+        let whole =
+            next.kind == Kind::RightParen || (next.kind == Kind::Period && next.start == token.end);
+        if !whole {
+            return None;
+        }
+        let mut operand = self.parse_keyword_type_name();
+        while self.check(Kind::Period) && self.word_touches_period() {
+            operand = self.parse_field_access(operand).ok()?;
+        }
+        Some(operand)
+    }
+
     /// Parse a parenthesized argument list for a method or function call.
     fn parse_call_arguments(
         &mut self,
         allow_bare_direction_sep: bool,
         close_error: &str,
     ) -> ParseResult<ExprList> {
+        let open = self.current;
         self.advance(); // consume '('
         let mut arguments: SmallVec<[ExprId; 8]> = SmallVec::new();
         // Empty argument list
         if !self.check(Kind::RightParen) {
             // parse first argument
             // consume and store all arguments
-            arguments.push(self.parse_call_argument()?);
+            arguments.push(match self.parse_keyword_type_operand(open, 0) {
+                Some(operand) => operand,
+                None => self.parse_call_argument()?,
+            });
             // parse remaining — separated by ',' or, when a Preprop reference like {&args}
             // expands to comma-separated arguments at compile time, by a bare direction
             // qualifier (INPUT/OUTPUT/INPUT-OUTPUT) with no preceding comma.
@@ -476,7 +523,11 @@ impl Parser<'_> {
                     // consume ',' only when present
                     self.advance();
                 }
-                arguments.push(self.parse_optional_call_argument()?);
+                let operand = self.parse_keyword_type_operand(open, arguments.len());
+                arguments.push(match operand {
+                    Some(operand) => operand,
+                    None => self.parse_optional_call_argument()?,
+                });
             }
         }
         // if after parsing all arguments we don't find the
@@ -625,6 +676,40 @@ impl Parser<'_> {
         Ok(self.spanned_expr(lo, hi, ExpressionKind::ArrayAccess { array, index }))
     }
 
+    /// Whether the cursor is at a class named like a keyword before a static
+    /// member: `Map:Of()`. A literal stays a literal.
+    #[inline(always)]
+    pub(super) fn is_static_access_ahead(&self) -> bool {
+        // This runs at each statement and operand, so the colon is read first
+        // and here. No comment is inside an access: the next raw token is it.
+        let colon = self.token_at(self.current + 1);
+        colon.kind == Kind::Colon
+            && colon.start == self.peek().end
+            && self.is_static_access_at_colon()
+    }
+
+    fn is_static_access_at_colon(&self) -> bool {
+        let (word, colon) = (self.peek(), self.token_at(self.current + 1));
+        let member = self.token_at(self.current + 2);
+        member.start == colon.end
+            && !matches!(
+                word.kind,
+                Kind::Identifier | Kind::KwTrue | Kind::KwFalse | Kind::Yes | Kind::No
+            )
+            && self.is_written_class_word(word)
+            && self.is_class_word(member)
+    }
+
+    /// The keyword at the cursor, consumed as the name of a class.
+    fn parse_keyword_type_name(&mut self) -> ExprId {
+        let first = self.advance();
+        let name = Identifier {
+            span: tok_span(&first),
+            name: self.intern_ident(first.start, first.end),
+        };
+        self.spanned_expr(first.start, first.end, ExpressionKind::Identifier(name))
+    }
+
     /// Check if we're looking at field access, rather than a statement terminator.
     pub fn is_field_access_ahead(&mut self) -> bool {
         // skip if it's not a period
@@ -715,9 +800,19 @@ impl Parser<'_> {
         self.parse_primary_dispatch()
     }
 
+    fn parse_parenthesized_primary(&mut self) -> ParseResult<ExprId> {
+        self.advance(); // consume '('
+        let expr = self.parse_expression()?;
+        self.expect_kind(Kind::RightParen, "Expected ')' after expression")?;
+        Ok(expr)
+    }
+
     /// [`parse_primary_inner`](Self::parse_primary_inner) for every kind.
     #[inline(never)]
     fn parse_primary_dispatch(&mut self) -> ParseResult<ExprId> {
+        if self.is_static_access_ahead() {
+            return Ok(self.parse_keyword_type_name());
+        }
         match self.peek().kind {
             // Inline ternary: IF expr THEN expr ELSE expr — valid in any expression position
             Kind::KwIf => self.nested(Self::parse_ternary),
@@ -743,13 +838,7 @@ impl Parser<'_> {
             Kind::Preprop => self.parse_preprop_primary(),
             // Mid-expression preprocessor conditional: &IF cond &THEN expr &ELSE expr &ENDIF
             Kind::PreprocIf => self.parse_preproc_if_expr(),
-            // Parenthesized expression
-            Kind::LeftParen => {
-                self.advance();
-                let expr = self.parse_expression()?;
-                self.expect_kind(Kind::RightParen, "Expected ')' after expression")?;
-                Ok(expr)
-            }
+            Kind::LeftParen => self.parse_parenthesized_primary(),
             // Literals
             Kind::IntegerLiteral
             | Kind::BigIntLiteral
@@ -1054,7 +1143,7 @@ impl Parser<'_> {
     fn parse_new_class_name(&mut self) -> ParseResult<(u32, u32, NameId)> {
         // Parse dotted class name (e.g., "app.Widget", "api.text", "Progress.Lang.Error").
         // Use is_word_kind() so keyword-named namespaces/types (e.g. api.text) are accepted.
-        if !Self::is_word_kind(self.peek().kind) {
+        if !self.is_class_word(self.peek()) {
             return Err(ParseError {
                 message: "Expected class name after NEW".to_string(),
                 span: self.current_span(),
@@ -1070,7 +1159,7 @@ impl Parser<'_> {
             && self
                 .tokens
                 .get(self.current + 1)
-                .is_some_and(|t| Self::is_word_kind(t.kind) && t.start == self.peek().end)
+                .is_some_and(|t| self.is_class_word(t) && t.start == self.peek().end)
         {
             // consume '.'
             self.advance();
@@ -1079,6 +1168,7 @@ impl Parser<'_> {
         }
         let end = self.token_at(self.current - 1).end;
         let class_name = self.intern(self.slice(start, end));
+        self.refuse_void_class(Span { start, end });
         Ok((start, end, class_name))
     }
 

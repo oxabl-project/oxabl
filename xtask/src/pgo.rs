@@ -2,11 +2,12 @@
 //! "Profile-guided build").
 //!
 //! The steps are an instrumented `dist` build, a training run of the commands in [`TRAINING`] and
-//! one language server session on a generated workspace, `llvm-profdata merge`, and a second
-//! `dist` build that uses the merged profile. Nothing here is wired into the release workflow:
-//! a profile-guided build is not bit-for-bit reproducible, so a number belongs to the binary that
-//! was measured.
+//! one language server session, a weighted `llvm-profdata merge`, and a second `dist` build that
+//! uses the merged profile. The release workflow runs it for the released Linux
+//! binary (`scripts/build-musl.sh`, `OXABL_PGO=1`) and publishes that binary only when
+//! `compare-binaries` finds no difference from the regular build.
 
+use crate::corpus::{copy_fixtures, copy_parser_inputs, enable_lints};
 use crate::tools::find_on_path;
 use std::ffi::OsString;
 use std::fs;
@@ -15,12 +16,15 @@ use std::process::{Command, ExitCode, Stdio};
 
 pub const USAGE: &str = "\
 usage: cargo xtask build-pgo [--out <dir>] [--features <list>] [--preset ci|medium|erp]
+                             [--use-profile <file>]
 
 Builds target/pgo/oxabl-pgo: an instrumented dist build, a training run, llvm-profdata merge
 and a dist build that uses the profile. --out changes the work directory (default target/pgo; it must be new, empty or made by an
 earlier run, which leaves a .build-pgo file in it, because a run removes raw/ and work/ in it),
 --features the features of the `oxabl` crate (default remote-cache,self-update, as the
 release binary), --preset the generated workspace that trains the binary (default ci).
+--use-profile builds with the merged.profdata of an earlier run and trains nothing: the same
+profile, compiler and paths give the same bytes.
 LLVM_PROFDATA names the llvm-profdata to use; its LLVM major version must be the one of rustc.";
 
 const DEFAULT_FEATURES: &str = "remote-cache,self-update";
@@ -29,7 +33,7 @@ const DEFAULT_PRESET: &str = "ci";
 const INCLUDE_FINDINGS: &str = "100";
 
 /// Where a training command runs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Where {
     /// The generated workspace without findings.
     Clean,
@@ -39,6 +43,52 @@ enum Where {
     Build,
     /// The checkout: `resources/lsp_bench.p` and its includes.
     Checkout,
+    /// [`Where::Clean`] with the `strict` and `schema` rules.
+    StrictClean,
+    /// [`Where::Findings`] with the `strict` and `schema` rules.
+    StrictFindings,
+    /// The ABL fixtures of the repository.
+    Fixtures,
+    /// [`Where::Fixtures`] with the `strict` and `schema` rules.
+    StrictFixtures,
+    /// The benchmark inputs of `resources`.
+    Parser,
+    /// [`Where::Parser`] with the `strict` rules.
+    StrictParser,
+}
+
+/// The weight of the profiles of the small inputs with varied code. The generated workspaces
+/// repeat a few forms many times: without a weight, code that real programs run often counts as
+/// cold beside them.
+const VARIED_WEIGHT: u32 = 10;
+const WEIGHTS: [u32; 2] = [1, VARIED_WEIGHT];
+
+impl Where {
+    fn weight(self) -> u32 {
+        match self {
+            Where::Fixtures | Where::StrictFixtures | Where::Parser | Where::StrictParser => {
+                VARIED_WEIGHT
+            }
+            _ => 1,
+        }
+    }
+
+    /// The directory of the workspace below `work`. `scripts/bench/pgo-compare.py` names `clean`,
+    /// `findings` and `build`.
+    fn directory_name(self) -> &'static str {
+        match self {
+            Where::Clean => "clean",
+            Where::Findings => "findings",
+            Where::Build => "build",
+            Where::Checkout => "checkout",
+            Where::StrictClean => "strict-clean",
+            Where::StrictFindings => "strict-findings",
+            Where::Fixtures => "fixtures",
+            Where::StrictFixtures => "strict-fixtures",
+            Where::Parser => "parser",
+            Where::StrictParser => "strict-parser",
+        }
+    }
 }
 
 /// One training command: what it runs, and the code paths it covers.
@@ -50,68 +100,55 @@ struct Training {
     statuses: &'static [i32],
 }
 
+const fn training(
+    name: &'static str,
+    place: Where,
+    args: &'static [&'static str],
+    statuses: &'static [i32],
+) -> Training {
+    Training {
+        name,
+        place,
+        args,
+        statuses,
+    }
+}
+
+const CLEAN: &[i32] = &[0];
+const FINDINGS: &[i32] = &[1];
+const ANY_RESULT: &[i32] = &[0, 1];
+
 /// The commands of a training run. `docs/performance.md` lists the same paths: change both.
+#[rustfmt::skip]
 const TRAINING: &[Training] = &[
-    Training {
-        name: "check-j1",
-        place: Where::Clean,
-        args: &["check", "-j", "1", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "check-threads",
-        place: Where::Clean,
-        args: &["check", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "check-findings-j1",
-        place: Where::Findings,
-        args: &["check", "-j", "1", "--include-findings", "src"],
-        statuses: &[1],
-    },
-    Training {
-        name: "check-findings-threads",
-        place: Where::Findings,
-        args: &["check", "--include-findings", "src"],
-        statuses: &[1],
-    },
-    Training {
-        name: "check-file",
-        place: Where::Checkout,
-        args: &["check", "resources/lsp_bench.p", "-I", "resources"],
-        statuses: &[0, 1],
-    },
-    Training {
-        name: "format-check-j1",
-        place: Where::Clean,
-        args: &["format", "--check", "-j", "1", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "format-check-threads",
-        place: Where::Clean,
-        args: &["format", "--check", "src"],
-        statuses: &[0],
-    },
-    Training {
-        name: "format-check-file",
-        place: Where::Checkout,
-        args: &["format", "--check", "resources/lsp_bench.p"],
-        statuses: &[0, 1],
-    },
-    Training {
-        name: "build-plan",
-        place: Where::Build,
-        args: &["build", "--plan", "--probe", "--json", "--all"],
-        statuses: &[0],
-    },
+    training("check-j1", Where::Clean, &["check", "-j", "1", "src"], CLEAN),
+    training("check-threads", Where::Clean, &["check", "src"], CLEAN),
+    training("check-findings-j1", Where::Findings, &["check", "-j", "1", "--include-findings", "src"], FINDINGS),
+    training("check-findings-threads", Where::Findings, &["check", "--include-findings", "src"], FINDINGS),
+    training("check-file", Where::Checkout, &["check", "resources/lsp_bench.p", "-I", "resources"], ANY_RESULT),
+    training("format-check-j1", Where::Clean, &["format", "--check", "-j", "1", "src"], CLEAN),
+    training("format-check-threads", Where::Clean, &["format", "--check", "src"], CLEAN),
+    training("format-check-file", Where::Checkout, &["format", "--check", "resources/lsp_bench.p"], ANY_RESULT),
+    training("build-plan", Where::Build, &["build", "--plan", "--probe", "--json", "--all"], CLEAN),
+    training("check-strict-j1", Where::StrictClean, &["check", "-j", "1", "src"], ANY_RESULT),
+    training("check-strict-json", Where::StrictClean, &["check", "--json", "src"], ANY_RESULT),
+    training("check-strict-findings-json-j1", Where::StrictFindings, &["check", "--json", "-j", "1", "src"], ANY_RESULT),
+    training("check-strict-findings", Where::StrictFindings, &["check", "src"], ANY_RESULT),
+    training("check-fixtures-j1", Where::Fixtures, &["check", "-j", "1", "."], ANY_RESULT),
+    training("check-fixtures-json", Where::Fixtures, &["check", "--json", "."], ANY_RESULT),
+    training("check-fixtures-strict-json-j1", Where::StrictFixtures, &["check", "--json", "-j", "1", "."], ANY_RESULT),
+    training("check-fixtures-strict", Where::StrictFixtures, &["check", "."], ANY_RESULT),
+    training("check-parser-j1", Where::Parser, &["check", "-j", "1", "."], ANY_RESULT),
+    training("check-parser-json", Where::Parser, &["check", "--json", "."], ANY_RESULT),
+    training("check-parser-strict-json-j1", Where::StrictParser, &["check", "--json", "-j", "1", "."], ANY_RESULT),
+    training("check-parser-strict", Where::StrictParser, &["check", "."], ANY_RESULT),
 ];
 
 struct Options {
     out: PathBuf,
     features: String,
     preset: String,
+    use_profile: Option<PathBuf>,
 }
 
 pub fn run(arguments: &[String]) -> ExitCode {
@@ -144,6 +181,7 @@ fn parse(arguments: &[String], root: &Path) -> Result<Option<Options>, String> {
         out: root.join("target/pgo"),
         features: DEFAULT_FEATURES.to_owned(),
         preset: DEFAULT_PRESET.to_owned(),
+        use_profile: None,
     };
     let mut iterator = arguments.iter();
     while let Some(argument) = iterator.next() {
@@ -158,6 +196,9 @@ fn parse(arguments: &[String], root: &Path) -> Result<Option<Options>, String> {
             "--out" => options.out = root.join(value("--out")?),
             "--features" => options.features = value("--features")?,
             "--preset" => options.preset = value("--preset")?,
+            "--use-profile" => {
+                options.use_profile = Some(root.join(value("--use-profile")?));
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -173,10 +214,32 @@ fn workspace_root() -> PathBuf {
 }
 
 fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
+    let out = &options.out;
+    claim_out(out)?;
+    let merged = out.join("merged.profdata");
+    match &options.use_profile {
+        Some(profile) => copy_profile(profile, &merged)?,
+        None => train_profile(root, options, &merged)?,
+    }
+    let used = cargo_oxabl(
+        root,
+        &out.join("target-use"),
+        &options.features,
+        &format!(
+            "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
+            merged.display()
+        ),
+    )?;
+    let binary = out.join("oxabl-pgo");
+    fs::copy(&used, &binary).map_err(|error| format!("cannot copy {}: {error}", used.display()))?;
+    Ok(binary)
+}
+
+/// An instrumented build and a training run, merged into `merged`.
+fn train_profile(root: &Path, options: &Options, merged: &Path) -> Result<(), String> {
     let profdata = find_profdata()?;
     println!("build-pgo: llvm-profdata {}", profdata.display());
     let out = &options.out;
-    claim_out(out)?;
     let raw = out.join("raw");
     // A profile left by an earlier run would train the binary on another commit.
     remove_dir(&raw)?;
@@ -197,27 +260,21 @@ fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
         &format!("-Cprofile-generate={}", raw.display()),
     )?;
     train(&instrumented, &places, &raw)?;
-    let merged = out.join("merged.profdata");
-    merge(&profdata, &raw, &merged)?;
-    let used = cargo_oxabl(
-        root,
-        &out.join("target-use"),
-        &options.features,
-        &format!(
-            "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
-            merged.display()
-        ),
-    )?;
-    let binary = out.join("oxabl-pgo");
-    fs::copy(&used, &binary).map_err(|error| format!("cannot copy {}: {error}", used.display()))?;
-    Ok(binary)
+    merge(&profdata, &raw, merged)
+}
+
+/// Read and write, not `fs::copy`: the file can be `merged` itself, which a copy would empty.
+fn copy_profile(profile: &Path, merged: &Path) -> Result<(), String> {
+    let bytes =
+        fs::read(profile).map_err(|error| format!("cannot read {}: {error}", profile.display()))?;
+    fs::write(merged, bytes).map_err(|error| format!("cannot write {}: {error}", merged.display()))
 }
 
 /// The file that `build-pgo` writes in its work directory. A run removes `raw` and `work` below
 /// the directory, so it works only in a directory that it made, or in an empty one.
 const MARKER: &str = ".build-pgo";
 
-fn claim_out(out: &Path) -> Result<(), String> {
+pub(crate) fn claim_out(out: &Path) -> Result<(), String> {
     if !out.join(MARKER).exists() {
         let empty = match fs::read_dir(out) {
             Ok(mut entries) => entries.next().is_none(),
@@ -237,7 +294,7 @@ fn claim_out(out: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot write {MARKER} in {}: {error}", out.display()))
 }
 
-fn remove_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn remove_dir(path: &Path) -> Result<(), String> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -323,7 +380,7 @@ fn command_output(program: &str, arguments: &[&str]) -> Option<String> {
 }
 
 /// Run `command`, and name it in the error when it fails.
-fn run_checked(command: &mut Command, what: &str) -> Result<(), String> {
+pub(crate) fn run_checked(command: &mut Command, what: &str) -> Result<(), String> {
     println!("build-pgo: {what}");
     let status = command
         .status()
@@ -336,7 +393,7 @@ fn run_checked(command: &mut Command, what: &str) -> Result<(), String> {
 }
 
 /// Build one tool of the checkout in the `release` profile and give the path of its binary.
-fn tool_binary(
+pub(crate) fn tool_binary(
     root: &Path,
     target: &Path,
     package: &str,
@@ -406,9 +463,7 @@ fn cargo_oxabl(root: &Path, target: &Path, features: &str, flags: &str) -> Resul
 /// The directories that training commands run in.
 struct Places {
     root: PathBuf,
-    clean: PathBuf,
-    findings: PathBuf,
-    build: PathBuf,
+    work: PathBuf,
 }
 
 impl Places {
@@ -419,48 +474,57 @@ impl Places {
         generator: &Path,
         fake_avm: &Path,
     ) -> Result<Places, String> {
-        let work = out.join("work");
         let places = Places {
             root: root.to_owned(),
-            clean: work.join("clean"),
-            findings: work.join("findings"),
-            build: work.join("build"),
+            work: out.join("work"),
         };
-        for (directory, extra) in [
-            (&places.clean, &[][..]),
-            (
-                &places.findings,
-                &["--include-findings", INCLUDE_FINDINGS][..],
-            ),
-            (&places.build, &[][..]),
+        for (place, findings) in [
+            (Where::Clean, false),
+            (Where::Findings, true),
+            (Where::Build, false),
+            (Where::StrictClean, false),
+            (Where::StrictFindings, true),
         ] {
+            let directory = places.directory(place);
             let mut command = Command::new(generator);
-            command
-                .args(["--preset", preset])
-                .args(extra)
-                .arg(directory)
-                .stdout(Stdio::null());
+            command.args(["--preset", preset]);
+            if findings {
+                command.args(["--include-findings", INCLUDE_FINDINGS]);
+            }
+            command.arg(&directory).stdout(Stdio::null());
             run_checked(
                 &mut command,
                 &format!("gen-workspace {}", directory.display()),
             )?;
         }
-        write_build_config(&places.build, fake_avm)?;
+        write_build_config(&places.directory(Where::Build), fake_avm)?;
+        for place in [Where::Fixtures, Where::StrictFixtures] {
+            copy_fixtures(root, &places.directory(place))?;
+        }
+        for place in [Where::Parser, Where::StrictParser] {
+            copy_parser_inputs(root, &places.directory(place))?;
+        }
+        for place in [
+            Where::StrictClean,
+            Where::StrictFindings,
+            Where::StrictFixtures,
+        ] {
+            enable_lints(&places.directory(place), &["strict", "schema"])?;
+        }
+        enable_lints(&places.directory(Where::StrictParser), &["strict"])?;
         Ok(places)
     }
 
-    fn directory(&self, place: Where) -> &Path {
+    fn directory(&self, place: Where) -> PathBuf {
         match place {
-            Where::Clean => &self.clean,
-            Where::Findings => &self.findings,
-            Where::Build => &self.build,
-            Where::Checkout => &self.root,
+            Where::Checkout => self.root.clone(),
+            _ => self.work.join(place.directory_name()),
         }
     }
 }
 
 /// An `oxabl.toml` for `oxabl build --plan --probe` with the fake AVM as the worker.
-fn write_build_config(workspace: &Path, fake_avm: &Path) -> Result<(), String> {
+pub(crate) fn write_build_config(workspace: &Path, fake_avm: &Path) -> Result<(), String> {
     let path = workspace.join("oxabl.toml");
     let existing = fs::read_to_string(&path).unwrap_or_default();
     if existing.contains("[build") {
@@ -479,7 +543,7 @@ fn write_build_config(workspace: &Path, fake_avm: &Path) -> Result<(), String> {
     let config = format!(
         "{existing}\n[workspace.preprocessor]\nproversion = \"12.8\"\n\n[build]\noutput = \"build/r\"\n\n[build.workers]\n\
          command = [{avm:?}, \"{{program}}\", \"--env\", {env:?}]\n\
-         env = {{ FAKE_AVM_LOG = {log:?}, FAKE_AVM_STATE = {state:?} }}\n",
+         env = {{ FAKE_AVM_LOG = {log:?}, FAKE_AVM_STATE = {state:?}, FAKE_AVM_COMPILED_AT = \"0\" }}\n",
         avm = fake_avm.to_string_lossy(),
         env = state.join("env.json").to_string_lossy(),
         log = state.join("log").to_string_lossy(),
@@ -507,13 +571,15 @@ fn without_table(text: &str, header: &str) -> String {
 
 /// Run every training command and the language server session with the instrumented binary.
 fn train(binary: &Path, places: &Places, raw: &Path) -> Result<(), String> {
-    let profile: OsString = raw.join("oxabl-%p-%m.profraw").into();
     for training in TRAINING {
         let directory = places.directory(training.place);
         let mut command = Command::new(binary);
         command
             .current_dir(directory)
-            .env("LLVM_PROFILE_FILE", &profile)
+            .env(
+                "LLVM_PROFILE_FILE",
+                profile_file(raw, training.place.weight()),
+            )
             .env("OXABL_SCHEMA_CACHE", "off")
             .args(training.args)
             .stdout(Stdio::null())
@@ -543,18 +609,14 @@ fn train(binary: &Path, places: &Places, raw: &Path) -> Result<(), String> {
     let mut command = Command::new("python3");
     command
         .current_dir(&places.root)
-        .env("LLVM_PROFILE_FILE", &profile)
+        .env("LLVM_PROFILE_FILE", profile_file(raw, 1))
         .env("OXABL_SCHEMA_CACHE", "off")
         .args(["-I", "scripts/bench/pgo-train-lsp.py"])
         .arg(binary)
-        .arg(&places.clean)
+        .arg(places.directory(Where::Clean))
         .arg(&runtime);
     run_checked(&mut command, "train lsp: scripts/bench/pgo-train-lsp.py")?;
-    let count = fs::read_dir(raw)
-        .map_err(|error| format!("cannot read {}: {error}", raw.display()))?
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("oxabl-"))
-        .count();
+    let count = weighted_profiles(raw)?.len();
     // One file for each training command, and two for the session: `oxabl lsp` and its daemon.
     if count < TRAINING.len() + 2 {
         return Err(format!(
@@ -565,9 +627,33 @@ fn train(binary: &Path, places: &Places, raw: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `LLVM_PROFILE_FILE` of a run with this weight: one directory below `raw` for each weight.
+fn profile_file(raw: &Path, weight: u32) -> OsString {
+    raw.join(format!("weight-{weight}/oxabl-%p-%m.profraw"))
+        .into()
+}
+
+/// The raw profiles below `raw`, each with its weight.
+fn weighted_profiles(raw: &Path) -> Result<Vec<(u32, PathBuf)>, String> {
+    let mut profiles = Vec::new();
+    for weight in WEIGHTS {
+        let directory = raw.join(format!("weight-{weight}"));
+        let failed = |error| format!("cannot read {}: {error}", directory.display());
+        for entry in fs::read_dir(&directory).map_err(failed)? {
+            profiles.push((weight, entry.map_err(failed)?.path()));
+        }
+    }
+    Ok(profiles)
+}
+
 fn merge(profdata: &Path, raw: &Path, merged: &Path) -> Result<(), String> {
     let mut command = Command::new(profdata);
-    command.arg("merge").arg("-o").arg(merged).arg(raw);
+    command.arg("merge").arg("-o").arg(merged);
+    for (weight, profile) in weighted_profiles(raw)? {
+        let mut input = OsString::from(format!("--weighted-input={weight},"));
+        input.push(profile);
+        command.arg(input);
+    }
     run_checked(&mut command, "llvm-profdata merge")
 }
 
@@ -590,6 +676,27 @@ mod tests {
         assert_eq!(options.out, Path::new("/r/x"));
         assert_eq!(options.features, "self-update");
         assert_eq!(options.preset, "erp");
+    }
+
+    /// A released profile is used again: no training, and the path that the release built with,
+    /// because the path of the profile is in the flags that the compiler sees.
+    #[test]
+    fn a_given_profile_goes_where_the_training_writes_its_own() {
+        let out = scratch("given");
+        let given = scratch("given-profile");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(&given, b"profile").unwrap();
+        let merged = out.join("merged.profdata");
+        copy_profile(&given, &merged).unwrap();
+        assert_eq!(fs::read(&merged).unwrap(), b"profile");
+        // The file of an earlier run can be given itself.
+        copy_profile(&merged, &merged).unwrap();
+        assert_eq!(fs::read(&merged).unwrap(), b"profile");
+        let missing = out.join("none.profdata");
+        let message = copy_profile(&missing, &merged).unwrap_err();
+        assert!(message.contains("none.profdata"), "{message}");
+        fs::remove_dir_all(&out).unwrap();
+        fs::remove_file(&given).unwrap();
     }
 
     #[test]
@@ -652,5 +759,39 @@ mod tests {
         ] {
             assert!(has(name), "training lacks {name}");
         }
+        // The `ci` workspace alone gave a binary that was slower on real code than the regular
+        // one: it takes the other inputs, with and without `strict`.
+        for place in [
+            Where::StrictClean,
+            Where::StrictFindings,
+            Where::Fixtures,
+            Where::StrictFixtures,
+            Where::Parser,
+            Where::StrictParser,
+        ] {
+            assert!(
+                TRAINING.iter().any(|training| training.place == place),
+                "training lacks {place:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_raw_profile_keeps_the_weight_of_its_run() {
+        let raw = scratch("weights");
+        for weight in WEIGHTS {
+            let file = PathBuf::from(profile_file(&raw, weight));
+            let directory = file.parent().unwrap();
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join(format!("{weight}.profraw")), "").unwrap();
+        }
+        let profiles = weighted_profiles(&raw).unwrap();
+        assert_eq!(profiles.len(), WEIGHTS.len());
+        for (weight, file) in profiles {
+            assert!(file.ends_with(format!("{weight}.profraw")), "{file:?}");
+        }
+        assert_eq!(Where::Fixtures.weight(), VARIED_WEIGHT);
+        assert_eq!(Where::Clean.weight(), 1);
+        fs::remove_dir_all(&raw).unwrap();
     }
 }

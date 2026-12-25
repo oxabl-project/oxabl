@@ -1,6 +1,7 @@
 use rusqlite::Transaction;
 
 use super::blob::decode_observed;
+use super::commit::ContentWords;
 use super::meta::{self, ANALYSIS_IDENTITY, BINARY_HASH, GENERATION};
 use super::rows::{BinaryRow, FileRow, ListingRow, ObservedClosure, StoredAnalysis};
 use super::{Store, StoreError};
@@ -180,7 +181,7 @@ impl Reading<'_> {
         let mut out = Vec::new();
         let mut statement = self.tx.prepare(
             "SELECT path_id, analysed_gen, content_hash, completeness, unmodelled, edges,
-                    unresolved, observations, signature FROM analyses",
+                    unresolved, observations, signature, signature_words FROM analyses",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -195,8 +196,31 @@ impl Reading<'_> {
                     unresolved: row.get(6)?,
                     observations: row.get(7)?,
                     signature: row.get(8)?,
+                    signature_words: row.get(9)?,
                 },
             ));
+        }
+        Ok(out)
+    }
+
+    /// The content hashes that have stored words.
+    pub fn word_hashes(&self) -> Result<Vec<[u8; 32]>, StoreError> {
+        let mut out = Vec::new();
+        let mut statement = self.tx.prepare("SELECT hash FROM file_words")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            out.push(hash_of(row.get(0)?)?);
+        }
+        Ok(out)
+    }
+
+    /// The stored words of every content, encoded, by content hash.
+    pub fn file_words(&self) -> Result<Vec<ContentWords>, StoreError> {
+        let mut out = Vec::new();
+        let mut statement = self.tx.prepare("SELECT hash, words FROM file_words")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            out.push((hash_of(row.get(0)?)?, row.get(1)?));
         }
         Ok(out)
     }

@@ -1,8 +1,10 @@
 // Coalescing of build requests for one root, the way rust-analyzer's flycheck
 // and watch-mode compilers do it:
 //
-// - a trailing debounce with a maximum wait, so a constant stream of writes
-//   cannot starve the build;
+// - a request that comes after a quiet time starts a build at once; the ones
+//   that follow it closely wait for a trailing debounce with a maximum wait, so
+//   a burst stops at most the build that its first request started, and a
+//   constant stream of writes cannot starve the build;
 // - single flight: one running build and at most one pending request. A
 //   request while a build runs sends that build one `SIGINT`; the pending
 //   build starts when it has exited and the debounce has settled.
@@ -38,21 +40,31 @@ export class Scheduler {
   private dirty = false;
   private timer: NodeJS.Timeout | undefined;
   private burstStart = 0;
+  private lastRequest = -Infinity;
   private preemptions = 0;
   private readonly idleWaiters: Array<() => void> = [];
 
   constructor(private readonly hooks: SchedulerHooks) {}
 
-  /** A file changed: a build is wanted. `slackMs` lengthens the debounce of this request. */
+  /**
+   * A file changed: a build is wanted, at once when no other request came within the
+   * debounce. `slackMs` lengthens the debounce of this request, which then always waits.
+   */
   request(slackMs = 0): void {
     this.dirty = true;
     this.cancelRunning();
     const now = Date.now();
+    const debounce = this.hooks.debounceMs();
+    const quiet = now - this.lastRequest >= debounce;
+    this.lastRequest = now;
     if (!this.timer) {
       this.burstStart = now;
     }
-    const wait = Math.max(0, Math.min(this.hooks.debounceMs() + slackMs, this.burstStart + MAX_WAIT_MS - now));
-    this.arm(wait);
+    if (quiet && slackMs === 0) {
+      this.arm(0);
+      return;
+    }
+    this.arm(Math.max(0, Math.min(debounce + slackMs, this.burstStart + MAX_WAIT_MS - now)));
   }
 
   /** A build is wanted now, without the debounce (the Build command). */

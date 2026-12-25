@@ -25,7 +25,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::facts::{ClassFacts, FileFacts};
 use crate::producers::{DeferredProducers, SharedProducers, may_define_shared, scan_procedures};
-use crate::{IncludeContext, index_file_and_signatures_at, program_signatures_at, search};
+use crate::{
+    IncludeContext, index_file_and_signatures_at, program_signatures_at, search,
+    signatures_after_written,
+};
 
 /// The generation a batch reports.
 ///
@@ -111,6 +114,11 @@ pub struct BatchIndex<'a> {
 pub struct SharedFacts {
     files: Mutex<FxHashMap<PathBuf, Arc<Pending>>>,
     next_file_id: AtomicU32,
+    /// The parameter lists of expanded texts that another stage of the run
+    /// parsed ([`BatchIndex::offer_expanded_signatures`]), by the hash of the
+    /// text. They depend on the text and on nothing else. `None` for a text
+    /// that does not parse.
+    offered: Mutex<FxHashMap<blake3::Hash, Option<Arc<ProgramSignatures>>>>,
 }
 
 impl Default for SharedFacts {
@@ -118,6 +126,7 @@ impl Default for SharedFacts {
         SharedFacts {
             files: Mutex::default(),
             next_file_id: AtomicU32::new(1),
+            offered: Mutex::default(),
         }
     }
 }
@@ -134,9 +143,33 @@ impl SharedFacts {
             id: IndexedFileId::new(self.next_file_id.fetch_add(1, Ordering::Relaxed)),
             facts: OnceLock::new(),
             signatures: OnceLock::new(),
+            written: OnceLock::new(),
         });
         files.insert(key.to_path_buf(), Arc::clone(&slot));
         slot
+    }
+
+    fn offer(&self, text: &str, program: &oxabl_parser::Program) {
+        let lists = crate::expansion_scan::is_whole_expanded(program)
+            .then(|| Arc::new(ProgramSignatures::of(program.statements, &program.pools)));
+        let hash = blake3::hash(text.as_bytes());
+        self.offered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(hash, lists);
+    }
+
+    /// The lists of the expanded text `text`: an offered answer for the same
+    /// text, or a parse.
+    fn expanded_signatures(&self, text: &str) -> Option<Arc<ProgramSignatures>> {
+        let hash = blake3::hash(text.as_bytes());
+        let offered = self
+            .offered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&hash)
+            .cloned();
+        offered.unwrap_or_else(|| crate::parse_signatures(text, true).map(Arc::new))
     }
 
     /// How many files the run has indexed or is indexing.
@@ -189,7 +222,7 @@ struct Memo {
     /// `/src/thing.p` and `/src/sub/../thing.p`, or an include-path entry written
     /// `/src/.`. Keyed verbatim, that mints **two** [`IndexedFileId`]s for one
     /// file, and the ids are what everything downstream compares. It also breaks
-    /// [`BatchIndex::shared_producer`], which scans these values and answers
+    /// [`BatchIndex::shared_producer`], which answers
     /// `Unknowable` when two *different* files define one `SHARED` name: two
     /// entries for one file look exactly like two producers, so a name with one
     /// real producer answers "cannot know" instead of naming it.
@@ -198,6 +231,9 @@ struct Memo {
     /// [`search::normalize_lexically`] for why the real filesystem is not
     /// available here.
     facts: FxHashMap<PathBuf, Observed<Arc<FileFacts>>>,
+    /// The files of `facts` that produce each `SHARED` name, so that a lookup
+    /// does not read every indexed file.
+    shared_definers: FxHashMap<IndexName, Vec<IndexedFileId>>,
     /// Files a lookup has claimed and is indexing outside the lock, by the same
     /// key as `facts`. An entry moves to `facts` when its facts are published.
     pending: FxHashMap<PathBuf, Arc<Pending>>,
@@ -270,6 +306,7 @@ impl<'a> BatchIndex<'a> {
             scan_threads: None,
             memo: RwLock::new(Memo {
                 facts: FxHashMap::default(),
+                shared_definers: FxHashMap::default(),
                 pending: FxHashMap::default(),
                 paths: FxHashMap::default(),
                 classes: FxHashMap::default(),
@@ -665,10 +702,18 @@ impl<'a> BatchIndex<'a> {
             }
             memo.paths.get(&file).cloned()?
         };
-        let read = || Observed::capture(self.fs, || self.read_signatures(&path).map(Arc::new));
         let answer = match self.shared_facts {
-            Some(shared) => shared.slot(&path).signatures.get_or_init(read).clone(),
-            None => read(),
+            Some(shared) => {
+                let slot = shared.slot(&path);
+                let read = || {
+                    Observed::capture(self.fs, || {
+                        self.read_shared_signatures(&path, slot.written.get(), shared)
+                            .map(Arc::new)
+                    })
+                };
+                slot.signatures.get_or_init(read).clone()
+            }
+            None => Observed::capture(self.fs, || self.read_signatures(&path).map(Arc::new)),
         };
         let kept = answer.clone();
         self.memo().signatures.insert(file, answer);
@@ -679,6 +724,36 @@ impl<'a> BatchIndex<'a> {
         let source = self.fs.read(path).ok()?;
         let predefined = self.predefined();
         program_signatures_at(path, &source, &self.includes(&predefined)).0
+    }
+
+    /// [`read_signatures`](Self::read_signatures) with what the run knows
+    /// already: `written`, from the parse of the facts, and the lists of an
+    /// expanded text that another stage offered.
+    fn read_shared_signatures(
+        &self,
+        path: &Path,
+        written: Option<&Option<ProgramSignatures>>,
+        shared: &SharedFacts,
+    ) -> Option<ProgramSignatures> {
+        let Some(written) = written else {
+            return self.read_signatures(path);
+        };
+        let source = self.fs.read(path).ok()?;
+        let predefined = self.predefined();
+        let includes = self.includes(&predefined);
+        signatures_after_written(path, &source, &includes, written.clone(), |text| {
+            shared.expanded_signatures(text)
+        })
+        .0
+    }
+
+    /// Give the run the parameter lists of the expanded text `text`, which a
+    /// stage parsed into `program`, so that the index does not parse the text
+    /// again. Without [`SharedFacts`], there is nothing to give them to.
+    pub fn offer_expanded_signatures(&self, text: &str, program: &oxabl_parser::Program) {
+        if let Some(shared) = self.shared_facts {
+            shared.offer(text, program);
+        }
     }
 
     /// See [`WorkspaceIndex::workspace_defines_procedure`].
@@ -848,11 +923,12 @@ impl<'a> BatchIndex<'a> {
             }
         }
         let memo = self.memo_read();
-        for facts in memo.facts.values().map(Observed::value) {
+        for &file in memo.shared_definers.get(name).into_iter().flatten() {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::SHARED_PRODUCER_READ);
             let candidate = reached.is_none_or(|reached| {
-                reached.contains(&facts.file) || seeded.is_some_and(|ids| ids.contains(&facts.file))
+                reached.contains(&file) || seeded.is_some_and(|ids| ids.contains(&file))
             });
-            if candidate && facts.defines_shared(name) && !consider(facts.file) {
+            if candidate && !consider(file) {
                 return IndexAnswer::Unknowable;
             }
         }
@@ -1045,6 +1121,10 @@ struct Pending {
     /// The parameter lists of the file. Indexing sets them when the parse of
     /// the facts settles them; otherwise the first index that asks reads them.
     signatures: OnceLock<Observed<Option<Arc<ProgramSignatures>>>>,
+    /// The lists of the text as written, from the parse of the facts, when
+    /// they do not settle `signatures`. `None` inside for a text that does not
+    /// parse whole.
+    written: OnceLock<Option<ProgramSignatures>>,
 }
 
 impl Pending {
@@ -1066,14 +1146,19 @@ impl Pending {
                     Some(source) => {
                         let (facts, shown, _) =
                             index_file_and_signatures_at(self.id, key, &source, includes);
-                        (Arc::new(facts), shown.map(Arc::new))
+                        (Arc::new(facts), Some(shown))
                     }
                     None => (Arc::new(FileFacts::unparseable(self.id)), None),
                 });
-                if let Some(shown) = &indexed.value().1 {
-                    let _ = self
-                        .signatures
-                        .set(indexed.with_value(Some(Arc::clone(shown))));
+                match &indexed.value().1 {
+                    Some(shown) if shown.settled => {
+                        self.signatures
+                            .get_or_init(|| indexed.with_value(shown.lists.clone().map(Arc::new)));
+                    }
+                    Some(shown) => {
+                        self.written.get_or_init(|| shown.lists.clone());
+                    }
+                    None => {}
                 }
                 indexed.with_value(Arc::clone(&indexed.value().0))
             })
@@ -1105,6 +1190,7 @@ impl Memo {
                     id: IndexedFileId::new(self.next_file_id),
                     facts: OnceLock::new(),
                     signatures: OnceLock::new(),
+                    written: OnceLock::new(),
                 });
                 self.next_file_id += 1;
                 pending
@@ -1128,6 +1214,12 @@ impl Memo {
         // Both halves of one mapping, inserted together: `indexed_path` is only sound
         // because nothing can add an entry to one without adding it to the other.
         self.paths.insert(facts.value().file, key.clone());
+        for name in &facts.value().shared_definitions {
+            self.shared_definers
+                .entry(name.clone())
+                .or_default()
+                .push(facts.value().file);
+        }
         self.facts.insert(key, facts.clone());
         facts
     }
@@ -2161,6 +2253,45 @@ mod tests {
             index.shared_producer(&IndexName::new("v-never-defined")),
             IndexAnswer::NotFound
         );
+    }
+
+    #[test]
+    fn a_shared_lookup_reads_only_the_files_that_define_the_name() {
+        use oxabl_common::test_tally::{self, SHARED_PRODUCER_READ};
+
+        let fs = CountingFs::new(&[
+            (
+                "/src/init-globals.p",
+                "DEFINE NEW SHARED VARIABLE v-site-code AS CHARACTER NO-UNDO.",
+            ),
+            (
+                "/src/init-other.p",
+                "DEFINE NEW SHARED VARIABLE v-other AS CHARACTER NO-UNDO.",
+            ),
+            ("/src/report.p", "MESSAGE 1."),
+        ]);
+        let paths = dirs(&["/src"]);
+        let index = BatchIndex::new(&fs, &paths);
+        for program in ["init-globals.p", "init-other.p", "report.p"] {
+            let answer = index.program(&IndexName::new(program));
+            assert!(matches!(answer, IndexAnswer::Found(_)), "{program}");
+        }
+        let reads = |name: &str| {
+            let label = format!("shared lookup of {name}");
+            test_tally::within(
+                || label.clone(),
+                || index.shared_producer(&IndexName::new(name)),
+            );
+            test_tally::counts()
+                .expect("the test build has the counts")
+                .into_iter()
+                .filter(|(at, event, _)| *at == label && *event == SHARED_PRODUCER_READ)
+                .map(|(_, _, count)| count)
+                .sum::<usize>()
+        };
+
+        assert_eq!(reads("v-site-code"), 1);
+        assert_eq!(reads("v-never-defined"), 0);
     }
 
     #[test]

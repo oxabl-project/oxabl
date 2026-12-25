@@ -10,6 +10,10 @@
 //! [`ScratchDb`] drops, also after a failure, and a run that finds directories
 //! of earlier runs that no process holds lists and removes them by name.
 //!
+//! `oxabl db up` makes the same databases in a directory of its own
+//! ([`ScratchDb::create_in`]), and they stay once [`ScratchDb::keep`] is called
+//! (`docs/design/build-tool/test-databases.md`).
+//!
 //! Unix only: on another system [`ScratchDb::create`] fails with
 //! [`ScratchError::Unsupported`].
 
@@ -35,6 +39,9 @@ const RUN_LOCK: &str = "scratch.lock";
 /// The lock that keeps one run from removing the directory that another is
 /// about to lock.
 const REGISTRY_LOCK: &str = "registry.lock";
+
+/// The file in a scratch directory that receives the output of `create`.
+const CREATE_LOG: &str = "create.log";
 
 /// The most directories that one scan of `<state>/scratch` looks at.
 const MAX_ENTRIES: usize = 1_000;
@@ -88,14 +95,34 @@ impl From<ScratchError> for BuildError {
     }
 }
 
-/// A scratch database that exists until it drops.
+/// A scratch database that exists until it drops, unless it is kept.
 pub struct ScratchDb {
     dir: PathBuf,
     target: ScratchTarget,
     command: Vec<String>,
     stale: Vec<String>,
-    // Dropped after `drop` has removed the directory.
-    _lock: WorkspaceLock,
+    /// The directory of the load locks, which every run of a workspace shares.
+    locks: PathBuf,
+    kept: bool,
+    // Dropped after `drop` has removed the directory. `None` when the caller
+    // holds the lock of the directory.
+    _lock: Option<WorkspaceLock>,
+}
+
+/// That this system has scratch databases and `[build.scratch]` says how to
+/// make one.
+pub fn configured(workspace: &BuildWorkspace) -> Result<(), ScratchError> {
+    if !cfg!(unix) {
+        return Err(ScratchError::Unsupported);
+    }
+    let scratch = &workspace.config.build.scratch;
+    if scratch.create.is_empty() || scratch.command.is_empty() {
+        return Err(ScratchError::NotConfigured(
+            "this needs a scratch database; set [build.scratch].create and [build.scratch].command (docs/design/build-tool/config.md)"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn is_id(name: &str) -> bool {
@@ -230,22 +257,50 @@ impl ScratchDb {
         ScratchDb::make(workspace, databases, cancel)
     }
 
+    /// As [`ScratchDb::create_named`], in the new directory `dir`, which the
+    /// caller holds the lock of. It fails when `dir` exists, so the databases
+    /// that a worker of this value connects are always new. The empty file
+    /// `marker` is written in the directory before any database is made. The
+    /// directory is removed when the value drops, and when this fails, unless
+    /// [`ScratchDb::keep`] is called.
+    pub fn create_in(
+        workspace: &BuildWorkspace,
+        dir: PathBuf,
+        marker: &str,
+        databases: &[String],
+        cancel: &Cancel,
+    ) -> Result<ScratchDb, ScratchError> {
+        configured(workspace)?;
+        let failed = |what: &str, error: std::io::Error| {
+            ScratchError::Create(format!("cannot {what} {}: {error}", dir.display()))
+        };
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| failed("make", error))?;
+        }
+        oxabl_sys::security::create_private_dir(&dir).map_err(|error| failed("make", error))?;
+        let written = std::fs::File::create_new(dir.join(marker));
+        if let Err(error) = written {
+            drop(std::fs::remove_dir_all(&dir));
+            return Err(failed("write in", error));
+        }
+        let mut made = ScratchDb::of(workspace, dir, databases);
+        made.make_databases(workspace, cancel)?;
+        Ok(made)
+    }
+
+    /// Leaves the directory and its databases in place.
+    pub fn keep(mut self) {
+        drop(std::fs::remove_file(self.dir.join(CREATE_LOG)));
+        self.kept = true;
+    }
+
     /// No name makes the one database `db`.
     fn make(
         workspace: &BuildWorkspace,
         databases: &[String],
         cancel: &Cancel,
     ) -> Result<ScratchDb, ScratchError> {
-        if !cfg!(unix) {
-            return Err(ScratchError::Unsupported);
-        }
-        let scratch = &workspace.config.build.scratch;
-        if scratch.create.is_empty() || scratch.command.is_empty() {
-            return Err(ScratchError::NotConfigured(
-                "this needs a scratch database; set [build.scratch].create and [build.scratch].command (docs/design/build-tool/config.md)"
-                    .into(),
-            ));
-        }
+        configured(workspace)?;
         let root = workspace.settings.state_dir.join(DIRECTORY);
         std::fs::create_dir_all(&root).map_err(|error| {
             ScratchError::Create(format!("cannot make {}: {error}", root.display()))
@@ -271,6 +326,15 @@ impl ScratchDb {
             }
         };
         drop(registry);
+        let mut made = ScratchDb::of(workspace, dir, databases);
+        made.stale = stale;
+        made._lock = Some(lock);
+        made.make_databases(workspace, cancel)?;
+        Ok(made)
+    }
+
+    /// The value for the databases that are still to be made in `dir`.
+    fn of(workspace: &BuildWorkspace, dir: PathBuf, databases: &[String]) -> ScratchDb {
         let path = |name: String| dir.join(name).to_string_lossy().into_owned();
         let target = if databases.is_empty() {
             ScratchTarget::One {
@@ -287,15 +351,15 @@ impl ScratchDb {
                     .collect(),
             )
         };
-        let mut made = ScratchDb {
+        ScratchDb {
             target,
             dir,
-            command: scratch.command.clone(),
-            stale,
-            _lock: lock,
-        };
-        made.make_databases(workspace, cancel)?;
-        Ok(made)
+            command: workspace.config.build.scratch.command.clone(),
+            stale: Vec::new(),
+            locks: workspace.settings.state_dir.join(DIRECTORY),
+            kept: false,
+            _lock: None,
+        }
     }
 
     fn make_databases(
@@ -315,7 +379,7 @@ impl ScratchDb {
                 .map_err(|message| {
                     ScratchError::NotConfigured(format!("[build.scratch].create {message}"))
                 })?;
-            run_create(&argv, workspace, &self.dir.join("create.log"), cancel)?;
+            run_create(&argv, workspace, &self.dir.join(CREATE_LOG), cancel)?;
         }
         Ok(())
     }
@@ -336,7 +400,7 @@ impl ScratchDb {
         wait: Duration,
         cancel: &Cancel,
     ) -> Result<WorkspaceLock, ScratchError> {
-        let root = self.dir.parent().unwrap_or(&self.dir);
+        let root = &self.locks;
         let name = format!(
             "load-{}.lock",
             ldb.chars()
@@ -402,7 +466,9 @@ impl ScratchDb {
 
 impl Drop for ScratchDb {
     fn drop(&mut self) {
-        drop(std::fs::remove_dir_all(&self.dir));
+        if !self.kept {
+            drop(std::fs::remove_dir_all(&self.dir));
+        }
     }
 }
 

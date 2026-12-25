@@ -22,7 +22,7 @@ mod workspace;
 pub use bounded_file::{open_for_check, read_bytes};
 pub use build_config::{
     BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildScratch, BuildVerify, BuildWorkers,
-    ClassKey, RcodePlace, SampleRate, Size, TimeSpan, XrefFormat,
+    ClassKey, RcodePlace, SampleRate, SchemaKey, Size, TimeSpan, XrefFormat,
 };
 pub use cached::CachedFileSystem;
 pub use config::{

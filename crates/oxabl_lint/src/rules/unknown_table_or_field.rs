@@ -71,8 +71,23 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         speller: Speller::default(),
         except_record: None,
     };
-    v.walk_block(program);
+    // Each finding is at a name that the resolve pass left unresolved for such
+    // a reason, so a file without one is not walked.
+    let unknown =
+        |r: &Resolution| matches!(r, Resolution::Unresolved { reason, .. } if is_unknown(*reason));
+    if sem.references.iter().any(|(_, r)| unknown(r)) {
+        v.walk_block(program);
+    }
     v.diags
+}
+
+/// Whether a field that is unresolved for `reason` is unknown. An unknown
+/// sequence or `EXCEPT` entry is one of these too.
+fn is_unknown(reason: UnresolvedReason) -> bool {
+    matches!(
+        reason,
+        UnresolvedReason::NoSchema | UnresolvedReason::NotInScope
+    )
 }
 
 struct Visitor<'a> {
@@ -502,6 +517,7 @@ impl Visitor<'_> {
     }
 
     fn walk_expression(&mut self, id: ExprId) {
+        oxabl_common::test_tally::count("lint.expression_walked");
         let pools = self.ctx.pools;
         let expr = pools.expr(id);
         // Target is *field access*: the composite Expression's id carries the
@@ -512,10 +528,7 @@ impl Visitor<'_> {
             self.walk_expression(*qualifier);
 
             if let Some(Resolution::Unresolved { reason, .. }) = self.sem.references.get(expr.id)
-                && matches!(
-                    reason,
-                    UnresolvedReason::NoSchema | UnresolvedReason::NotInScope
-                )
+                && is_unknown(*reason)
             {
                 let names = self.fields_of(*qualifier);
                 let written = pools.ident(*field);

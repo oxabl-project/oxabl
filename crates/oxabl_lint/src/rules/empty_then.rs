@@ -40,9 +40,11 @@ use oxabl_ast::{Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+use crate::RunShared;
+
 use super::PF003;
 use super::pitfall_support::may_differ;
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "empty-then";
@@ -55,7 +57,17 @@ pub const DESCRIPTION: &str =
     "A THEN or ELSE with no statement, followed by END, which closes the enclosing block";
 
 /// Entry point.
-pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] over what a registry run shares.
+pub(crate) fn check(
+    program: StmtList,
+    _sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     if ctx.parse_recovered {
         return Vec::new();
     }
@@ -63,7 +75,9 @@ pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Dia
         ctx,
         diags: Vec::new(),
     };
-    walk_block(&mut walker, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).ifs(ctx.pools) {
+        walker.statement(stmt);
+    }
     walker.diags
 }
 
@@ -72,10 +86,8 @@ struct Walker<'a> {
     diags: Vec<Diagnostic>,
 }
 
-impl Visitor for Walker<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Walker<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         if let StatementKind::If {
             then_branch,
             else_branch,
@@ -86,7 +98,6 @@ impl Visitor for Walker<'_> {
                 self.branch(self.ctx.pools.stmt(branch));
             }
         }
-        true
     }
 }
 

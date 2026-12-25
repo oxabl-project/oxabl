@@ -115,6 +115,10 @@ exit: 0
       "source": "default",
       "value": "directory"
     },
+    "build.schema_key": {
+      "source": "default",
+      "value": "unit"
+    },
     "build.scratch.command": {
       "source": "default",
       "value": []
@@ -187,6 +191,12 @@ exit: 0
       "source": "default",
       "value": [
         "OpenEdge 12.8 on Linux x86-64"
+      ]
+    },
+    "schema_key.proven_environments": {
+      "source": "default",
+      "value": [
+        "OpenEdge 12.8.9 on Linux x86-64"
       ]
     },
     "verification.mode": {
@@ -414,6 +424,10 @@ exit: 0
       "source": "default",
       "value": "directory"
     },
+    "build.schema_key": {
+      "source": "default",
+      "value": "unit"
+    },
     "build.scratch.command": {
       "source": "overlay",
       "value": [
@@ -502,6 +516,12 @@ exit: 0
       "source": "default",
       "value": [
         "OpenEdge 12.8 on Linux x86-64"
+      ]
+    },
+    "schema_key.proven_environments": {
+      "source": "default",
+      "value": [
+        "OpenEdge 12.8.9 on Linux x86-64"
       ]
     },
     "verification.mode": {

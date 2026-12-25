@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
 """Run one scripted language server session, to train a profile-guided build.
 
-Usage: scripts/bench/pgo-train-lsp.py <oxabl binary> <workspace> <runtime dir>
-                                      [<files>]
+Usage: scripts/bench/pgo-train-lsp.py [--transcript <file>] <oxabl binary>
+                                      <workspace> <runtime dir> [<files>]
 
 The workspace is one that `scripts/bench/gen-workspace` wrote. The runtime
 directory must be short (the daemon socket is in it) and is used only by this
 run. The script opens `<files>` programs and classes of `src` (8 by default),
 asks each of them the common requests (outline, semantic tokens, hover,
 definition, completion, references, formatting, code actions, document links),
-edits one of them, and then ends the session.
+edits one of them, and then ends the session. It waits for the diagnostics of
+each open and each edit, so that two runs do the same work and record the same.
 
 The daemon exits by itself one second after the client has gone, so that it
 writes its profile (a daemon that a signal kills writes none). The script waits
 for that exit and fails when the daemon is still there after 60 s.
+
+`--transcript` writes the answer to each request and the last diagnostics of
+each document, one JSON value on a line, for `cargo xtask compare-binaries`.
 """
 
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -54,6 +59,8 @@ class Client:
             stderr=subprocess.DEVNULL, env=env)
         self.next_id = 1
         self.runtime = runtime
+        self.answers = []
+        self.diagnostics = {}
         self.request("initialize", {
             "processId": None, "rootUri": Path(root).as_uri(),
             "capabilities": {"textDocument": {"completion": {"completionItem": {
@@ -76,7 +83,22 @@ class Client:
                 length = int(line.split(b":")[1])
         if length is None:
             sys.exit("pgo-train-lsp: the server closed its output")
-        return json.loads(self.proc.stdout.read(length))
+        message = json.loads(self.proc.stdout.read(length))
+        if message.get("method") == "textDocument/publishDiagnostics":
+            params = message["params"]
+            self.diagnostics[params["uri"]] = params
+        elif "method" in message and "id" in message:
+            self.send({"jsonrpc": "2.0", "id": message["id"], "result": None})
+        return message
+
+    def await_diagnostics(self, uri, version):
+        """Read until the server has published the diagnostics of this version."""
+        # A server that publishes nothing must fail the run, not hang it.
+        watchdog = threading.Timer(120, self.proc.kill)
+        watchdog.start()
+        while self.diagnostics.get(uri, {}).get("version") != version:
+            self.read()
+        watchdog.cancel()
 
     def notify(self, method, params):
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
@@ -88,9 +110,8 @@ class Client:
         while True:
             message = self.read()
             if message.get("id") == ident and "method" not in message:
+                self.answers.append({"method": method, "params": params, "answer": message})
                 return message
-            if "method" in message and "id" in message:
-                self.send({"jsonrpc": "2.0", "id": message["id"], "result": None})
 
     def daemon_pids(self):
         pids = []
@@ -111,8 +132,12 @@ def alive(pid):
 
 
 def main():
-    binary, root, runtime = sys.argv[1:4]
-    count = int(sys.argv[4]) if len(sys.argv) > 4 else 8
+    args = sys.argv[1:]
+    transcript = None
+    if args and args[0] == "--transcript":
+        transcript, args = args[1], args[2:]
+    binary, root, runtime = args[:3]
+    count = int(args[3]) if len(args) > 3 else 8
     root = Path(root).resolve()
     files = sorted(p for p in (root / "src").rglob("*") if p.suffix in (".p", ".cls"))
     step = max(1, len(files) // count)
@@ -126,6 +151,7 @@ def main():
         uri = path.as_uri()
         client.notify("textDocument/didOpen", {"textDocument": {
             "uri": uri, "languageId": "abl", "version": version, "text": text}})
+        client.await_diagnostics(uri, version)
         lines = text.count("\n")
         pos = {"line": min(lines, 12), "character": 8}
         for method, params in REQUESTS:
@@ -138,6 +164,7 @@ def main():
             "contentChanges": [{"range": {"start": {"line": 0, "character": 0},
                                           "end": {"line": 0, "character": 0}}, "text": " "}]})
         client.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        client.await_diagnostics(uri, version + 100)
     if answered == 0 or failed > answered:
         sys.exit(f"pgo-train-lsp: {failed} requests failed, {answered} answered")
     client.request("workspace/symbol", {"query": "p1"})
@@ -151,6 +178,9 @@ def main():
         if time.monotonic() > deadline:
             sys.exit("pgo-train-lsp: the daemon did not exit")
         time.sleep(0.2)
+    if transcript:
+        lines = client.answers + [client.diagnostics[uri] for uri in sorted(client.diagnostics)]
+        Path(transcript).write_text("".join(json.dumps(line, sort_keys=True) + "\n" for line in lines))
     print(f"pgo-train-lsp: {len(files)} files, {answered} answers, {failed} errors, daemon pids {pids} ended")
 
 

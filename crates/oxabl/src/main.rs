@@ -40,6 +40,7 @@ mod schema_cache;
 mod schema_cmd;
 mod schema_drift;
 mod schema_inline;
+mod scratch_load;
 mod self_update;
 mod skill;
 mod source_note;
@@ -3136,14 +3137,10 @@ fn run_check(
         })
         .collect();
 
-    // TX004 asks for the summaries of its callees. Built once over the walk and
-    // shared, as each thread's handle would otherwise build its own.
-    let summaries = (channels.diagnostics && !no_lint && lint.callee_summaries_enabled())
-        .then(|| std::sync::Arc::new(lint.build_run_effect_summaries(&indexed, jobs)));
-    let lint = match &summaries {
-        Some(s) => lint.with_effect_summaries(std::sync::Arc::clone(s)),
-        None => lint,
-    };
+    // TX004 asks for the summaries of its callees. Shared by the run, as each
+    // thread's handle would otherwise build its own.
+    let summaries = std::sync::Arc::new(oxabl_pipeline::RunSummaries::default());
+    let lint = lint.with_run_summaries(std::sync::Arc::clone(&summaries));
 
     let mut totals = Totals {
         silent: fixing.is_some(),
@@ -3168,17 +3165,14 @@ fn run_check(
             config.decoding,
             &lint,
             || {
-                let handle = LintPipeline::new(&config, &fs)
+                LintPipeline::new(&config, &fs)
                     .with_preprocess(preprocess)
                     .with_branch_tracking(track_branches)
                     .with_deferred_producers(&producers)
                     .with_shared_facts(&facts)
                     .with_class_catalog(&classes)
-                    .with_include_runs(&include_runs);
-                match &summaries {
-                    Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
-                    None => handle,
-                }
+                    .with_include_runs(&include_runs)
+                    .with_run_summaries(std::sync::Arc::clone(&summaries))
             },
             tasks,
             |lint, texts, task| pass.run(lint, texts, task),

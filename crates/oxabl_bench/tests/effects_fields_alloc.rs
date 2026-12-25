@@ -4,12 +4,11 @@
 //!
 //! The field uses, the record uses, the joins and the fields of each effect
 //! cost time in every file and, in the summaries that a run keeps for each
-//! file it reaches, memory for the whole run. This test measures both on a
+//! callee it reads, memory for the whole run. This test measures both on a
 //! synthetic workspace where every statement names fields of a table:
 //!
-//! - the bytes that the summaries of a run keep for each file
-//!   (`LintPipeline::build_run_effect_summaries`, what `oxabl check` builds),
-//!   apart from the calls of each file, which its lint takes and frees, and
+//! - the bytes that the summaries of a run keep for each callee that a finding
+//!   asks about (`RunSummaries`, what `oxabl check` shares), and
 //! - the allocations of the lint run of one file for each field it names, with
 //!   a strict rule that reads database effects enabled.
 //!
@@ -19,12 +18,12 @@
 //! file and of the lazy statics is not counted. All input is synthetic.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use oxabl_bench::alloc::{Counting, measure, measure_here};
-use oxabl_lint::CalleeSummaries;
-use oxabl_pipeline::{LintPipeline, PipelineConfig};
+use oxabl_pipeline::{LintPipeline, PipelineConfig, RunSummaries};
 use oxabl_schema::SchemaLoader;
-use oxabl_workspace::InMemoryFileSystem;
+use oxabl_workspace::{FileSystem, InMemoryFileSystem};
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
@@ -38,13 +37,10 @@ const FIELDS: usize = 20;
 /// units and several searches.
 const STATEMENTS: usize = 12;
 
-/// The bytes that the summaries keep for each file to the end of the run: the
-/// units and their solved summaries, about 2,900. With the effects kept it is
-/// 24,500, and with the field facts 48,500.
-const MAX_RETAINED_BYTES_PER_FILE: f64 = 3_300.0;
-/// The bytes of the calls of each file, which the summaries keep until the lint
-/// of the file takes them. A file here has one call and four procedures.
-const MAX_CALL_BYTES_PER_FILE: f64 = 1_500.0;
+/// The bytes that the summaries keep for each callee to the end of the run:
+/// the direct facts of its units and the answer, about 1,400. With the spare
+/// room of the collected effects it is 6,500.
+const MAX_RETAINED_BYTES_PER_FILE: f64 = 1_600.0;
 /// The empty lines that are added to each file.
 const PADDING_LINES: usize = 4_000;
 /// The bytes that the added lines may add to what is kept for each file. A
@@ -92,7 +88,7 @@ fn config() -> PipelineConfig {
 
 /// A program that reads and writes fields of `item` in `STATEMENTS` places of
 /// each of its procedures, and runs the next program.
-fn program(at: usize, next: Option<usize>) -> String {
+fn program(next: Option<usize>) -> String {
     let mut text = String::new();
     for procedure in 0..4 {
         text.push_str(&format!("PROCEDURE p{procedure}:\n"));
@@ -106,9 +102,11 @@ fn program(at: usize, next: Option<usize>) -> String {
         text.push_str("END PROCEDURE.\n");
     }
     if let Some(next) = next {
-        text.push_str(&format!("RUN p{next}.p.\n"));
+        // In a transaction, so TX004 asks about the callee.
+        text.push_str(&format!("DO TRANSACTION:\n  RUN p{next}.p.\nEND.\n"));
     }
-    let _ = at;
+    // The main block writes, so TX004 has a finding at each `RUN` of it.
+    text.push_str("CREATE item.\n");
     text
 }
 
@@ -119,7 +117,7 @@ fn workspace(files: usize, padding: usize) -> (InMemoryFileSystem, Vec<PathBuf>)
         let path = PathBuf::from(format!("/w/p{at}.p"));
         fs.insert(
             path.clone(),
-            program(at, (at + 1 < files).then_some(at + 1)) + &"\n".repeat(padding),
+            program((at + 1 < files).then_some(at + 1)) + &"\n".repeat(padding),
         );
         known.push(path);
     }
@@ -130,30 +128,34 @@ fn workspace(files: usize, padding: usize) -> (InMemoryFileSystem, Vec<PathBuf>)
 struct Kept {
     /// Bytes that are still held when each file has been linted.
     to_the_end: u64,
-    /// Bytes of the calls, which the lint of each file takes.
-    calls: u64,
-    reached: usize,
+    /// The files whose lint asked about its callee.
+    asked: usize,
 }
 
 fn retained(files: usize, padding: usize) -> Kept {
     let (fs, known) = workspace(files, padding);
     let config = config();
-    let pipeline = LintPipeline::new(&config, &fs);
-    // One build first, so the lazy statics are not counted.
-    drop(pipeline.build_run_effect_summaries(&known, 1));
-    // The build runs on a thread of its own, which `measure_here` leaves out.
-    let (summaries, usage) = measure(|| pipeline.build_run_effect_summaries(&known, 1));
-    let reached = known.iter().filter(|p| summaries.file(p).is_some()).count();
-    let ((), taken) = measure(|| {
-        for file in known.iter().filter_map(|p| summaries.file(p)) {
-            drop(file.take_file_calls());
+    let lint_all = |summaries: &Arc<RunSummaries>| {
+        let mut asked = 0;
+        for path in &known {
+            let pipeline = LintPipeline::new(&config, &fs);
+            let text = fs.read(path).expect("a file of the workspace");
+            let result = pipeline
+                .with_file(path)
+                .with_run_summaries(Arc::clone(summaries))
+                .run(&text);
+            asked += usize::from(result.all().any(|d| d.diagnostic.code.0 == "TX004"));
         }
-    });
+        asked
+    };
+    // One run first, so the lazy statics are not counted.
+    lint_all(&Arc::default());
+    let summaries = Arc::default();
+    let (asked, usage) = measure(|| lint_all(&summaries));
     drop(summaries);
     Kept {
-        to_the_end: u64::try_from(usage.retained + taken.retained).unwrap_or(0),
-        calls: u64::try_from(-taken.retained).unwrap_or(0),
-        reached,
+        to_the_end: u64::try_from(usage.retained).unwrap_or(0),
+        asked,
     }
 }
 
@@ -190,25 +192,25 @@ fn allocations(uses: usize) -> u64 {
 fn field_facts_cost_nothing_when_no_rule_reads_them() {
     let few = retained(FEW_FILES, 0);
     let many = retained(MANY_FILES, 0);
+    // Each callee writes, so each file but the last has the finding.
     assert_eq!(
-        (few.reached, many.reached),
-        (FEW_FILES, MANY_FILES),
-        "the summaries reached every file"
+        (few.asked, many.asked),
+        (FEW_FILES - 1, MANY_FILES - 1),
+        "each file asked about its callee"
     );
     let added = (MANY_FILES - FEW_FILES) as f64;
     let per_file = many.to_the_end.saturating_sub(few.to_the_end) as f64 / added;
-    let calls_per_file = many.calls.saturating_sub(few.calls) as f64 / added;
     eprintln!(
-        "retained: {} bytes for {FEW_FILES} files, {} for {MANY_FILES}: {per_file} each, \
-         and {calls_per_file} of calls",
+        "retained: {} bytes for {FEW_FILES} files, {} for {MANY_FILES}: {per_file} each",
         few.to_the_end, many.to_the_end
     );
-    assert!(few.calls > 0, "the summaries keep the calls for the lint");
+    assert!(per_file > 0.0, "the run keeps what it read of a callee");
 
     let padded = retained(MANY_FILES, PADDING_LINES);
     assert_eq!(
-        padded.reached, MANY_FILES,
-        "the summaries reached every file"
+        padded.asked,
+        MANY_FILES - 1,
+        "each file asked about its callee"
     );
     let padding = padded.to_the_end.saturating_sub(many.to_the_end) as f64 / MANY_FILES as f64;
     eprintln!(
@@ -225,13 +227,7 @@ fn field_facts_cost_nothing_when_no_rule_reads_them() {
     if per_file > MAX_RETAINED_BYTES_PER_FILE {
         problems.push(format!(
             "the summaries keep {per_file} bytes for each file, over \
-             {MAX_RETAINED_BYTES_PER_FILE}: the effects of each file are kept for a run that \
-             reads none of them"
-        ));
-    }
-    if calls_per_file > MAX_CALL_BYTES_PER_FILE {
-        problems.push(format!(
-            "the calls of each file take {calls_per_file} bytes, over {MAX_CALL_BYTES_PER_FILE}"
+             {MAX_RETAINED_BYTES_PER_FILE}: a run keeps more of a callee than its direct facts"
         ));
     }
     if padding > MAX_BYTES_OF_PADDING_PER_FILE {

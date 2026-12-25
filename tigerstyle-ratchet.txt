@@ -1,6 +1,6 @@
 # TigerStyle lint ratchet (see docs/TIGER_STYLE.md).
 # Regenerate after lowering counts with: cargo xtask tigerstyle --update
-# clippy: 0.1.100
+# clippy: 0.1.101
 oxabl allow:clippy::too_many_arguments 1
 oxabl clippy::cast_possible_truncation 2
 oxabl clippy::cast_possible_wrap 4
@@ -74,7 +74,6 @@ oxabl_handles clippy::too_many_arguments 2
 oxabl_handles clippy::too_many_lines 7
 oxabl_index clippy::cast_possible_truncation 2
 oxabl_index clippy::expect_used 3
-oxabl_index clippy::let_underscore_must_use 1
 oxabl_index clippy::too_many_arguments 4
 oxabl_index clippy::too_many_lines 7
 oxabl_lexer allow:clippy::too_many_lines 2

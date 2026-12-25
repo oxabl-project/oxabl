@@ -11,7 +11,7 @@ use super::snapshot::SnapshotFs;
 use crate::paths::PathMap;
 use crate::paths::propath::is_class_unit;
 use crate::signature::{ClassSignature, signature};
-use crate::store::Analysis;
+use crate::store::{Analysis, words_of};
 
 /// What the analysis of a batch of nodes reads through.
 pub struct Analyser<'a> {
@@ -28,9 +28,19 @@ pub struct Node {
     pub path: PathBuf,
 }
 
-fn class_signature(expansion: &Expansion) -> Option<ClassSignature> {
-    let unit = ExpandedUnit::parse(Arc::new(expansion.expanded()?.clone()));
-    Some(signature(&unit).map(|signature| signature.digest()))
+/// The signature of the class of `expansion` as the store holds it, and the
+/// words of its text.
+fn class_signature(expansion: &Expansion) -> (Option<ClassSignature>, Option<Vec<u8>>) {
+    let Some(expanded) = expansion.expanded() else {
+        return (None, None);
+    };
+    match signature(&ExpandedUnit::parse(Arc::new(expanded.clone()))) {
+        Ok(found) => (
+            Some(Ok(found.digest())),
+            Some(words_of(found.text().as_bytes())),
+        ),
+        Err(why) => (Some(Err(why)), None),
+    }
 }
 
 impl Analyser<'_> {
@@ -57,10 +67,10 @@ impl Analyser<'_> {
                         .with_conditional_include_closure(true)
                         .with_branch_tracking(true);
                     let pipeline = handle.with_file(node.path.clone());
-                    let mut signature = None;
+                    let mut signed = (None, None);
                     let inspect = |expansion: &Expansion| {
                         if is_class_unit(&label()) {
-                            signature = class_signature(expansion);
+                            signed = class_signature(expansion);
                         }
                     };
                     let observed = pipeline.edges_of_observed_with(&text, inspect);
@@ -76,7 +86,8 @@ impl Analyser<'_> {
                             edges,
                             observations,
                         }) => Analysis {
-                            signature,
+                            signature: signed.0,
+                            signature_words: signed.1,
                             ..converter.analysis(self.generation, hash, edges, &observations)
                         },
                         Err(not_observing) => converter.analysis(

@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell};
 use crate::rules::class_buffer::ClassBuffers;
 use crate::rules::expression_index::ExpressionIndex;
 use crate::rules::record_state::Statements;
+use crate::rules::statement_index::StatementIndex;
 
 use oxabl_ast::StmtList;
 use oxabl_effects::{Detail, EffectOptions, FileEffects};
@@ -41,20 +42,16 @@ pub struct RunShared<'a> {
     class_buffers: OnceCell<Option<ClassBuffers>>,
     statements: OnceCell<Statements>,
     expressions: OnceCell<ExpressionIndex>,
+    statement_lists: OnceCell<StatementIndex>,
     null_values: OnceCell<FileNulls>,
     null_fields: OnceCell<FileNulls>,
 }
 
-/// Answers in expanded byte coordinates. Missing and partial answers are Unknown.
+/// What a lint run knows of the programs that a file runs.
 pub trait CalleeSummaries {
-    fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary>;
-
-    /// The calls of the file, when the pass that made the summaries extracted
-    /// them from the same expanded text. They are given once: the run that
-    /// takes them frees them with the rest of the file's analysis.
-    fn take_file_calls(&self) -> Option<FileCalls> {
-        None
-    }
+    /// Whether the callee of the call at `at`, one of `calls` of the file, is
+    /// known to write no database record.
+    fn callee_writes_nothing(&self, at: u32, calls: &FileCalls) -> bool;
 }
 
 impl<'a> RunShared<'a> {
@@ -78,9 +75,11 @@ impl<'a> RunShared<'a> {
         self.share_flow.set(scopes);
     }
 
-    /// The complete or partial summary of the callee at this call site.
-    pub fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary> {
-        self.summaries?.callee_summary(at)
+    /// Whether the callee of the call at this site is known to write no
+    /// database record. `false` with no summaries.
+    pub fn callee_writes_nothing(&self, at: u32, program: StmtList, ctx: &AnalysisContext) -> bool {
+        self.summaries
+            .is_some_and(|s| s.callee_writes_nothing(at, self.calls(program, ctx)))
     }
 
     /// The expressions of the file by kind, from one walk.
@@ -89,10 +88,23 @@ impl<'a> RunShared<'a> {
             .get_or_init(|| ExpressionIndex::of(program, ctx.pools))
     }
 
+    /// The statements of the file, from one walk for every rule that reads
+    /// them.
+    pub(crate) fn statement_lists(
+        &self,
+        program: StmtList,
+        ctx: &AnalysisContext,
+    ) -> &StatementIndex {
+        self.statement_lists
+            .get_or_init(|| StatementIndex::of(program, ctx.pools))
+    }
+
     /// Each statement with the records and references it holds.
     pub(crate) fn statements(&self, program: StmtList, ctx: &AnalysisContext) -> &Statements {
-        self.statements
-            .get_or_init(|| Statements::new(program, ctx.pools, self.scopes(program, ctx)))
+        self.statements.get_or_init(|| {
+            let statements = self.statement_lists(program, ctx);
+            Statements::new(statements, ctx.pools, self.scopes(program, ctx))
+        })
     }
 
     /// The class default buffers of a class file, analysed once.
@@ -147,48 +159,47 @@ impl<'a> RunShared<'a> {
     ///
     /// [`FnRule::over_field_effects`]: crate::FnRule::over_field_effects
     pub fn effects(&self, program: StmtList, ctx: &AnalysisContext) -> &FileEffects {
-        self.effects.get_or_init(|| {
-            let scopes = self.scopes(program, ctx);
-            let tokens = self.tokens(ctx);
-            let calls = self.calls(program, ctx);
-            let schema = ctx.schema_loaded.then_some(ctx.schema);
-            oxabl_effects::analyze_file(
-                program,
-                ctx.pools,
-                ctx.source,
-                tokens,
-                self.flow(program, ctx),
-                scopes,
-                calls,
-                schema,
-                &EffectOptions {
-                    elided: ctx.elided,
-                    fragment: ctx.source_context.is_include_fragment(),
-                    detail: if self.skip_fields.get() {
-                        Detail::Tables
-                    } else {
-                        Detail::Fields
-                    },
+        self.effects.get_or_init(|| self.make_effects(program, ctx))
+    }
+
+    /// [`effects`](Self::effects) by value, for a run that reads nothing more.
+    pub fn into_effects(mut self, program: StmtList, ctx: &AnalysisContext) -> FileEffects {
+        match self.effects.take() {
+            Some(effects) => effects,
+            None => self.make_effects(program, ctx),
+        }
+    }
+
+    fn make_effects(&self, program: StmtList, ctx: &AnalysisContext) -> FileEffects {
+        let scopes = self.scopes(program, ctx);
+        let tokens = self.tokens(ctx);
+        let calls = self.calls(program, ctx);
+        let schema = ctx.schema_loaded.then_some(ctx.schema);
+        oxabl_effects::analyze_file(
+            program,
+            ctx.pools,
+            ctx.source,
+            tokens,
+            self.flow(program, ctx),
+            scopes,
+            calls,
+            schema,
+            &EffectOptions {
+                elided: ctx.elided,
+                fragment: ctx.source_context.is_include_fragment(),
+                detail: if self.skip_fields.get() {
+                    Detail::Tables
+                } else {
+                    Detail::Fields
                 },
-            )
-        })
+            },
+        )
     }
 
     /// The calls the file makes and what each one calls, extracted once.
     pub fn calls(&self, program: StmtList, ctx: &AnalysisContext) -> &FileCalls {
-        self.calls.get_or_init(|| {
-            self.summaries
-                .and_then(|s| s.take_file_calls())
-                .unwrap_or_else(|| {
-                    FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx))
-                })
-        })
-    }
-
-    /// The calls, for a holder that keeps them after the run. `None` when
-    /// nothing asked for them.
-    pub fn into_calls(self) -> Option<FileCalls> {
-        self.calls.into_inner()
+        self.calls
+            .get_or_init(|| FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx)))
     }
 
     /// The failed finds of the file and the field references they reach,

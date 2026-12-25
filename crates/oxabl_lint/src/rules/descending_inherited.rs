@@ -68,9 +68,11 @@ use oxabl_ast::{Identifier, SortDirection, Span, Statement, StatementKind, StmtL
 use oxabl_common::{Diagnostic, Edit, Fix, Label, Severity};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+use crate::RunShared;
+
 use super::DB015;
 use super::pitfall_support::may_differ;
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "descending-inherited";
@@ -86,7 +88,17 @@ pub const DESCRIPTION: &str =
 pub const FIX_TITLE: &str = "Add DESCENDING";
 
 /// Entry point.
-pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] over what a registry run shares.
+pub(crate) fn check(
+    program: StmtList,
+    _sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     if ctx.parse_recovered || !ctx.elided_includes.is_empty() {
         return Vec::new();
     }
@@ -94,7 +106,9 @@ pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Dia
         ctx,
         diags: Vec::new(),
     };
-    walk_block(&mut v, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        v.statement(stmt);
+    }
     v.diags
 }
 
@@ -103,19 +117,17 @@ struct Definitions<'a> {
     diags: Vec<Diagnostic>,
 }
 
-impl Visitor for Definitions<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Definitions<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         let StatementKind::DefineTempTable(def) = &stmt.kind else {
-            return true;
+            return;
         };
         let pools = self.ctx.pools;
         // An `&IF` chain or a lost reference can change the directions that
         // the compiler reads, and a fix could write a word into the wrong
         // build.
         if may_differ(self.ctx, stmt.span) {
-            return true;
+            return;
         }
         for index in &def.indexes {
             let mut from: Option<&Identifier> = None;
@@ -136,7 +148,6 @@ impl Visitor for Definitions<'_> {
                 self.report(stmt, pools.ident(index.name), &inherited, first_from);
             }
         }
-        true
     }
 }
 

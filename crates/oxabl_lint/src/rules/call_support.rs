@@ -1,42 +1,30 @@
 //! What the call rules (CL003 and CL004) share: the static `RUN` statements of
 //! a file with the call each one makes.
 
-use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtList};
+use oxabl_ast::{AstPools, Span, Statement};
 use oxabl_index::calls::{CallSite, FileCalls};
 use oxabl_semantic::AnalysisContext;
 
-use super::syntactic::{Visitor, walk_block};
+use super::statement_index::StatementIndex;
 
 /// Call `f` for every `RUN` statement of `program` that the call graph lists,
 /// with its call.
 pub(super) fn for_each_run(
-    program: StmtList,
+    statements: &StatementIndex,
     pools: &AstPools,
     calls: &FileCalls,
-    f: impl FnMut(&Statement, &CallSite),
+    mut f: impl FnMut(&Statement, &CallSite),
 ) {
-    struct Runs<'a, F> {
-        calls: &'a FileCalls,
-        f: F,
-    }
-    impl<F: FnMut(&Statement, &CallSite)> Visitor for Runs<'_, F> {
-        const EXPRESSIONS: bool = false;
-
-        fn statement(&mut self, stmt: &Statement) -> bool {
-            if matches!(stmt.kind, StatementKind::Run { .. })
-                && let Ok(i) = self
-                    .calls
-                    .sites
-                    .binary_search_by_key(&(stmt.span.start, stmt.span.end), |s| {
-                        (s.at.start, s.at.end)
-                    })
-            {
-                (self.f)(stmt, &self.calls.sites[i]);
-            }
-            true
+    for stmt in statements.runs(pools) {
+        if let Ok(i) = calls
+            .sites
+            .binary_search_by_key(&(stmt.span.start, stmt.span.end), |s| {
+                (s.at.start, s.at.end)
+            })
+        {
+            f(stmt, &calls.sites[i]);
         }
     }
-    walk_block(&mut Runs { calls, f }, pools, program);
 }
 
 /// Whether the preprocessor left a gap inside `span`: the compiler may see
@@ -60,6 +48,7 @@ mod tests {
     use oxabl_parser::Parser;
 
     use super::for_each_run;
+    use crate::rules::statement_index::StatementIndex;
 
     #[test]
     fn the_runs_of_a_file_are_found_without_a_walk_of_its_expressions() {
@@ -76,9 +65,8 @@ mod tests {
         test_tally::within(
             || label.to_string(),
             || {
-                for_each_run(program.statements, &program.pools, &calls, |_, _| {
-                    found += 1
-                })
+                let statements = StatementIndex::of(program.statements, &program.pools);
+                for_each_run(&statements, &program.pools, &calls, |_, _| found += 1)
             },
         );
 

@@ -46,7 +46,8 @@
 //! the first `FAKE-LOAD-ERROR` of the file (and loads nothing), or `FAILED`
 //! when the worker is not a scratch worker: `SCRATCH` was not sent, its
 //! databases are not the ones that `SCRATCH` named, or `<ldb>` is none of
-//! them. `FAKE_AVM_NO_SCRATCH_CHECK=1` leaves that check out, and
+//! them. A `FAKE-LOAD-HOLD <file>` in the file logs `hold <ldb>` and waits
+//! until that file exists. `FAKE_AVM_NO_SCRATCH_CHECK=1` leaves that check out, and
 //! `FAKE_AVM_EXIT_ON_DF=1` ends the worker on a dump or a load. A load that
 //! happens is `load <ldb>` in `FAKE_AVM_LOG`. A worker that had a `DUMPDF`
 //! logs `quit schema-dir present` or `gone` on `QUIT`, by whether the directory
@@ -118,6 +119,7 @@
 //! `FAKE_AVM_XREF_LOG` receives the XREF mode of each compiled unit's request,
 //! and `view <unit> <kind> <first PROPATH entry>` for each view;
 //! `FAKE_AVM_COMPILE_MS=<n>` makes each compile take `n` milliseconds;
+//! `FAKE_AVM_COMPILED_AT=<n>` writes `n` as the compile time of each r-code;
 //! `FAKE_AVM_DROP_MSG=1` sends one `MSG` line fewer than `DONE` counts;
 //! `FAKE_AVM_BUILD_ID_LOG=<path>` receives the id that `--build-id <id>` gives, one line for
 //! each start.

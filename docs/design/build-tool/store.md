@@ -64,8 +64,12 @@ its units compile again or come from a cache, which keeps the messages with the 
 [token hash](#token-hashes) of the text of the file. A store of format 7 is replaced. Format 9
 adds `signature` to `analyses`: of a class source, the digest of its
 [class signature](compile-key.md#the-signature-extractor) or the code of why it has none, and
-NULL for every other file. A store of format 8 is replaced. (The tree hash cache has its own
-version, `OXTREE02`.)
+NULL for every other file. A store of format 8 is replaced. Format 10 adds the
+`file_words` table and `signature_words` to `analyses`: what a file, or the signature of a
+class, shows about schema names ([compile-key.md](compile-key.md#the-schema-section)). A store
+of format 9 is replaced, so the first build after the update compiles each program once, or
+takes it from a cache. An older oxabl replaces a store of format 10 the same way. (The tree
+hash cache has its own version, `OXTREE02`.)
 
 oxabl 10.0.0 added `ino_high` and kept format 5. It read a store of oxabl 9.0.0 as its own
 and stopped with `no such column: ino_high`. Format 6 makes such a store a store of
@@ -158,7 +162,14 @@ CREATE TABLE analyses (
     unmodelled   BLOB NOT NULL,
     edges        BLOB NOT NULL,
     unresolved   BLOB NOT NULL,
-    observations BLOB NOT NULL
+    observations BLOB NOT NULL,
+    signature    BLOB,
+    signature_words BLOB
+);
+
+CREATE TABLE file_words (
+    hash  BLOB PRIMARY KEY,
+    words BLOB NOT NULL
 );
 
 CREATE TABLE results (
@@ -221,11 +232,19 @@ CREATE TABLE environments (
   that a build writes beside the sources must not start an analysis.
 - `analyses` holds one row per analysed node: every unit and every class source that a
   unit reaches. Include files are not analysed alone; the unit that includes them reports
-  their edges.
+  their edges. `signature_words` holds the words of the signature text of a class that has
+  one (see [Blob encoding](#blob-encoding)).
+- `file_words` holds, for each content that a tracked file has, what its text shows about
+  schema names. `hash` is that of `files.hash`, and the words come from the bytes that were
+  hashed, so they cannot be those of another content. The refresh adds the words of a content
+  that the table does not hold, and deletes them with the last file of that content. A new
+  analysis identity empties the table. It is a rowid table: a row is about 1.5 KB, and a
+  `WITHOUT ROWID` table puts most of such a row in an overflow page of its own (half more
+  space on a large workspace, and three times the insert time).
 - `results.status`: `1` success, `2` failed. `key` is `NULL` for an unkeyable unit.
   `components` holds the component digests of the key
   ([compile-key.md](compile-key.md#component-digests)), which the planner compares to name a
-  reason. `origin`: `1` compiled, `2` local cache, `3` remote cache. `note` holds the
+  reason. A build that keeps a unit after a schema change writes the new digests. `origin`: `1` compiled, `2` local cache, `3` remote cache. `note` holds the
   file that check V3 found outside the closure, for the `unverified` reason. `messages`
   holds the compiler messages of the compile that made the outputs (for a fetched unit,
   those of its cache set), at most 500 (see [Blob encoding](#blob-encoding)). The report
@@ -297,6 +316,13 @@ Observation kinds: `1` read, `2` absent, `3` listed.
   closure, `2` an absent path, `3` a listed class source), `varint length` and the UTF-8
   canonical path, sorted by `(kind, path)`. Paths, not path ids: a build records the closure, and only a refresh mints
   path ids.
+
+- `file_words.words` and `analyses.signature_words`: `u8 code`. `0`: the words, the runs that
+  touch a preprocessor reference, `u8` set when a value can end in an escape and then the
+  names before such a place and `u8` set when one of them is a reference, then `u8` set when
+  the text has a reference. Each list is `varint count` and its texts, sorted. Another code is
+  why the text has no words to read: `1` not text, `2` a joined name, `3` not ASCII, `4` an
+  expression, `5` an escape, `6` a built-in name.
 
 - `results.messages`: `varint count`, then each message as six texts in the order of the
   compiler: type, number, file, row, column and text, each `varint length` and UTF-8, as

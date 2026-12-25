@@ -2,13 +2,15 @@
 
 use std::path::Path;
 
+use super::Kept;
 use super::reasons::Reason;
 use crate::graph::{Graph, Scratch};
+use crate::key::compile_key::ENVIRONMENT_SECTION;
 use crate::key::compute::UnitKey;
 use crate::key::tree::ReadsKind;
 use crate::output::{OutputLayout, OutputState, check};
 use crate::refresh::Outcome;
-use crate::store::{OutputRow, ResultRow, Results, SUCCESS};
+use crate::store::{OutputRow, ResultRow, Results, SECTIONS, SUCCESS};
 
 /// What the planner knows from the store.
 pub struct Stored<'a> {
@@ -84,18 +86,26 @@ impl Stored<'_> {
         verdict
     }
 
-    /// The classes that `key` holds by their signature and that changed since
-    /// the last compile of `unit`.
-    pub fn changed_behind_signature(&self, unit: u32, key: &UnitKey) -> Vec<String> {
+    /// What changed behind `key` since the last compile of `unit`, whose key
+    /// did not change.
+    pub fn kept(&self, unit: u32, key: &UnitKey) -> Kept {
         let Some(result) = self.results.by_unit.get(&unit) else {
-            return Vec::new();
+            return Kept::default();
         };
         let changed = key
             .by_signature
             .iter()
             .copied()
             .filter(|class| self.outcome.changed_gen_of(*class) > result.compiled_gen);
-        names(self.outcome, changed)
+        // The environment record holds the whole schema and the key does not.
+        let schema = result
+            .components
+            .zip(key.components)
+            .is_some_and(|(old, now)| old[ENVIRONMENT_SECTION] != now[ENVIRONMENT_SECTION]);
+        Kept {
+            classes: names(self.outcome, changed),
+            schema,
+        }
     }
 
     /// Whether the unit changed since `result`, and the files of its closure
@@ -142,6 +152,36 @@ impl Stored<'_> {
                 Some(note) => Reason::Unverified(note.clone()),
                 None => Reason::Unkeyable(vec!["no key at the last build".to_string()]),
             });
+        }
+    }
+
+    fn environment_reasons(
+        &self,
+        old: [[u8; 32]; SECTIONS],
+        parts: [[u8; 32]; SECTIONS],
+        verdict: &mut Verdict,
+    ) {
+        let schema = old[6] != parts[6];
+        if old[3] != parts[3] {
+            let before = self.results.environments.get(&old[3]);
+            let mut fields = match (before, self.environment) {
+                (Some(before), Some(now)) => crate::key::record::differences(before, now),
+                _ => vec!["environment".to_string()],
+            };
+            // A schema change that leaves the part of this unit alone did not
+            // cause the compile.
+            if !schema {
+                fields.retain(|field| !field.starts_with("schema: "));
+            }
+            if !fields.is_empty() {
+                verdict.reasons.push(Reason::EnvironmentChanged(fields));
+            }
+        }
+        // No schema and no file changed: the key holds another part.
+        if schema && old[3] == parts[3] && old[0] == parts[0] && old[1] == parts[1] {
+            verdict.reasons.push(Reason::KeyChanged(
+                "the part of the schema that the key holds is another one",
+            ));
         }
     }
 
@@ -198,14 +238,7 @@ impl Stored<'_> {
         if old[2] != parts[2] {
             verdict.reasons.push(Reason::PropathChanged);
         }
-        if old[3] != parts[3] {
-            let before = self.results.environments.get(&old[3]);
-            let fields = match (before, self.environment) {
-                (Some(before), Some(now)) => crate::key::record::differences(before, now),
-                _ => vec!["environment".to_string()],
-            };
-            verdict.reasons.push(Reason::EnvironmentChanged(fields));
-        }
+        self.environment_reasons(old, parts, verdict);
         let mut options = Vec::new();
         if old[4] != parts[4] {
             options.push("options".to_string());
@@ -216,7 +249,7 @@ impl Stored<'_> {
         if !options.is_empty() {
             verdict.reasons.push(Reason::OptionsChanged(options));
         }
-        if old[6] != parts[6] {
+        if old[7] != parts[7] {
             verdict.reasons.push(Reason::WorkerChanged);
         }
     }

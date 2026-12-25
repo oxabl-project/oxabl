@@ -14038,10 +14038,38 @@ fn using_import_makes_keyword_named_class_a_data_type() {
 }
 
 #[test]
-fn keyword_named_class_without_using_is_still_rejected() {
-    let source = "DEFINE VARIABLE oMethod AS Method NO-UNDO.";
-    let program = Parser::new(&tokenize(source), source).parse_program();
-    assert!(!program.errors.is_empty());
+fn a_keyword_names_a_class_without_a_using_import() {
+    let stmts = parse_clean("DEFINE VARIABLE oMethod AS Method NO-UNDO.");
+    assert!(matches!(
+        &stmts[0].kind,
+        StatementKind::VariableDeclaration {
+            type_source: TypeSource::Explicit(DataType::Class(c)),
+            ..
+        } if c == "Method"
+    ));
+}
+
+#[test]
+fn a_keyword_names_a_class_outside_a_declaration_with_options() {
+    for source in [
+        "VAR Method[] m.",
+        "VAR Do[2] m.",
+        "VAR CLASS Add m.",
+        "DEFINE VARIABLE x AS add.",
+        "DEFINE VARIABLE x AS true.leaf NO-UNDO.",
+        "DEFINE VARIABLE x AS class.leaf NO-UNDO.",
+        "DO:\n  CATCH e AS pkg.end:\n  END CATCH.\nEND.",
+        "MESSAGE Map:Of() Do:Num End:Num NO-UNDO:Num.",
+        "x = Map:a.",
+        "Map:Of().",
+        "USING Map.",
+        "USING Do.Thing.",
+        "Method:Num = 1.",
+        "Class:Of().",
+        "MESSAGE:Of().",
+    ] {
+        parse_clean(source);
+    }
 }
 
 #[test]
@@ -17027,29 +17055,6 @@ fn define_variable_keeps_an_extent_right_after_its_type() {
         };
         assert_eq!(extent, want, "{source}");
     }
-}
-
-/// The unclosed `DO:` of the first CREATE takes the rest of the file into its
-/// trigger block, `USING` included. The CREATE is skipped and the block is read
-/// again; the import must not reach the second CREATE, which comes before it.
-/// The memo of failed CREATEs hides this, so it is off here.
-#[test]
-fn a_using_read_in_a_rewound_create_does_not_reach_an_earlier_create() {
-    let source = "CREATE BUTTON h TRIGGERS: ON CHOOSE DO: END TRIGGERS.\n\
-        CREATE BUTTON hx TRIGGERS: ON CHOOSE DEFINE VARIABLE v AS Method NO-UNDO. END TRIGGERS.\n\
-        USING Foo.Method.\n";
-    let tokens = tokenize(source);
-    let mut parser = Parser::new(&tokens, source);
-    parser.reread_failed_creates = true;
-    let program = parser.parse_program();
-    assert!(
-        matches!(
-            stmts_of(&program, program.statements)[1].kind,
-            StatementKind::Skipped { .. }
-        ),
-        "the second CREATE must fail, `Method` is no type there: {:?}",
-        stmts_of(&program, program.statements)[1].kind
-    );
 }
 
 // ---- blocks the end of the text closes -------------------------------------

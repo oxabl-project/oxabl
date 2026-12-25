@@ -83,7 +83,7 @@ impl ActionContext<'_> {
     }
 
     /// `edits` of this buffer as one workspace edit.
-    fn workspace_edit(&self, edits: Vec<TextEdit>) -> WorkspaceEdit {
+    pub fn workspace_edit(&self, edits: Vec<TextEdit>) -> WorkspaceEdit {
         WorkspaceEdit {
             changes: Some(HashMap::from([(self.uri.clone(), edits)])),
             ..WorkspaceEdit::default()
@@ -132,11 +132,12 @@ pub(crate) trait ActionProvider: Sync {
 }
 
 /// The providers, in the order their actions are listed.
-pub(crate) const PROVIDERS: [&dyn ActionProvider; 4] = [
+pub(crate) const PROVIDERS: [&dyn ActionProvider; 5] = [
     &quick_fix::QuickFixProvider,
     &SourceProvider,
     &OrganizeProvider,
     &StripProvider,
+    &crate::refactor::RefactorProvider,
 ];
 
 /// The `codeActionProvider` value: every kind of every provider.
@@ -309,7 +310,10 @@ fn refusal(action: SourceAction, failure: &KeywordFixFailure) -> Refusal {
 }
 
 /// `edits`, byte ranges of the buffer, as LSP edits in the negotiated encoding.
-fn text_edits(ctx: &ActionContext<'_>, edits: Vec<oxabl_pipeline::RangeEdit>) -> Vec<TextEdit> {
+pub(crate) fn text_edits(
+    ctx: &ActionContext<'_>,
+    edits: Vec<oxabl_pipeline::RangeEdit>,
+) -> Vec<TextEdit> {
     edits
         .into_iter()
         .map(|edit| TextEdit {
@@ -447,7 +451,11 @@ impl Server<'_> {
                 .iter()
                 .any(|p| p.kinds().iter().any(|k| k.as_str() == usings::KIND));
         let waits = kept.is_some_and(|kept| kept.waits_in(&params.range));
-        let inputs = (waits || organizes)
+        let refactors = explicit
+            && wanted
+                .iter()
+                .any(|p| p.kinds().iter().any(|k| k.as_str().starts_with("refactor")));
+        let inputs = (waits || organizes || refactors)
             .then(|| self.using_inputs(uri))
             .flatten();
         let text = doc.rope.to_string();

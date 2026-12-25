@@ -171,6 +171,10 @@ pub struct IndexChoice {
     pub negated: Vec<Negation>,
 }
 
+// Each access that searches an index holds one.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<IndexChoice>() <= 120);
+
 impl IndexChoice {
     /// Whether the criteria match `field` (folded) by equality.
     pub fn fixes(&self, field: &str) -> bool {
@@ -301,6 +305,10 @@ pub enum Access {
     Unknown(IndexUnknown),
 }
 
+// Each effect holds one inline.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Access>() <= 120);
+
 /// Where the value of a `ROWID`/`RECID` search comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowidKey {
@@ -385,6 +393,10 @@ pub struct Effect {
     pub joins: Vec<Join>,
 }
 
+// A file keeps one for each database access.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Effect>() <= 424);
+
 /// How a statement reaches one field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldAccess {
@@ -417,6 +429,10 @@ pub struct FieldUse {
     /// instead: the use is a use of the schema table only if none exists.
     pub unread: bool,
 }
+
+// A file keeps one for each use of a field.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<FieldUse>() <= 144);
 
 /// The fields a whole-record statement names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -492,6 +508,10 @@ pub struct RecordUse {
     pub unread: bool,
 }
 
+// A file keeps one for each use of a record.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RecordUse>() <= 152);
+
 /// The fields an effect shows: what the statement says about its own buffer,
 /// not every field it reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -526,6 +546,10 @@ pub struct TableNameUse {
     pub spelling: Spelling,
 }
 
+// A file keeps one for each use of a table name.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<TableNameUse>() <= 72);
+
 /// A use of a table that no one name answers: its table is
 /// [`Table::Ambiguous`] or [`Table::NotKnown`]. Only a schema of two or more
 /// databases gives one.
@@ -536,6 +560,10 @@ pub struct UnansweredUse {
     pub at: Span,
     pub table: Table,
 }
+
+// A file keeps one for each use that no table answers.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<UnansweredUse>() <= 104);
 
 /// Where a join condition comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -601,6 +629,10 @@ pub struct Join {
     /// A top-level `AND` of the phrase: it holds for every record found.
     pub conjunct: bool,
 }
+
+// A file keeps one for each join.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Join>() <= 176);
 
 /// What is wrong with a `USE-INDEX` name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -681,6 +713,10 @@ pub struct UnitCall {
     pub shape: Shape,
 }
 
+// A file keeps one for each call of a routine.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<UnitCall>() <= 64);
+
 /// The direct effects of one unit.
 #[derive(Debug, Clone)]
 pub struct UnitEffects {
@@ -695,3 +731,7 @@ pub struct UnitEffects {
     /// Why the effects may be incomplete, with a site; one per reason.
     pub unknown: Vec<(EffectUnknown, Span)>,
 }
+
+// A file keeps one for each routine.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<UnitEffects>() <= 120);

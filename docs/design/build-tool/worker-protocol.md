@@ -141,7 +141,8 @@ The worker to oxabl:
 | `ENV` | `name` `value` | One environment field. |
 | `DB` | `number` `ldb` `dbtype` `aliases` | One connected database, in connection order. `aliases` is comma-separated. |
 | `ENV-END` | `count` | End of the environment; `count` is the number of `ENV` and `DB` lines. |
-| `SENT` | `ldb` `kind` `name` `records` `sha256` | One schema image entry: its kind (`db`, `system`, `table`, `sequence`), its name (empty for `db` and `system`), its record count and the lower-case hex SHA-256 of its canonical text ([compile-key.md](compile-key.md#schema-identity)). |
+| `NAME` | `ldb` `table` `kind` `more` `text` | A field name (`kind` is `field`) or an ABL text (`kind` is `text`) of the table whose `SENT` comes next ([Schema image](#schema-image)). `more` is `1` when the next `NAME` line goes on with this text, else `0`. |
+| `SENT` | `ldb` `kind` `name` `records` `sha256` `names` | One schema image entry: its kind (`db`, `system`, `table`, `sequence`), its name (empty for `db` and `system`), its record count, the lower-case hex SHA-256 of its canonical text ([compile-key.md](compile-key.md#schema-identity)) and the number of `NAME` lines that came for it. |
 | `SCHEMA-END` | `ldb` `entries` `tables` | End of a share: the number of `SENT` lines of this share, and the number of user tables of the whole database as this worker counted them. |
 | `RAW` | `ldb` `piece` `low` `high` `rows` `sha256` | One piece of a raw digest: `head` or its number, the record ids that bound it (`-` for an open end), its row count and the lower-case hex SHA-256 of its records. |
 | `RAW-END` | `ldb` `pieces` `files` `physical` | End of a raw digest share: the number of `RAW` lines, the number of `_File` rows and `PDBNAME` of the database. |
@@ -357,6 +358,7 @@ entry texts, their order and the excluded fields are defined in
   (`CREATE BUFFER ... FOR TABLE "<ldb>._File"`), so one program covers every OpenEdge
   version. It reads all records of a table into a temp-table first, so `RECID` and `ROWID`
   fields can be mapped to the row they point at.
+- **Names.** The [schema section of a key](compile-key.md#the-schema-that-a-unit-uses) needs as text what a source file can call a part of the schema, and a hash says only that it changed. Before the `SENT` of a table, the worker sends one `NAME` line for each field name, and the text of each validation expression (`_Valexp` of the table and of its fields) and view-as phrase (`_View-As`) as the database keeps it, in pieces of 2,000 characters. A field that is the unknown value or empty gives no line. The names of the tables and sequences are those of the entries. The names are not part of the entry text, so they do not change the identity. A `SENT` whose `names` differs from the `NAME` lines before it, a `NAME` of another table, a text with no last piece and a `NAME` with no `SENT` are protocol errors.
 - **Combine.** Oxabl joins the shares of a database and fails unless all of these hold:
   - every worker reports the same `tables`;
   - no entry occurs in two shares, and no entry repeats in one share;
@@ -412,7 +414,7 @@ hashes and how oxabl uses it are in [compile-key.md](compile-key.md#the-raw-dige
 ## Dump and load
 
 `DUMPDF` and `LOADDF` carry `.df` files between a database and the file system
-(`oxabl build --schema-drift` dumps, `oxabl build --check-delta` loads). `prodict/dump_df.p`
+(`oxabl build --schema-drift` dumps, `oxabl build --check-delta` and `oxabl db up` load). `prodict/dump_df.p`
 and `prodict/load_df.p` need the alias `DICTDB`, so they live in the **schema part** of the
 program ([Five parts](#five-parts)), the one part that creates an alias or runs another program.
 
@@ -647,7 +649,7 @@ The program has these parts. Each is one internal procedure.
 | `emit` | Percent-encode the fields and write one line with `PUT UNFORMATTED ... SKIP`. |
 | `decode` | Split a line on `TAB` and decode each field. |
 | `hello` | Check the version, echo the token, emit the environment and the databases. |
-| `schemaImage` | Image one share of one database: read each table's records with dynamic buffers into a temp-table, map `RECID` and `ROWID` pointers, build each entry's canonical text in a `LONGCHAR`, and send one `SENT` per entry. |
+| `schemaImage` | Image one share of one database: read each table's records with dynamic buffers into a temp-table, map `RECID` and `ROWID` pointers, build each entry's canonical text in a `LONGCHAR`, and send one `SENT` per entry, after the `NAME` lines of a table. |
 | `fingerprint` | Answer `FINGERPRINT` from `_Db` and `_DbStatus`. |
 | `hashFile` | Answer one `HASH`, or one `HASHSET`. |
 | `compileRequest` | Read the `UNIT` lines, compile each unit, emit `MSG` and `DONE`, then `END`. |

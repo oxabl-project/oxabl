@@ -1,7 +1,7 @@
 //! The schema tracker on a real AVM (opt-in; see the module docs of
 //! `build_openedge.rs`): the dump and load through the workers, the canonical
-//! printer's fixed point, the delta order, the drift report and the compile of
-//! a changed schema. Every test is `#[ignore]` and fails, never skips, without
+//! printer's fixed point, the delta order, the drift report, the compile of
+//! a changed schema and `oxabl db up`. Every test is `#[ignore]` and fails, never skips, without
 //! its `OXABL_OPENEDGE_*` variables.
 //!
 //! | Variable | Meaning |
@@ -24,7 +24,32 @@ mod drift;
 mod multi_database;
 #[path = "multi_database_changes.rs"]
 mod multi_database_changes;
+#[path = "names.rs"]
+mod names;
 #[path = "print.rs"]
 mod print;
+#[path = "series.rs"]
+mod series;
+#[path = "test_databases.rs"]
+mod test_databases;
 #[path = "workers.rs"]
 pub(crate) mod workers;
+
+/// The `[build.scratch]` section of the two scratch commands.
+fn scratch_section() -> String {
+    let list = |name: &str| {
+        let value = crate::var(name);
+        let items: Vec<String> = serde_json::from_str(&value)
+            .unwrap_or_else(|error| panic!("{name} is a JSON array of strings: {error}"));
+        items
+            .iter()
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "[build.scratch]\ncreate = [{}]\ncommand = [{}]\n",
+        list("OXABL_OPENEDGE_SCRATCH_CREATE"),
+        list("OXABL_OPENEDGE_SCRATCH_COMMAND"),
+    )
+}

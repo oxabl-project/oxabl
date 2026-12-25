@@ -2974,6 +2974,7 @@ dependencies = [
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_pipeline",
+ "oxabl_schema",
  "oxabl_semantic",
  "oxabl_sys",
  "oxabl_workspace",
@@ -3158,6 +3159,8 @@ dependencies = [
 name = "oxabl_index"
 version = "11.0.0"
 dependencies = [
+ "blake3",
+ "memchr",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_dotnet",

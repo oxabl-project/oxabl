@@ -175,7 +175,9 @@ pub fn check_shared(
         wanted: &wanted,
         found: Vec::new(),
     };
-    walk_block(&mut loops, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        loops.statement(stmt);
+    }
     let mut out = Vec::new();
     for read in &reads {
         let (Some(stmt), Some(buffer)) = (read.effect.stmt, read.effect.buffer) else {
@@ -236,10 +238,8 @@ struct Loops<'a> {
     found: Vec<(NodeId, StmtList, Option<ExprId>)>,
 }
 
-impl Visitor for Loops<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Loops<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         if let StatementKind::ForEach {
             body, where_clause, ..
         } = &stmt.kind
@@ -247,7 +247,6 @@ impl Visitor for Loops<'_> {
         {
             self.found.push((stmt.id, *body, *where_clause));
         }
-        true
     }
 }
 

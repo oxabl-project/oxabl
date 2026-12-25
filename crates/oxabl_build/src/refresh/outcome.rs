@@ -68,6 +68,10 @@ pub struct Outcome {
     /// The generation in which each tracked path last changed, by id. Empty
     /// unless the request asked for keys.
     pub changed_gen: Vec<u64>,
+    /// What each file content shows about schema names, encoded
+    /// (`store::encode_words`), by content hash. Empty unless the request
+    /// asked for keys.
+    pub file_words: FxHashMap<[u8; 32], Vec<u8>>,
     /// The observed closure of each unit that has one.
     pub observed: FxHashMap<u32, Observed>,
     /// Problems a client shows and goes on from.

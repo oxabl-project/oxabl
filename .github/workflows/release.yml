@@ -83,6 +83,9 @@ jobs:
       ${{ (github.event_name == 'push' && needs.release-please.outputs.oxabl_released == 'true')
       || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl-v')) }}
     runs-on: ubuntu-latest
+    # Three builds with fat LTO (regular, instrumented, profile-guided), a training run and the
+    # comparison: about 80 minutes on a 4-core runner, estimated from local times.
+    timeout-minutes: 120
     steps:
       # The release tag, also on a push: a later push can start the run that
       # creates the release, and github.sha is then a newer commit.
@@ -103,13 +106,26 @@ jobs:
           fi
         env:
           TAG: ${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
+      # For compare-binaries, which builds its corpora on the runner.
+      - uses: ./.github/actions/setup-rust
       # The build runs in a rust:alpine container that the script starts. This way
       # the toolchain, musl and the C build tools are the same here and on a
       # developer machine, and a job container is not needed: the JavaScript
       # actions of the runner do not start in an Alpine job container.
-      - run: ./scripts/build-musl.sh dist
+      - run: ./scripts/build-musl.sh regular
         env:
           OXABL_MUSL_CACHE: ${{ runner.temp }}/oxabl-musl
+      # The released binary is the profile-guided one (docs/performance.md,
+      # "Profile-guided build"). Its profile is published with it: the same
+      # profile and compiler give the same bytes.
+      - run: ./scripts/build-musl.sh dist
+        env:
+          OXABL_PGO: 1
+          OXABL_MUSL_CACHE: ${{ runner.temp }}/oxabl-musl
+      # It is published only when it behaves as the regular build does. A
+      # difference fails the job here and names what differs; nothing is
+      # uploaded.
+      - run: cargo xtask compare-binaries regular/oxabl-x86_64-unknown-linux-musl dist/oxabl-x86_64-unknown-linux-musl
       - run: ./scripts/check-musl.sh dist/oxabl-x86_64-unknown-linux-musl
       # The schema of oxabl.toml as this binary reads it. The tomlValidation
       # entry of the VS Code extension names this asset.
@@ -119,6 +135,7 @@ jobs:
           gh release upload "$TAG" \
             dist/oxabl-x86_64-unknown-linux-musl \
             dist/oxabl-x86_64-unknown-linux-musl.sha256 \
+            dist/oxabl-x86_64-unknown-linux-musl.profdata \
             dist/oxabl.schema.json \
             --clobber
         env:

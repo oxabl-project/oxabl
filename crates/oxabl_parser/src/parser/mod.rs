@@ -390,10 +390,6 @@ pub struct Parser<'a> {
     /// Set when a definition stops after `TRIGGERS:`. The statement loop that
     /// stores the definition then reads the phrase.
     trigger_phrase_open: bool,
-    /// Byte ranges of the short names imported by non-wildcard `USING`
-    /// statements seen so far. A word token spelled like one of these is a class
-    /// name in a type position even when it is also a keyword (`Method`).
-    imported_classes: Vec<(u32, u32)>,
     /// The token kinds of the method names declared in this token stream, built
     /// on first use by [`declares_method_named`](Self::declares_method_named).
     method_name_kinds: Option<Vec<Kind>>,
@@ -424,10 +420,6 @@ pub struct Parser<'a> {
     /// around it rewinds, and its trigger blocks hold the CREATEs after it, so
     /// without this the work doubled with each nested CREATE.
     failed_creates: HashMap<usize, ParseError>,
-    /// Test builds only: read a failed CREATE again instead of taking it from
-    /// `failed_creates`, so a test sees what the memo hides.
-    #[cfg(test)]
-    reread_failed_creates: bool,
     /// Blocks whose `END` the end of the text replaced, not yet given to the
     /// statement that owns them. The next statements built at the end of the
     /// text take them, innermost first.
@@ -554,7 +546,6 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             stmt_start_token: current,
             trigger_phrase_open: false,
-            imported_classes: Vec::new(),
             method_name_kinds: None,
             nesting: 0,
             chain: 0,
@@ -564,8 +555,6 @@ impl<'a> Parser<'a> {
             dropped: Vec::new(),
             dropped_ranges: Vec::new(),
             failed_creates: HashMap::new(),
-            #[cfg(test)]
-            reread_failed_creates: false,
             unclosed_pending: 0,
             unclosed_blocks: Vec::new(),
             trigger_phrases: Vec::new(),
@@ -1611,7 +1600,7 @@ impl<'a> Parser<'a> {
         let period_end = self.token_at(self.current).end;
         self.tokens
             .get(self.current + 1)
-            .is_some_and(|t| t.start == period_end && Self::is_word_kind(t.kind))
+            .is_some_and(|t| t.start == period_end && self.is_class_word(t))
     }
 
     /// The half-open token range a skip helper consumed, `[start, self.current)`.
@@ -2763,6 +2752,24 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// Whether `token` is a word as written that can name a class. A `{...}`
+    /// reference is none: it can stand for a primitive type or for nothing.
+    fn is_written_class_word(&self, token: &Token) -> bool {
+        self.is_class_word(token) && self.source.as_bytes().get(token.start as usize) != Some(&b'{')
+    }
+
+    /// Whether `token` can stand in a class name. Some words lex as
+    /// punctuation or as a literal (`add`, `colon`, `true`).
+    fn is_class_word(&self, token: &Token) -> bool {
+        token.kind == Kind::Identifier
+            || self
+                .source
+                .as_bytes()
+                .get(token.start as usize)
+                .is_some_and(u8::is_ascii_alphabetic)
+            || (Self::is_word_kind(token.kind) && token.kind != Kind::LessThan)
+    }
+
     /// Returns true if the given Kind is a data type keyword.
     fn is_data_type_kind(kind: Kind) -> bool {
         matches!(
@@ -2840,8 +2847,7 @@ impl<'a> Parser<'a> {
         if let Some(name) = self.parse_quoted_class_name() {
             return Ok(name);
         }
-        let token = self.peek();
-        if !Self::is_word_kind(token.kind) {
+        if !self.is_class_word(self.peek()) {
             return Err(ParseError {
                 message: "Expected class name".to_string(),
                 span: self.current_span(),
@@ -3253,7 +3259,13 @@ impl<'a> Parser<'a> {
             }
             return true;
         }
-        false
+        // Any other word before the end of a parameter is a class.
+        !matches!(k, Kind::KwAs | Kind::Like)
+            && self.is_written_class_word(self.peek())
+            && matches!(
+                self.peek_nth_non_comment(2).kind,
+                Kind::Comma | Kind::RightParen
+            )
     }
 
     /// Built-in data type keyword kinds recognized by [`Self::parse_data_type`].
@@ -3418,21 +3430,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether a token of `kind` starts a class name in a type argument list:
-    /// an identifier, the `Progress` namespace, or a reserved word that
-    /// qualifies a class name with a period.
+    /// Whether the token of `kind` at the cursor starts a class name in a type
+    /// argument list. `CLASS` before a name is not part of it.
     fn starts_type_argument(&self, kind: Kind) -> bool {
+        let qualified = || self.peek_at(1).kind == Kind::Period;
         match kind {
-            Kind::Identifier | Kind::Progress => true,
             Kind::LessThan | Kind::GreaterThan => false,
-            _ => {
-                Self::is_word_kind(kind)
-                    && !Self::is_data_type_kind(kind)
-                    && self
-                        .tokens
-                        .get(self.current + 1)
-                        .is_some_and(|t| t.kind == Kind::Period)
-            }
+            Kind::Class => qualified(),
+            _ if Self::is_data_type_kind(kind) => false,
+            _ => self.is_class_word(self.peek()),
         }
     }
 
@@ -3470,14 +3476,6 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Whether `token` is spelled like the short name of a `USING` import.
-    fn is_imported_class(&self, token: &Token) -> bool {
-        let text = token.slice(self.source);
-        self.imported_classes
-            .iter()
-            .any(|&(start, end)| self.slice(start, end).eq_ignore_ascii_case(text))
-    }
-
     /// The type of a class name, generic when it carries type arguments.
     fn class_data_type(class: String, arguments: TypeArguments) -> DataType {
         if arguments.0.is_empty() {
@@ -3485,53 +3483,6 @@ impl<'a> Parser<'a> {
         } else {
             DataType::Generic(Box::new(GenericClass { class, arguments }))
         }
-    }
-
-    /// The unreserved keywords of dynamic-object and widget types, plus
-    /// `OBJECT`, `WIDGET`, `FILE` and the aggregate words. Each is a legal
-    /// class name.
-    fn is_unreserved_type_name_kind(kind: Kind) -> bool {
-        matches!(
-            kind,
-            Kind::Object
-                | Kind::Widget
-                | Kind::XDocument
-                | Kind::XNoderef
-                | Kind::SaxReader
-                | Kind::SaxWriter
-                | Kind::SaxAttributes
-                | Kind::Socket
-                | Kind::ServerSocket
-                | Kind::Server
-                | Kind::SoapHeader
-                | Kind::SoapHeaderEntryref
-                | Kind::ClientPrincipal
-                | Kind::Button
-                | Kind::ComboBox
-                | Kind::ControlFrame
-                | Kind::DialogBox
-                | Kind::Editor
-                | Kind::FillIn
-                | Kind::Image
-                | Kind::Menu
-                | Kind::MenuItem
-                | Kind::RadioSet
-                | Kind::SelectionList
-                | Kind::Slider
-                | Kind::SubMenu
-                | Kind::ToggleBox
-                | Kind::File
-                | Kind::Total
-                | Kind::Count
-                | Kind::Average
-                | Kind::Maximum
-                | Kind::Minimum
-                | Kind::SubTotal
-                | Kind::SubCount
-                | Kind::SubAverage
-                | Kind::SubMaximum
-                | Kind::SubMinimum
-        )
     }
 
     /// The data type spelled by the word `offset` tokens ahead when it is a
@@ -3606,14 +3557,133 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Whether `kind` starts an option that can follow the type of a declaration.
+    fn is_type_option_kind(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::NoUndo
+                | Kind::Initial
+                | Kind::Extent
+                | Kind::Decimals
+                | Kind::CaseSensitive
+                | Kind::Not
+                | Kind::Format
+                | Kind::Form
+                | Kind::Label
+                | Kind::ColumnLabel
+                | Kind::Help
+                | Kind::ViewAs
+                | Kind::Size
+                | Kind::Triggers
+                | Kind::Bgcolor
+                | Kind::Fgcolor
+                | Kind::Font
+                | Kind::With
+                | Kind::Serializable
+                | Kind::NonSerializable
+                | Kind::SerializeName
+                | Kind::SerializeHidden
+                | Kind::NamespaceUri
+                | Kind::NamespacePrefix
+                | Kind::XmlNodeName
+                | Kind::XmlNodeType
+                | Kind::Append
+                | Kind::Bind
+                | Kind::ByValue
+                | Kind::ByReference
+                | Kind::Get
+                | Kind::Set
+                | Kind::Public
+                | Kind::Private
+                | Kind::Protected
+                | Kind::PackagePrivate
+                | Kind::PackageProtected
+                | Kind::Field
+                | Kind::Index
+                | Kind::Validate
+        )
+    }
+
+    /// Whether the keyword at the cursor names a class: a word that names no
+    /// primitive type does when the token after it can follow a type, so that a
+    /// missing type before the next statement stays an error. A word before a
+    /// period is a class before this question is asked.
+    fn keyword_names_class(&self, place: TypePlace) -> bool {
+        let token = self.peek();
+        // `VOID` is no class: the compiler refuses it.
+        if token.kind == Kind::Void || !self.is_written_class_word(token) {
+            return false;
+        }
+        let next = self.peek_at(1);
+        match next.kind {
+            Kind::Comma
+            | Kind::RightParen
+            | Kind::LeftBracket
+            | Kind::LessThan
+            | Kind::Preprop
+            | Kind::PreprocIf
+            | Kind::IncludeReference
+            | Kind::IncludeArgReference => true,
+            Kind::LeftParen | Kind::Colon | Kind::KwIn | Kind::Map => place == TypePlace::Returned,
+            // `AS NO-UNDO GET.` is a property whose type is not typed yet.
+            Kind::Get
+            | Kind::Set
+            | Kind::Public
+            | Kind::Private
+            | Kind::Protected
+            | Kind::PackagePrivate
+            | Kind::PackageProtected => token.kind != Kind::NoUndo,
+            kind if Self::is_type_option_kind(kind) => true,
+            _ => match place {
+                TypePlace::Declared => false,
+                TypePlace::Returned => next.slice(self.source).eq_ignore_ascii_case("forward"),
+                // The name of the variable or method, then what follows a name.
+                TypePlace::BeforeName => {
+                    self.is_class_word(next)
+                        && matches!(
+                            self.peek_at(2).kind,
+                            Kind::LeftParen | Kind::Period | Kind::Comma | Kind::Equals | Kind::Eof
+                        )
+                }
+            },
+        }
+    }
+
+    /// Whether the word at the cursor, its `.` and the next word are one name.
+    fn dot_joins_the_next_word(&self) -> bool {
+        let (word, dot, next) = (self.peek(), self.peek_at(1), self.peek_at(2));
+        dot.kind == Kind::Period
+            && dot.start == word.end
+            && next.start == dot.end
+            && self.is_class_word(next)
+    }
+
+    /// The compiler refuses `void` as the class after `NEW` or `CLASS`.
+    fn refuse_void_class(&mut self, span: Span) {
+        if self
+            .slice(span.start, span.end)
+            .eq_ignore_ascii_case("void")
+        {
+            self.record_error(ParseError {
+                message: "void is not a valid name for a class.".to_string(),
+                span,
+            });
+        }
+    }
+
     fn parse_class_or_generic_type(&mut self) -> ParseResult<DataType> {
         let class_name = self.parse_class_qualified_name()?;
         let arguments = self.parse_generic_type_args();
         let owned = self.names.get(class_name.name).to_owned();
+        self.refuse_void_class(class_name.span);
         Ok(Self::class_data_type(owned, arguments))
     }
 
     fn parse_data_type(&mut self) -> ParseResult<DataType> {
+        self.parse_data_type_at(TypePlace::Declared)
+    }
+
+    fn parse_data_type_at(&mut self, place: TypePlace) -> ParseResult<DataType> {
         let token = self.peek();
         if !Self::is_data_type_keyword(token.kind)
             && let Some(data_type) = self.short_data_type_at(0)
@@ -3638,33 +3708,15 @@ impl<'a> Parser<'a> {
                     span: self.current_span(),
                 }),
             },
-            Kind::Class => {
+            // `class.leaf` is a name, not the word before one.
+            Kind::Class if !self.dot_joins_the_next_word() => {
                 // consume CLASS
                 self.advance();
                 self.parse_class_or_generic_type()
             }
-            // ABL allows `AS ClassName` (without CLASS keyword) for class types.
-            // Dotted names like `forms.sample_form` are class references.
-            // Progress.* is a namespace prefix for built-in ABL classes
-            // (e.g. "Progress.Json.ObjectModel.JsonObject")
+            // Dotted names like `forms.sample_form` are class references, and
+            // `Progress.*` holds the built-in classes.
             Kind::Identifier | Kind::Progress => self.parse_class_or_generic_type(),
-            // Unreserved keywords that are also legal class names (`AS Object`,
-            // `AS Socket`, `AS Server`).
-            kind if Self::is_unreserved_type_name_kind(kind) => self.parse_class_or_generic_type(),
-            // Reserved keywords used as namespace prefixes in OO-ABL class names.
-            // ABL class files live in directories whose names may be reserved keywords
-            // (e.g. `do.widgetobj` where `do` is Kind::Do). These must be followed
-            // by a dot to be valid class references.
-            _ if Self::is_word_kind(token.kind)
-                && (self
-                    .tokens
-                    .get(self.current + 1)
-                    .is_some_and(|t| t.kind == Kind::Period)
-                    // A keyword-spelled short name imported by `USING` (e.g. `Method`).
-                    || self.is_imported_class(token)) =>
-            {
-                self.parse_class_or_generic_type()
-            }
             Kind::PreprocIf => {
                 // consume &IF
                 self.advance();
@@ -3677,12 +3729,40 @@ impl<'a> Parser<'a> {
                 }
                 Ok(DataType::PreprocIf(Box::new(preproc)))
             }
+            // Any other word: a class of that name. A word before a period
+            // is one even when it could start an option.
+            _ if (self.is_class_word(token) && self.peek_at(1).kind == Kind::Period)
+                || self.keyword_names_class(place) =>
+            {
+                self.parse_class_or_generic_type()
+            }
+            Kind::Void => Err(ParseError {
+                message: if place == TypePlace::Returned {
+                    "User defined functions must return a non-void data-type.".to_string()
+                } else {
+                    "Invalid datatype specified: void. Specify a datatype such as 'character' \
+                     or the name of a class."
+                        .to_string()
+                },
+                span: tok_span(token),
+            }),
             _ => Err(ParseError {
                 message: format!("Unknown data type: {}", token.slice(self.source)),
                 span: tok_span(token),
             }),
         }
     }
+}
+
+/// Where a type stands, which decides what can follow a keyword class name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypePlace {
+    /// After `AS`, and in an unnamed parameter.
+    Declared,
+    /// The return type of a `FUNCTION`.
+    Returned,
+    /// Before the name of a `VAR` variable or of a `METHOD`.
+    BeforeName,
 }
 
 /// The text between the quotes of the string literal at `start..end`, or

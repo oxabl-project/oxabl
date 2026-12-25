@@ -115,9 +115,11 @@ use oxabl_semantic::{
 };
 use rustc_hash::FxHashSet;
 
+use crate::RunShared;
+
 use super::DB013;
 use super::handle_support::{quote, warning};
-use super::syntactic::{Visitor, file_span, source_of, walk_block, walk_expression};
+use super::syntactic::{Visitor, file_span, source_of, walk_expression};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "where-fails-early";
@@ -130,6 +132,16 @@ pub const DESCRIPTION: &str = "A WHERE term that converts or calls a variable, c
 
 /// Entry point.
 pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    check(program, sem, ctx, &RunShared::default())
+}
+
+/// [`run`] over what a registry run shares.
+pub(crate) fn check(
+    program: StmtList,
+    sem: &Semantic,
+    ctx: &AnalysisContext,
+    shared: &RunShared,
+) -> Vec<Diagnostic> {
     if ctx.parse_recovered || !ctx.elided_includes.is_empty() {
         return Vec::new();
     }
@@ -138,7 +150,9 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         counted: Vec::new(),
         out: Vec::new(),
     };
-    walk_block(&mut statements, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        statements.statement(stmt);
+    }
     statements.out.sort_by_key(|d| d.span.span.start);
     statements.out
 }
@@ -160,10 +174,8 @@ struct Counted {
     list: String,
 }
 
-impl Visitor for Statements<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Statements<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         if let StatementKind::Do {
             loop_var: Some(var),
             from: Some(from),
@@ -190,7 +202,6 @@ impl Visitor for Statements<'_> {
             }
             _ => {}
         }
-        true
     }
 }
 

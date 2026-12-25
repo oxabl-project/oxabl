@@ -159,6 +159,9 @@ pub struct Analysis {
     pub observations: Vec<Observation>,
     /// Of a class source that preprocessed; `None` for every other file.
     pub signature: Option<ClassSignature>,
+    /// The words of the signature text, encoded ([`super::encode_words`]); of
+    /// each class that has a signature.
+    pub signature_words: Option<Vec<u8>>,
 }
 
 /// An analysis as stored: the blobs, not yet decoded.
@@ -172,4 +175,5 @@ pub struct StoredAnalysis {
     pub unresolved: Vec<u8>,
     pub observations: Vec<u8>,
     pub signature: Option<Vec<u8>>,
+    pub signature_words: Option<Vec<u8>>,
 }

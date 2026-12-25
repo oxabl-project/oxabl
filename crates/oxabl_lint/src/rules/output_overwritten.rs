@@ -70,7 +70,7 @@ use rustc_hash::FxHashMap;
 
 use super::CL015;
 use super::handle_support::warning;
-use super::syntactic::{Visitor, file_span, walk_block};
+use super::syntactic::file_span;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "output-overwritten";
@@ -113,7 +113,9 @@ pub fn check_shared(
         ctx,
         found: FxHashMap::default(),
     };
-    walk_block(&mut targets, ctx.pools, program);
+    for stmt in shared.statement_lists(program, ctx).all(ctx.pools) {
+        targets.statement(stmt);
+    }
     let file = File {
         ctx,
         tokens,
@@ -185,10 +187,8 @@ impl Targets<'_> {
     }
 }
 
-impl Visitor for Targets<'_> {
-    const EXPRESSIONS: bool = false;
-
-    fn statement(&mut self, stmt: &Statement) -> bool {
+impl Targets<'_> {
+    fn statement(&mut self, stmt: &Statement) {
         match &stmt.kind {
             StatementKind::Assignment { target, value } => {
                 self.add(*target, *value, self.literal(*value));
@@ -202,7 +202,6 @@ impl Visitor for Targets<'_> {
             }
             _ => {}
         }
-        true
     }
 }
 

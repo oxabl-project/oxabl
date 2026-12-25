@@ -1,0 +1,176 @@
+//! The corpora and the commands of `compare-binaries`.
+
+use super::{Case, Runner, Setup};
+use crate::corpus::{copy_fixtures, create_dir};
+use crate::pgo::{remove_dir, run_checked, tool_binary};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const PRESETS: [&str; 2] = ["ci", "medium"];
+/// Findings in the hot includes of the workspaces with findings, as in the training of
+/// `build-pgo`.
+const INCLUDE_FINDINGS: &str = "100";
+
+const CLEAN: &[i32] = &[0];
+const FINDINGS: &[i32] = &[1];
+/// Fixtures hold broken programs on purpose.
+const ANY_RESULT: &[i32] = &[0, 1];
+
+/// The files that a case runs on.
+#[derive(Clone, Copy)]
+struct Corpus<'a> {
+    name: &'a str,
+    template: &'a Path,
+}
+
+/// Generate the corpora below `out` and give every case.
+pub(super) fn all(root: &Path, out: &Path) -> Result<Vec<Case>, String> {
+    let tools = out.join("target-tools");
+    let generator = tool_binary(root, &tools, "oxabl_bench", Some("gen-workspace"))?;
+    let fake_avm = tool_binary(root, &tools, "oxabl_fake_avm", None)?;
+    let corpus = out.join("corpus");
+    remove_dir(&corpus)?;
+    create_dir(&corpus)?;
+    let mut cases = Vec::new();
+    for preset in PRESETS {
+        for findings in [false, true] {
+            let name = if findings {
+                format!("{preset}-findings")
+            } else {
+                preset.to_owned()
+            };
+            let directory = corpus.join(&name);
+            generate(&generator, preset, findings, &directory)?;
+            let workspace = Corpus {
+                name: &name,
+                template: &directory,
+            };
+            workspace_cases(&mut cases, workspace, findings, &fake_avm);
+            if preset == "ci" && !findings {
+                cases.push(Case {
+                    name: format!("{name}: lsp session"),
+                    template: directory,
+                    setup: Setup::Nothing,
+                    runner: Runner::Lsp(root.join("scripts/bench/pgo-train-lsp.py")),
+                    statuses: CLEAN.to_vec(),
+                });
+            }
+        }
+    }
+    let fixtures = corpus.join("fixtures");
+    let files = copy_fixtures(root, &fixtures)?;
+    let corpus = Corpus {
+        name: "fixtures",
+        template: &fixtures,
+    };
+    fixture_cases(&mut cases, corpus, &files);
+    Ok(cases)
+}
+
+fn generate(generator: &Path, preset: &str, findings: bool, to: &Path) -> Result<(), String> {
+    let mut command = Command::new(generator);
+    command.args(["--preset", preset]);
+    if findings {
+        command.args(["--include-findings", INCLUDE_FINDINGS]);
+    }
+    command.arg(to).stdout(Stdio::null());
+    run_checked(&mut command, &format!("gen-workspace {}", to.display()))
+}
+
+fn push(cases: &mut Vec<Case>, corpus: Corpus, setup: Setup, args: &[&str], statuses: &[i32]) {
+    let strict = if matches!(setup, Setup::Strict) {
+        " (strict)"
+    } else {
+        ""
+    };
+    cases.push(Case {
+        name: format!("{}: {}{strict}", corpus.name, args.join(" ")),
+        template: corpus.template.to_owned(),
+        setup,
+        runner: Runner::Oxabl(args.iter().map(|arg| (*arg).to_owned()).collect()),
+        statuses: statuses.to_vec(),
+    });
+}
+
+/// `check`, default and `strict`, as text and JSON, with one thread and with all of them.
+fn check_cases(cases: &mut Vec<Case>, corpus: Corpus, target: &[&str], statuses: [&[i32]; 2]) {
+    let [plain, strict] = statuses;
+    for (setup, statuses) in [(Setup::Nothing, plain), (Setup::Strict, strict)] {
+        for json in [&[][..], &["--json"][..]] {
+            for jobs in [&["-j", "1"][..], &[][..]] {
+                let args = [&["check"], json, jobs, target].concat();
+                push(cases, corpus, setup.clone(), &args, statuses);
+            }
+        }
+    }
+}
+
+/// `format`, `effects` and `doc` on a directory.
+fn read_cases(cases: &mut Vec<Case>, corpus: Corpus, target: &str, statuses: [&[i32]; 2]) {
+    let [format, read] = statuses;
+    for jobs in [&["-j", "1"][..], &[][..]] {
+        let checked = [&["format", "--check"][..], jobs, &[target]].concat();
+        push(cases, corpus, Setup::Nothing, &checked, format);
+        let written = [&["format"][..], jobs, &[target]].concat();
+        push(cases, corpus, Setup::Nothing, &written, format);
+    }
+    for report in ["--index-report", "--relations"] {
+        for json in [&[][..], &["--json"][..]] {
+            let args = [&["effects", report][..], json, &[target]].concat();
+            push(cases, corpus, Setup::Nothing, &args, read);
+        }
+    }
+    let doc = ["doc", "--json", target];
+    push(cases, corpus, Setup::Nothing, &doc, read);
+}
+
+fn workspace_cases(cases: &mut Vec<Case>, corpus: Corpus, findings: bool, fake_avm: &Path) {
+    let shown = if findings { FINDINGS } else { CLEAN };
+    // The findings of the includes are shown only with --include-findings, and `strict` reports
+    // on the clean workspaces too.
+    let hidden = [ANY_RESULT, ANY_RESULT];
+    check_cases(cases, corpus, &["src"], hidden);
+    let with_findings = ["--include-findings", "src"];
+    check_cases(cases, corpus, &with_findings, [shown, ANY_RESULT]);
+    read_cases(cases, corpus, "src", [ANY_RESULT, ANY_RESULT]);
+    let builds: [&[&str]; 4] = [
+        &["build", "--plan", "--json", "--all"],
+        &["build", "--plan", "--probe", "--json", "--all"],
+        &["build", "--report", "report.json"],
+        &["build", "--events"],
+    ];
+    for args in builds {
+        let setup = Setup::Build(fake_avm.to_owned());
+        push(cases, corpus, setup, args, CLEAN);
+    }
+}
+
+fn fixture_cases(cases: &mut Vec<Case>, corpus: Corpus, files: &[String]) {
+    check_cases(cases, corpus, &["."], [ANY_RESULT, ANY_RESULT]);
+    read_cases(cases, corpus, ".", [ANY_RESULT, ANY_RESULT]);
+    let schemas: BTreeSet<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.ends_with(".df"))
+        .collect();
+    for schema in &schemas {
+        for setup in [Setup::Nothing, Setup::Strict] {
+            push(cases, corpus, setup, &["check", schema], ANY_RESULT);
+        }
+        // A delta that no directive can make is an error with exit 2.
+        for format in ["text", "json", "df"] {
+            let args = ["db", "diff", "--format", format, "empty.df", schema];
+            push(cases, corpus, Setup::Nothing, &args, &[0, 1, 2]);
+        }
+    }
+    for before in schemas.iter().filter(|path| path.ends_with("/a.df")) {
+        let after = format!("{}b.df", before.trim_end_matches("a.df"));
+        if schemas.contains(after.as_str()) {
+            for format in ["text", "json", "df"] {
+                let args = ["db", "diff", "--format", format, before, &after];
+                push(cases, corpus, Setup::Nothing, &args, &[0, 1, 2]);
+            }
+        }
+    }
+}

@@ -199,7 +199,7 @@ impl Walker<'_> {
         let pools = self.ctx.pools;
         let outer = std::mem::take(&mut self.frames);
         let outer_routine = std::mem::replace(&mut self.in_routine, true);
-        walk_statement(self, pools, pools.stmt(body));
+        walk_statement(self, pools, body);
         self.frames = outer;
         self.in_routine = outer_routine;
         false

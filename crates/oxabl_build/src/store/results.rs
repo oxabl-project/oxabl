@@ -27,7 +27,7 @@ const ENVIRONMENT_IDENTITY: &str = "environment_identity";
 const ENVIRONMENT_AT: &str = "environment_at";
 
 /// The number of sections of a compile key.
-pub const SECTIONS: usize = 7;
+pub const SECTIONS: usize = 8;
 /// Where the environment identity sits among the sections.
 const ENVIRONMENT_SECTION: usize = crate::key::compile_key::ENVIRONMENT_SECTION;
 
@@ -95,6 +95,16 @@ pub struct StoredEnvironment {
     pub at: String,
 }
 
+/// A result that holds for a later build than the one that compiled it.
+#[derive(Debug)]
+pub struct KeptResult {
+    pub unit: u32,
+    /// The generation it now holds for.
+    pub generation: u64,
+    /// The digests of its key, when the environment record in them changed.
+    pub components: Option<Components>,
+}
+
 /// What one batch of a build writes.
 #[derive(Debug, Default)]
 pub struct ResultBatch {
@@ -103,9 +113,9 @@ pub struct ResultBatch {
     pub deletes: Vec<u32>,
     /// Outputs whose stat the planner refreshed after hashing them.
     pub refreshed: Vec<(u32, OutputRow)>,
-    /// Units whose result still holds although a file of their closure
-    /// changed, each with the generation it now holds for.
-    pub kept: Vec<(u32, u64)>,
+    /// Units whose result still holds although a file of their closure or the
+    /// schema changed.
+    pub kept: Vec<KeptResult>,
     /// The observed closure to keep for a unit; `None` forgets it.
     pub observed: Vec<(u32, Option<ObservedClosure>)>,
     pub environment: Option<StoredEnvironment>,
@@ -125,6 +135,21 @@ impl ResultBatch {
 fn hash_of(bytes: Vec<u8>) -> Result<[u8; 32], StoreError> {
     <[u8; 32]>::try_from(bytes.as_slice())
         .map_err(|_| StoreError::Corrupt("a hash is not 32 bytes".to_string()))
+}
+
+fn put_kept(tx: &rusqlite::Transaction<'_>, kept: &KeptResult) -> Result<(), StoreError> {
+    let generation = i64::try_from(kept.generation)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let components = kept
+        .components
+        .as_ref()
+        .map(|digests| digests.as_flattened());
+    tx.execute(
+        "UPDATE results SET compiled_gen = ?2, components = COALESCE(?3, components)
+         WHERE unit_id = ?1",
+        params![kept.unit, generation, components],
+    )?;
+    Ok(())
 }
 
 fn components_of(bytes: Vec<u8>) -> Result<Option<Components>, StoreError> {
@@ -314,13 +339,8 @@ impl Store {
         for (unit, output) in &batch.refreshed {
             put_output(&tx, *unit, output)?;
         }
-        for (unit, generation) in &batch.kept {
-            let generation = i64::try_from(*generation)
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-            tx.execute(
-                "UPDATE results SET compiled_gen = ?2 WHERE unit_id = ?1",
-                params![unit, generation],
-            )?;
+        for kept in &batch.kept {
+            put_kept(&tx, kept)?;
         }
         if let Some(environment) = &batch.environment {
             tx.execute(

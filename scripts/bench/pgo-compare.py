@@ -4,7 +4,7 @@
 Usage: scripts/bench/pgo-compare.py <base binary> <other binary> <work dir> [--runs N]
 
 <work dir> holds the workspaces of `cargo xtask build-pgo` (target/pgo/work: `clean`, `findings`
-and `build`) and a `big.p`. Needs `perf` and `hyperfine` on PATH (`nix shell nixpkgs#perf
+and `build`) and a `big.p`. The script adds `strict`, a copy of `clean` with more rules on. Needs `perf` and `hyperfine` on PATH (`nix shell nixpkgs#perf
 nixpkgs#hyperfine`). For each surface it prints the user-space instructions, IPC, branch misses and
 cache misses of `perf stat` (mean of N runs) and the median wall time of `hyperfine` (2.0 or later), for both
 binaries, and the ratio other/base: a ratio below 1 means that the other binary is faster. The
@@ -13,6 +13,7 @@ others are not. perf_event_paranoid 2 gives user-space counts only, so the event
 """
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,26 @@ SURFACES = [
     ("explain-file", False, "repo", ["explain", "resources/lsp_bench.p", "-I", "resources"]),
     ("conformance-big", False, "big", ["conformance", "-j", "1", "big.p"]),
     ("check-big", False, "big", ["check", "big.p"]),
+    ("check-strict-j1", True, "strict", ["check", "-j", "1", "src"]),
+    ("check-strict-threads", True, "strict", ["check", "src"]),
+    ("check-df", False, "strict", ["check", "schema/app.df"]),
+    ("format-check-df", False, "strict", ["format", "--check", "schema/app.df"]),
+    ("doc-json", False, "clean", ["doc", "--json", "src"]),
+    ("effects-index", False, "clean", ["effects", "--index-report", "src"]),
+    ("effects-relations", False, "clean", ["effects", "--relations", "--json", "src"]),
+    ("db-diff", False, "strict", ["db", "diff", "--format", "df", "empty.df", "schema/app.df"]),
 ]
+
+
+def strict_workspace(work):
+    """A copy of the clean workspace with the `strict` and `schema` rules on, and an empty .df."""
+    place = work / "strict"
+    if not place.is_dir():
+        shutil.copytree(work / "clean", place)
+        with (place / "oxabl.toml").open("a") as config:
+            config.write('\n[workspace.lint]\nenable = ["strict", "schema"]\n')
+        (place / "empty.df").write_text("")
+    return place
 
 
 def perf_stat(binary, directory, args, runs):
@@ -75,7 +95,7 @@ def main():
         del arguments[at : at + 2]
     base, other, work = (Path(a).resolve() for a in arguments[:3])
     places = {"clean": work / "clean", "findings": work / "findings", "build": work / "build",
-              "repo": REPO, "big": work}
+              "repo": REPO, "big": work, "strict": strict_workspace(work)}
     for name, place in places.items():
         if not place.is_dir():
             sys.exit(f"pgo-compare: no {name} directory {place}")

@@ -1375,14 +1375,27 @@ that line.
 #### Coalescing
 
 `scheduler.ts` follows what rust-analyzer's flycheck and watch-mode compilers
-do. A request starts a trailing debounce (`oxabl.build.debounce`, default
-500 ms) with a maximum wait of 5 s from the first request, so a constant
-stream of writes cannot starve the build. At most one build runs per root, and
-at most one request is pending. A request while a build runs sends that build
-one `SIGINT`; when it has exited and the debounce has settled, the one pending
-build starts. Ten saves in a row, or an agent that writes 200 files, give at
-most one cancelled build and one new build. The newest change always wins,
+do. A save that comes after a quiet time starts a build at once: the check of
+an on-save build takes less time than any wait that a person would not notice.
+The quiet time is `oxabl.build.debounce` (default 500 ms). A save within it, and
+every change on disk, starts a trailing debounce of that length, with a maximum
+wait of 5 s from the first request that waits, so a constant stream of writes
+cannot starve the build. At most one build runs per root, and at most one
+request is pending. A request while a build runs sends that build one `SIGINT`;
+when it has exited and the debounce has settled, the one pending build starts.
+Ten different saves in a row stop the build that ran and the one that the first
+save started, and then give one new build. An agent that writes 200 files gives
+at most one stopped build and one new build. The newest change always wins,
 because the pending build starts after the last change.
+
+People press save several times with no edit between. VS Code writes the file
+each time, so its modification time changes. The extension therefore keeps the
+hash of the content at each save: a save with the hash of the save before it
+keeps the build that runs or waits, which reads the same bytes. The hash is
+taken after the time stamp and before the request, so the build of a request
+never reads older content than the hash. A change on disk forgets the hash,
+because the running build may have read what was there between two saves. With
+no build running or waiting, the save starts one as any other.
 
 Events from the watcher get 600 ms more. VS Code gives file events to an
 extension in batches about half a second apart; the e2e scenario with 200

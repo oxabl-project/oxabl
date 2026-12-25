@@ -103,6 +103,23 @@ fn both_scratch_keys_are_needed_and_none_is_guessed() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_directory_that_exists_is_not_taken_for_new_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = open(dir.path(), &table(&["true", "{db}"])).unwrap();
+    let existing = dir.path().join("existing");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("db.db"), "data").unwrap();
+
+    let made = ScratchDb::create_in(&workspace, existing.clone(), "marker", &[], &Cancel::new());
+
+    let error = made.err().expect("an existing directory");
+    assert!(matches!(error, ScratchError::Create(_)), "{error:?}");
+    assert_eq!(fs::read_to_string(existing.join("db.db")).unwrap(), "data");
+    assert!(!existing.join("marker").exists());
+}
+
 #[cfg(not(unix))]
 #[test]
 fn a_system_with_no_scratch_databases_says_so_and_makes_nothing() {

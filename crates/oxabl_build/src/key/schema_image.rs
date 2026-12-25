@@ -1,6 +1,7 @@
 //! The schema image of one database and its identity.
 
-use super::encode::{Encoder, SCHEMA_CONTEXT, derive};
+use super::encode::{Encoder, SCHEMA_CONTEXT, SCHEMA_NAMES_CONTEXT, derive};
+use crate::schema_use::{DatabaseNames, TableNames};
 
 /// One hashed part of a schema: the database record, the system tables, one
 /// table with everything that belongs to it, or one sequence.
@@ -33,6 +34,8 @@ impl SchemaEntry {
 pub struct SchemaPart {
     pub part: usize,
     pub entries: Vec<SchemaEntry>,
+    /// The field names and ABL texts of each table entry of this share.
+    pub names: Vec<TableNames>,
     /// The number of user tables in the whole database, as this worker counted.
     pub tables: usize,
 }
@@ -42,13 +45,17 @@ pub struct SchemaPart {
 pub struct SchemaImage {
     pub ldb: String,
     pub entries: Vec<SchemaEntry>,
+    /// What a source file can call a part of the schema. The identity does
+    /// not hold it: the entry hashes cover the records it is read from.
+    pub names: DatabaseNames,
     identity: blake3::Hash,
 }
 
 impl SchemaImage {
     /// Hashes the entries sorted by their encoding, so the order the worker
-    /// reported them in does not matter.
-    pub fn new(ldb: String, entries: Vec<SchemaEntry>) -> SchemaImage {
+    /// reported them in does not matter. `tables` holds the names of each
+    /// table entry.
+    pub fn new(ldb: String, entries: Vec<SchemaEntry>, mut tables: Vec<TableNames>) -> SchemaImage {
         let mut encoded: Vec<Vec<u8>> = entries.iter().map(SchemaEntry::encoded).collect();
         encoded.sort();
         let mut material = Encoder::new();
@@ -56,11 +63,36 @@ impl SchemaImage {
         for entry in &encoded {
             material.raw(entry);
         }
+        tables.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut sequences: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.kind == "sequence")
+            .map(|entry| entry.name.clone())
+            .collect();
+        sequences.sort();
         SchemaImage {
             ldb,
             entries,
+            names: DatabaseNames { tables, sequences },
             identity: derive(SCHEMA_CONTEXT, &material.finish()),
         }
+    }
+
+    /// A digest of the table names, for a file that keeps them: the identity
+    /// does not show that one of them was changed or cut out.
+    pub fn names_digest(&self) -> blake3::Hash {
+        let mut material = Encoder::new();
+        material.u64(self.names.tables.len() as u64);
+        for table in &self.names.tables {
+            material.str(&table.name);
+            for texts in [&table.fields, &table.expressions] {
+                material.u64(texts.len() as u64);
+                for text in texts {
+                    material.str(text);
+                }
+            }
+        }
+        derive(SCHEMA_NAMES_CONTEXT, &material.finish())
     }
 
     /// Joins the shares of all workers into one image. Fails unless the
@@ -71,6 +103,7 @@ impl SchemaImage {
         parts.sort_by_key(|part| part.part);
         let tables = parts.first().map(|part| part.tables).unwrap_or_default();
         let mut entries: Vec<SchemaEntry> = Vec::new();
+        let mut names: Vec<TableNames> = Vec::new();
         for part in parts {
             if part.tables != tables {
                 return Err(format!(
@@ -96,6 +129,7 @@ impl SchemaImage {
                 }
                 entries.push(entry);
             }
+            names.extend(part.names);
         }
         let found = entries.iter().filter(|e| e.kind == "table").count();
         if found != tables {
@@ -109,7 +143,7 @@ impl SchemaImage {
         if entries.iter().filter(|e| e.kind == "system").count() != 1 {
             return Err(format!("{ldb} lacks its system-table entry"));
         }
-        Ok(SchemaImage::new(ldb, entries))
+        Ok(SchemaImage::new(ldb, entries, names))
     }
 
     pub fn identity(&self) -> blake3::Hash {

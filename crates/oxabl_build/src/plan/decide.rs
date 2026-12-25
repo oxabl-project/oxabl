@@ -21,6 +21,15 @@ pub struct Entry {
     pub reasons: Vec<Reason>,
 }
 
+/// What changed behind the key of a unit that stays up to date.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The classes that the key holds by their signature and that changed.
+    pub classes: Vec<String>,
+    /// The schema changed, and the part that the key holds did not.
+    pub schema: bool,
+}
+
 /// What `oxabl build --plan` says.
 #[derive(Debug)]
 pub struct Plan {
@@ -51,7 +60,7 @@ pub struct Plan {
     pub own_directory: Vec<String>,
     /// The units of `unchanged` that did not compile again although a class
     /// changed, each with those classes: its signature did not.
-    pub kept: BTreeMap<String, Vec<String>>,
+    pub kept: BTreeMap<String, Kept>,
 }
 
 impl Plan {
@@ -90,6 +99,11 @@ impl PlanKeys {
     /// The key state of the unit at `path`.
     pub fn get(&self, path: &str) -> Option<&UnitKey> {
         self.index.get(path).map(|at| &self.keyed.units[*at])
+    }
+
+    /// The digests of the key of the unit at `path`.
+    pub fn components_of(&self, path: &str) -> Option<crate::store::Components> {
+        self.get(path)?.components
     }
 }
 
@@ -134,7 +148,7 @@ fn path_to(outcome: &Outcome, via: &HashMap<u32, u32>, unit: u32, target: u32) -
 enum Judged {
     Skipped(String, String),
     /// With the classes that changed behind an equal signature.
-    Unchanged(String, Vec<String>),
+    Unchanged(String, Kept),
     Rebuild(Entry),
 }
 
@@ -247,11 +261,9 @@ pub fn decide(
             reasons.insert(leading, Reason::Unkeyable(key.unkeyable.clone()));
         }
         let judged = if reasons.is_empty() {
-            let classes = match judge.as_ref().zip(key) {
-                Some((judge, key)) => judge.changed_behind_signature(unit, key),
-                None => Vec::new(),
-            };
-            Judged::Unchanged(name, classes)
+            let behind = judge.as_ref().zip(key);
+            let behind = behind.map(|(judge, key)| judge.kept(unit, key));
+            Judged::Unchanged(name, behind.unwrap_or_default())
         } else {
             Judged::Rebuild(Entry {
                 path: name,
@@ -273,9 +285,9 @@ pub fn decide(
                 skipped.push(name);
                 skip_reasons.push(reason);
             }
-            Judged::Unchanged(name, classes) => {
-                if !classes.is_empty() {
-                    kept.insert(name.clone(), classes);
+            Judged::Unchanged(name, behind) => {
+                if behind != Kept::default() {
+                    kept.insert(name.clone(), behind);
                 }
                 unchanged.push(name);
             }

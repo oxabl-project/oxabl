@@ -51,10 +51,31 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         routines: Vec::new(),
         statement: Span::DUMMY,
     };
-    v.walk_block(program);
+    // Only a name that the resolve pass left unresolved for a reported reason
+    // gives a finding in the walk, so a file without one is not walked.
+    let reported = |r: &Resolution| matches!(r, Resolution::Unresolved { reason, .. } if workspace_miss(*reason).is_some());
+    if sem.references.iter().any(|(_, r)| reported(r)) {
+        v.walk_block(program);
+    }
     v.check_unresolved_types();
     add_hints(&mut v.diags, &v.unresolved, &v.routines, sem, ctx);
     v.diags
+}
+
+/// Whether a name that is unresolved for `reason` is reported, and if it is,
+/// whether a search of the workspace missed it.
+fn workspace_miss(reason: UnresolvedReason) -> Option<bool> {
+    match reason {
+        UnresolvedReason::NotInScope => Some(false),
+        UnresolvedReason::AbsentFromWorkspace => Some(true),
+        // Each silent for its own reason — see the module docs. Named rather
+        // than matched with a wildcard so a sixth reason has to be decided
+        // about here, in the rule that would have to judge it.
+        UnresolvedReason::External
+        | UnresolvedReason::NoSchema
+        | UnresolvedReason::PresentButUnusable
+        | UnresolvedReason::Unknowable => None,
+    }
 }
 
 struct Visitor<'a> {
@@ -574,6 +595,7 @@ impl Visitor<'_> {
     }
 
     fn walk_expression(&mut self, id: ExprId) {
+        oxabl_common::test_tally::count("lint.expression_walked");
         let pools = self.ctx.pools;
         let expr = pools.expr(id);
         match &expr.kind {
@@ -741,16 +763,8 @@ impl Visitor<'_> {
         let Some(Resolution::Unresolved { reason, .. }) = self.sem.references.get(expr_id) else {
             return;
         };
-        let workspace_miss = match reason {
-            UnresolvedReason::NotInScope => false,
-            UnresolvedReason::AbsentFromWorkspace => true,
-            // Each silent for its own reason — see the module docs. Named rather
-            // than matched with a wildcard so a sixth reason has to be decided
-            // about here, in the rule that would have to judge it.
-            UnresolvedReason::External
-            | UnresolvedReason::NoSchema
-            | UnresolvedReason::PresentButUnusable
-            | UnresolvedReason::Unknowable => return,
+        let Some(workspace_miss) = workspace_miss(*reason) else {
+            return;
         };
         if workspace_miss && class_site != ClassSite::None {
             let add_using = class_site == ClassSite::TypeUse && !name.contains('.');

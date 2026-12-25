@@ -6,7 +6,9 @@ mod print;
 mod rules;
 mod settings;
 
-pub use effective::{Entry, Overrides, Source, effective, proven_class_keys, verification};
+pub use effective::{
+    Entry, Overrides, Source, effective, proven_class_keys, proven_schema_keys, verification,
+};
 pub use exclude::Excludes;
 pub use layers::{Layers, Overlay, OverlayOrigin};
 pub use load::BuildWorkspace;

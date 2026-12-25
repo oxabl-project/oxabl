@@ -181,6 +181,10 @@ pub enum Resolution {
     },
 }
 
+// A file has one slot for each AST node in the reference table.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Option<Resolution>>() <= 16);
+
 /// Reason a reference did not resolve. See plan §Resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnresolvedReason {
@@ -13330,14 +13334,14 @@ fn is_builtin_type_name(name: &str) -> bool {
         || OTHER_TYPES.iter().any(|t| t.eq_ignore_ascii_case(name))
 }
 
-/// Whether a type name the parser reads as a class may be a built-in type
-/// instead: an abbreviation of a type keyword that the lexer has no entry for
-/// (`cha`), or a keyword where `AS CLASS` found no name.
+/// Whether a type name the parser reads as a class may not name a class: an
+/// abbreviation of a type keyword that the lexer has no entry for (`cha`), or
+/// the `NO-UNDO` of a declaration whose type is not typed yet.
 ///
 /// Only the types ABL lets one abbreviate are matched, from their minimum
 /// abbreviation up (`WIDGET` stands for `WIDGET-HANDLE`). `Hand` and `Long` are
-/// ordinary class names. Only a miss is
-/// judged by this: a class the workspace does supply is a class.
+/// ordinary class names, and so is a keyword. Only a miss is judged by this: a
+/// class the workspace does supply is a class.
 fn could_be_builtin_type(name: &str) -> bool {
     const ABBREVIABLE: [(&str, &str); 5] = [
         ("cha", "character"),
@@ -13353,12 +13357,7 @@ fn could_be_builtin_type(name: &str) -> bool {
         name.len() >= min.len()
             && name.len() <= full.len()
             && full[..name.len()].eq_ignore_ascii_case(name)
-    }) || oxabl_lexer::tokenize(name).first().is_some_and(|token| {
-        !matches!(
-            token.kind,
-            oxabl_lexer::Kind::Identifier | oxabl_lexer::Kind::Eof
-        )
-    })
+    }) || name.eq_ignore_ascii_case("no-undo")
 }
 
 /// The folded names the source writes straight after a keyword that introduces a

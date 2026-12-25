@@ -53,6 +53,10 @@ pub struct Label {
     pub message: String,
 }
 
+// A finding can carry several.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Label>() <= 40);
+
 /// A structured diagnostic: typed error codes, severity, multi-span labels.
 ///
 /// Designed to map 1:1 to LSP `Diagnostic` and Rust's `ariadne`/`miette`
@@ -87,6 +91,10 @@ pub struct Diagnostic {
     pub unless_skipped_text_holds: Option<String>,
 }
 
+// A run holds each finding until it prints them.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Diagnostic>() <= 176);
+
 /// A set of text edits that removes a finding (`docs/design/quick-fixes.md`).
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +113,10 @@ pub struct Fix {
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub deferred: Option<Deferred>,
 }
+
+// A finding can carry several.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Fix>() <= 104);
 
 impl Fix {
     /// A fix with one edit and no conditions.

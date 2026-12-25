@@ -51,6 +51,9 @@ pub(crate) struct Ref {
     pub stmt: Option<NodeId>,
 }
 
+// The resolver keeps one for each use of a record.
+const _: () = assert!(std::mem::size_of::<Ref>() <= 36);
+
 #[derive(Debug, Default)]
 pub(crate) struct Resolved {
     pub buffers: Vec<Buffer>,

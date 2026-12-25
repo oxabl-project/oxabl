@@ -53,9 +53,11 @@ comes from who wrote it (the oxabl-cache design), not from a comparison.
 
 | Value | Context string |
 | --- | --- |
-| Compile key | `oxabl 2026-12 compile key v2` |
-| Environment identity | `oxabl 2026-12 compile environment v2` |
+| Compile key | `oxabl 2026-12 compile key v3` |
+| Environment identity (the key holds it) | `oxabl 2026-12 compile environment v3` |
+| Record identity of an environment (no key holds it) | `oxabl 2026-12 compile environment v2` |
 | Schema identity | `oxabl 2026-11 schema image v3` |
+| Digest of the stored names of a schema (no key holds it) | `oxabl 2026-12 schema names v1` |
 | Class signature | `oxabl 2026-12 class signature v1` |
 
 A change to this specification that changes any encoded byte uses new context strings.
@@ -1164,8 +1166,9 @@ section("session")     str(cpinternal) str(cpstream) str(cpcoll) str(cpcase)
 section("parameters")  list(param, parameters)        param = str(name) str(value)
 section("databases")   list(database, databases)      database = str(logical_name) str(dbtype)
                                                                  list(str, aliases)
-                                                                 hash(schema_identity)
 ```
+
+The key holds no schema identity here: each key has [the schema section](#the-schema-section) of its unit. The **record identity** has the same sections with `hash(schema_identity)` after the aliases of each database. It names the stored environment record, `--plan` prints it as `environment.identity`, and so a change of the schema still gives a new record that the planner can compare field by field.
 
 | Field | Source in the worker | Canonical form |
 | --- | --- | --- |
@@ -1190,7 +1193,7 @@ it read and runs a private copy of them, so the digest names what ran). The sect
 identity moves. The plan then folds the files that the program includes into the identity: it
 finds the program in the refreshed graph and takes its closure, each file by its BLAKE3 hash
 and the program itself too (`crates/oxabl_build/src/key/startup.rs`). The identity of the key
-is `derive(environment identity, startup reads)`. So a change of the program, of an include
+is `derive(environment identity, startup reads)`, and the record identity folds the same reads. So a change of the program, of an include
 of it, of its path or of the aliases it makes changes the key of every unit. The aliases that
 the program makes are in the `databases` section as for an alias of the `.pf`; they are read
 after the program ran. The stored environment record lists `startup: <path>` and one
@@ -1420,7 +1423,7 @@ program, the context string of the schema identity, the form of the digest (piec
 framing version) and the first line of `$DLC/version`. A stored image whose binding differs
 in any field is void. A change between the two passes stores nothing, so the next build
 images again. The file holds the entries of each image, and oxabl hashes them again on load:
-an entry that does not give the stored identity voids the image.
+an entry that does not give the stored identity voids the image. It also holds the [names](worker-protocol.md#schema-image) of each table with their digest, which the identity does not hold: names that do not give the stored digest void the image too.
 
 **At the start.** A raw pass over every database. A database whose digest and binding equal
 the stored ones takes the stored image and identity. Every other database is imaged: no
@@ -1539,9 +1542,11 @@ material =
     section("environment")  hash(environment_identity)
     section("options")      list(pair, compile options)
     section("outputs")      list(str, output kinds)
+                            (section("schema") or section("schema-whole"):
+                             [the schema section](#the-schema-section))
     section("worker")       hash(content(compile part of the worker program))
 
-compile_key = derive_key("oxabl 2026-12 compile key v2", material)
+compile_key = derive_key("oxabl 2026-12 compile key v3", material)
 ```
 
 `unit_path` and each closure path are canonical paths. The unit path is in the key, because
@@ -1566,8 +1571,8 @@ compiles by its path, but it has another output name, which the key does not hol
 ### Component digests
 
 `results.components` keeps, for the planner's reasons only, the BLAKE3 hash of the encoded
-bytes of each section above (seven hashes, in section order). The environment section is
-the environment identity itself, which also keys the `environments` table of the store, so
+bytes of each section above (eight hashes, in section order). For the environment section it
+keeps the record identity, which also keys the `environments` table of the store, so
 the planner can name the fields that changed. Component digests are not part of the key
 specification.
 
@@ -1608,9 +1613,8 @@ K3 reason, so the unit has no key.
 a database table reads that table in the subclass. A field of the buffer resolves against
 the schema, and the subclass has a schema-table dependency edge on the table. A temp-table
 of the same name in the chain hides the schema table, also a `PRIVATE` one, as it does in
-the superclass. The key needs no table of its own: the schema identity is in every key
-([Schema identity](#schema-identity)). A change to the table changes the key of the
-subclass, and a change to any other table changes it too.
+the superclass. The key needs no table of its own: [the schema section](#the-schema-section)
+reads the sources of the superclass, or its signature, with the unit.
 
 The effects analysis follows the same rule. `FIND`, `CREATE`, `FOR EACH` and the other
 record statements of a subclass name the inherited buffer or temp-table, so their database
@@ -1692,7 +1696,7 @@ openedge     "OpenEdge Release 12.8.9", "12.8"
 platform     "UNIX", "TTY", "yes", "64", "elf64-x86-64"
 session      "UTF-8", "UTF-8", "ICU-UCA", "BASIC", "mdy", "1950", ".", ","
 parameters   [("-cpinternal","UTF-8"), ("-cpstream","UTF-8"), ("-d","mdy"), ("-inp","32000")]
-databases    [("ledger", "PROGRESS", ["dictdb"], <schema identity>)]
+databases    [("ledger", "PROGRESS", ["dictdb"])]
 ```
 
 Unit `src/ar/post.p`, compile name `ar/post.p`, bytes
@@ -1708,16 +1712,22 @@ Closure, sorted by path bytes:
 Unit PROPATH: `$OUT` (`dir`), `src` (`dir`), `$DLC/src` (`dir`),
 `$DLC/tty/netlib/OpenEdge.Net.pl` (`sha256:` of the bytes `library bytes`, which is
 `8c45ce4e5a5cb0c03670ca09e153a24b1c7b7f94141c4da68f31ce8e91bc1bf8`). Default compile
-options. Outputs: `rcode`. Worker program bytes: `/* oxabl worker */\n`.
+options. Outputs: `rcode`. Worker program bytes: `/* oxabl worker */\n`. The workspace has no
+`.df` file, so the key holds the whole schema:
+
+```text
+section("schema-whole")  [("ledger", <schema identity>)]
+```
 
 | Value | Hex |
 | --- | --- |
 | schema identity | `2bfdee56efffdb1bf4d2a592a2e875372e1c2f2373993480cc16030af2c0d05c` |
-| environment identity | `2cbe941d1d6f3ec05f1d1a4e712d7b3b09af39935df59e08f0827118e7c9b383` |
+| environment identity (in the key) | `7f5b8fcfbcb107761d33d0d6111a0934984915528a920070e4dc63287cde79d1` |
+| record identity (`--plan`) | `2cbe941d1d6f3ec05f1d1a4e712d7b3b09af39935df59e08f0827118e7c9b383` |
 | content of the unit | `46fc37de67aabc0750c364e9958c080394046a163ac10ffa9f2f482e811d3b9a` |
 | content of the worker program | `c90f59b20862aa76cdd3a16915d2662583c01e49f381d7db0810e5d9bc397fb8` |
-| key material length | 817 bytes |
-| compile key | `43a90cd0f3b505cd81cff2d84f849c4e950014a5ece1f343861938706bcbd148` |
+| key material length | 891 bytes |
+| compile key | `641a29bd180324e45e8a44b83407677d97ab16670dfaba8bcd2655196d6afadb` |
 
 Slice 5 adds `crates/oxabl_build/tests/key_vectors.json` with this example and one vector
 per rule of the encoding (an empty closure, two databases, a parameter that appears twice,
@@ -1755,6 +1765,19 @@ One case still has two forms. A unit that names `HashMapIterator<pkg.Item, pkg.I
 
 The oracle does not treat two forms as equal. The type index is inside e-code, whose format is not known, so a rule that accepts it could hide a real change. The [sample check](#verification) still compiles both the first and a later form, because a newer OpenEdge can have a generic type that the four loads do not bring.
 
+## Bytes that no compile writes
+
+A `RUN` statement holds the name that it runs in a record of the e-code segment: the size of the record (2 bytes), 16 (4 bytes), zero (4 bytes), the length of the name (2 bytes), a tag (`04 01`), the size of the slot above 8 (4 bytes) and the slot. The slot is the name, a zero byte and padding up to a multiple of 8. The compiler does not write the padding, so it keeps what the memory of the compiler process held. Measured on OpenEdge 12.8.9 on Linux x86-64:
+
+- Each form of `RUN` makes the record: an external procedure, an internal one, `IN` a handle and `PERSISTENT`. A function call and `DYNAMIC-FUNCTION` make none.
+- The padding often holds a part of a memory address. In a small unit that runs an internal procedure with a 12-character name, only its top byte is not zero. Over 300 compiles, each in a new process, it was `0x55` in 194 and `0x56` in 106. A second unit gave 195 and 105.
+- The padding also holds text and numbers of what the process compiled before. In 1,963 units of a large real-world codebase kept outside the repository, compiled 40 to a process in a shuffled order, 3 to 6 units had padding that no compile in a new process gave. The second compile of the unit in one process gave the bytes of the batched compile in each of these cases.
+- The padding of 1,263 of these units differed between 6 compiles in new processes. The address slots of the oracle covered each such byte, because a tail like `55 00 00` with the bytes before it reads as an address. In 19 of the units only the top byte of an address varied.
+
+So the [sample check](#verification) could report a false `error[class-signature-mismatch]`: a baseline whose compiles all gave one top byte shows no slot, and a kept r-code with the other byte is different. The check compiles a unit 2 times, then up to 8 times more in each of its two forms, so for the unit that runs one internal procedure the error needed a kept `0x56` and 18 new processes with `0x55`. The second form does not help there: in each of 300 processes it gave the padding of the first. With `0x55` in 65% to 69% of the compiles, this is about 1 in 2,500 to 1 in 7,000 samplings of such a unit.
+
+The r-code oracle now ignores the padding. It does so only where each number of the record agrees: the size of the record and the size above 8 both follow from the length of the name, the two constants hold, and the first zero byte of the slot is at that length. Every other byte, also a `0x55` at another place, is compared. `build_tests/build_rcode_oracle.rs` tests each of these conditions on synthetic bytes, and `build_openedge/rcode_oracle.rs` compiles a unit with a `RUN` in 16 processes on a real AVM.
+
 ## Signature-aware keys
 
 The downstream tool keys a class's dependents on the class **signature** (its name,
@@ -1769,8 +1792,9 @@ does the same ([The class entry](#the-class-entry)). The key changed only with t
 2. **An r-code equivalence oracle.** A normaliser that removes the known non-deterministic
    fields from r-code, proven on the corpus: compiling one source twice gives equal
    normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
-   AVM"): the compile time and the memory addresses that a compiler process writes are
-   the only bytes that vary between processes that compile the same units in the
+   AVM"): the compile time, the memory addresses that a compiler process writes and [the
+   padding behind a name](#bytes-that-no-compile-writes) are the only bytes that
+   vary between processes that compile the same units in the
    same order ([R-code that depends on earlier
    compiles](#r-code-that-depends-on-earlier-compiles)), measured on OpenEdge 12.8.9 on Linux x86-64.
 3. **A mutation campaign.** For a sample of at least 1,000 class edits that leave the
@@ -1821,7 +1845,7 @@ Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
 
 Seeds 2 and 3, 500 edits that keep the signature each: no counterexample.
 
-The corpus later got `pkg/Words.cls`, whose bodies use member words as names behind a `.` or a `:` ([the body guard](#when-there-is-no-signature)). Seeds 1 and 2 on this corpus, 500 edits that keep the signature each: no counterexample.
+The corpus later got `pkg/Words.cls`, whose bodies use member words as names behind a `.` or a `:` ([the body guard](#the-signature-extractor)). Seeds 1 and 2 on this corpus, 500 edits that keep the signature each: no counterexample.
 
 The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type, member words as names and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
 
@@ -1840,15 +1864,17 @@ One application of a large real-world codebase kept outside the repository: 2,32
 - The signatures take under 1% of the CPU time of a refresh that reads every file.
 
 
-## Follow-up: a schema key per unit
+## A schema key per unit
 
-Every compile key holds the whole schema identity, so any change of the schema rebuilds every unit. A key could hold only the part of the schema that a unit can read. As for signatures, a key changes only with the proof. The function and its campaign exist; no key reads them.
+A key holds only the part of the schema that its unit can read, where that is proven. So a change of another table compiles nothing of the unit. [The schema section](#the-schema-section) says where the key holds the whole schema.
 
 ### The schema that a unit uses
 
-`oxabl_build::schema_use::schema_use` reads the source files of the closure of a unit, as they are on disk, and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
+`oxabl_build::schema_use::schema_use` reads the sources of a unit, as they are on disk or as [a class signature](#classes-that-the-key-holds-by-their-signature), and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
 
-A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, comments, strings, both branches of an `&IF` and include arguments. The rules are what OpenEdge 12.8.9 showed:
+The answer has two steps. `file_words` reads one file with no schema, so a store can keep the result. `SchemaNames::unit_use` joins the files of one unit, after each file was resolved against the names once. `schema_use` does both.
+
+A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, strings, both branches of an `&IF`, include arguments and each [comment](#comments) that a compile may read. The rules are what OpenEdge 12.8.9 showed:
 
 - A word names the table of that name, else the only table that it abbreviates.
 - A word names or abbreviates fields. When the fields are of one table, the unit uses that table. An exact field name does not win: `LIKE zone` is ambiguous (72) when another table has `zonea`.
@@ -1856,79 +1882,187 @@ A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first lette
 - A sequence is named by its whole name only.
 - Each database resolves each word on its own, and a qualifier never narrows the answer: `dba.customer.name` uses the `customer` of every database that has one, because `dba` can be an alias.
 - A used table adds the words of its validation expressions and view-as phrases, and so their tables. The compiler puts them into r-code: a table validation for a `DELETE`, a field validation for an `UPDATE`.
-- A `~` or `\` inside a name, also before a line break, joins its parts, so the words are read with and without them.
+- The words are also read as the compiler reads [digraphs and escapes](#digraphs-and-escapes).
+- A part of a name that touches a reference adds every table and sequence whose name [holds it](#names-that-the-preprocessor-joins).
 
 | Whole schema | Condition |
 | --- | --- |
 | `NotText` | A control byte: encrypted or UTF-16 text. |
-| `JoinedName` | A preprocessor reference touches a part of a schema name, or two references touch. |
+| `JoinedName` | [Two references touch, an escape stands between a name and a reference, or a value can end in an escape](#names-that-the-preprocessor-joins). |
 | `NotAscii` | A schema name is not ASCII, so the code page decides what matches it. |
-| `Expression` | An expression of the schema holds `{`. |
+| `Expression` | An expression of the schema holds a reference, `{` or `;(`. |
+| `Escape` | An octal escape gives a byte of a name, a brace, `~`, `\` or `;`, or one or two octal digits stand before `{`. |
+| `BuiltIn` | A reference to `{0}` or to a name that the compiler defines, as `{&OPSYS}`: its value is in no file. |
 
 A key that uses the answer must also hold the `db` and `system` entries of the schema image (r-code holds the CRC of a metaschema table that the unit reads) and the ambiguous words. It must hold the whole identity for a unit whose closure is not complete or that is degraded.
 
-Limit: the value of a built-in preprocessor name (`{&OPSYS}`, `{&FILE-NAME}`) is in no file. A table that such a value spells is not found.
+#### Classes that the key holds by their signature
+
+A method body of a class names tables that a user of the class does not read. So `schema_use::sources` gives, for one unit, the files whose text counts and the classes whose [signature](#the-signature-extractor) counts in place of their files.
+
+It takes the list of the classes that the compile key of the unit holds by their signature ([The class entry](#the-class-entry)), the same list and no other rule. Such a class gives its signature text. The signature is expanded text, so the walk goes from the class only to the classes that it reaches: its include files give no words unless the unit reaches them another way. Every other file gives its whole text, also a class that the key holds by its bytes, and each of its includes. With `[build].class_key = "source"`, or in an environment that is not proven, the list is empty.
+
+A schema change can stop a method body from compiling while the signature of the class stays. The class is a unit too and reads its own text, so it compiles again and the build fails. The users of the class do not compile again, as after a body edit with the same effect.
+
+#### Names that the preprocessor joins
+
+`FOR EACH ware{&x}` can name `warehouse`, and no file holds that name. The word that the preprocessor makes holds each literal part of it, and the name that the word is, or abbreviates, holds the word. So for a part that touches a `{` or a `}`, the unit uses every table whose name or a field name holds the part, and every sequence whose name holds it. The answer keeps the parts (`SchemaUse::parts`): a new or renamed name that holds one changes the answer. A part of one letter brings many tables.
+
+No part bounds the name in these cases, and the unit needs the whole schema:
+
+- Two references touch (`{&a}{&b}`).
+- A `~` or a `\` stands between a part and a reference, also with a line break. The escape can take a letter of the part, or join it to the value. A line break with no escape joins nothing: CR, LF and CRLF.
+
+**Follow-up, not done: a `~` between a part and a reference.** It could count the part like any other part, not as the whole schema. Measured on a large real-world codebase kept outside the repository, it would take the units that need the whole schema for this reason from 686 of 2,329 to 4, and the median change of one table would keep 60% of the units instead of 53%. One source of the case is `{&x}~` at the end of a line in an include. It needs compiler probes of what an escape before and after a reference does to the word, and a new run of [the schema campaign](#the-schema-campaign) with those cases.
+
+A value can also end in an escape, which then changes what follows its reference: with `car~~` as the value of `t`, `{&t}` and then `rier` on the next line give `carrier`. It ends there only when white space, a quote, `{`, `}`, `/` or the end of the file follows the escape: `car~~x` and `car~~.` go on. The places are two escapes in a row, a `~` before an empty line or at the end of a file, and one or two octal digits after a `~`. When a file of the closure has a reference, the name right before such a place is a part too, so `car` brings `carrier`. A comment between the name and the escape does not count: `car/* c */~~` is the same value. The unit needs the whole schema when:
+
+- a reference stands before the escape (`{&a}~~`), or a comment end with no start;
+- a part starts with an octal digit: with `~~` alone as a value, `{&t}143arrier` is `carrier`.
+
+#### Comments
+
+`schema_use` reads one file at a time, so it cannot know the state of the compiler at a `/*` or a `//`: an earlier reference can open a string or a comment there. A comment is left out of the words only when the file shows that no compile reads its text. All of these hold:
+
+- The `/*` or `//` follows the start of the file, white space, `(`, `)`, `[`, `]`, `,`, `=`, `<`, `>`, a quote or a comment that was left out. `/` can be a part of a name, so `ab/*` opens nothing.
+- No `{` reference can be open. In the arguments of a reference a comment marker is argument text.
+- The comment holds no quote, `{`, `~`, `\`, `;(`, `;?` or `;*`. Each can end a string around the comment or move the end of the comment.
+- A `/* */` comment: its line has no reference, `//`, escaped `/` or escaped digit before it. The compiler can be in a `//` comment there, which ends before this comment does.
+- A `//` comment: it holds no `/*` and no `*/`.
+- The comment is not on the line of a `&SCOPED-DEFINE` or `&GLOBAL-DEFINE`, also after a comment joins the next line to it. The value keeps a `//` comment, and an include argument can pass it on as code.
+- At the start of a file: it is a `/* */` comment with no `//` and no directive in it. An include directly after a name makes its first `/*` a part of that name. The compile then stops at the `*/`, unless something takes the `*/`.
+- The comment has an end.
+
+So the rule leaves out much less than a lexer does: a comment with an apostrophe stays.
+
+What OpenEdge 12.8.9 showed, Linux x86-64:
+
+- `/* */` comments nest. A nested `/*` counts after any character. Quotes and `//` mean nothing inside.
+- `/*` and `//` open nothing directly after a letter, a digit, `.`, `:`, `+`, `-`, `*`, `^`, `;`, `|`, a byte order mark or a form feed.
+- An escape can make a marker (`~057*` opens a comment), break one (`/~*` opens nothing) and end a comment (`*~/`).
+- `;(`, `;)` and `;?` are `{`, `}` and `~`. `;*` takes the `*`, so `;*/` ends no comment.
+- A `}` in the arguments of a reference closes it, also inside a quoted argument or a comment.
+- A comment or a string that an include opens goes on in the including file. A `//` comment at the end of an include does not.
+- A `//` comment ends at a CR or an LF, and not at a form feed.
+- `ab{x.i}`, where `x.i` starts with a comment, reads the name `ab/*` or `ab//`.
+- `&SCOPED-DEFINE c a // b` gives `c` the value `a // b`.
+
+Not covered: a directive whose name a reference gives (`{&def} name // text`), another OpenEdge version, Windows and a double-byte code page.
+
+#### Digraphs and escapes
+
+A file can spell a name or a reference with bytes that are not the name. What OpenEdge 12.8.9 showed, Linux x86-64, outside a string and for `~` and `\`:
+
+- `;(`, `;)` and `;?` are `{`, `}` and `~`. So `;(&a;)rier` is a reference before `rier`.
+- Three octal digits are one byte: `~143arrier` is `carrier` and `~173&a~175` is `{&a}`. `~0143` is not: the escape takes three digits.
+- `~t`, `~n`, `~r`, and `~` before a blank, a tab or a CR, are white space: `PUT~tcarrier`. So are they after `\`.
+- A `~` before a line break vanishes with it, also the `~` of a value: with `t` = `car~`, `{&t}` and then `rier` on the next line give `carrier`. A line break with no `~` joins nothing.
+- A `~` before every other letter gives the letter, so `c~arrier` is `carrier`.
+
+`schema_use` reads the words of each file as it is, with `{`, `}` and `~` for the digraphs, without the escapes, and with a space for `~t`, `~n` and `~r`. An octal escape that can give a part of a name makes the whole schema needed. It is not read.
+
+Not covered: another OpenEdge version, Windows, a double-byte code page.
 
 ### The schema campaign
 
-`crates/oxabl/tests/build_openedge_scratch/schema_campaign.rs` (opt-in) loads an edit of one to three `.df` directives into a copy of a scratch database, compiles every unit and compares the r-code with the oracle. The part of a unit is the dump of each table and sequence that `schema_use` gives, with the ambiguous words. A unit whose part did not change must give equal r-code.
+`crates/oxabl/tests/build_openedge_scratch/schema_campaign.rs` (opt-in) loads an edit of one to three `.df` directives into a copy of a scratch database, compiles every unit and compares the r-code with the oracle. The part of a unit is the dump of each table and sequence that `schema_use` gives, with the ambiguous words. A unit whose part did not change must give equal r-code. A unit that needs the whole schema has the whole dump as its part.
+
+A class that a key would hold by its signature gives its signature text, as [`sources`](#classes-that-the-key-holds-by-their-signature) lists. When an edit stops the body of such a class from compiling, a user that keeps its part is compiled against the signature text of the class, and must give its r-code.
 
 R-code holds the time stamp (`_File._Last-change`) of each table it reads. The schema identity leaves it out, and r-code runs against a database that was loaded later from the same `.df`, so the campaign blanks those bytes before it compares.
 
 `OXABL_SCHEMA_EDITS` is the number of edits that must load and change the schema (default 100), `OXABL_SCHEMA_SEED` chooses them (1) and `OXABL_SCHEMA_SLOTS` is the number of compiler sessions (2).
 
+The corpus is synthetic. One part has one database (10 tables, 58 units): full and abbreviated names, `LIKE`, buffers, queries, classes of three levels, includes, preprocessor values and arguments, names that the preprocessor joins, digraphs, escapes, and table and field names in comments and strings. The other has two databases with tables of one name and an alias (13 units). The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases.
+
 Result on OpenEdge 12.8.9, Linux x86-64:
 
-| Seed | Edits | Unit answers with the same part | Counterexamples | Unit answers with another part | Of those, another r-code or compile |
+| Seed | Databases | Edits | Unit answers with the same part | Counterexamples | Unit answers with another part | Of those, another r-code or compile |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 1,001 | 28,701 | 0 | 29,357 | 5,406 |
+| 2 | 1 | 1,001 | 28,902 | 0 | 29,156 | 5,366 |
+| 3 | 1 | 1,001 | 28,461 | 0 | 29,597 | 5,607 |
+| 1 | 2 | 1,000 | 6,488 | 0 | 6,512 | 1,526 |
+| 2 | 2 | 1,001 | 6,412 | 0 | 6,601 | 1,482 |
+| 3 | 2 | 1,001 | 6,464 | 0 | 6,549 | 1,488 |
+
+The campaign was run with one rule of `schema_use` taken out at a time. 26 of 28 such changes give counterexamples. Two give none, and each only makes the part larger:
+
+- The words of the expressions of a table that an expression brought. No probe shows that the compiler compiles such an expression into the unit.
+- The whole schema for an escape between a part and a reference. The readings without the escapes give the same part in each case of the corpus.
+
+The same kind of edits ran over units of a large real-world codebase kept outside the repository, with its schema, on the same OpenEdge. Only units with a part of the schema count. A unit that the edit left different was compiled again alone before it counted.
+
+| Seed | Units | Edits | Unit answers with the same part | Counterexamples |
+| --- | --- | --- | --- | --- |
+| 1 | 300 | 101 | 10,406 | 0 |
+| 2 | 300 | 101 | 10,386 | 0 |
+| 3 | 300 | 101 | 11,033 | 0 |
+
+In 163 of these answers one byte differed that the compiler leaves to chance, in [the padding behind a name](#bytes-that-no-compile-writes). Three baseline compiles can all give the same value of it, so such a difference counted as noise only when 10 more compiles against the unchanged schema gave the byte of the edit. The runs were made before the oracle ignored that padding. A control run that left the table definitions out of the part gave counterexamples. No unit needed the signature text of a class whose body stopped compiling, so only the synthetic corpus shows that case. The harness of these runs is not in the repository.
+
+The result says nothing about another OpenEdge version, Windows, a double-byte code page, SQL DDL or `proutil`. It has no file of the reasons `NotText`, `NotAscii` and `Expression`. Its comment rows do not show each condition of [the comment rule](#comments), which its unit tests and a compiler fuzz of single programs cover.
+
+### Schema and source edits compared with clean builds
+
+`crates/oxabl/tests/build_openedge/schema/series.rs` (opt-in) runs `oxabl build` over 15 synthetic units and one scratch database, with one worker, no cache and `[build.verify].sample = 1.0`. Each edit changes the schema with a delta `.df`, or changes a source line; an edit after which the build fails is taken back. After every tenth edit each r-code file is compared with a clean build. It needs `OXABL_OPENEDGE_COMMAND` and the other variables of `build_openedge.rs`, and the scratch commands of `schema/mod.rs`: `OXABL_SCHEMA_BUILD_EDITS` (default 100), `OXABL_SCHEMA_BUILD_EVERY` (default 10) and `OXABL_SCHEMA_SEED` (default 1).
+
+On OpenEdge 12.8.9, Linux x86-64:
+
+| Seed | Schema edits | Source edits | Unit results kept after a schema edit that builds | R-code files compared | Differences |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 3,001 | 49,265 | 0 | 31,762 | 7,994 |
-| 2 | 1,001 | 16,380 | 0 | 10,647 | 2,758 |
+| 1 | 45 | 55 | 405 of 540 | 150 | 0 |
+| 2 | 49 | 51 | 486 of 615 | 150 | 0 |
+| 3 | 52 | 48 | 504 of 630 | 150 | 0 |
 
-The campaign fails when `schema_use` is broken: without the expressions of a table, and without the field rule, it reports counterexamples.
+The sample check compared 2,093 kept units and reported none. With the table hashes left out of the key, the sample check gives `error[schema-key-mismatch]`; with the sample check off as well, the comparison with a clean build fails at its first checkpoint.
 
-The corpus is synthetic: 9 tables, one database, 27 units with full and abbreviated names, `LIKE`, buffers, queries, classes, sequences and preprocessor names. The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases. The result says nothing about another OpenEdge version, Windows, two databases, aliases, SQL DDL or `proutil`.
+## Design: the compile key v3
 
-## Design: the compile key v2
+The key has two parts that narrow what compiles again: [the class entry](#the-class-entry) by signature, and the schema section of each unit. Each holds only where it is proven.
 
-The `v2` key has two independent parts. [The class entry](#the-class-entry) by signature is implemented. The schema section per unit is **proposed, not implemented**: the environment identity holds the schema identity.
-
-A `v1` key and a `v2` key are never equal, so no cache entry is shared across the change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string. The schema section takes the schema identity out of the environment identity, so it changes both context strings again.
+A key of one context version is never a key of another, so no cache entry is shared across a change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string. The first build after the update to `v3` compiles each program once.
 
 ### The schema section
 
 ```text
-section("schema")        list(database, in logical-name order)
-                         database = str(logical_name) hash(db entry) hash(system entry)
-                                    list(table, sorted)    str(name) hash(entry)
-                                    list(sequence, sorted) str(name) hash(entry)
+section("schema")        list(database, in the order of the logical names)
+                         database = str(logical_name) str(hash of the db entry) str(hash of the system entry)
+                                    list(table, sorted)    str(name) str(hash of the entry)
+                                    list(sequence, sorted) str(name) str(hash of the entry)
                                     list(word, sorted)     str(namespace) str(word)   # ambiguous
-section("schema-whole")  hash(schema_identity)
+                         list(part, sorted)  str(part)   # a name part that touches a reference
+section("schema-whole")  list(database, in the order of the logical names)
+                         database = str(logical_name) hash(schema_identity)
 ```
 
-The entries are those of the [schema image](#schema-identity). A unit has `schema-whole`, and not `schema`, when any of these holds:
+The names are in ASCII lower case, the entry hashes are those of the [schema image](#schema-identity) in hex, and `namespace` is `table` or `field`. A unit with no database has `schema` with no database. A unit has `schema-whole`, and not `schema`, when any of these holds:
 
-- [`schema_use`](#the-schema-that-a-unit-uses) gives a reason.
+- `[build].schema_key = "whole"`.
+- The environment is not a proven one: OpenEdge 12.8.9 on Linux x86-64, each database PROGRESS, `-cpinternal` and `-cpstream` one of UTF-8, ISO8859-1, ISO8859-15, 1252 and IBM850. `--print-config` lists the releases as `schema_key.proven_environments`.
+- The `.df` files of `[workspace.schema]` do not describe each connected database, or one did not load whole (any schema diagnostic but the duplicates of a merge).
+- The worker gave no names for a database, or a name of the schema is not ASCII.
+- [`schema_use`](#the-schema-that-a-unit-uses) gives a reason, or a file of the unit has no words to read.
 - The closure of the unit is observed, or is keyed by the PROPATH tree or by declared reads: a file that no list names can hold a table name.
-- The unit reaches class r-code or a class of an external package: the source that names its tables is not read.
-- The worker gave no names for a database.
+- The unit uses a class of an external package: the source that names its tables is not read.
+
+With `schema_key = "unit"`, `--plan --probe` says why when no unit of the build can have a part (`schema_key_reason` in the JSON).
 
 A table that a unit does not use can then change, appear or go with no compile of the unit. A new table or field that makes a word of the unit resolve, or makes it ambiguous, changes the section.
 
-The worker protocol changes: a schema image reports, for each table, its field names and the texts of its validation expressions and view-as phrases, and the names of the sequences. `schema-images.json` keeps them with the image.
+For each table, the worker reports the field names and the texts of the validation expressions and view-as phrases, and it reports the names of the sequences. `schema-images.json` keeps them with the image. The compile part of the worker program does not change.
+
+The record identity of the [environment](#environment-identity) still holds the schema identity. So the plan names a changed schema (`environment-changed`, `schema: <database>`) only for the units whose part changed; a unit that another field of the environment compiles does not name the schema.
 
 ### The store
 
-`analyses` holds, for a class source, the signature digest or the reason for none, from an expansion that tracks its branches ([store.md](store.md)). The schema section needs another `STORE_FORMAT`, and `analyses` gains:
-
-- for every file, what `schema_use` reads: the words, the runs that touch a preprocessor reference, and whether the file has no readable text or two references that touch. The check that a run is a part of a schema name moves to the plan, which has the names.
-
-`results.components` gains the digest of the schema section.
+`analyses` holds, for a class source, the signature digest or the reason for none, from an expansion that tracks its branches ([store.md](store.md)), and what `schema_use` reads of the signature text. `file_words` holds the same of every file: the words, the runs that touch a preprocessor reference, and whether the file has no readable text or two references that touch. The check that a run is a part of a schema name is in the plan, which has the names. `results.components` holds the digest of the schema section.
 
 ### Verification
 
 V1 does not change: it compares the bytes of every closure file, also of a class that the key holds by its signature, with the bytes that the refresh read.
 
-Implemented for the class signature. A unit that stays unchanged although a class of its closure changed, because the signature of the class did not, is a candidate of the sample check (`Plan.kept`, `same_signature` in the plan). `[build.verify].sample` (default `0.02`) is the part of the candidates that a build compiles, rounded up to whole units, so one body edit of a class with 5 users costs one unit. The build id picks the units, so builds over time pick every candidate. `0` turns the check off. A `ci` build may raise the sample and may not lower it (exit code 2).
+Implemented for the class signature and for the [schema key per unit](#a-schema-key-per-unit). A unit that stays unchanged although something behind its key changed is a candidate of the sample check (`Plan.kept`). A class of its closure changed and its signature did not (`same_signature` in the plan), or the schema changed and the part that the key holds did not (`same_schema_part`). The second case is a unit whose stored environment record, which holds the whole schema, is another one while its key is the same. `[build.verify].sample` (default `0.02`) is the part of the candidates that a build compiles, rounded up to whole units, so one body edit of a class with 5 users costs one unit. The units that a signature keeps and the units that only a schema key keeps are sampled apart, each with that rate, so a schema change of many units does not leave a class change without a check. The build id picks the units, so builds over time pick every candidate. `0` turns the check off. A `ci` build may raise the sample and may not lower it (exit code 2).
 
 The check runs after the compiles of the build:
 
@@ -1941,15 +2075,13 @@ The check runs after the compiles of the build:
 The result for each sampled unit is one of three.
 
 - **Equal.** The unit stays as it is.
-- **Different** (a unit that does not compile is different too). The signature missed something, so no candidate can be trusted: the build removes the r-code of every candidate, compiles each, installs the new r-code and prints `error[class-signature-mismatch]` with the unit, the classes and a request to report it. No set of these units reaches a cache, and none is taken from one. A `ci` build then exits 1; another build exits as its compiles say. The check ends at the first difference.
+- **Different** (a unit that does not compile is different too). The signature or the schema part missed something, so no candidate can be trusted: the build removes the r-code of every candidate, compiles each, installs the new r-code and prints `error[class-signature-mismatch]` with the unit, the classes and a request to report it. For a unit that a schema change kept it prints `error[schema-key-mismatch]` with the unit and names `[build].schema_key = "whole"`. No set of these units reaches a cache, and none is taken from one. A `ci` build then exits 1; another build exits as its compiles say. The check ends at the first difference.
 - **Not comparable** (the compiles differ outside the parts that always differ, the r-code has another format, a worker was lost, or step 5). The unit compiles, and the report says so (`warning: <unit>: the sample check cannot compare its r-code`). It is no pass and no failure.
 
-A build that is cancelled, or ends before the check, does not record the candidates as current, so the next build has them as candidates again. The report has one line (`sample check: 1 of 3 kept units compared, none differs`) and `sample` in the JSON (`candidates`, `compared`, `different`, `not_comparable`).
+A build that is cancelled, or ends before the check, does not record the candidates as current, so the next build has them as candidates again. A build that ends records them: the generation of each result, and for a unit that a schema change kept also the digests of its key, which name the new environment record. The report has one line (`sample check: 1 of 3 kept units compared, none differs`) and `sample` in the JSON (`candidates`, `compared`, `different`, `not_comparable`). `different` holds `path`, `classes`, `schema` and `why`.
 
-The check does not remove an entry that an earlier build stored in a cache under the key of a unit that differs.
+The check does not remove an entry that an earlier build stored in a cache under the key of a unit that differs. It also does not sample a unit that a cache supplies: the [cache checks](cache.md#verification) judge those.
 
-### Before a key changes
+### What no proof covers
 
-The words of comments count today. A comment is not compiled, so leaving comments out makes the part of a unit much smaller. It needs the comment rules of the compiler (the oxabl lexer), probes and a new campaign run with table names in comments.
-
-No proof covers another OpenEdge version, Windows, two connected databases, aliases, SQL DDL or `proutil`. Until it does, the sample is the guard.
+The [campaign](#the-schema-campaign) passed on the synthetic corpus and on units of a real application, on OpenEdge 12.8.9 for Linux x86-64. No proof covers another OpenEdge version, Windows, a double-byte code page, SQL DDL or `proutil`; outside the proven environments the key holds the whole schema. `[build].schema_key = "whole"` holds it everywhere.

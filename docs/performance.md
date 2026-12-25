@@ -128,9 +128,7 @@ machine with the same toolchain.
 
 ### The heap of a strict check
 
-The summaries of the programs that a run calls (`LintPipeline::build_run_effect_summaries`) live for the whole run. They keep no table of line starts, which only `explain` reads. On the generated `medium` workspace with `enable = ["strict"]`, `check -j 1` (DHAT on a build with the system allocator, `--cfg oxabl_system_allocator`), the heap peak went from 91.7 MB to 80.4 MB (-12%).
-
-The lint of a file takes the calls that this pass extracted for it, so `FileCalls::extract` does not walk the file again ([`shared-unit.md`](design/shared-unit.md), "The TX004 pass"). Generated `medium` and `erp`, strict, `-j 1`: instructions fell 3.5% (123.9 G to 119.6 G, and 1,646 G to 1,588 G). The heap peak of `medium` is 81.1 MB, 0.8% more, because a list lives from the pass to the lint of its file.
+A lint run keeps, for each program that a TX004 finding reached, the direct effects and calls of its units (`oxabl_pipeline::RunSummaries`, [`shared-unit.md`](design/shared-unit.md), "The TX004 pass"). Before, a first pass built the summaries of every program that a file ran. Without it, on the generated `medium` workspace with `enable = ["strict"]`, `check -j 1` (DHAT on a build with the system allocator, `--cfg oxabl_system_allocator`), the heap peak went from 84.9 MB to 63.1 MB and the instructions from 102.96 G to 87.94 G.
 
 ### The solves of `oxabl_nulls`
 
@@ -151,8 +149,14 @@ A rule that reports at the use site also costs in includes: an include that hold
 A new rule stays cheap when it reads what `RunShared` already has and walks nothing of its own:
 
 - A rule that looks at one kind of expression reads its list, and registers with `FnRule::with_shared`. Add a kind to `ExpressionIndex` (`rules/expression_index.rs`) rather than a walk. Guard: `shared_walk.rs` in `crates/oxabl_lint/tests/integration` fails when a strict run walks the expressions of a file more than twice.
-- A walk of statements only (`Visitor::EXPRESSIONS = false`) is much cheaper, about 0.2 G.
-- A rule gates on what it needs before it asks for any fact: a text test (`memptr-not-resized`), a type in the file (`lob-field-misuse`), a loaded schema (`extent-out-of-range`).
+- A walk of statements only (`Visitor::EXPRESSIONS = false`) is much cheaper, about 0.2 G, and most rules need none: `RunShared::statement_lists` (`rules/statement_index.rs`) walks the statements once for a file and keeps them all in walk order, with a list of the `RUN`, `ASSIGN` and `IF` statements. A rule reads a list; add a list for a kind rather than a walk. A walk of its own is left for a rule that skips the statements under a block or reads the blocks around a statement. Guard: `shared_walk.rs` counts the statements that a strict run walks. A rule over the `IF` statements registers with `FnRule::with_shared` and reads:
+
+  ```rust
+  for stmt in shared.statement_lists(program, ctx).ifs(ctx.pools) {
+      // Judge the one statement.
+  }
+  ```
+- A rule gates on what it needs before it asks for any fact: a text test (`memptr-not-resized`), a type in the file (`lob-field-misuse`), a loaded schema (`extent-out-of-range`), an answer of the resolve pass (`undefined-symbol` and `unknown-table-or-field` walk a file only when `Semantic::references` holds a name that is unresolved for a reason that they report). The gate of the two rules took the default check of `medium` from 16.5 G to 15.3 G instructions, and of `erp` from 208 G to 191 G. Guard: `shared_walk.rs` counts their walks too.
 
 ### CodSpeed's Memory instrument
 
@@ -234,9 +238,17 @@ A `const` assertion holds the size of each type that a file has many of:
 (24), `ParameterType` (56), `OnKind` (56), `CreateTarget` (16), `Scope` (48),
 `BindingMap` (80), `Symbol` (64), `Site` (32), the scope model's `Reference` (32), the
 flow graph's `Node` (40) and `Edge` (16), the index's `CallSite` and `DependencyEdge`
-(64 each) and the daemon's `KeptFile` (320). `FoldedNameId` is 4. A type that grows does
-not compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
-variants:
+(64 each) and the daemon's `KeptFile` (320). `FoldedNameId` is 4.
+
+On 64-bit targets it also holds the semantic `Resolution` and `ResolvedType` (16 each, also in an `Option`), the flow graph's `Block` (392) and `Cfg` (272), the scope model's `RawRef` (184), `Buffer` (192) and `RecordRead` (160), the effects `FileEffects` (152), `Join` (176), `IndexChoice` (120), `UnitCall` (64), `Effect` (424), `Access` (120), `UnitEffects` (120), `FieldUse` (144), `RecordUse` (152), `TableNameUse` (72) and `UnansweredUse` (104), `Diagnostic` (176), `Label` (40), `Fix` (104), and the schema's `Table` (344), `Field` (328), `FieldDetails` (288), `Index` (128), `Sequence` (112), `Trigger` (80) and `IndexField` (40). On each target, `SchemaType` is 16, and the scope resolver's `Ref` is 36.
+
+A type that grows does not compile. `Expression` is also `Copy` and has no drop glue.
+
+The large ones were not made smaller, because the heap peak of a strict check of the generated `medium` workspace (84 MB) barely shows them: the growth of the `Block` vectors is 1.6 MB of it. 256 of the 392 bytes of `Block` are its four `Handling` entries, and 120 of the 424 bytes of `Effect` are its `access`.
+
+Not taken: a `Token` of 8 bytes, with a `u16` length in place of the `u32` end. A prototype that clipped long tokens, so that a full one costs more, gave on `check -j 1` of the generated workspaces 1.0% more instructions on `medium` and 0.8% more on `erp`, and a heap peak 7.9% lower on `medium` but 1.5% lower on `erp`. The lexer and parser benches took 1.5% to 7.5% more instructions, except `cached_region` (29% less). The bar was 3% fewer instructions on `medium` or 5% less peak on `erp`. All work on tokens is about 3.3% of the instructions of that check, so another token layout has little to give.
+
+To see the sizes of the variants:
 
 ```sh
 touch crates/oxabl_ast/src/lib.rs
@@ -430,10 +442,9 @@ guards the counts. A change that lexes such a root a second time shows in
 `check-big` of `scripts/bench/cli.sh` as `tokenize` going from 2 full calls to
 3.
 
-TX004 costs 1,099 M instructions on the same `ci` workspace (575 M with the
-default rules): its first pass builds the effects of every root before the lint
-run, and the lint run builds the scopes again. The design is in
-`docs/design/shared-unit.md`, "The TX004 pass" (#251).
+TX004 reads a callee only when it is about to report a `RUN` in a transaction
+(`docs/design/shared-unit.md`, "The TX004 pass"). A workspace with no such `RUN`
+measures none of that work.
 
 ### Read the numbers
 
@@ -726,13 +737,35 @@ Tries that did not help, with the numbers:
 
 ## Profile-guided build
 
-`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). Nothing in `.github/` calls it. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it. A profile-guided build is not bit-for-bit reproducible, so publish numbers from the binary that you measured and keep that binary.
+`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, a weighted `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). The released Linux binary is made this way: the `binary` job of the release workflow runs it in the musl build container (`OXABL_PGO=1 ./scripts/build-musl.sh <out dir>`), and uploads the result only when the identity check passes. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it.
 
-Requirements: `llvm-profdata` of the LLVM major version of `rustc` (`rustc -vV`), from `rustup component add llvm-tools` or the `LLVM_PROFDATA` variable. The command refuses another major version, because the compiler refuses its profile after the whole training run. `python3` runs the language server session. The command passes `--target <host>` to both builds. Without it, cargo gives the flags to the build scripts and procedural macros too, and they write a profile of their own into the same directory.
+### Building a release binary again
+
+A training run is not repeatable to the byte, so two builds with their own training differ. The build with a given profile is repeatable: a clean second build of the musl binary with the profile, compiler, container image and paths of the first gave the same bytes (one machine, one day). So a release publishes `oxabl-x86_64-unknown-linux-musl.profdata` beside the binary. To make the binary again, check out the release tag and run:
+
+```sh
+OXABL_PGO=1 OXABL_PGO_PROFDATA=oxabl-x86_64-unknown-linux-musl.profdata ./scripts/build-musl.sh <out dir>
+sha256sum -c oxabl-x86_64-unknown-linux-musl.sha256   # the file of the release, in <out dir>
+```
+
+The script pins the compiler by the image tag, not the packages that `apk` adds (`musl-dev` holds the C library that is linked in). A later build can differ for that reason alone. `build-pgo --use-profile <file>` does the same outside the container.
+
+### Requirements
+
+`llvm-profdata` of the LLVM major version of `rustc` (`rustc -vV`), from `rustup component add llvm-tools` or the `LLVM_PROFDATA` variable. The command refuses another major version, because the compiler refuses its profile after the whole training run. A build with `--use-profile` does not need `llvm-profdata`. `python3` runs the language server session. The command passes `--target <host>` to both builds. Without it, cargo gives the flags to the build scripts and procedural macros too, and they write a profile of their own into the same directory.
 
 ### The training list
 
-Training must cover each code path that is shipped: a path with no profile loses its inlining and layout, and a build can then be slower than a build with no profile. The commands run in a workspace that `scripts/bench/gen-workspace` generates (preset `ci` by default, `--preset` changes it), except the two `check-file` and `format-check-file` commands, which run on `resources/lsp_bench.p` in the checkout. `TRAINING` in `xtask/src/pgo.rs` is the list. Change both together.
+Training must cover each code path that is shipped: a path with no profile loses its inlining and layout, and a build can then be slower than a build with no profile. `TRAINING` in `xtask/src/pgo.rs` is the list. Change both together.
+
+The commands run on these inputs:
+
+- Workspaces that `scripts/bench/gen-workspace` generates (preset `ci` by default, `--preset` changes it), with and without findings.
+- The ABL fixtures of the repository with the schema of the `oxabl_effects` tests (weight 10).
+- The benchmark inputs of `resources`, each as a program of one workspace (weight 10).
+- `resources/lsp_bench.p` in the checkout, for the `check-file` and `format-check-file` commands.
+
+The generated workspaces alone are not enough: their code repeats a few forms many times. A binary trained on the `ci` workspace only ran up to 2.2% more instructions than the regular build on large real-world codebases kept outside the repository. The inputs with varied code are small, so their profiles count 10 times in the merge. Otherwise the code that only they reach counts as cold, and the compiler optimizes it for size.
 
 | Command | Path it covers |
 | --- | --- |
@@ -743,30 +776,69 @@ Training must cover each code path that is shipped: a path with no profile loses
 | `check resources/lsp_bench.p -I resources` | one file |
 | `format --check -j 1 src`, `format --check src`, `format --check resources/lsp_bench.p` | the formatter on one thread, all cores and one file |
 | `build --plan --probe --json --all` | the build planner with the fake AVM |
-| `scripts/bench/pgo-train-lsp.py` | one language server session: open, 11 requests, edit and `documentSymbol` for each of 8 files, `workspace/symbol` |
+| `check` with the `strict` and `schema` rules on the generated workspaces, `-j 1` and all cores, text and `--json` | the strict rules on regular code, with and without findings |
+| `check .` on the fixtures, text and `--json`, default rules and `strict` | rare statements, parse errors, includes with arguments, the schema |
+| `check .` on the benchmark inputs, text and `--json`, default rules and `strict` | long and dense programs |
+| `scripts/bench/pgo-train-lsp.py` | one language server session: open, 11 requests, edit and `documentSymbol` for each of 8 files, `workspace/symbol`. It waits for the diagnostics of each open and edit, so `compare-binaries` records the same ones in each run |
 
 The daemon of the language server writes its profile only when it exits normally, so the script sets `OXABL_DAEMON_IDLE_TIMEOUT=1s`, sends `shutdown` and `exit`, and waits for the daemon to end. The command fails when fewer than one profile file for each training command and two for the session exist. Paths that no command covers: `conformance`, `explain`, `fix`, `rename`, the debugger, the compile views, and the remote cache.
 
+### The identity check
+
+`cargo xtask compare-binaries <a> <b>` runs both binaries from the same path on the same files, and fails when an exit status, stdout, stderr or a written file differs. The release compares the regular musl binary with the profile-guided one before it uploads: a difference fails the job, which names it, and nothing is uploaded.
+
+It runs `check` (text and `--json`, the default rules and `strict`, `-j 1` and all cores), `format --check` and the files that `format` writes, `build` with the fake AVM (`--plan`, `--report`, `--events` and the r-code tree), `effects`, `doc --json`, `db diff` and one language server session, on generated `ci` and `medium` workspaces with and without findings and on the ABL and `.df` fixtures of the repository. A case names the exit statuses of a run that did its work, so two binaries that fail alike do not pass.
+
+Some text differs between two runs of one binary. The command masks it and prints each mask: build ids, times in milliseconds, the duration of a build, the time of the probe, thread ids in a panic message, the worker and the order of the events of `build --events`, and the order of the lines on stderr. It does not compare `.oxabl/` and the log of the fake AVM. Before you add a mask, show that one binary differs from itself there.
+
+The daemon socket of the language server case is below `XDG_RUNTIME_DIR`, else `TMPDIR`. Keep that path short.
+
 ### The result
 
-`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`, mean of 15 runs) and of the median wall time (`hyperfine`, 15 runs). Host: 24 cores, quiet, THP `always`, `perf_event_paranoid` 2 (user-space counts only). The commit is `d34447c7f` with the `remote-cache,self-update` features. The `dist` binary is 43,157,584 bytes and the profile-guided one 43,719,096 bytes (+1.3%).
+`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`) and of the median wall time (`hyperfine`). The `big` surfaces need `target/pgo/work/big.p`: the `resources/bench_parser_*.abl` files, 40 times. The measurement below is of version 11.0.0 with the `remote-cache,self-update` features (gnu 3 runs, musl 5 runs), on a 24-thread host that had other work, so it gives the instructions only. A ratio below 1 is a gain.
 
-| Surface | Trained | Instructions | Wall time |
+| Surface | Trained | gnu instructions | musl instructions |
 | --- | --- | --- | --- |
-| `check -j 1 src` | yes | 0.820 | 0.825 |
-| `check src` | yes | 0.823 | 0.938 |
-| `check -j 1 --include-findings src` | yes | 0.841 | 0.808 |
-| `check --include-findings src` | yes | 0.842 | 0.993 |
-| `check resources/lsp_bench.p -I resources` | yes | 0.843 | 0.871 |
-| `format --check -j 1 src` | yes | 0.834 | 0.871 |
-| `format --check src` | yes | 0.837 | 0.956 |
-| `format --check resources/lsp_bench.p` | yes | 0.864 | 0.986 |
-| `build --plan --probe --json --all` | yes | 0.892 | 0.886 |
-| `explain resources/lsp_bench.p -I resources` | no | 0.926 | 0.974 |
-| `conformance -j 1 big.p` | no | 0.816 | 0.888 |
-| `check big.p` (1 MB file) | no | 0.923 | 0.992 |
+| `check -j 1 src` | yes | 0.879 | 0.879 |
+| `check src` | yes | 0.883 | 0.877 |
+| `check -j 1 --include-findings src` | yes | 0.910 | 0.918 |
+| `check --include-findings src` | yes | 0.912 | 0.919 |
+| `check resources/lsp_bench.p -I resources` | yes | 0.899 | 0.900 |
+| `format --check -j 1 src` | yes | 0.915 | 0.917 |
+| `format --check src` | yes | 0.898 | 0.922 |
+| `format --check resources/lsp_bench.p` | yes | 0.924 | 0.928 |
+| `build --plan --probe --json --all` | yes | 0.787 | 0.923 |
+| `explain resources/lsp_bench.p -I resources` | no | 0.929 | 0.918 |
+| `conformance -j 1 big.p` | no | 0.909 | 0.900 |
+| `check big.p` | no | 0.932 | 0.932 |
+| `check -j 1 src` with `strict` | yes | 0.909 | 0.903 |
+| `check src` with `strict` | yes | 0.910 | 0.904 |
+| `check schema/app.df` | no | 0.932 | 0.969 |
+| `format --check schema/app.df` | no | 0.984 | 0.983 |
+| `doc --json src` | no | 0.954 | 0.948 |
+| `effects --index-report src` | no | 0.903 | 0.897 |
+| `effects --relations --json src` | no | 0.904 | 0.898 |
+| `db diff --format df empty.df schema/app.df` | no | 1.002 | 1.009 |
 
-A ratio below 1 is a gain. The instruction gain is 16 to 18% on the trained walks and 7 to 18% on the paths that no command trained. The wall gain is large on one thread and small on all cores, where the run is limited by memory and by the start of the threads. The profile moves the inlining: `tokenize` takes `match_keyword`, `read_next_token` and `read_identifier_or_keyword` (together 12.3% of the user-space cycles of `check -j 1`) into one frame of 12.6%.
+The released musl binary gains as the gnu binary does: 7 to 12% fewer instructions on the trained commands, and 2 to 10% fewer on the others, except `db diff`. `db diff` is the worst case, at 0.9% more, which is below the limit of 2% that a path may lose. The profile-guided musl binary is 55,044,680 bytes and the regular one 52,751,920 (+4.3%).
+
+The generated workspaces do not stand for real code, so the musl binary is also measured on two large real-world codebases kept outside the repository, which are not in the training. Instructions of `check --json . -j 4`, profile-guided against regular:
+
+| Codebase | default rules | `strict` |
+| --- | --- | --- |
+| first | 0.930 | 0.924 |
+| second | 0.930 | 0.935 |
+
+A training on the `ci` workspace only gave 1.010, 1.016 (first) and 0.948, 1.022 (second). Measure real code again before you change the training list.
+
+### Windows
+
+The released Windows binary is the regular `dist` build. A profile-guided one needs these changes first:
+
+- `build-pgo` looks for `llvm-profdata` in the sysroot and for the built `oxabl` without the `.exe` suffix.
+- `scripts/bench/pgo-train-lsp.py` reads `/proc`, and it moves the runtime directory with the XDG variables only, not `LOCALAPPDATA`.
+- `compare-binaries` has the same limit on the runtime directory, and it has not run on Windows.
+- The `windows-binary` job would build three times in place of once (regular, instrumented, profile-guided) under a limit of 60 minutes.
 
 ### Allocator: jemalloc and mimalloc
 
@@ -825,6 +897,10 @@ those 15 ms.
 The bench `load_files_cached:sp2k` of `crates/oxabl_schema` (in memory) is the
 decode of an entry: 134 µs, against 353 µs for `load_files:sp2k`, which parses.
 `parse_df:sp2k` went from 373 µs to 296 µs.
+
+A loaded schema lives for the whole run, so its vectors have no spare capacity: the merge grows the fields and the indexes of a table once for the records of the table that come together, and a load shrinks what is left. The exact size is taken only when it at least doubles a vector: without that rule, 1,000 fields each of two tables that take turns asked for 330 MB (`crates/oxabl_bench/tests/schema_load_alloc.rs` guards it). For 1,000 tables of 20 fields with the attributes of a full dump, this took the retained heap of a load from 13.7 MB to 8.8 MB, its peak from 25.7 MB to 23.1 MB and its instructions down by 0.2%. A test in `crates/oxabl_schema/tests/schema_api.rs` asserts that the capacity is the length.
+
+Not taken: a box for the description, the validation and the column label of a field. By the struct sizes it saves 8% to 19% of the rest, less than the 25% that it had to save, because a full dump sets `FORMAT`, `LABEL`, `INITIAL` and `HELP` on almost each field, and those stay in `Field`.
 
 The test `crates/oxabl/tests/cli_tests/schema_cache.rs` is the guard: a test build counts
 the schema files that a run parses, and the second run of a command must parse
@@ -916,6 +992,8 @@ not parse, or one whose `NEW SHARED` definition is in a later arm of an
 the facts of each listed file and keeps only a file that defines the name,
 so the answer does not change. `oxabl::pipeline::definitions_in` and
 `SharedProducers::producers_of` give this superset to a library caller.
+
+A lookup also asks the files that the run has indexed, because a lookup can reach a file that the walk does not list. The index keeps the files that define each name (`Memo::shared_definers`, filled where the facts are published), so a lookup reads only the definers of its name and not every indexed file. On a large real-world codebase kept outside the repository that removed 1.8% of the instructions of `oxabl check -j 1`. A test counts the files that one lookup reads (`SHARED_PRODUCER_READ` of `test_tally`).
 
 `crates/oxabl/tests/cli_tests/check_producer_scan.rs` runs `oxabl check` over a tree
 twice: with a file that asks for a producer, and with a file that does not.
