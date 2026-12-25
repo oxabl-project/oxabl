@@ -418,7 +418,7 @@ fn a_doc_comment_on_hover_lexes_and_parses_nothing_more() {
     let (mut session, _) = Session::start_with_params(dir.path(), init_params(false));
     session.open(&path, &text);
     let uri = file_uri(&path);
-    let mut hover = |session: &mut Session, name: &str| {
+    let hover = |session: &mut Session, name: &str| {
         let before = &text[..text.find(name).unwrap()];
         let position = json!({
             "line": before.matches('\n').count(),
