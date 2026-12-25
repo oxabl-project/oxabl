@@ -449,6 +449,10 @@ impl Origin for View {
 
 /// Whether `text` has a preprocessor directive.
 pub(crate) fn has_directive(text: &str) -> bool {
+    // Each directive starts with `&`, so most texts need no lexing.
+    if !text.contains('&') {
+        return false;
+    }
     tokenize(text).iter().any(|t| {
         matches!(
             t.kind,

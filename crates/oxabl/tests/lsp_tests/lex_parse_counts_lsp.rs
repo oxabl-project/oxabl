@@ -393,3 +393,61 @@ fn a_preprocessor_panic_does_not_crash_raw_unit_features() {
         );
     }
 }
+
+/// A hover lexes and parses on its own. Its doc comment is read from those
+/// tokens: a hover with one costs what a hover without one costs.
+#[test]
+fn a_doc_comment_on_hover_lexes_and_parses_nothing_more() {
+    let mut text = String::from(
+        "/** Doubles it. */\nFUNCTION Documented RETURNS INTEGER ():\n\
+         \x20   RETURN 2.\nEND FUNCTION.\n\
+         FUNCTION Undocumented RETURNS INTEGER ():\n\
+         \x20   RETURN 1.\nEND FUNCTION.\n\
+         {defs.i}\n\
+         MESSAGE Documented() Undocumented().\n",
+    );
+    text.push_str(&program(200));
+    let dir = workspace(true);
+    std::fs::write(
+        dir.path().join("defs.i"),
+        "DEFINE VARIABLE fromInclude AS INTEGER NO-UNDO.\n",
+    )
+    .unwrap();
+    let path = dir.path().join("main.p");
+    std::fs::write(&path, &text).unwrap();
+    let (mut session, _) = Session::start_with_params(dir.path(), init_params(false));
+    session.open(&path, &text);
+    let uri = file_uri(&path);
+    let mut hover = |session: &mut Session, name: &str| {
+        let before = &text[..text.find(name).unwrap()];
+        let position = json!({
+            "line": before.matches('\n').count(),
+            "character": before.len() - before.rfind('\n').unwrap(),
+        });
+        let answer = session.request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri}, "position": position}),
+        );
+        answer["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no hover on `{name}`: {answer}"))
+            .to_string()
+    };
+    let names = ["Documented()", "Undocumented()"];
+    // The first hover of each also builds what later requests share.
+    for name in names {
+        hover(&mut session, name);
+    }
+    let [with, without] = names.map(|name| {
+        let before = counts(&mut session);
+        let said = hover(&mut session, name);
+        let cost = counts(&mut session).since(before);
+        assert_eq!(
+            said.contains("Doubles it."),
+            name == "Documented()",
+            "{said}"
+        );
+        (cost.lexed, cost.parses, cost.parsed)
+    });
+    assert_eq!(with, without, "(lexed bytes, parses, parsed bytes)");
+}

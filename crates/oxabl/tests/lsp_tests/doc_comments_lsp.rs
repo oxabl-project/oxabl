@@ -294,3 +294,221 @@ fn a_class_its_members_and_an_enum_show_their_comments() {
         assert_says(&hover, needle, &[said]);
     }
 }
+
+#[test]
+fn an_unsaved_buffer_counts() {
+    let mut ws = Workspace::new(&[("uses.p", USES), ("app/Shape.cls", SHAPE)]);
+    let edited = USES.replace(
+        "DEFINE VARIABLE oColor",
+        "/* The unsaved word. */\nDEFINE VARIABLE oColor",
+    );
+    let shape = SHAPE.replace("Gives the area.", "Gives the unsaved area.");
+    ws.open("uses.p", &edited);
+    ws.open("app/Shape.cls", &shape);
+    for (needle, said) in [
+        ("oColor AS", "The unsaved word."),
+        ("Area(2)", "Gives the unsaved area."),
+    ] {
+        let hover = ws.hover("uses.p", &edited, needle, 0);
+        assert_says(&hover, needle, &[said]);
+    }
+}
+
+#[test]
+fn a_comment_of_a_file_with_crlf_has_no_carriage_return() {
+    let main = MAIN.replace('\n', "\r\n");
+    let shared = SHARED.replace('\n', "\r\n");
+    let mut ws = Workspace::new(&[("main.p", &main), ("shared.i", &shared)]);
+    ws.open("main.p", &main);
+    for (needle, said) in [
+        ("AddTwo(iFar", "Adds two numbers."),
+        ("pcDesk.", "Which desk."),
+        ("iShared = 1", "Declared in an include."),
+    ] {
+        let hover = ws.hover("main.p", &main, needle, 0);
+        assert_says(&hover, needle, &[said]);
+        assert!(!hover.contains('\r'), "{needle}: {hover:?}");
+    }
+}
+
+#[test]
+fn a_comment_of_a_windows_1252_file_is_decoded() {
+    let config = format!("{CONFIG}encoding = \"windows-1252\"\n");
+    let main = "{shared.i}\niShared = 1.\n";
+    let mut ws = Workspace::new(&[("oxabl.toml", &config), ("main.p", main)]);
+    std::fs::write(
+        ws.root.join("shared.i"),
+        b"/** Caf\xe9 au lait. */\nDEFINE VARIABLE iShared AS INTEGER NO-UNDO.\n",
+    )
+    .unwrap();
+    ws.open("main.p", main);
+    let hover = ws.hover("main.p", main, "iShared = 1", 0);
+    assert_says(&hover, "iShared", &["Caf\u{e9} au lait."]);
+}
+
+fn documented(comment: &str) -> String {
+    format!("{comment}\nDEFINE VARIABLE iOne AS INTEGER NO-UNDO.\niOne = 1.\n")
+}
+
+fn hover_of_documented(comment: &str) -> String {
+    let main = documented(comment);
+    let mut ws = Workspace::new(&[("main.p", &main)]);
+    ws.open("main.p", &main);
+    ws.hover("main.p", &main, "iOne = 1", 0)
+}
+
+#[test]
+fn a_long_comment_is_cut_and_says_so() {
+    let long = "word ".repeat(3000);
+    let hover = hover_of_documented(&format!("/** {long}END */"));
+    assert_says(&hover, "iOne", &["word word", "The comment is cut here."]);
+    assert!(!hover.contains("END"), "the end is shown");
+    assert!(hover.len() < 7000, "{}", hover.len());
+
+    let huge = "word ".repeat(14_000);
+    let hover = hover_of_documented(&format!("/** {huge} */"));
+    assert_says(&hover, "iOne", &["The comment is too long to show."]);
+    assert!(hover.len() < 500, "{}", hover.len());
+}
+
+/// Whether `text` holds `mark` with no backslash that makes it a plain
+/// character.
+fn has_bare(text: &str, mark: char) -> bool {
+    text.match_indices(mark).any(|(at, _)| {
+        let before = &text.as_bytes()[..at];
+        before.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0
+    })
+}
+
+#[test]
+fn the_markup_of_a_comment_makes_no_html_and_no_link() {
+    let hover = hover_of_documented(
+        "/**\n\
+         <script>alert(1)</script>\n\
+         \n\
+         Run <a href=\"command:one\">this</a> or [that](command:two).\n\
+         <command:three> ![image](file:///etc/passwd) [four][ref]\n\
+         See https://example.invalid/five and www.example.invalid.\n\
+         \n\
+         [ref]: command:six\n\
+         */",
+    );
+    let doc = hover.split_once("---\n\n").expect("a doc").1;
+    assert_says(doc, "iOne", &["script", "that", "four"]);
+    for mark in ['<', '>', '['] {
+        assert!(!has_bare(doc, mark), "a bare `{mark}`:\n{doc}");
+    }
+    for gone in [
+        "](",
+        "command:two",
+        "command:six",
+        "/etc/passwd",
+        "https://",
+        "www.",
+    ] {
+        assert!(!doc.contains(gone), "the doc holds `{gone}`:\n{doc}");
+    }
+}
+
+#[test]
+fn the_annotation_marks_a_method_as_deprecated() {
+    let class = "CLASS app.Old:\n    /** Does it. */\n    @Deprecated(since=\"3.0\").\n    \
+                 METHOD PUBLIC VOID Go():\n    END METHOD.\nEND CLASS.\n";
+    let main = "DEFINE VARIABLE oOld AS app.Old NO-UNDO.\noOld = NEW app.Old().\noOld:Go().\n";
+    let mut ws = Workspace::new(&[("main.p", main), ("app/Old.cls", class)]);
+    ws.open("main.p", main);
+    let hover = ws.hover("main.p", main, "Go()", 0);
+    assert_says(&hover, "Go", &["**Deprecated** since 3.0.", "Does it."]);
+}
+
+#[test]
+fn a_run_in_a_handle_shows_the_doc_of_the_procedure() {
+    let lib = "PROCEDURE Greet:\n    /* Greets the person. */\nEND PROCEDURE.\n";
+    let main = "DEFINE VARIABLE hLib AS HANDLE NO-UNDO.\n\
+                RUN util/lib.p PERSISTENT SET hLib.\nRUN Greet IN hLib.\n";
+    let mut ws = Workspace::new(&[("main.p", main), ("util/lib.p", lib)]);
+    ws.open("main.p", main);
+    let hover = ws.hover("main.p", main, "Greet IN", 0);
+    assert_says(&hover, "Greet", &["Greets the person."]);
+}
+
+const PARITY_CLASS: &str = r#"/** The class holds orders.
+ *
+ * It has a second paragraph
+ * on two lines.
+ */
+CLASS app.Orders:
+    /** The count of the orders. */
+    DEFINE PUBLIC PROPERTY Total AS INTEGER NO-UNDO GET. SET.
+
+    /* Places one order. */
+    METHOD PUBLIC VOID Place():
+    END METHOD.
+END CLASS.
+"#;
+
+const PARITY_PROGRAM: &str = r#"/* The header of the program. */
+
+/** Saves the work. */
+PROCEDURE saveWork:
+END PROCEDURE.
+
+FUNCTION countWork RETURNS INTEGER():
+    /* Counts the work
+       that is left. */
+    RETURN 0.
+END FUNCTION.
+"#;
+
+/// Each item of the model that has a body: its name and the body.
+fn bodies(value: &Value, found: &mut Vec<(String, String)>) {
+    match value {
+        Value::Object(map) => {
+            if let (Some(name), Some(body)) = (map.get("name"), map.get("doc")) {
+                if let (Some(name), Some(body)) = (name.as_str(), body["body"].as_str()) {
+                    found.push((name.to_string(), body.to_string()));
+                }
+            }
+            map.values().for_each(|v| bodies(v, found));
+        }
+        Value::Array(list) => list.iter().for_each(|v| bodies(v, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_hover_and_the_model_give_the_same_text() {
+    let mut ws = Workspace::new(&[("work.p", PARITY_PROGRAM), ("app/Orders.cls", PARITY_CLASS)]);
+    let output = session::oxabl_command("doc")
+        .arg("--json")
+        .current_dir(&ws.root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let model: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut found = Vec::new();
+    bodies(&model, &mut found);
+
+    ws.open("work.p", PARITY_PROGRAM);
+    ws.open("app/Orders.cls", PARITY_CLASS);
+    for (file, text, name, needle) in [
+        ("app/Orders.cls", PARITY_CLASS, "app.Orders", "app.Orders:"),
+        ("app/Orders.cls", PARITY_CLASS, "Total", "Total AS"),
+        ("app/Orders.cls", PARITY_CLASS, "Place", "Place()"),
+        ("work.p", PARITY_PROGRAM, "saveWork", "saveWork:"),
+        ("work.p", PARITY_PROGRAM, "countWork", "countWork RETURNS"),
+    ] {
+        let body = &found
+            .iter()
+            .find(|(of, _)| of == name)
+            .unwrap_or_else(|| panic!("the model has no body of `{name}`: {found:?}"))
+            .1;
+        let hover = ws.hover(file, text, needle, 0);
+        // The database effects of a routine come after its doc.
+        let shown = hover.split("\n\n---\n\n**Database effects**").next();
+        assert!(
+            shown.is_some_and(|shown| shown.ends_with(&format!("---\n\n{body}"))),
+            "`{name}`: the model says {body:?}, the hover says:\n{hover}"
+        );
+    }
+}
