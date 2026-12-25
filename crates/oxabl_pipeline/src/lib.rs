@@ -168,7 +168,7 @@ pub use lint::{
 };
 pub use navigate::{
     ArgumentKeyword, CallAt, Callee, CalleeParameter, DocBundle, DocEntry, DocEntryKind, DocMember,
-    DocMemberKind, Highlight, Hover, Link, Navigation, NavigationModel, SemanticKind,
+    DocMemberKind, Highlight, Hover, ItemDoc, Link, Navigation, NavigationModel, SemanticKind,
     SemanticModifiers, SemanticToken, SignatureHelp, SignatureInfo, Target, close_open_call,
     member_doc_entry, same_declarations,
 };

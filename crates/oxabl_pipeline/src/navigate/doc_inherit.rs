@@ -161,6 +161,7 @@ impl Navigation<'_, '_> {
             doc,
             places,
             from: Some(from),
+            deprecated: false,
         })
     }
 

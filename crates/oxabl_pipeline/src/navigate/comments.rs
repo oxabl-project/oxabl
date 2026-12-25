@@ -79,6 +79,9 @@ pub(super) struct Shown {
     pub places: Places,
     /// The type that the doc is taken from, when it is not the declaration's.
     pub from: Option<String>,
+    /// The doc is the declaration's own and says that it is deprecated, as do
+    /// those of the other declarations of the name.
+    pub deprecated: bool,
 }
 
 /// The docs of the declarations of one text, and each member of it that has
@@ -87,13 +90,15 @@ pub(super) struct Shown {
 struct Read {
     docs: Vec<Doc>,
     bare: Vec<Member>,
+    /// A declaration of the name has no doc of its own.
+    partial: bool,
 }
 
 impl Read {
     fn one(doc: Option<Doc>) -> Read {
         Read {
             docs: doc.into_iter().collect(),
-            bare: Vec::new(),
+            ..Read::default()
         }
     }
 
@@ -107,12 +112,29 @@ impl Read {
     ) {
         match reader.declaration(name) {
             Some(doc) => self.docs.push(doc),
-            None => self
-                .bare
-                .extend(statement.and_then(|statement| Member::of(text, statement))),
+            None => {
+                self.partial = true;
+                self.bare
+                    .extend(statement.and_then(|statement| Member::of(text, statement)));
+            }
         }
     }
 }
+/// `docs` as Markdown, each with the type that it is taken from.
+pub(super) fn markdown_of(docs: &[Shown]) -> Option<String> {
+    let shown: Vec<String> = docs
+        .iter()
+        .filter_map(|shown| {
+            let doc = doc_render::markdown(&shown.doc, &shown.places)?;
+            Some(match &shown.from {
+                Some(from) => doc_render::from_type(from, &doc),
+                None => doc,
+            })
+        })
+        .collect();
+    (!shown.is_empty()).then(|| shown.join("\n\n---\n\n"))
+}
+
 impl Navigation<'_, '_> {
     /// Add the doc comment of what `hover` is about. A comment is read here
     /// only, so a client that does not call this reads none.
@@ -128,21 +150,10 @@ impl Navigation<'_, '_> {
     /// The docs of `subject` as Markdown, one for each declaration that has
     /// one.
     pub(crate) fn doc_markdown_of(&self, subject: &DocSubject) -> Option<String> {
-        let docs = self.docs_of(subject);
-        let shown: Vec<String> = docs
-            .iter()
-            .filter_map(|shown| {
-                let doc = doc_render::markdown(&shown.doc, &shown.places)?;
-                Some(match &shown.from {
-                    Some(from) => doc_render::from_type(from, &doc),
-                    None => doc,
-                })
-            })
-            .collect();
-        (!shown.is_empty()).then(|| shown.join("\n\n---\n\n"))
+        markdown_of(&self.docs_of(subject))
     }
 
-    fn docs_of(&self, subject: &DocSubject) -> Vec<Shown> {
+    pub(super) fn docs_of(&self, subject: &DocSubject) -> Vec<Shown> {
         match subject {
             DocSubject::Local(name) => {
                 let name = Span {
@@ -212,6 +223,7 @@ impl Navigation<'_, '_> {
     /// doc, those that the members of them take from a supertype.
     fn shown(&self, read: Read, declaring: &Declaring<'_>) -> Vec<Shown> {
         if !read.docs.is_empty() {
+            let deprecated = !read.partial && read.docs.iter().all(|doc| doc.deprecated.is_some());
             return self
                 .placed(read.docs, declaring)
                 .into_iter()
@@ -219,6 +231,7 @@ impl Navigation<'_, '_> {
                     doc,
                     places,
                     from: None,
+                    deprecated,
                 })
                 .collect();
         }

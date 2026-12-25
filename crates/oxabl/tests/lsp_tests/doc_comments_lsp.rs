@@ -1,6 +1,7 @@
 //! Doc comments in `textDocument/hover` through the real `oxabl lsp`: which
 //! comment each kind of declaration shows, and how it is written.
 
+use crate::common::wait::until;
 use crate::session;
 
 use std::path::PathBuf;
@@ -754,4 +755,178 @@ fn a_member_takes_no_comment_that_is_not_of_its_base() {
             "{needle}: {hover}"
         );
     }
+}
+
+impl Workspace {
+    /// Replace the text of the open document `name`.
+    fn change(&mut self, name: &str, text: &str) {
+        self.session.send(json!({
+            "jsonrpc": "2.0", "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": file_uri(&self.root.join(name)), "version": 2},
+                "contentChanges": [{"text": text}],
+            },
+        }));
+    }
+
+    /// The completion item with the label `label` at the end of `text`, which
+    /// is what `name` holds now.
+    #[track_caller]
+    fn item(&mut self, name: &str, text: &str, label: &str) -> Value {
+        let line = text.matches('\n').count();
+        let character = text
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .encode_utf16()
+            .count();
+        let answer = self.session.request(
+            "textDocument/completion",
+            json!({
+                "textDocument": {"uri": file_uri(&self.root.join(name))},
+                "position": {"line": line, "character": character},
+            }),
+        );
+        answer["result"]["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["label"] == label))
+            .unwrap_or_else(|| panic!("no item `{label}` after {text:?}: {answer}"))
+            .clone()
+    }
+
+    /// Wait until the list after `text` holds `label`: the classes of the
+    /// workspace are listed in the background.
+    fn listed(&mut self, name: &str, text: &str, label: &str) {
+        let line = text.matches('\n').count();
+        let character = text
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .encode_utf16()
+            .count();
+        let uri = file_uri(&self.root.join(name));
+        until(&format!("`{label}` is listed"), || {
+            let answer = self.session.request(
+                "textDocument/completion",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": line, "character": character},
+                }),
+            );
+            answer["result"]["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["label"] == label))
+        });
+    }
+
+    /// The item as `completionItem/resolve` gives it back.
+    fn resolved(&mut self, name: &str, text: &str, label: &str) -> Value {
+        let item = self.item(name, text, label);
+        self.session.request("completionItem/resolve", item)["result"].clone()
+    }
+}
+
+const PICKS: &str = "/** Keeps the total. */\nDEFINE VARIABLE iTotal AS INTEGER NO-UNDO.\n\n\
+    /** @deprecated 3.0 Use Sum. */\nFUNCTION OldSum RETURNS INTEGER ():\n    \
+    RETURN 0.\nEND FUNCTION.\n\nDEFINE VARIABLE oShape AS app.Shape NO-UNDO.\n";
+
+const OLD: &str = "/** Kept for old callers.\n    @deprecated */\nCLASS app.Old:\n    \
+    @Deprecated.\n    METHOD PUBLIC VOID Gone():\n    END METHOD.\n\n    \
+    METHOD PUBLIC VOID Half(INPUT piA AS INTEGER):\n    END METHOD.\n\n    \
+    /** @deprecated */\n    METHOD PUBLIC VOID Half(INPUT pcA AS CHARACTER):\n    \
+    END METHOD.\nEND CLASS.\n";
+
+/// The completion cases: the text after [`PICKS`], the item and what its doc
+/// says.
+const RESOLVED: [(&str, &str, &str); 7] = [
+    ("iTot", "iTotal", "Keeps the total."),
+    ("iTotal = Old", "OldSum", "**Deprecated**. 3.0 Use Sum."),
+    ("oShape:Ar", "Area", "Gives the area."),
+    ("oShape:Si", "Sides", "How many sides it has."),
+    (
+        "DEFINE VARIABLE o AS app.Ol",
+        "app.Old",
+        "Kept for old callers.",
+    ),
+    (
+        "DEFINE VARIABLE o AS app.Old NO-UNDO.\no:Go",
+        "Gone",
+        "**Deprecated**",
+    ),
+    ("RUN util/hel", "util/helper.p", "Helps with the chores."),
+];
+
+fn picks(capabilities: Value) -> Workspace {
+    Workspace::with(
+        &[
+            ("picks.p", PICKS),
+            ("app/Shape.cls", SHAPE),
+            ("app/Old.cls", OLD),
+            ("util/helper.p", HELPER),
+        ],
+        capabilities,
+    )
+}
+
+#[test]
+fn a_resolved_item_shows_the_doc_and_the_list_shows_none() {
+    let mut ws = picks(json!({"textDocument": {"completion": {}}}));
+    ws.open("picks.p", PICKS);
+    for (typed, label, said) in RESOLVED {
+        let text = format!("{PICKS}{typed}");
+        ws.change("picks.p", &text);
+        ws.listed("picks.p", &text, label);
+        let item = ws.item("picks.p", &text, label);
+        assert!(!item.to_string().contains(said), "{label}: {item}");
+        assert_eq!(item.get("deprecated"), None, "{label}: {item}");
+        let resolved = ws.resolved("picks.p", &text, label);
+        let doc = resolved["documentation"]["value"].as_str().unwrap_or("");
+        assert!(doc.contains(said), "{label}: {resolved}");
+    }
+}
+
+#[test]
+fn a_resolved_item_says_that_it_is_deprecated() {
+    let tags = json!({"textDocument": {"completion": {"completionItem":
+        {"tagSupport": {"valueSet": [1]}}}}});
+    for (capabilities, key, mark) in [
+        (tags, "tags", json!([1])),
+        (
+            json!({"textDocument": {"completion": {}}}),
+            "deprecated",
+            json!(true),
+        ),
+    ] {
+        let mut ws = picks(capabilities);
+        ws.open("picks.p", PICKS);
+        for (typed, label, deprecated) in [
+            ("iTot", "iTotal", false),
+            ("iTotal = Old", "OldSum", true),
+            ("DEFINE VARIABLE o AS app.Ol", "app.Old", true),
+            ("DEFINE VARIABLE o AS app.Old NO-UNDO.\no:Go", "Gone", true),
+            // One overload is not deprecated.
+            ("DEFINE VARIABLE o AS app.Old NO-UNDO.\no:Ha", "Half", false),
+        ] {
+            let text = format!("{PICKS}{typed}");
+            ws.change("picks.p", &text);
+            ws.listed("picks.p", &text, label);
+            let resolved = ws.resolved("picks.p", &text, label);
+            let expected = deprecated.then_some(&mark);
+            assert_eq!(resolved.get(key), expected, "{label}: {resolved}");
+        }
+    }
+}
+
+#[test]
+fn a_resolved_item_of_a_plain_text_client_is_plain_text() {
+    let capabilities = json!({"textDocument": {"completion": {"completionItem":
+        {"documentationFormat": ["plaintext"]}}}});
+    let mut ws = picks(capabilities);
+    let text = format!("{PICKS}iTotal = Old");
+    ws.open("picks.p", &text);
+    let resolved = ws.resolved("picks.p", &text, "OldSum");
+    assert_eq!(resolved["documentation"]["kind"], "plaintext", "{resolved}");
+    let doc = resolved["documentation"]["value"].as_str().unwrap_or("");
+    assert!(doc.contains("Deprecated. 3.0 Use Sum."), "{doc}");
+    assert!(!doc.contains("```") && !doc.contains("**"), "{doc}");
 }

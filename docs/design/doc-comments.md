@@ -42,11 +42,17 @@ A use of a value of a user `ENUM` (`Color:Red`) has no hover, because navigation
 
 Built-in names keep what they have.
 
+## Completion
+
+The list holds no doc. `completionItem/resolve` adds the doc after the text that it has, for a symbol of the unit, a member of a workspace class, a workspace class and a program or include file. The doc is added in the daemon, so the browser bundle does not hold the reader. A client that does not list `markdown` in `completionItem.documentationFormat` gets plain text.
+
+A member with no doc of its own shows that of a supertype, as on hover ("Where a doc shows"). Such a doc does not mark the item as deprecated.
+
+An item is marked as deprecated on resolve only: a mark in the list would read a comment for each of up to 200 items, from as many files. The mark is the tag `Deprecated`, or the `deprecated` property for a client with no tag support. A name with more than one declaration is marked only when each of them is deprecated.
+
 ## Deprecation
 
 `@deprecated` and `@Deprecated` are read as `api-model.md` says.
-
-Completion marks an item as deprecated on resolve only. A mark in the list would read a comment for each candidate.
 
 A semantic token has the modifier `deprecated` on a use of a deprecated declaration. A file whose text does not have the word `deprecated`, in any case, has no deprecated declaration, so its comments are not read. The cost on a large file is measured before this stays.
 

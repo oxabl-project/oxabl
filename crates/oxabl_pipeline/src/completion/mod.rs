@@ -45,6 +45,7 @@ pub use databases::{REPLAYED, SPELLED};
 pub use handles::{STORED_AT, reference_documentation};
 pub use header::{ClassHeader, class_header};
 pub use listing_cache::{CachedListing, LISTING_TTL, ListingCache, MAX_LISTINGS};
+pub(crate) use members::member_kind;
 pub use members::{ClassMemo, MemoView, member_documentation};
 pub use oxabl_lexer::Token;
 pub use tokens::Prior;
@@ -266,6 +267,9 @@ pub enum ItemData {
     /// A member of a class of the workspace. Boxed, so the other items stay
     /// small.
     Member(Box<MemberData>),
+    /// A class, an interface or an enum, by its full name. Only an item of an
+    /// answer has it.
+    Class(Box<str>),
     /// The item adds a `USING` line when it is accepted. The answer moves the
     /// insertion to [`CompletionItem::additional_edits`]; resolve reads no
     /// data of it.
@@ -823,8 +827,10 @@ impl Engine<'_, '_, '_, '_> {
             items: ranked
                 .into_iter()
                 .map(|(sort_text, candidate)| {
+                    let class = class_data(candidate.kind, candidate.detail.as_deref());
                     let (data, insert, additional_edits) = match candidate.data {
-                        ItemData::Using(edit) => (ItemData::None, candidate.insert, vec![*edit]),
+                        ItemData::Using(edit) => (class, candidate.insert, vec![*edit]),
+                        ItemData::None => (class, candidate.insert, Vec::new()),
                         ItemData::Spelled { table, symbol } => {
                             let id = oxabl_schema::TableId::new(table);
                             let insert = self.speller().write(self.schema(), id).to_string();
@@ -852,6 +858,15 @@ impl Engine<'_, '_, '_, '_> {
             word_end: self.found.word_end,
             cursor,
         }
+    }
+}
+
+/// The data of an item of a class, whose detail is the full name of it.
+fn class_data(kind: ItemKind, detail: Option<&str>) -> ItemData {
+    let named = matches!(kind, ItemKind::Class | ItemKind::Interface | ItemKind::Enum);
+    match detail.filter(|name| named && !name.contains(' ')) {
+        Some(name) => ItemData::Class(name.into()),
+        None => ItemData::None,
     }
 }
 

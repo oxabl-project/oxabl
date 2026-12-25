@@ -1231,18 +1231,22 @@ set, `detail`. It never changes the label, the inserted text or the edits.
 | A built-in class member | Each overload of its name in the class and the link to the class page (`handle-completion.md`) |
 | A handle attribute or method | The summary, data type or return type, access, syntax, the handle types that have it, and the link (`handle-completion.md`) |
 | A keyword or built-in function | The title and the link of `keyword_docs.rs`, as hover |
+| A workspace class, interface or enum | Its doc comment |
 | A program or include file | Its path relative to its include path entry |
+
+A symbol, a workspace class or member and a program or include file also show their doc comment, after the text of the table (`doc-comments.md`, "Completion").
 
 `data` names what resolve reads: `{ "doc": n }` for a keyword or built-in
 function, `{ "base", "symbol" }` for a symbol of the unit,
 `{ "base", "table" }` and `{ "base", "table", "field" }` for the schema of the
 base, `{ "base", "class", "kind", "member" }` for a member of a workspace
-class (the declaring class, and a code for the kind of member), and
-`{ "path", "entry" }` for a program or include file. A table id
+class (the declaring class, and a code for the kind of member),
+`{ "base", "type" }` for a workspace class by its full name, and
+`{ "base", "path", "entry" }` for a program or include file. A list that needs no analysis names the newest base of the document, if there is one. A table id
 is valid only in the schema it came from, so a table or field resolves
 against the schema of its base. When the base is no longer kept, a symbol,
-table or field item resolves with no documentation. A keyword and a path do
-not need the base.
+table, field or class item resolves with no documentation. A keyword does not
+need the base, and a path then shows only its path.
 
 ## Snippets and completion in one list
 
@@ -1442,7 +1446,6 @@ in the background. The release numbers of the table above need a manual run of
   them signatures. Signature help reads `SurfaceMember::signatures`.
 - **One-line descriptions (#473)** fill `MemberDoc::summary` and the keyword
   documentation of resolve.
-- **Doc comments (#450)** can add the comment of a declaration to resolve.
 - The methods of events (`Subscribe`): `null`. The attributes and methods
   of handles, widgets, buffers and system handles are in
   `handle-completion.md`.
