@@ -1,0 +1,53 @@
+# Doc comments in the editor
+
+The editor shows the doc comments that `oxabl doc --json` reads. `api-model.md`, "Doc comments", says which comment belongs to which declaration and how its tags and links are read. This page says what the editor adds. There is one reader and one set of rules.
+
+## The reader
+
+The reader stays in `oxabl_apimodel`, and `oxabl_pipeline` depends on that crate. There is no cycle: `oxabl_apimodel` must not depend on `oxabl_pipeline` (`cargo xtask ci check`), and the umbrella crate already depends on both.
+
+`oxabl_apimodel` has one public reader of the doc of one declaration. It takes a text, its tokens, its tree and the origin of its bytes (which file holds an offset, and whether a preprocessor directive stands between two offsets). The model builder and the editor call the same functions.
+
+## When a comment is read
+
+A comment is read on a request, for one declaration at a time. `check` reads no comment for a feature of this page, and the facts of a file keep no comment.
+
+A declaration of the open unit is read from the tokens and the tree that the unit already has, so no comment of a revision is lexed again. A declaration of another file is read from that file as the model reads it: as written, or expanded when it has a preprocessor reference. An open, unsaved buffer counts, because the reader takes the file system of the request.
+
+## The browser
+
+`Navigation::hover` adds no doc. The daemon asks for the doc with a call of its own and adds it, as it adds database effects. `oxabl_wasm` does not make that call, so the linker drops the reader and the bundle does not grow. The browser playground shows no doc.
+
+## Rendering
+
+The body of a doc is Markdown that anyone could have written. The editor does not pass it on: it parses it and writes it again from the parts that it allows (paragraphs, headings, lists, emphasis, code). All other text is escaped, so no raw HTML and no link of the comment reaches the client. A client that takes only plain text gets plain text.
+
+The order is: deprecation, body, parameters, return value, throws, see also. A doc shows at most 6000 characters of the comment. A longer doc ends with "The comment is cut here." A comment of more than 64 KiB is not read, and the editor says so.
+
+A link `[Name]` or `{@link name}` is a link to a `file:` place only when the rules of `api-model.md`, "Links and findings", give it a target. Else it is text.
+
+## Where a doc shows
+
+| Request | Doc |
+| --- | --- |
+| Hover | Of a declaration and of each use, after the text that hover has. A `RUN` with a literal name shows the header of the program. |
+| `completionItem/resolve` | Of the item. The list request reads no comment. |
+| Signature help | Of the routine and of each parameter. |
+
+A method or property with no doc of its own that overrides a member of a base class, or implements a member of an interface, shows the doc of the nearest such member and names its type. A member with a doc of its own shows only that.
+
+Built-in names keep what they have.
+
+## Deprecation
+
+`@deprecated` and `@Deprecated` are read as `api-model.md` says.
+
+Completion marks an item as deprecated on resolve only. A mark in the list would read a comment for each candidate.
+
+A semantic token has the modifier `deprecated` on a use of a deprecated declaration. A file whose text does not have the word `deprecated`, in any case, has no deprecated declaration, so its comments are not read. The cost on a large file is measured before this stays.
+
+The lint rule `deprecated-use` reports a use of a deprecated declaration, with the diagnostic tag `Deprecated`, the message and `since`. It is off by default and in no group that is on by default, so a run that does not name it does no work for it. A use inside the class that declares the name, or inside a declaration that is itself deprecated, is no finding. The rule needs other files, so it runs where the pipeline has the file system.
+
+## Not part of this
+
+A docs site, new tags, and a writer of missing comments.
