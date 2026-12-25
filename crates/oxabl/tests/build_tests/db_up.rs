@@ -425,6 +425,102 @@ fn a_link_inside_the_directory_is_removed_and_its_target_stays() {
 }
 
 #[test]
+fn a_marker_that_is_no_file_does_not_make_the_directory_ours() {
+    let workspace = workspace(&[("a.df", BASE)]);
+    workspace.write(".oxabl/build/db/default/oxabl-db.unfinished/notes", "kept");
+
+    for args in [&["down"][..], &["up"], &["up", "--replace"]] {
+        expect(&workspace, args, 2);
+    }
+    expect(&workspace, &["down", "--all"], 0);
+
+    let marker = named(&workspace, "default").join("oxabl-db.unfinished");
+    assert!(marker.join("notes").exists());
+}
+
+#[test]
+fn a_record_that_cannot_be_trusted_keeps_the_directory() {
+    let workspace = workspace(&[("a.df", BASE)]);
+    expect(&workspace, &["up"], 0);
+    let dir = named(&workspace, "default");
+    let path = dir.join("oxabl-db.json");
+    let good = fs::read_to_string(&path).unwrap();
+    let mut other_format = record(&dir);
+    other_format["format"] = json!(2);
+    let mut no_database = record(&dir);
+    no_database["databases"] = json!([]);
+    // JSON takes the spaces, so only the limit refuses this one.
+    let too_long = format!("{good}{}", " ".repeat(1 << 20));
+
+    for bad in [
+        other_format.to_string(),
+        no_database.to_string(),
+        too_long,
+        good[..good.len() / 2].to_string(),
+    ] {
+        fs::write(&path, bad).unwrap();
+        for args in [&["down"][..], &["up"], &["up", "--replace"]] {
+            expect(&workspace, args, 2);
+        }
+        assert!(dir.join("db.db").exists());
+    }
+
+    workspace.write("elsewhere.json", &good);
+    fs::remove_file(&path).unwrap();
+    symlink(workspace.path("elsewhere.json"), &path).unwrap();
+    expect(&workspace, &["down"], 2);
+    assert!(dir.join("db.db").exists());
+}
+
+#[test]
+fn an_interrupted_removal_is_not_a_finished_database() {
+    let workspace = workspace(&[("a.df", BASE)]);
+    expect(&workspace, &["up"], 0);
+    let dir = named(&workspace, "default");
+    // The state that a `down` leaves that was killed before the record went.
+    fs::write(dir.join("oxabl-db.unfinished"), "").unwrap();
+    let before = loads(&workspace);
+
+    let listed = expect(&workspace, &["list"], 0);
+    expect(&workspace, &["up"], 0);
+
+    assert!(listed.out.contains("not finished"), "{}", listed.out);
+    assert_eq!(loads(&workspace), before + 1);
+    assert!(!dir.join("oxabl-db.unfinished").exists());
+}
+
+#[test]
+fn a_directory_inside_the_database_directory_is_removed_with_it() {
+    let workspace = workspace(&[("a.df", BASE)]);
+    expect(&workspace, &["up"], 0);
+    workspace.write(".oxabl/build/db/default/extents/one.d1", "");
+
+    expect(&workspace, &["down"], 0);
+
+    assert!(!named(&workspace, "default").exists());
+}
+
+#[test]
+fn a_scratch_table_with_one_of_its_two_commands_is_refused() {
+    for missing in ["create = ", "command = "] {
+        let workspace = workspace(&[("a.df", BASE)]);
+        let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+        let (before, scratch) = config.split_once("[build.scratch]").unwrap();
+        let kept: Vec<&str> = scratch
+            .lines()
+            .filter(|line| !line.starts_with(missing))
+            .collect();
+        let config = format!("{before}[build.scratch]{}\n", kept.join("\n"));
+        workspace.write("oxabl.toml", &config);
+
+        let up = expect(&workspace, &["up"], 2);
+
+        assert!(up.err.contains("[build.scratch]"), "{}", up.err);
+        assert!(!named(&workspace, "default").exists());
+    }
+}
+
+#[test]
 fn a_record_that_names_another_path_is_not_removed() {
     let workspace = workspace(&[("a.df", BASE)]);
     expect(&workspace, &["up", "one"], 0);
