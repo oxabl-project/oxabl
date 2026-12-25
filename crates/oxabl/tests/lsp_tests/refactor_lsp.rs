@@ -16,6 +16,7 @@ struct Project {
     dir: tempfile::TempDir,
     session: Session,
     opened: u32,
+    extension: &'static str,
 }
 
 /// What one request on one fixture produced.
@@ -30,19 +31,36 @@ struct Answer {
 
 impl Project {
     fn new() -> Project {
+        Project::with("", &[])
+    }
+
+    /// A project with `config` after the common lines of `oxabl.toml`, and
+    /// with `files`.
+    fn with(config: &str, files: &[(&str, &str)]) -> Project {
         let dir = tempfile::tempdir().unwrap();
-        let config = "[workspace]\nname = \"r\"\n[workspace.sources]\ninclude_paths = [\".\"]\n";
+        let config = format!(
+            "[workspace]\nname = \"r\"\n[workspace.sources]\ninclude_paths = [\".\"]\n{config}"
+        );
         std::fs::write(dir.path().join("oxabl.toml"), config).unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
         std::fs::write(dir.path().join("one.i"), "1").unwrap();
         std::fs::write(dir.path().join("uses.i"), "x = y.\n").unwrap();
-        let capabilities = json!({"textDocument": {"codeAction": {"codeActionLiteralSupport": {
-            "codeActionKind": {"valueSet": ["refactor"]}
-        }}}});
+        let capabilities = json!({"textDocument": {
+            "publishDiagnostics": {},
+            "codeAction": {"codeActionLiteralSupport": {
+                "codeActionKind": {"valueSet": ["refactor"]}
+            }}
+        }});
         let session = Session::start_with(dir.path(), capabilities);
         Project {
             dir,
             session,
             opened: 0,
+            extension: "p",
         }
     }
 
@@ -52,7 +70,8 @@ impl Project {
         let to = marked.find('»').map_or(from, |at| at - '«'.len_utf8());
         let text = marked.replace(['«', '»'], "");
         self.opened += 1;
-        let path = self.dir.path().join(format!("case{}.p", self.opened));
+        let name = format!("case{}.{}", self.opened, self.extension);
+        let path = self.dir.path().join(name);
         self.session.open(&path, &text);
         let context = json!({"diagnostics": [], "only": [kind], "triggerKind": 1});
         let range = json!({"start": position(&text, from), "end": position(&text, to)});
@@ -196,6 +215,17 @@ macro_rules! function {
             "END FUNCTION.\n",
             $($rest),+
         ))
+    };
+}
+
+/// An array, an object and a function, for the arguments of calls.
+macro_rules! calls {
+    ($($rest:literal),+) => {
+        function!(
+            "DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n",
+            "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n",
+            $($rest),+
+        )
     };
 }
 
@@ -486,6 +516,235 @@ fn an_automatic_request_with_no_kind_gets_no_refactoring() {
     assert_eq!(kinds(&project.request(&path, range, parent).0), 1);
 }
 
+/// A quick fix that waits for the class listing gives the providers the
+/// session's inputs on an automatic request too.
+#[test]
+fn an_automatic_request_on_a_fix_that_waits_gets_no_refactoring() {
+    let helper = "CLASS app.util.Helper:\nEND CLASS.\n";
+    let mut project = Project::with("", &[("app/util/Helper.cls", helper)]);
+    let text = vars!(
+        "DEFINE VARIABLE v AS INTEGER NO-UNDO.\n",
+        "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n",
+        "v = 1.\n",
+        "x = v.\n",
+        "o = NEW Helper().\n"
+    );
+    let path = project.dir.path().join("waits.p");
+    project.session.open(&path, text);
+    let published = project
+        .session
+        .wait_for(|m| m["method"] == "textDocument/publishDiagnostics");
+    assert_ne!(published["params"]["diagnostics"], json!([]));
+    let line = text.matches('\n').count() - 2;
+    let range = json!({
+        "start": {"line": line, "character": 4}, "end": {"line": line + 1, "character": 16}
+    });
+    let mut kinds = |trigger: u8| {
+        let context = json!({"diagnostics": [], "triggerKind": trigger});
+        let (actions, _) = project.request(&path, range.clone(), context);
+        actions
+            .iter()
+            .filter_map(|a| a["kind"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    assert!(kinds(1).iter().any(|k| k == INLINE));
+    let automatic = kinds(2);
+    assert!(automatic.iter().any(|k| k == "quickfix"), "{automatic:?}");
+    assert!(!automatic.iter().any(|k| k == INLINE), "{automatic:?}");
+}
+
+#[test]
+fn an_include_file_gets_no_refactoring() {
+    let mut project = Project::new();
+    let text = vars!("x = «a + 1».\n");
+    assert!(project.ask(text, EXTRACT).edited.is_some());
+    project.extension = "i";
+    let answer = project.ask(text, EXTRACT);
+    assert_eq!(answer.edited, None);
+    assert_eq!(answer.notes, "");
+}
+
+#[test]
+fn an_include_that_cannot_be_read_refuses() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[(
+            vars!("{missing.i}\nx = «a + 1».\n"),
+            "an include of the file cannot be read",
+        )],
+    );
+}
+
+#[test]
+fn a_statement_with_text_of_an_include_is_not_edited() {
+    let mut project = Project::new();
+    project.refuses(
+        INLINE,
+        &[(
+            // A read before the last one.
+            vars!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = 1.\nx = v + {one.i}.\nx = «v.\n"),
+            "include or of the preprocessor",
+        )],
+    );
+}
+
+#[test]
+fn a_compound_assignment_is_not_a_plain_value() {
+    let mut project = Project::new();
+    project.refuses(EXTRACT, &[(vars!("x += «a + 1».\n"), "plain `=`")]);
+    project.refuses(
+        INLINE,
+        &[(
+            vars!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv += 1.\nx = «v.\n"),
+            "plain `=`",
+        )],
+    );
+}
+
+#[test]
+fn the_condition_of_can_find_is_not_moved() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[(
+            vars!(
+                "DEFINE TEMP-TABLE tt FIELD n AS INTEGER.\n",
+                "IF CAN-FIND(FIRST tt WHERE tt.n = «a + 1») THEN.\n"
+            ),
+            "inside `CAN-FIND`",
+        )],
+    );
+}
+
+#[test]
+fn what_the_assignment_writes_to_has_no_call_that_the_value_could_change() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[
+            (
+                calls!("n[f(1)] = «a + 1».\n"),
+                "what the assignment writes to has a call",
+            ),
+            (
+                calls!("n[a] = «f(1)».\n"),
+                "can change what the assignment writes to",
+            ),
+        ],
+    );
+    project.allows(
+        EXTRACT,
+        &[(
+            calls!("n[a] = «a + 1».\n"),
+            calls!(
+                "DEFINE VARIABLE newVariable AS INT64 NO-UNDO.\n",
+                "newVariable = a + 1.\n",
+                "n[a] = newVariable.\n"
+            ),
+        )],
+    );
+}
+
+#[test]
+fn a_field_of_the_schema_keeps_its_case_and_can_raise() {
+    let schema = "ADD TABLE \"item\"\n  AREA \"Data\"\n\n\
+                  ADD FIELD \"num\" OF \"item\" AS integer\n  ORDER 5\n\n\
+                  ADD FIELD \"code\" OF \"item\" AS character\n  FORMAT \"x(8)\"\n  \
+                  CASE-SENSITIVE\n  ORDER 10\n\n\
+                  ADD FIELD \"newVariable\" OF \"item\" AS integer\n  ORDER 20\n";
+    let config = "[workspace.schema]\nfiles = [\"db.df\"]\n";
+    let mut project = Project::with(config, &[("db.df", schema)]);
+    project.refuses(
+        EXTRACT,
+        &[
+            (
+                thrown!(vars!("FIND FIRST item.\nc = «item.code».\n")),
+                "case-sensitive",
+            ),
+            // A `LIKE` variable has no type, so its case is never lost.
+            (
+                thrown!(vars!(
+                    "DEFINE VARIABLE s LIKE item.code NO-UNDO.\n",
+                    "c = «s».\n"
+                )),
+                "does not know a type",
+            ),
+            (
+                vars!("FIND FIRST item.\nx = «item.num».\n"),
+                "can raise an error",
+            ),
+        ],
+    );
+    let read = thrown!(vars!("FIND FIRST item.\nx = «item.num».\n"));
+    assert!(project.ask(read, EXTRACT).edited.is_some());
+    // A field has the first name, so the variable gets the next one.
+    project.allows(
+        EXTRACT,
+        &[(
+            vars!("c = «c».\n"),
+            vars!(
+                "DEFINE VARIABLE newVariable2 AS CHARACTER NO-UNDO.\n",
+                "newVariable2 = c.\n",
+                "c = newVariable2.\n"
+            ),
+        )],
+    );
+}
+
+#[test]
+fn a_value_that_reads_a_longchar_is_not_copied() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[(
+            thrown!(vars!(
+                "DEFINE VARIABLE l AS LONGCHAR NO-UNDO.\n",
+                "FUNCTION g RETURNS CHARACTER (INPUT p AS LONGCHAR):\n",
+                "    RETURN \"\".\n",
+                "END FUNCTION.\n",
+                "c = «g(l)».\n"
+            )),
+            "reads a `LONGCHAR`",
+        )],
+    );
+}
+
+/// `ACCUM` names an expression of an `ACCUMULATE` by its text.
+#[test]
+fn a_statement_that_reads_an_accumulated_value_is_left_alone() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[(
+            thrown!(vars!(
+                "DEFINE TEMP-TABLE tt FIELD n AS INTEGER.\n",
+                "FOR EACH tt:\n    ACCUMULATE d + 1.5 (TOTAL).\nEND.\n",
+                "d = ACCUM TOTAL («d + 1.5»).\n"
+            )),
+            "accumulated",
+        )],
+    );
+}
+
+/// The edit is analysed: here the value makes a condition that is never true.
+#[test]
+fn an_edit_with_a_new_finding_is_not_offered() {
+    let mut project = Project::with("[workspace.lint]\nenable = [\"strict.access\"]\n", &[]);
+    macro_rules! condition {
+        ($value:literal) => {
+            vars!(
+                "DEFINE VARIABLE v AS LOGICAL NO-UNDO.\n",
+                "v = ",
+                $value,
+                ".\nIF «v THEN b = TRUE.\n"
+            )
+        };
+    }
+    project.refuses(INLINE, &[(condition!("FALSE"), "a new finding")]);
+    assert!(project.ask(condition!("TRUE"), INLINE).edited.is_some());
+}
+
 #[test]
 fn inline_puts_the_value_at_each_read_and_removes_the_variable() {
     let mut project = Project::new();
@@ -566,6 +825,13 @@ fn inline_refuses_a_value_that_could_differ_at_a_read() {
             (
                 function!(
                     "DEFINE VARIABLE v AS INTEGER NO-UNDO.\n",
+                    "v = a.\nx = f(1).\nx = «v.\n"
+                ),
+                "between",
+            ),
+            (
+                function!(
+                    "DEFINE VARIABLE v AS INTEGER NO-UNDO.\n",
                     "v = f(1).\nb = TRUE.\nx = «v.\n"
                 ),
                 "between",
@@ -620,6 +886,18 @@ fn inline_refuses_a_variable_that_other_code_or_text_reaches() {
                 "shared",
             ),
             (
+                vars!("DEFINE SHARED VARIABLE v AS INTEGER NO-UNDO.\nv = 1.\nx = «v.\n"),
+                "shared",
+            ),
+            (
+                vars!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = 1. b = TRUE.\nx = «v.\n"),
+                "a comment or other code",
+            ),
+            (
+                vars!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = a /* a */ .\nx = «v.\n"),
+                "a comment or other code",
+            ),
+            (
                 vars!("DEFINE VARIABLE v LIKE a NO-UNDO.\nv = 1.\nx = «v.\n"),
                 "`LIKE`",
             ),
@@ -644,17 +922,6 @@ fn inline_refuses_a_variable_that_other_code_or_text_reaches() {
             "not a local variable",
         )],
     );
-}
-
-/// An array, an object and a function, for the arguments of calls.
-macro_rules! calls {
-    ($($rest:literal),+) => {
-        function!(
-            "DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n",
-            "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n",
-            $($rest),+
-        )
-    };
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use oxabl_ast::{ExprId, ExpressionKind, StatementKind, StmtId, TypeSource};
 use oxabl_lexer::{Kind, Token};
-use oxabl_semantic::{ScopeKind, SymbolId, SymbolKind};
+use oxabl_semantic::{SymbolId, SymbolKind};
 
 use super::extract::{overload_free, unwrapped};
 use super::place::{can_raise, is_call_free, movable, operands, raise_safe};
@@ -105,11 +105,6 @@ fn variable_at(unit: &Unit<'_>, cursor: usize) -> Option<Variable> {
 
 /// The type of the declaration, when it is a plain local variable.
 fn plain_declaration(unit: &Unit<'_>, variable: &Variable) -> Result<&'static str, Stop> {
-    let scope = unit.semantic.symbols.get(variable.symbol).declared_in;
-    let member = matches!(
-        unit.semantic.scope_tree.get(scope).kind(),
-        ScopeKind::Class | ScopeKind::Interface
-    );
     let statement = unit.program.pools.stmt(variable.declaration);
     let StatementKind::VariableDeclaration {
         type_source: TypeSource::Explicit(_),
@@ -127,7 +122,8 @@ fn plain_declaration(unit: &Unit<'_>, variable: &Variable) -> Result<&'static st
             "the variable is shared, a class member, an array or declared with `LIKE`",
         ));
     };
-    if member || unit.block(variable.declaration).is_none() {
+    // A class member is not in a block either.
+    if unit.block(variable.declaration).is_none() {
         return Err(refused("the variable is not a local variable"));
     }
     let converts = |t: &Token| {

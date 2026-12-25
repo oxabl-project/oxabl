@@ -172,7 +172,7 @@ fn case_sensitive(unit: &Unit<'_>, expr: ExprId) -> bool {
     let marked = schema
         .tables()
         .any(|(_, table)| table.fields.iter().any(|field| field.case_sensitive));
-    marked && (unit.tokens.iter().any(|t| t.kind == Kind::Like) || reads_field(unit, expr))
+    marked && reads_field(unit, expr)
 }
 
 /// Whether the value of `expr` reads a field of a buffer.

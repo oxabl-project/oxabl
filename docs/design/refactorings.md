@@ -55,7 +55,7 @@ The type of the variable is the type that the semantic pass gives. No type, an a
 | --- | --- | --- |
 | `INTEGER` arithmetic | Declared `INT64`; refused anywhere in an argument of a method, `NEW`, `RUN` or a call that is not of a `FUNCTION`, except in the index of an element | The arithmetic can be wider than `INTEGER`; a different static type can select another overload |
 | `DECIMAL` | Allowed for a literal, a name or a field, and for `+`, `-` and unary minus of these. `*`, `/` and a function result are refused | A `DECIMAL` variable keeps 10 decimal places |
-| `CHARACTER` | Refused when the file or the schema declares a case-sensitive value that can reach it. `+` is allowed only when the statement stores the result, joined with other text or not, in a `CHARACTER`. A `SHARED` variable, or a field in a file with `SHARED`, is refused | A new variable compares without case; the result of `+` can be longer than a `CHARACTER` value holds; another file declares what a `SHARED` name is |
+| `CHARACTER` | Refused when the file or the schema declares a case-sensitive value that can reach it, and when the value reads a `LONGCHAR` or `CLOB`. `+` is allowed only when the statement stores the result, joined with other text or not, in a `CHARACTER`. A `SHARED` variable, or a field in a file with `SHARED`, is refused | A new variable compares without case; the result of `+` can be longer than a `CHARACTER` value holds; another file declares what a `SHARED` name is |
 | `LOGICAL`, `DATE`, `DATETIME`, `DATETIME-TZ`, `INT64`, `ROWID`, `RECID` | Declared as is | |
 
 ## Extract variable
@@ -73,6 +73,8 @@ x = newVariable.
 The declaration goes directly before the statement, not in a declaration block: one rule, no search for a block, and the value is next to its use. The keywords follow `[format] keyword_case`. The name is `newVariable`, then `newVariable2` and so on: the first that the file does not write and that no field of the schema has.
 
 LSP has no standard way for a code action to start a rename, so the person starts it.
+
+A statement that holds `ACCUM` or `ACCUMULATE` gets no extract: `ACCUM` names an expression of an `ACCUMULATE` by its text.
 
 ## Inline variable
 
