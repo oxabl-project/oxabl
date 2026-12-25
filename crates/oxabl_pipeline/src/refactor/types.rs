@@ -2,9 +2,9 @@
 
 use oxabl_ast::{ExprId, ExpressionKind, Literal, StatementKind, StmtId};
 use oxabl_lexer::Kind;
-use oxabl_semantic::{PrimitiveTy, ResolvedType, SymbolKind};
+use oxabl_semantic::{PrimitiveTy, ResolvedType, SymbolFlags, SymbolKind};
 
-use super::place::operands;
+use super::place::{operands, path};
 use super::unit::Unit;
 use super::{Stop, refused};
 
@@ -24,15 +24,15 @@ fn primitive(unit: &Unit<'_>, expr: ExprId) -> Option<PrimitiveTy> {
     }
 }
 
-/// The type of a variable that holds the value of `expr`, which the statements
-/// `used_in` read.
+/// The type of a variable that holds the value of `expr`, which is read at
+/// each place of `used_in`: a statement and the expression there.
 pub(super) fn declared_type(
     unit: &Unit<'_>,
     expr: ExprId,
-    used_in: &[StmtId],
+    used_in: &[(StmtId, ExprId)],
 ) -> Result<Declared, Stop> {
     use PrimitiveTy as T;
-    let Some(ty) = primitive(unit, expr) else {
+    let Some(ty) = primitive(unit, expr).filter(|_| whole_type(unit, expr)) else {
         return Err(refused(
             "oxabl does not know a type for the value that a variable can hold",
         ));
@@ -66,6 +66,23 @@ pub(super) fn declared_type(
         }
     };
     Ok(Declared { name, arithmetic })
+}
+
+/// Whether each part that gives `expr` its type has one. The pass types an
+/// operator or `IF` from the operand that it knows.
+fn whole_type(unit: &Unit<'_>, expr: ExprId) -> bool {
+    use ExpressionKind as E;
+    let known = |e| primitive(unit, e).is_some() && whole_type(unit, e);
+    match &unit.program.pools.expr(expr).kind {
+        E::Add(a, b) | E::Minus(a, b) | E::Multiply(a, b) | E::Divide(a, b) | E::Modulo(a, b) => {
+            known(*a) && known(*b)
+        }
+        E::Negate(a) => known(*a),
+        E::IfThenElse(_, a, b) => {
+            known(*a) && known(*b) && primitive(unit, *a) == primitive(unit, *b)
+        }
+        _ => true,
+    }
 }
 
 fn is_leaf(unit: &Unit<'_>, expr: ExprId) -> bool {
@@ -106,7 +123,12 @@ fn keeps_ten_places(unit: &Unit<'_>, expr: ExprId) -> bool {
     }
 }
 
-fn character(unit: &Unit<'_>, expr: ExprId, used_in: &[StmtId]) -> Result<(), Stop> {
+fn character(unit: &Unit<'_>, expr: ExprId, used_in: &[(StmtId, ExprId)]) -> Result<(), Stop> {
+    if reads_shared(unit, expr) {
+        return Err(refused(
+            "the value reads a `SHARED` name, which another file can declare case-sensitive",
+        ));
+    }
     if case_sensitive(unit, expr) {
         return Err(refused(
             "the file or the schema declares a case-sensitive value, and a new variable compares \
@@ -126,7 +148,8 @@ fn character(unit: &Unit<'_>, expr: ExprId, used_in: &[StmtId]) -> Result<(), St
     if long {
         return Err(refused("the value reads a `LONGCHAR`"));
     }
-    if joins && !used_in.iter().all(|&stmt| assigns_character(unit, stmt)) {
+    let stored = |&(stmt, at): &(StmtId, ExprId)| assigns_character(unit, stmt, at);
+    if joins && !used_in.iter().all(stored) {
         return Err(refused(
             "the result of `+` can be longer than a `CHARACTER` variable holds, and the statement \
              does not assign it to a `CHARACTER`",
@@ -166,15 +189,40 @@ pub(super) fn reads_field(unit: &Unit<'_>, expr: ExprId) -> bool {
             .any(|child| reads_field(unit, child))
 }
 
-fn assigns_character(unit: &Unit<'_>, stmt: StmtId) -> bool {
+fn reads_shared(unit: &Unit<'_>, expr: ExprId) -> bool {
+    let shared = unit.symbol_of(expr).is_some_and(|s| {
+        unit.semantic
+            .symbols
+            .get(s)
+            .flags
+            .contains(SymbolFlags::SHARED)
+    });
+    shared
+        || (reads_field(unit, expr) && unit.tokens.iter().any(|t| t.kind == Kind::Shared))
+        || operands(unit, expr)
+            .into_iter()
+            .any(|child| reads_shared(unit, child))
+}
+
+/// Whether `stmt` assigns the text at `at`, joined with other text or not, to a
+/// `CHARACTER`.
+fn assigns_character(unit: &Unit<'_>, stmt: StmtId, at: ExprId) -> bool {
     let pools = &unit.program.pools;
-    let target = match &pools.stmt(stmt).kind {
-        StatementKind::Assignment { target, .. } => Some(*target),
+    let pair = match &pools.stmt(stmt).kind {
+        StatementKind::Assignment { target, value } => Some((*target, *value)),
         StatementKind::Assign { assignments } => match pools.assigns(*assignments) {
-            [pair] => Some(pair.target),
+            [pair] => Some((pair.target, pair.value)),
             _ => None,
         },
         _ => None,
     };
-    target.is_some_and(|t| primitive(unit, t) == Some(PrimitiveTy::Character))
+    pair.is_some_and(|(target, value)| {
+        let joined = path(unit, value, at).is_some_and(|path| {
+            path.iter()
+                .rev()
+                .skip(1)
+                .all(|&e| matches!(pools.expr(e).kind, ExpressionKind::Add(..)))
+        });
+        joined && primitive(unit, target) == Some(PrimitiveTy::Character)
+    })
 }

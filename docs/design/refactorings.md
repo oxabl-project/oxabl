@@ -40,9 +40,11 @@ Extract moves an expression to the line before its statement. Inline moves the v
 | Not below `AND`, `OR`, a branch of `IF ... THEN ... ELSE`, or `CAN-FIND` | oxabl does not assume that ABL evaluates these |
 | No call, method call, attribute, `NEW` or `CAN-FIND` in any other part of the statement | It can change a value that the moved expression reads. oxabl assumes no evaluation order, so a part after the expression counts too |
 | If the moved expression has a call: each other part is a literal, and an assignment target is a plain variable | The call can change what another part reads, or which record a target names |
-| A bare name or field is not moved into or out of the argument of a call | The parameter can be `OUTPUT`, or the argument can be a name and not a value |
+| A bare name or field is not moved into or out of the argument of a call, and neither is an element or an attribute that is the whole argument | The parameter can be `OUTPUT`, or the argument can be a name and not a value |
 
 A call is each function call, built-in or not.
+
+The type that the semantic pass gives to an operator or to `IF` can come from one operand. Each operand of arithmetic and each branch of `IF` must have a type, and the two branches the same type.
 
 ## Types
 
@@ -50,9 +52,9 @@ The type of the variable is the type that the semantic pass gives. No type, an a
 
 | Type | Rule | Reason |
 | --- | --- | --- |
-| `INTEGER` arithmetic | Declared `INT64`; refused as the direct argument of a method, `NEW` or `RUN` | The arithmetic can be wider than `INTEGER`; a different static type can select another overload |
+| `INTEGER` arithmetic | Declared `INT64`; refused anywhere in an argument of a method, `NEW`, `RUN` or a call that is not of a `FUNCTION`, except in the index of an element | The arithmetic can be wider than `INTEGER`; a different static type can select another overload |
 | `DECIMAL` | Allowed for a literal, a name or a field, and for `+`, `-` and unary minus of these. `*`, `/` and a function result are refused | A `DECIMAL` variable keeps 10 decimal places |
-| `CHARACTER` | Refused when the file or the schema declares a case-sensitive value that can reach it. `+` is allowed only when the whole statement assigns to a `CHARACTER` target | A new variable compares without case; the result of `+` can be longer than a `CHARACTER` value holds |
+| `CHARACTER` | Refused when the file or the schema declares a case-sensitive value that can reach it. `+` is allowed only when the statement stores the result, joined with other text or not, in a `CHARACTER`. A `SHARED` variable, or a field in a file with `SHARED`, is refused | A new variable compares without case; the result of `+` can be longer than a `CHARACTER` value holds; another file declares what a `SHARED` name is |
 | `LOGICAL`, `DATE`, `DATETIME`, `DATETIME-TZ`, `INT64`, `ROWID`, `RECID` | Declared as is | |
 
 ## Extract variable
@@ -82,6 +84,9 @@ The cursor is on a local variable or in its declaration.
 | One assignment, of the whole variable, and each read in a later statement of the same block | Each path to a read passes the assignment |
 | The type of the value is the type of the variable, by the table above | Else the assignment converts the value |
 | Between the assignment and the last read: only declarations and assignments of call-free values to other variables that the value does not read | Nothing else can be shown to keep the value |
+| No declaration between them has a name that the value writes | A new name can change what the value means |
+| No `&IF` around a read or between the assignment and a read | The other branch is not analysed |
+| The overload rule of the table "Types" holds at each read | A value has a static type of its own, which can differ from the type of the variable |
 | A value with a call or a field read has one read; a value with a call has only declarations between | It runs once, and it reads the same data |
 | The declaration and the assignment are alone on their lines, with no comment | A comment would lose its subject |
 | At least one read | With no read, inline is a removal of code, which is another action |

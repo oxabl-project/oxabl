@@ -6,7 +6,7 @@ use oxabl_ast::{ExprId, ExpressionKind, StatementKind, StmtId, TypeSource};
 use oxabl_lexer::{Kind, Token};
 use oxabl_semantic::{ScopeKind, SymbolId, SymbolKind};
 
-use super::extract::unwrapped;
+use super::extract::{overload_free, unwrapped};
 use super::place::{is_call_free, movable, operands};
 use super::types::{declared_type, reads_field};
 use super::unit::Unit;
@@ -35,12 +35,18 @@ pub(super) fn inline(unit: &Unit<'_>, cursor: usize) -> Result<Vec<RangeEdit>, S
             "the value has a call or reads a field, and the variable is read more than once",
         ));
     }
-    let ty = declared_type(unit, value, &readers)?;
+    let places: Vec<(StmtId, ExprId)> = readers.iter().copied().zip(reads.clone()).collect();
+    let ty = declared_type(unit, value, &places)?;
     if !ty.name.eq_ignore_ascii_case(declared) {
         return Err(refused(format!(
             "the variable is `{declared}` and the value is `{}`: the assignment converts it",
             ty.name
         )));
+    }
+    if ty.arithmetic {
+        for &(stmt, read) in &places {
+            overload_free(unit, stmt, read)?;
+        }
     }
     between(unit, assignment, &readers, value, has_call)?;
     edits(unit, &variable, assignment, value, &reads)
@@ -266,6 +272,7 @@ fn readers(
             .ok_or_else(|| {
                 refused("a read is not in a later statement of the block of the assignment")
             })?;
+        unit.editable(stmt)?;
         movable(unit, stmt, read, has_call)?;
         readers.push(stmt);
     }
@@ -290,9 +297,19 @@ fn between(
         .unwrap_or(assigned_at);
     let read = symbols_read(unit, value);
     let list = unit.program.pools.stmts(block);
+    conditional_free(unit, assignment, list[last])?;
+    let value_span = unit.expr_span(value);
+    let written = &unit.expanded.text[value_span.start as usize..value_span.end as usize];
     for &stmt in &list[assigned_at + 1..last] {
         let keeps = match &unit.program.pools.stmt(stmt).kind {
-            StatementKind::VariableDeclaration { .. } => true,
+            // A new name can change what a name of the value means below it.
+            StatementKind::VariableDeclaration { name, .. } => {
+                let span = name.span;
+                !holds_word(
+                    written,
+                    &unit.expanded.text[span.start as usize..span.end as usize],
+                )
+            }
             StatementKind::Assignment { target, value } if !has_call => {
                 let other = unit.symbol_of(*target).is_some_and(|s| {
                     unit.semantic.symbols.get(s).kind == SymbolKind::Variable && !read.contains(&s)
@@ -310,6 +327,21 @@ fn between(
                 "a statement between the assignment and a read can change the value",
             ));
         }
+    }
+    Ok(())
+}
+
+/// The value moves over no `&IF`, whose other branch oxabl does not analyse.
+fn conditional_free(unit: &Unit<'_>, from: StmtId, to: StmtId) -> Result<(), Stop> {
+    let (from, to) = (unit.editable(from)?, unit.editable(to)?);
+    let conditional = unit.raw.iter().any(|t| {
+        matches!(t.kind, Kind::PreprocIf | Kind::PreprocEndif)
+            && (from.start..to.end).contains(&(t.start as usize))
+    });
+    if conditional {
+        return Err(refused(
+            "there is `&IF` between the assignment and a read of the variable",
+        ));
     }
     Ok(())
 }

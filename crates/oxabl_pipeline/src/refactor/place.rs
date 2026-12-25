@@ -37,7 +37,7 @@ pub(super) fn movable(
             "the statement is not directly in a block: put it in a `DO:` block first",
         ));
     }
-    let parts = parts(unit, stmt)?;
+    let parts = parts(unit, stmt, target)?;
     let mut others = parts.others;
     let mut found = false;
     for &value in &parts.values {
@@ -91,7 +91,7 @@ fn written(unit: &Unit<'_>, target: Option<ExprId>, value_has_call: bool) -> Res
     }))
 }
 
-fn parts(unit: &Unit<'_>, stmt: StmtId) -> Result<Parts, Stop> {
+fn parts(unit: &Unit<'_>, stmt: StmtId, target: ExprId) -> Result<Parts, Stop> {
     use StatementKind as S;
     let pools = &unit.program.pools;
     let statement = pools.stmt(stmt);
@@ -150,7 +150,7 @@ fn parts(unit: &Unit<'_>, stmt: StmtId) -> Result<Parts, Stop> {
         S::ExpressionStatement(call) => match &pools.expr(*call).kind {
             ExpressionKind::FunctionCall { arguments, .. } => {
                 for &argument in pools.exprs(*arguments) {
-                    name_argument(unit, argument)?;
+                    name_argument(unit, argument, target)?;
                     parts.values.push(argument);
                 }
             }
@@ -158,7 +158,12 @@ fn parts(unit: &Unit<'_>, stmt: StmtId) -> Result<Parts, Stop> {
                 object, arguments, ..
             } => {
                 parts.others.push(*object);
-                parts.values.extend(pools.exprs(*arguments));
+                for &argument in pools.exprs(*arguments) {
+                    if argument == target {
+                        name_argument(unit, argument, target)?;
+                    }
+                    parts.values.push(argument);
+                }
             }
             _ => return Err(refused(NOT_A_VALUE)),
         },
@@ -226,7 +231,7 @@ fn beside(unit: &Unit<'_>, path: &[ExprId], others: &mut Vec<ExprId>) -> Result<
             | E::New { arguments, .. }
                 if unit.program.pools.exprs(*arguments).contains(&child) =>
             {
-                name_argument(unit, child)?;
+                name_argument(unit, child, *path.last().unwrap_or(&child))?;
             }
             _ => {}
         }
@@ -235,12 +240,16 @@ fn beside(unit: &Unit<'_>, path: &[ExprId], others: &mut Vec<ExprId>) -> Result<
     Ok(())
 }
 
-/// A bare name in the argument of a call can be written by the call.
-fn name_argument(unit: &Unit<'_>, argument: ExprId) -> Result<(), Stop> {
-    if matches!(
-        unit.program.pools.expr(argument).kind,
-        ExpressionKind::Identifier(_) | ExpressionKind::FieldAccess { .. }
-    ) {
+/// A bare name in the argument of a call can be written by the call, and so
+/// can an element or an attribute that is the whole argument.
+fn name_argument(unit: &Unit<'_>, argument: ExprId, target: ExprId) -> Result<(), Stop> {
+    use ExpressionKind as E;
+    let written = match unit.program.pools.expr(argument).kind {
+        E::Identifier(_) | E::FieldAccess { .. } => true,
+        E::ArrayAccess { .. } | E::MemberAccess { .. } => argument == target,
+        _ => false,
+    };
+    if written {
         return Err(refused(
             "a name in the argument of a call can be an `OUTPUT` argument or a name and not a value",
         ));

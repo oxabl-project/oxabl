@@ -5,7 +5,7 @@ use std::ops::Range;
 use oxabl_ast::{ExprId, ExpressionKind, Span, StmtId};
 use oxabl_lexer::Kind;
 
-use super::place::{is_call_free, movable};
+use super::place::{is_call_free, movable, path};
 use super::types::declared_type;
 use super::unit::Unit;
 use super::{Stop, refused};
@@ -26,7 +26,7 @@ pub(super) fn extract(unit: &Unit<'_>, selection: Range<usize>) -> Result<Vec<Ra
     let value = unit
         .to_source(span)
         .ok_or_else(|| refused("the expression holds an include or a preprocessor name"))?;
-    let declared = declared_type(unit, expr, &[stmt])?;
+    let declared = declared_type(unit, expr, &[(stmt, expr)])?;
     if declared.arithmetic {
         overload_free(unit, stmt, expr)?;
     }
@@ -104,14 +104,37 @@ pub(super) fn unwrapped(text: &str) -> Option<&str> {
     (depth == 0).then_some(inner)
 }
 
-/// An argument whose static type picks an overload keeps its type.
-fn overload_free(unit: &Unit<'_>, stmt: StmtId, expr: ExprId) -> Result<(), Stop> {
+/// An argument whose static type picks an overload keeps its type, and so
+/// does each part of it.
+pub(super) fn overload_free(unit: &Unit<'_>, stmt: StmtId, expr: ExprId) -> Result<(), Stop> {
     let pools = &unit.program.pools;
-    let picks = |e: ExprId| match &pools.expr(e).kind {
-        ExpressionKind::MethodCall { arguments, .. } | ExpressionKind::New { arguments, .. } => {
-            pools.exprs(*arguments).contains(&expr)
-        }
-        _ => false,
+    let picks = |e: ExprId| {
+        let arguments = match &pools.expr(e).kind {
+            ExpressionKind::MethodCall { arguments, .. }
+            | ExpressionKind::New { arguments, .. } => arguments,
+            // A method of this class or of a parent, called by its bare name.
+            ExpressionKind::FunctionCall { arguments, .. }
+                if unit
+                    .symbol_of(e)
+                    .is_none_or(|s| unit.semantic.symbols.is_method(s)) =>
+            {
+                arguments
+            }
+            _ => return false,
+        };
+        // The type of an element does not depend on the type of its index.
+        let typed_by = |path: Vec<ExprId>| {
+            !path.windows(2).any(|pair| {
+                matches!(
+                    pools.expr(pair[0]).kind,
+                    ExpressionKind::ArrayAccess { index, .. } if index == pair[1]
+                )
+            })
+        };
+        pools
+            .exprs(*arguments)
+            .iter()
+            .any(|&argument| path(unit, argument, expr).is_some_and(typed_by))
     };
     let run = matches!(pools.stmt(stmt).kind, oxabl_ast::StatementKind::Run { .. });
     if run || unit.expressions_of(stmt).any(picks) {

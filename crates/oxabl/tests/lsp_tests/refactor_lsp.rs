@@ -638,3 +638,136 @@ fn inline_refuses_a_variable_that_other_code_or_text_reaches() {
         )],
     );
 }
+
+/// An array, an object and a function, for the arguments of calls.
+macro_rules! calls {
+    ($($rest:literal),+) => {
+        function!(
+            "DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n",
+            "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n",
+            $($rest),+
+        )
+    };
+}
+
+#[test]
+fn an_argument_that_a_call_can_write_is_not_moved() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[
+            (calls!("f(OUTPUT «n[1]»).\n"), "`OUTPUT` argument"),
+            (calls!("x = f(OUTPUT «n[1]»).\n"), "`OUTPUT` argument"),
+            (calls!("o:m(«a»).\n"), "`OUTPUT` argument"),
+            (calls!("o:m(OUTPUT «n[1]»).\n"), "`OUTPUT` argument"),
+        ],
+    );
+    project.refuses(
+        INLINE,
+        &[(
+            calls!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\nv = 1.\no:m(OUTPUT «v).\n"),
+            "`OUTPUT` argument",
+        )],
+    );
+    // The index of an element is only read.
+    project.allows(
+        EXTRACT,
+        &[(
+            calls!("o:m(n[«a + 1»]).\n"),
+            calls!(
+                "DEFINE VARIABLE newVariable AS INT64 NO-UNDO.\n",
+                "newVariable = a + 1.\n",
+                "o:m(n[newVariable]).\n"
+            ),
+        )],
+    );
+}
+
+#[test]
+fn integer_arithmetic_is_not_moved_into_the_argument_of_a_method() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[
+            (calls!("o:m((«a + 1») * 2).\n"), "integer arithmetic"),
+            (
+                calls!("x = NEW Progress.Lang.Object(1 + («a + 1»)):m().\n"),
+                "integer arithmetic",
+            ),
+        ],
+    );
+    project.refuses(
+        INLINE,
+        &[(
+            calls!("DEFINE VARIABLE v AS INT64 NO-UNDO.\nv = a + 1.\no:m(«v + 1).\n"),
+            "integer arithmetic",
+        )],
+    );
+}
+
+#[test]
+fn a_type_that_oxabl_knows_only_in_part_is_refused() {
+    let mut project = Project::new();
+    project.refuses(
+        EXTRACT,
+        &[
+            (
+                vars!("x = «IF b THEN LENGTH(c) ELSE 1».\n"),
+                "does not know a type",
+            ),
+            (
+                vars!("x = «IF b THEN 1 ELSE LENGTH(c)».\n"),
+                "does not know a type",
+            ),
+            (
+                vars!("c = SUBSTRING(«c + c», 1, 5).\n"),
+                "longer than a `CHARACTER`",
+            ),
+            (
+                vars!("DEFINE SHARED VARIABLE s AS CHARACTER NO-UNDO.\nb = «s» = \"x\".\n"),
+                "`SHARED`",
+            ),
+        ],
+    );
+    project.allows(
+        EXTRACT,
+        &[(
+            vars!("c = c + («c + \"x\"»).\n"),
+            vars!(
+                "DEFINE VARIABLE newVariable AS CHARACTER NO-UNDO.\n",
+                "newVariable = c + \"x\".\n",
+                "c = c + newVariable.\n"
+            ),
+        )],
+    );
+}
+
+#[test]
+fn inline_refuses_what_another_preprocessor_branch_or_name_changes() {
+    let mut project = Project::new();
+    macro_rules! int {
+        ($($rest:literal),+) => {
+            vars!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\n", $($rest),+)
+        };
+    }
+    project.refuses(
+        INLINE,
+        &[
+            (int!("v = 1.\n&IF TRUE &THEN\nx = «v.\n&ENDIF\n"), "`&IF`"),
+            (
+                int!("v = a.\n&IF FALSE &THEN\na = 2.\n&ENDIF\nx = «v.\n"),
+                "`&IF`",
+            ),
+            (
+                int!(
+                    "DEFINE TEMP-TABLE tt NO-UNDO FIELD n AS INTEGER.\n",
+                    "FIND FIRST tt.\n",
+                    "v = n.\n",
+                    "DEFINE VARIABLE n AS INTEGER NO-UNDO.\n",
+                    "x = «v.\n"
+                ),
+                "between",
+            ),
+        ],
+    );
+}
