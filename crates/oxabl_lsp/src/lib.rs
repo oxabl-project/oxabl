@@ -1788,8 +1788,6 @@ struct Server<'c> {
     encoding: PositionEncodingKind,
     /// Whether the client takes `DocumentSymbol[]` rather than a flat list.
     hierarchical_symbols: bool,
-    /// Whether the client shows the text of a hover only as it is.
-    hover_plain: bool,
     /// Whether the client takes `textDocument/inactiveRegions`.
     inactive_regions: bool,
     /// Whether the client takes `relatedInformation` on a diagnostic.
@@ -1961,13 +1959,11 @@ impl<'c> Server<'c> {
             watches_files,
             client_root,
         } = negotiated;
-        let formatter = FormatPipeline::new(oxabl_style::StyleGuide::default_base());
         let (context_events, context_results) = crossbeam_channel::unbounded();
         Server {
             connection,
             encoding: options.encoding.clone(),
             hierarchical_symbols,
-            hover_plain,
             inactive_regions,
             related_information,
             code_action_literals,
@@ -1985,7 +1981,7 @@ impl<'c> Server<'c> {
             workspace_anchor: None,
             workspace_root,
             watch_scope: watch_scope::Watched::default(),
-            formatter,
+            formatter: FormatPipeline::new(oxabl_style::StyleGuide::default_base()),
             // Off until a resolved configuration says otherwise.
             features: FeaturesConfig::OFF,
             dependencies: HashMap::new(),
@@ -2006,7 +2002,7 @@ impl<'c> Server<'c> {
             highlight_turns: navigation::HighlightTurns::default(),
             context_events,
             context_results,
-            hovers: navigation::HoverGate::default(),
+            hovers: navigation::HoverGate::new(hover_plain),
             completion,
             completions: completion::Gates::default(),
             references: references::InFlight::default(),

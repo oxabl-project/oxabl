@@ -122,7 +122,7 @@ impl Server<'_> {
             ticket: Some(self.hovers.ticket(&req.id)),
             ..Gate::default()
         };
-        let render: Render = match self.hover_plain {
+        let render: Render = match self.hovers.plain {
             true => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, true)),
             false => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, false)),
         };
@@ -411,6 +411,8 @@ pub(crate) type Render = fn(
 /// Runs hover requests one at a time and drops the ones nobody waits for.
 #[derive(Clone, Default)]
 pub(crate) struct HoverGate {
+    /// Whether the client takes only plain text.
+    plain: bool,
     inner: Arc<GateInner>,
 }
 
@@ -434,6 +436,13 @@ pub(crate) struct HoverTicket {
 }
 
 impl HoverGate {
+    pub(crate) fn new(plain: bool) -> Self {
+        Self {
+            plain,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn ticket(&self, id: &RequestId) -> HoverTicket {
         let number = self.inner.latest.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.inner.pending).insert(id.clone(), false);

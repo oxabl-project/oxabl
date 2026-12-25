@@ -50,6 +50,36 @@ impl Types<'_, '_, '_> {
         self.linked(&path, parents)
     }
 
+    /// Read the class that `declaring` declares from its own header, because
+    /// the index does not give the file that is analysed. Its name, if the
+    /// file is a class.
+    fn declare_own(
+        &mut self,
+        declaring: &Declaring<'_>,
+        imports: &ImportContext,
+    ) -> Option<String> {
+        let pools = declaring.pools;
+        let (name, written) = pools
+            .stmt_iter(declaring.statements)
+            .find_map(|statement| match &statement.kind {
+                StatementKind::Class {
+                    name,
+                    inherits,
+                    implements,
+                    ..
+                } => {
+                    let written = inherits.iter().chain(implements);
+                    Some((*name, written.copied().collect::<Vec<_>>()))
+                }
+                StatementKind::Interface { name, inherits, .. } => Some((*name, inherits.clone())),
+                _ => None,
+            })?;
+        let written = written.iter().map(|&w| pools.ident(w));
+        let parents = self.resolved(imports, written);
+        self.own = self.linked(&declaring.path, parents).map(Rc::new);
+        Some(pools.ident(name).to_string())
+    }
+
     /// The file that declares the type `name`, once it was read.
     fn path(&self, name: &str) -> Option<PathBuf> {
         self.paths.borrow().get(&name.to_ascii_lowercase()).cloned()
@@ -135,32 +165,8 @@ impl Navigation<'_, '_> {
             known: RefCell::default(),
             paths: RefCell::default(),
         };
-        let pools = declaring.pools;
-        let header =
-            pools
-                .stmt_iter(declaring.statements)
-                .find_map(|statement| match &statement.kind {
-                    StatementKind::Class {
-                        name,
-                        inherits,
-                        implements,
-                        ..
-                    } => {
-                        let written = inherits.iter().chain(implements);
-                        Some((*name, written.copied().collect::<Vec<_>>()))
-                    }
-                    StatementKind::Interface { name, inherits, .. } => {
-                        Some((*name, inherits.clone()))
-                    }
-                    _ => None,
-                });
-        let imports = ImportContext::from_statements(declaring.statements, pools);
-        let own_type = header.map(|(name, written)| {
-            let written = written.iter().map(|&w| pools.ident(w));
-            let parents = types.resolved(&imports, written);
-            types.own = types.linked(&declaring.path, parents).map(Rc::new);
-            pools.ident(name).to_string()
-        });
+        let imports = ImportContext::from_statements(declaring.statements, declaring.pools);
+        let own_type = types.declare_own(declaring, &imports);
         let outline = self.outline_of(&declaring.path);
         let routines: BTreeMap<String, String> = outline
             .iter()
