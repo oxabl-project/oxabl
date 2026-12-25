@@ -16,7 +16,7 @@ A declaration of the open unit is read from the tokens and the tree that the uni
 
 ## The browser
 
-`Navigation::hover` adds no doc. The daemon asks for the doc with a call of its own and adds it, as it adds database effects. `oxabl_wasm` does not make that call, so the linker drops the reader and the bundle does not grow. The browser playground shows no doc.
+`Navigation::hover` adds no doc. The daemon asks for the doc with a call of its own and adds it, as it adds database effects. `oxabl_wasm` does not make that call, so the linker drops the reader and pulldown-cmark. The `wasm` size budget fails when something that the browser calls reaches them: one parse of a comment links about 210 KB. So `first_enum`, which hover calls, parses no comment. The bundle grows by 20 KB (0.2%, 0.3% with gzip), which is the code that hover, navigation and the rule list share with the browser. The browser playground shows no doc.
 
 ## Rendering
 

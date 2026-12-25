@@ -94,9 +94,8 @@ pub struct EnumDeclaration {
 /// The first `ENUM` of `text`, whose `tokens` include the comments.
 #[must_use]
 pub fn first_enum(text: &str, tokens: &[Token]) -> Option<EnumDeclaration> {
-    let words = enums(Comments::read(text, tokens, None))
-        .into_iter()
-        .next()?;
+    // No header comment is parsed: the browser build calls this and links no reader of docs.
+    let words = enums(Comments::alone(text, tokens)).into_iter().next()?;
     Some(EnumDeclaration {
         header: words.header,
         name: words.name,
