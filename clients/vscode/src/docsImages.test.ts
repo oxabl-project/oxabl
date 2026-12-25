@@ -266,7 +266,8 @@ describe("the limits of a page", () => {
     let release = () => {};
     const hold = new Promise<void>((resolve) => (release = resolve));
     names(30).forEach((name) => stub.images.set(`${BUNDLE}/${name}`, { body: pngImage(), hold }));
-    const s = session(names(30));
+    // The time limit of an image is past that of the test, so only the cancel can cut a request.
+    const s = session(names(30), { timeoutMs: 600_000 });
     const delivered: number[] = [];
     const done = s.start((index) => delivered.push(index));
     await until(() => stub.requests.length === 4);
@@ -277,6 +278,15 @@ describe("the limits of a page", () => {
     expect(delivered).toEqual([]);
     expect(stub.requests).toHaveLength(4);
     expect(imageFiles()).toEqual([]);
+  });
+
+  it("send no request after a cancel that comes while the cache is read", async () => {
+    serve("a.png");
+    const s = session(["a.png"]);
+    const done = s.start(() => {});
+    s.cancel();
+    await done;
+    expect(stub.requests).toEqual([]);
   });
 });
 
@@ -340,7 +350,7 @@ describe("a re-encoded image", () => {
   });
 
   it.each([
-    ["is not smaller", webpImage(4, 5, 600)],
+    ["is not smaller", Buffer.concat([webpImage(4, 5), Buffer.alloc(original.length - webpImage(4, 5).length)])],
     ["is not WebP", pngImage(4, 5)],
     ["has another size", webpImage(5, 4)],
     ["is no image", Buffer.from("text")],
