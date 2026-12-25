@@ -27,10 +27,9 @@ pub(super) fn inline(unit: &Unit<'_>, cursor: usize) -> Result<Vec<RangeEdit>, S
     every_name_is_a_reference(unit, &variable, &refs)?;
     let (assignment, target, value) = only_assignment(unit, &refs)?;
     let reads: Vec<ExprId> = refs.iter().copied().filter(|&e| e != target).collect();
-    let has_call = !is_call_free(unit, value);
-    movable(unit, assignment, value, has_call)?;
+    movable(unit, assignment, value, value)?;
     let raises = can_raise(unit, value);
-    let readers = readers(unit, assignment, &reads, has_call)?;
+    let readers = readers(unit, assignment, &reads, value)?;
     if raises && reads.len() > 1 {
         return Err(refused(
             "the value can raise an error (a call, a field, an element or arithmetic), and \
@@ -251,7 +250,7 @@ fn readers(
     unit: &Unit<'_>,
     assignment: StmtId,
     reads: &[ExprId],
-    has_call: bool,
+    value: ExprId,
 ) -> Result<Vec<StmtId>, Stop> {
     let Some((block, assigned_at)) = unit.block(assignment) else {
         return Err(refused("the assignment is not directly in a block"));
@@ -271,7 +270,7 @@ fn readers(
                 refused("a read is not in a later statement of the block of the assignment")
             })?;
         unit.editable(stmt)?;
-        movable(unit, stmt, read, has_call)?;
+        movable(unit, stmt, read, value)?;
         readers.push(stmt);
     }
     Ok(readers)

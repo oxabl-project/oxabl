@@ -1,8 +1,10 @@
 //! Where an expression can move: the table "Where an expression can move" of
 //! the design.
 
-use oxabl_ast::{ExprId, ExpressionKind, ParameterDirection, RunTarget, StatementKind, StmtId};
-use oxabl_lexer::Kind;
+use oxabl_ast::{
+    ExprId, ExpressionKind, Identifier, ParameterDirection, RunTarget, StatementKind, StmtId,
+};
+use oxabl_lexer::{Kind, is_builtin_function};
 use oxabl_semantic::{PrimitiveTy, SymbolKind};
 
 use super::types::{primitive, reads_field};
@@ -25,14 +27,15 @@ const NOT_A_VALUE: &str = "the expression is not a value that this statement eva
      `RETURN`, or an argument of `RUN` or of a call";
 
 /// Whether the value at `target` in `stmt` is the same when it is evaluated on
-/// the line before the statement. `value_has_call` says whether the value that
-/// moves has a call.
+/// the line before the statement. `value` is the expression that moves: the one
+/// at `target`, or the one that replaces the name there.
 pub(super) fn movable(
     unit: &Unit<'_>,
     stmt: StmtId,
     target: ExprId,
-    value_has_call: bool,
+    value: ExprId,
 ) -> Result<(), Stop> {
+    let value_has_call = !is_call_free(unit, value);
     if unit.block(stmt).is_none() {
         return Err(refused(
             "the statement is not directly in a block: put it in a `DO:` block first",
@@ -41,13 +44,19 @@ pub(super) fn movable(
     let parts = parts(unit, stmt, target)?;
     let mut others = parts.others;
     let mut found = false;
-    for &value in &parts.values {
-        match path(unit, value, target) {
-            Some(path) if !found => {
+    for &root in &parts.values {
+        match path(unit, root, target) {
+            Some(mut path) if !found => {
                 found = true;
                 beside(unit, &path, &mut others)?;
+                // The arguments of a call statement are its values.
+                if let StatementKind::ExpressionStatement(call) = unit.program.pools.stmt(stmt).kind
+                {
+                    path.insert(0, call);
+                }
+                errors_still_leave(unit, stmt, &path, value)?;
             }
-            _ => others.push(value),
+            _ => others.push(root),
         }
     }
     if !found {
@@ -68,6 +77,84 @@ pub(super) fn movable(
         }
     }
     written(unit, parts.written, value_has_call)
+}
+
+/// An error leaves the block from where the value is and from where it goes.
+/// `path` leads from the statement to the place of the value.
+fn errors_still_leave(
+    unit: &Unit<'_>,
+    stmt: StmtId,
+    path: &[ExprId],
+    value: ExprId,
+) -> Result<(), Stop> {
+    use ExpressionKind as E;
+    use StatementKind as S;
+    if !can_raise(unit, value) {
+        return Ok(());
+    }
+    let pools = &unit.program.pools;
+    // Where `OpenEdge` was seen to go on in the same way after such an error.
+    let goes_on = goes_on_after_an_error(unit, value);
+    let measured = matches!(
+        pools.stmt(stmt).kind,
+        S::Assignment { .. } | S::If { .. } | S::Case { .. }
+    );
+    let mut unmeasured = goes_on && !measured;
+    for pair in path.windows(2) {
+        let (parent, child) = (pair[0], pair[1]);
+        match &pools.expr(parent).kind {
+            E::FunctionCall { name, arguments } if pools.exprs(*arguments).contains(&child) => {
+                if !is_built_in_or_method(unit, parent, *name) {
+                    return Err(refused(
+                        "the value can raise an error, and an error in the argument of a \
+                         `FUNCTION` does not leave the block",
+                    ));
+                }
+                unmeasured |= goes_on;
+            }
+            E::MethodCall { .. } | E::New { .. } | E::ArrayAccess { .. } => unmeasured |= goes_on,
+            _ => {}
+        }
+    }
+    if unmeasured {
+        return Err(refused(
+            "the value calls a `FUNCTION` with an argument that can raise an error: it moves only \
+             from or to the value of an assignment, `IF` or `CASE`, outside a call or an index",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether an error in an argument of the call leaves the block: a built-in
+/// function or a method. Not so a name that is not known, `SUPER` (it has a
+/// symbol of its own) or `DYNAMIC-FUNCTION`.
+fn is_built_in_or_method(unit: &Unit<'_>, call: ExprId, name: Identifier) -> bool {
+    if let Some(symbol) = unit.symbol_of(call) {
+        return unit.semantic.symbols.is_method(symbol);
+    }
+    let name = unit.program.pools.ident(name).to_ascii_lowercase();
+    is_builtin_function(&name) && !name.starts_with("dynamic-")
+}
+
+/// Whether `expr` calls a `FUNCTION` with an argument that can raise an error:
+/// `OpenEdge` then goes on with `?` in place of leaving the block.
+fn goes_on_after_an_error(unit: &Unit<'_>, expr: ExprId) -> bool {
+    let swallows = match &unit.program.pools.expr(expr).kind {
+        ExpressionKind::FunctionCall { name, arguments } => {
+            !is_built_in_or_method(unit, expr, *name)
+                && unit
+                    .program
+                    .pools
+                    .exprs(*arguments)
+                    .iter()
+                    .any(|&argument| can_raise(unit, argument))
+        }
+        _ => false,
+    };
+    swallows
+        || operands(unit, expr)
+            .into_iter()
+            .any(|child| goes_on_after_an_error(unit, child))
 }
 
 /// Whether to evaluate `value` can raise an error: a call, a field of a record

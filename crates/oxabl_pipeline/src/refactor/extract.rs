@@ -5,7 +5,7 @@ use std::ops::Range;
 use oxabl_ast::{ExprId, ExpressionKind, Span, StmtId};
 use oxabl_lexer::Kind;
 
-use super::place::{is_call_free, movable, path};
+use super::place::{movable, path};
 use super::types::declared_type;
 use super::unit::Unit;
 use super::{Stop, refused};
@@ -21,7 +21,11 @@ pub(super) fn extract(unit: &Unit<'_>, selection: Range<usize>) -> Result<Vec<Ra
     unit.whole()?;
     let span = unit.expr_span(expr);
     let stmt = unit.statement_at(span).ok_or(Stop::NotHere)?;
-    movable(unit, stmt, expr, !is_call_free(unit, expr))?;
+    // `ACCUM` names an expression of an `ACCUMULATE` by its text.
+    if unit.holds_token(unit.span(stmt), &[Kind::Accum, Kind::Accumulate]) {
+        return Err(refused("the statement reads an accumulated value"));
+    }
+    movable(unit, stmt, expr, expr)?;
     let statement = unit.editable(stmt)?;
     let value = unit
         .to_source(span)
@@ -29,10 +33,6 @@ pub(super) fn extract(unit: &Unit<'_>, selection: Range<usize>) -> Result<Vec<Ra
     let declared = declared_type(unit, expr, &[(stmt, expr)])?;
     if declared.arithmetic {
         overload_free(unit, stmt, expr)?;
-    }
-    // `ACCUM` names an expression of an `ACCUMULATE` by its text.
-    if unit.holds_token(unit.span(stmt), &[Kind::Accum, Kind::Accumulate]) {
-        return Err(refused("the statement reads an accumulated value"));
     }
     let name = new_name(unit)?;
     Ok(edits(unit, statement, value, &name, declared.name))

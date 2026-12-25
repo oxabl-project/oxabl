@@ -1177,3 +1177,246 @@ fn inline_keeps_the_place_of_an_error_that_arithmetic_can_raise() {
         ],
     );
 }
+
+/// What the fixtures of an error in an argument share.
+macro_rules! element {
+    ($($rest:literal),+) => {
+        calls!("DEFINE VARIABLE v AS INTEGER NO-UNDO.\n", $($rest),+)
+    };
+}
+
+/// `element!` with `value` moved out of `before` and `after`, the two sides of
+/// the statement.
+macro_rules! extracted {
+    ($before:literal, $value:literal, $after:literal) => {
+        (
+            element!($before, "«", $value, "»", $after),
+            element!(
+                "DEFINE VARIABLE newVariable AS INTEGER NO-UNDO.\n",
+                "newVariable = ",
+                $value,
+                ".\n",
+                $before,
+                "newVariable",
+                $after
+            ),
+        )
+    };
+}
+
+/// An error in the argument of a `FUNCTION` does not leave the block, so a
+/// value that can raise does not move out of one, at any depth.
+#[test]
+fn extract_keeps_an_error_in_the_argument_of_a_function() {
+    let mut project = Project::new();
+    macro_rules! swallowed {
+        ($($statement:literal),+) => {
+            (element!($($statement),+), "does not leave the block")
+        };
+    }
+    project.refuses(
+        EXTRACT,
+        &[
+            swallowed!("f(«n[a]» + 1).\n"),
+            swallowed!("x = f(«n[a]» + 1).\n"),
+            swallowed!("x = f(«n[a]» + 1) + 1.\n"),
+            swallowed!("x = f(f(«n[a]» + 1)).\n"),
+            swallowed!("x = f(«f(n[a] + 1)»).\n"),
+            swallowed!("IF f(«n[a]» + 1) = 1 THEN b = TRUE.\n"),
+            swallowed!("CASE f(«n[a]» + 1):\n    WHEN 1 THEN b = TRUE.\nEND CASE.\n"),
+            swallowed!("x = n[f(«n[a]» + 1)].\n"),
+            swallowed!("RETURN STRING(f(«n[a]» + 1)).\n"),
+            // A method or a built-in function inside the argument.
+            swallowed!("x = f(o:m(«n[a]» + 1)).\n"),
+            swallowed!("x = f(LENGTH(STRING(«n[a]» + 1))).\n"),
+            swallowed!("x = f(«a MODULO x»).\n"),
+        ],
+    );
+    // A value that cannot raise moves.
+    project.allows(
+        EXTRACT,
+        &[(
+            element!("x = f(«a + 1»).\n"),
+            element!(
+                "DEFINE VARIABLE newVariable AS INT64 NO-UNDO.\n",
+                "newVariable = a + 1.\n",
+                "x = f(newVariable).\n"
+            ),
+        )],
+    );
+}
+
+/// What was measured to leave the block: a built-in function, a method, `NEW`
+/// and `RUN`.
+#[test]
+fn extract_moves_a_value_out_of_an_argument_whose_error_leaves_the_block() {
+    let mut project = Project::new();
+    project.allows(
+        EXTRACT,
+        &[
+            extracted!("o:m(", "n[a]", " + 1).\n"),
+            extracted!("x = o:m(", "n[a]", " + 1).\n"),
+            extracted!("o = NEW Progress.Lang.AppError(\"x\", ", "n[a]", " + 1).\n"),
+            extracted!("RUN p (INPUT ", "n[a]", " + 1).\n"),
+            extracted!("o:find-first(\"k\" + STRING(", "n[a]", " + 1)).\n"),
+            extracted!("x = LENGTH(STRING(", "n[a]", " + 1)).\n"),
+            extracted!("o:P = ", "n[a]", ".\n"),
+        ],
+    );
+    project.extension = "cls";
+    project.allows(
+        EXTRACT,
+        &[(
+            "CLASS c:\n    METHOD PUBLIC INTEGER m(INPUT p AS INTEGER):\n        DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n        m(«n[p]» + 1).\n        RETURN p.\n    END METHOD.\nEND CLASS.\n",
+            "CLASS c:\n    METHOD PUBLIC INTEGER m(INPUT p AS INTEGER):\n        DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n        DEFINE VARIABLE newVariable AS INTEGER NO-UNDO.\n        newVariable = n[p].\n        m(newVariable + 1).\n        RETURN p.\n    END METHOD.\nEND CLASS.\n",
+        )],
+    );
+}
+
+/// A call that is not of a function that oxabl knows is not measured.
+#[test]
+fn extract_keeps_a_value_in_the_argument_of_a_call_that_is_not_measured() {
+    let mut project = Project::new();
+    macro_rules! unknown {
+        ($($statement:literal),+) => {
+            (element!($($statement),+), "does not leave the block")
+        };
+    }
+    project.refuses(
+        EXTRACT,
+        &[
+            unknown!("x = DYNAMIC-FUNCTION(\"f\", «n[a]» + 1).\n"),
+            unknown!("x = DYNAMIC-FUNCTION(\"f\" IN o, «n[a]» + 1).\n"),
+            unknown!("x = SUPER(«n[a]» + 1).\n"),
+            unknown!("x = nowhere(«n[a]» + 1).\n"),
+            unknown!(
+                "FUNCTION g RETURNS INTEGER (INPUT p AS INTEGER) FORWARD.\n",
+                "x = g(«n[a]» + 1).\n",
+                "FUNCTION g RETURNS INTEGER (INPUT p AS INTEGER):\n    RETURN p.\nEND FUNCTION.\n"
+            ),
+            unknown!(
+                "DEFINE VARIABLE h AS HANDLE NO-UNDO.\n",
+                "FUNCTION g RETURNS INTEGER (INPUT p AS INTEGER) IN h.\n",
+                "x = g(«n[a]» + 1).\n"
+            ),
+        ],
+    );
+}
+
+/// A call of a function with an argument that can raise goes on after the
+/// error, which is measured only in the value of `=`, `IF` and `CASE`.
+#[test]
+fn a_call_that_goes_on_after_an_error_moves_only_where_it_was_measured() {
+    let mut project = Project::new();
+    project.allows(
+        EXTRACT,
+        &[
+            extracted!("x = ", "f(n[a] + 1)", ".\n"),
+            extracted!("x = ", "f(n[a] + 1)", " + 1.\n"),
+            extracted!("IF ", "f(n[a] + 1)", " = 1 THEN b = TRUE.\n"),
+            extracted!(
+                "CASE ",
+                "f(n[a] + 1)",
+                ":\n    WHEN 1 THEN b = TRUE.\nEND CASE.\n"
+            ),
+            // An error that leaves the block, or none, needs no such place.
+            (
+                element!("RUN p (INPUT «f(a + 1)»).\n"),
+                element!(
+                    "DEFINE VARIABLE newVariable AS INTEGER NO-UNDO.\n",
+                    "newVariable = f(a + 1).\n",
+                    "RUN p (INPUT newVariable).\n"
+                ),
+            ),
+        ],
+    );
+    macro_rules! unmeasured {
+        ($($statement:literal),+) => {
+            (element!($($statement),+), "moves only from or to")
+        };
+    }
+    project.refuses(
+        EXTRACT,
+        &[
+            unmeasured!("RUN p (INPUT «f(n[a] + 1)»).\n"),
+            unmeasured!("o:m(«f(n[a] + 1)»).\n"),
+            unmeasured!("x = LENGTH(STRING(«f(n[a] + 1)»)).\n"),
+            unmeasured!("x = n[«f(n[a] + 1)»].\n"),
+            unmeasured!("x = o:m(«f(n[a] + 1)»).\n"),
+            unmeasured!("o = NEW Progress.Lang.AppError(\"x\", «f(n[a] + 1)»).\n"),
+            unmeasured!("RUN p (INPUT «f(n[a] + 1) + 1»).\n"),
+            unmeasured!("RETURN STRING(«f(n[a] + 1)»).\n"),
+            unmeasured!("ASSIGN x = «f(n[a] + 1)».\n"),
+        ],
+    );
+    project.allows(
+        INLINE,
+        &[(
+            element!("v = f(n[a] + 1).\nx = «v.\n"),
+            calls!("x = f(n[a] + 1).\n"),
+        )],
+    );
+    project.refuses(
+        INLINE,
+        &[
+            unmeasured!("v = f(n[a] + 1).\no:m(«v + 1).\n"),
+            unmeasured!("v = f(n[a] + 1).\nRUN p (INPUT «v).\n"),
+        ],
+    );
+    // The error of an argument of a method leaves the block.
+    project.extension = "cls";
+    project.allows(
+        EXTRACT,
+        &[(
+            "CLASS c:\n    METHOD PUBLIC INTEGER m(INPUT p AS INTEGER):\n        DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n        RUN q (INPUT «m(n[p] + 1)»).\n        RETURN p.\n    END METHOD.\nEND CLASS.\n",
+            "CLASS c:\n    METHOD PUBLIC INTEGER m(INPUT p AS INTEGER):\n        DEFINE VARIABLE n AS INTEGER EXTENT 3 NO-UNDO.\n        DEFINE VARIABLE newVariable AS INTEGER NO-UNDO.\n        newVariable = m(n[p] + 1).\n        RUN q (INPUT newVariable).\n        RETURN p.\n    END METHOD.\nEND CLASS.\n",
+        )],
+    );
+}
+
+#[test]
+fn inline_keeps_a_value_that_can_raise_out_of_the_argument_of_a_function() {
+    let mut project = Project::new();
+    macro_rules! swallowed {
+        ($statement:literal) => {
+            (
+                element!("v = n[a].\n", $statement),
+                "does not leave the block",
+            )
+        };
+    }
+    project.refuses(
+        INLINE,
+        &[
+            swallowed!("f(«v + 1).\n"),
+            swallowed!("x = f(«v + 1).\n"),
+            swallowed!("x = f(f(«v + 1)).\n"),
+            swallowed!("IF f(«v + 1) = 1 THEN b = TRUE.\n"),
+            swallowed!("CASE f(«v + 1):\n    WHEN 1 THEN b = TRUE.\nEND CASE.\n"),
+            swallowed!("x = n[f(«v + 1)].\n"),
+            swallowed!("RETURN STRING(f(«v + 1)).\n"),
+            swallowed!("x = DYNAMIC-FUNCTION(\"f\", «v + 1).\n"),
+        ],
+    );
+    macro_rules! kept {
+        ($before:literal, $after:literal) => {
+            (
+                element!("v = n[a].\n", $before, "«v", $after),
+                calls!($before, "n[a]", $after),
+            )
+        };
+    }
+    project.allows(
+        INLINE,
+        &[
+            kept!("o:m(", " + 1).\n"),
+            kept!("RUN p (INPUT ", " + 1).\n"),
+            kept!("x = LENGTH(STRING(", " + 1)).\n"),
+            // A value that cannot raise moves into a function.
+            (
+                element!("v = 1.\nx = f(«v + 1).\n"),
+                calls!("x = f(1 + 1).\n"),
+            ),
+        ],
+    );
+}
