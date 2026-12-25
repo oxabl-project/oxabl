@@ -170,7 +170,7 @@ CREATE TABLE analyses (
 CREATE TABLE file_words (
     hash  BLOB PRIMARY KEY,
     words BLOB NOT NULL
-) WITHOUT ROWID;
+);
 
 CREATE TABLE results (
     unit_id      INTEGER PRIMARY KEY REFERENCES paths(id),
@@ -238,7 +238,9 @@ CREATE TABLE environments (
   schema names. `hash` is that of `files.hash`, and the words come from the bytes that were
   hashed, so they cannot be those of another content. The refresh adds the words of a content
   that the table does not hold, and deletes them with the last file of that content. A new
-  analysis identity empties the table.
+  analysis identity empties the table. It is a rowid table: a row is about 1.5 KB, and a
+  `WITHOUT ROWID` table puts most of such a row in an overflow page of its own (half more
+  space on a large workspace, and three times the insert time).
 - `results.status`: `1` success, `2` failed. `key` is `NULL` for an unkeyable unit.
   `components` holds the component digests of the key
   ([compile-key.md](compile-key.md#component-digests)), which the planner compares to name a

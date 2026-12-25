@@ -61,7 +61,7 @@ CREATE TABLE analyses (
 CREATE TABLE file_words (
     hash  BLOB PRIMARY KEY,
     words BLOB NOT NULL
-) WITHOUT ROWID;
+);
 
 CREATE TABLE results (
     unit_id      INTEGER PRIMARY KEY REFERENCES paths(id),
