@@ -3025,7 +3025,8 @@ fn run_check(
         .with_branch_tracking(track_branches)
         .with_deferred_producers(&producers)
         .with_shared_facts(&facts)
-        .with_class_catalog(&classes);
+        .with_class_catalog(&classes)
+        .with_doc_comments(None);
     // The format pipeline is built from the resolved style and nothing else, so
     // it *cannot* see expanded macro text however this walk is configured (R4).
     let format = FormatPipeline::new(config.style.clone());
@@ -3172,6 +3173,7 @@ fn run_check(
                     .with_shared_facts(&facts)
                     .with_class_catalog(&classes)
                     .with_include_runs(&include_runs)
+                    .with_doc_comments(None)
                     .with_run_summaries(std::sync::Arc::clone(&summaries))
             },
             tasks,
@@ -5079,7 +5081,8 @@ fn run_analyze(
         .with_excludes(config.config_root.clone(), config.source_excludes.clone());
     let run = LintPipeline::new(&config, &fs)
         .with_preprocess(preprocess)
-        .with_class_catalog(&classes);
+        .with_class_catalog(&classes)
+        .with_doc_comments(None);
     // The analysed file's identity, absolutized for the same reason `check`'s is:
     // it must be spelled the way a name lookup spells a candidate, or the file
     // fails to exclude itself.

@@ -622,6 +622,12 @@ The `BL` rules judge the files of a project, not one file (`docs/design/rcode-hy
 | BL002 | `orphan-rcode` | `rcode` | a `.r` file with no source of its name, beside it or on the PROPATH |
 | BL003 | `stale-rcode` | `rcode` | a `.r` file that is older than its source or an include file of it |
 
+The `deprecation` group holds one rule about the `@deprecated` tag of a doc comment. It is off until you enable it (`enable = ["deprecation"]`); `enable = ["strict"]` does not turn it on. It is in preview and reports at `warn` (`docs/design/doc-comments.md`, "The rule `deprecated-use`").
+
+| Code | Name | Group | Reports |
+|---|---|---|---|
+| DP001 | `deprecated-use` | `deprecation` | a use of a declaration whose doc comment says `@deprecated`: a class, a member, a routine, a variable, a table, a field, a program that `RUN` names or an include name, with the version and the text of the tag |
+
 Configure lint in `[workspace.lint]` in `oxabl.toml`:
 
 ```toml

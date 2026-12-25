@@ -15,13 +15,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use lsp_types::{
-    Diagnostic as LspDiagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location,
-    NumberOrString, Range, Uri,
+    Diagnostic as LspDiagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag,
+    Location, NumberOrString, Range, Uri,
 };
 use oxabl_analyze::{CollectedDiagnostics, LabelFile};
 use oxabl_common::{Diagnostic, FileSpan, Severity};
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::db::ContextDiagnostics;
+use oxabl_pipeline::DEPRECATED_USE_CODE;
 use ropey::Rope;
 
 use crate::position::byte_to_position;
@@ -197,6 +198,7 @@ fn to_lsp(
             None => d.message.clone(),
         },
         related_information,
+        tags: (d.code.0 == DEPRECATED_USE_CODE).then(|| vec![DiagnosticTag::DEPRECATED]),
         ..Default::default()
     }
 }

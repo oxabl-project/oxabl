@@ -277,7 +277,9 @@ fn analyze_inner(
     options: &AnalyzeOptions,
 ) -> (Option<Semantic>, CollectedDiagnostics) {
     let config: PipelineConfig = options.into();
-    let pipeline = LintPipeline::new(&config, fs).with_preprocess(options.preprocess);
+    let pipeline = LintPipeline::new(&config, fs)
+        .with_preprocess(options.preprocess)
+        .with_doc_comments(None);
     let expansion = pipeline.expand(source);
     pipeline.collect(&expansion).into_parts()
 }

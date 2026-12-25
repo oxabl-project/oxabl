@@ -66,7 +66,15 @@ A comment is read only of a text that holds the word `deprecated`, in any case (
 
 The cost on a procedure file of 10,000 lines (`semantic_tokens_bench`): with no `@deprecated`, about 0.2 ms for a request of 1.3 ms; with one, about 7 ms, because each of about 5,000 declarations is looked up. A request after an edit also analyses the file (4 to 6 ms).
 
-The lint rule `deprecated-use` reports a use of a deprecated declaration, with the diagnostic tag `Deprecated`, the message and `since`. It is off by default and in no group that is on by default, so a run that does not name it does no work for it. A use inside the class that declares the name, or inside a declaration that is itself deprecated, is no finding. The rule needs other files, so it runs where the pipeline has the file system.
+## The rule `deprecated-use`
+
+The lint rule `deprecated-use` (DP001, group `deprecation`) reports a use of a deprecated declaration, with the version and the text of the tag. The language server adds the diagnostic tag `Deprecated`. The rule is off by default and in no group that is on by default, so a run that does not name it reads no comment for it.
+
+It judges the same uses as the semantic tokens, by the same code. A call is one finding, at the name. A use of a member inside its class is no finding, and neither is a use in a declaration or a program that is itself deprecated.
+
+A client of the pipeline asks for the reader (`LintPipeline::with_doc_comments`). The browser build does not, so the rule reports nothing there. When the rule runs, it analyses the file a second time, with the sites that navigation records.
+
+The editor reads the other files from disk, as it does for every diagnostic, and an include in a selected context reads them through the open buffers. The server records each file that it read a comment of, so a change of only a comment computes the diagnostics again.
 
 ## Not part of this
 

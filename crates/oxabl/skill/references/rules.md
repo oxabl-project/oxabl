@@ -224,6 +224,14 @@ rcode_only = ["lib/vendor"]
 enable = ["rcode"]
 ```
 
+## Deprecation rules (group `deprecation`, opt-in, preview, default warning)
+
+| Code | Name | Group | Reports |
+|---|---|---|---|
+| DP001 | `deprecated-use` | `deprecation` | A use of a declaration whose doc comment says `@deprecated`: a class, a member, a routine, a variable, a table, a field, a program that `RUN` names or an include name. The message has the version and the text of the tag. |
+
+`enable = ["deprecation"]` turns the group on; `enable = ["strict"]` does not. A use of a member inside its own class is not reported, and neither is a use in a declaration or a program that is itself deprecated. A name with more than one declaration, such as an overload, is reported only when every one says `@deprecated`.
+
 ## Other codes
 
 These are not lint rules: `[workspace.lint]` does not configure them.

@@ -181,6 +181,8 @@ pub use oxabl_workspace::Excludes;
 // Re-exported so a client of navigation and the call hierarchy can name the
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
+/// The code of `deprecated-use`, whose findings an editor tags as deprecated.
+pub use oxabl_lint::DP001 as DEPRECATED_USE_CODE;
 pub use references::{
     CallItem, CallItemKind, DynamicUse, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence,
     OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, SearchMemo,

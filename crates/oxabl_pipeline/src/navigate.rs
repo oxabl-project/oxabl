@@ -44,6 +44,8 @@ use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 mod comments;
 mod declarations;
 mod deprecated;
+pub use deprecated::FileOf;
+pub(crate) use deprecated::{LazyUses, ReadUses, read_uses};
 mod doc_inherit;
 mod doc_items;
 mod doc_links;

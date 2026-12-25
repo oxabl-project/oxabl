@@ -1379,20 +1379,30 @@ fn diagnostics(db: &dyn AblDatabase, buffer: Buffer, schema: SchemaHandle) -> Co
     // own diagnostics under `DiagnosticSource::Preproc`, so there is no second
     // mapping to keep in step here. `into_diagnostics` takes the set rather than
     // cloning it — this runs per keystroke.
+    let file_of = |id| {
+        let file = db.config().index.file_by_id(id);
+        file.map(|file| file.path(db).clone())
+    };
     let run = db.config().lint_pipeline();
     let handle = run
         .with_file(buffer.path(db).as_deref().unwrap_or(Path::new("")))
-        .with_index(&index);
+        .with_index(&index)
+        .with_doc_comments(Some(&file_of));
     let handle = if handle.callee_summaries_enabled() {
         handle.with_effect_summaries(effect_summaries(db, buffer, schema))
     } else {
         handle
     };
-    match expanded_unit(db, buffer) {
+    let result = match expanded_unit(db, buffer) {
         Some(unit) => handle.collect_unit(&expansion, &unit),
         None => handle.collect(&expansion),
+    };
+    // A comment is no part of a file's facts, so only this read sees it change.
+    for path in result.comment_reads() {
+        let file = db.config().index.file_for(db, path);
+        let _revision = file.disk_revision(db);
     }
-    .into_diagnostics()
+    result.into_diagnostics()
 }
 
 /// The navigation analysis of a buffer: the resolve pass with its sites
@@ -1912,10 +1922,16 @@ fn analyse_root(
     }
     salsa::Database::unwind_if_revision_cancelled(snapshot);
     let index = SnapshotIndex::new(snapshot, Some(root), expansion.search_base());
-    let diagnostics = handle
+    let file_of = |id| {
+        let file = config.index.file_by_id(id);
+        file.map(|file| file.path(snapshot).clone())
+    };
+    let result = handle
         .with_index(&index)
-        .collect(&expansion)
-        .into_diagnostics();
+        .with_doc_comments(Some(&file_of))
+        .collect(&expansion);
+    dependencies.extend(result.comment_reads().iter().cloned());
+    let diagnostics = result.into_diagnostics();
     let mut sources = HashMap::new();
     sources.insert(root.to_path_buf(), source);
     for path in expansion.dependency_paths() {

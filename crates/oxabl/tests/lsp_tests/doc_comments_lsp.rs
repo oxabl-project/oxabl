@@ -1279,3 +1279,53 @@ fn an_unsaved_annotation_of_another_file_marks_its_use() {
         [stale, (2, "Fresh".to_string())]
     );
 }
+
+#[test]
+fn a_published_deprecated_use_follows_a_change_of_only_the_comment() {
+    let config = format!("{CONFIG}[workspace.lint]\nenable = [\"deprecation\"]\n");
+    let main =
+        "DEFINE VARIABLE oTool AS app.Tool NO-UNDO.\noTool = NEW app.Tool().\noTool:Run1().\n";
+    let tool = |comment: &str| {
+        format!(
+            "CLASS app.Tool:\n    {comment}\n    METHOD PUBLIC VOID Run1():\n    END METHOD.\nEND CLASS.\n"
+        )
+    };
+    let stale = tool("/** @deprecated Use Run2. */");
+    let mut ws = Workspace::new(&[
+        ("oxabl.toml", &config),
+        ("main.p", main),
+        ("app/Tool.cls", &stale),
+    ]);
+    ws.open("main.p", main);
+    let uri = json!(file_uri(&ws.root.join("main.p")));
+    let published = |session: &Session, messages: &[&str]| {
+        session.wait_for(|m| {
+            m["method"] == "textDocument/publishDiagnostics"
+                && m["params"]["uri"] == uri
+                && m["params"]["diagnostics"].as_array().is_some_and(|found| {
+                    found
+                        .iter()
+                        .filter(|d| d["code"] == "DP001")
+                        // 2 is `DiagnosticTag.Deprecated`.
+                        .filter(|d| d["tags"] == json!([2]))
+                        .map(|d| d["message"].as_str().unwrap_or_default())
+                        .eq(messages.iter().copied())
+                })
+        })
+    };
+    let said = ["`Run1` is deprecated: Use Run2."];
+    published(&ws.session, &said);
+
+    let class = ws.root.join("app/Tool.cls");
+    for (comment, messages) in [
+        ("/** Runs. */", &[][..]),
+        ("/** @deprecated Use Run2. */", &said[..]),
+    ] {
+        std::fs::write(&class, tool(comment)).unwrap();
+        ws.session.send(json!({
+            "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+            "params": {"changes": [{"uri": file_uri(&class), "type": 2}]}
+        }));
+        published(&ws.session, messages);
+    }
+}

@@ -241,6 +241,29 @@ impl<'a> DocReader<'a> {
         })
     }
 
+    /// Whether the offset `at` stands in a declaration that says that it is
+    /// deprecated. [`program_doc`](Self::program_doc) says it of the program.
+    #[must_use]
+    pub fn in_deprecated(&self, at: u32) -> bool {
+        let deprecated = |doc: Option<Doc>| doc.is_some_and(|doc| doc.deprecated.is_some());
+        let pools = self.pools();
+        let mut stack = vec![pools.stmts(self.program.statements)];
+        while let Some(list) = stack.pop() {
+            let first = list.partition_point(|&id| pools.stmt(id).span.end <= at);
+            let holding = list[first..]
+                .iter()
+                .map(|&id| pools.stmt(id))
+                .take_while(|stmt| stmt.span.start <= at);
+            for stmt in holding {
+                if own_name(stmt).is_some_and(|name| deprecated(self.declaration(name))) {
+                    return true;
+                }
+                child_lists(pools, stmt, |list| stack.push(list));
+            }
+        }
+        false
+    }
+
     /// The doc of the program of a procedure file: its header, and what its
     /// annotations say.
     #[must_use]
@@ -502,6 +525,23 @@ impl<'a> DocReader<'a> {
             }
         }
         None
+    }
+}
+
+/// The span that [`DocReader::declaration`] takes for the declaration that
+/// `stmt` is.
+fn own_name(stmt: &Statement) -> Option<Span> {
+    match &stmt.kind {
+        StatementKind::Constructor { .. } => Some(Span {
+            start: stmt.span.start,
+            end: stmt.span.start,
+        }),
+        StatementKind::DefineParameter { param_type, .. } => match param_type {
+            ParameterType::Variable { name, .. }
+            | ParameterType::Handle { name, .. }
+            | ParameterType::Buffer { name, .. } => Some(name.span),
+        },
+        kind => declared_name(kind).map(|name| name.span),
     }
 }
 

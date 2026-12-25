@@ -216,7 +216,11 @@ impl Navigation<'_, '_> {
         let file = search::normalize_lexically(file);
         let symbols = &self.model.semantic.symbols;
         let mut found: Vec<Candidate> = Vec::new();
-        let deprecated: FxHashSet<VirtualSpan> = self.deprecated_sites(read).into_iter().collect();
+        let deprecated: FxHashSet<VirtualSpan> = self
+            .deprecated_sites(read)
+            .into_iter()
+            .map(|site| site.span)
+            .collect();
         for site in symbols.sites() {
             if let Some(kind) = self.site_kind(&site.target, site.span) {
                 let mut modifiers = self.symbol_modifiers(&site.target);

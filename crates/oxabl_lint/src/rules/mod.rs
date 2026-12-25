@@ -22,6 +22,7 @@ pub mod credential_stored_plain;
 pub mod database_ambiguous_table;
 pub mod default_lock;
 pub mod delete_not_in_finally;
+pub mod deprecated_use;
 pub mod descending_inherited;
 pub mod dynamic_invoke;
 pub mod empty_then;
@@ -306,3 +307,6 @@ pub const PF010: &str = "PF010";
 
 /// Diagnostic code for `memptr-not-resized` (HD006).
 pub const HD006: &str = "HD006";
+
+/// Diagnostic code for `deprecated-use` (DP001).
+pub const DP001: &str = "DP001";

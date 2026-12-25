@@ -90,6 +90,7 @@ use oxabl_analyze::{
     expand_source_with,
 };
 
+use crate::navigate::{FileOf, LazyUses, ReadUses};
 use crate::once_per_path::OncePerPath;
 use crate::search_outlines::SearchOutlines;
 use crate::unit::{ExpandedUnit, LazyRawUnit};
@@ -139,6 +140,7 @@ use oxabl_index::{
     conditional_include_closure_cached, conditional_include_closure_with, written_imports,
     written_references,
 };
+use oxabl_lint::DeprecatedUses;
 use oxabl_semantic::{
     ClassDescriptor, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
     LocateKind, Located, ScopeId, Semantic, Signature, SourceContext, SymbolKind, UnresolvedReason,
@@ -359,6 +361,8 @@ enum Outcome {
         /// The usage rows of the file, kept when the run was asked for them
         /// ([`LintPipeline::with_usage`]).
         usage: Option<Arc<FileUsage>>,
+        /// The files that were read for a doc comment.
+        comment_reads: Vec<PathBuf>,
     },
     /// The run never produced a result: a contained panic (R3, R20).
     Failed(InternalPanic),
@@ -406,6 +410,7 @@ impl LintResult {
                 dependency_paths,
                 unread_includes: Vec::new(),
                 usage: None,
+                comment_reads: Vec::new(),
             },
         }
     }
@@ -426,6 +431,22 @@ impl LintResult {
         match &self.outcome {
             Outcome::Computed { usage, .. } => usage.as_ref(),
             Outcome::Failed(_) => None,
+        }
+    }
+
+    fn with_comment_reads(mut self, files: Vec<PathBuf>) -> Self {
+        if let Outcome::Computed { comment_reads, .. } = &mut self.outcome {
+            *comment_reads = files;
+        }
+        self
+    }
+
+    /// The other files that `deprecated-use` read for a doc comment. A client
+    /// that keeps a result must compute it again when one of them changes.
+    pub fn comment_reads(&self) -> &[PathBuf] {
+        match &self.outcome {
+            Outcome::Computed { comment_reads, .. } => comment_reads,
+            Outcome::Failed(_) => &[],
         }
     }
 
@@ -645,12 +666,14 @@ impl std::fmt::Debug for LintResult {
                 dependency_paths,
                 unread_includes,
                 usage,
+                comment_reads,
             } => f
                 .debug_struct("LintResult::Computed")
                 .field("diagnostics", diagnostics)
                 .field("semantic", &semantic.as_ref().map(|_| "<Semantic>"))
                 .field("dependency_paths", dependency_paths)
                 .field("unread_includes", unread_includes)
+                .field("comment_reads", comment_reads)
                 .field("usage", &usage.as_ref().map(|_| "<FileUsage>"))
                 .finish(),
         }
@@ -740,6 +763,8 @@ pub struct LintPipeline<'a> {
     closures: Option<&'a ClosureCache>,
     /// See [`LintPipeline::with_class_catalog`].
     class_catalog: Option<&'a (dyn crate::completion::ClassCatalog + Sync)>,
+    /// See [`LintPipeline::with_doc_comments`].
+    doc_comments: Option<(ReadUses, Option<FileOf<'a>>)>,
     /// See [`LintPipeline::with_deferred_class_listing`].
     defer_class_listing: bool,
     /// See [`LintPipeline::with_usage`].
@@ -832,6 +857,7 @@ impl<'a> SharedRun<'a> {
             known_files: self.known_files,
             closures: Some(&self.closures),
             class_catalog: None,
+            doc_comments: None,
             defer_class_listing: false,
             usage: false,
         }
@@ -1039,6 +1065,7 @@ impl<'a> LintPipeline<'a> {
             known_files: &[],
             closures: None,
             class_catalog: None,
+            doc_comments: None,
             defer_class_listing: false,
             usage: false,
         }
@@ -1079,6 +1106,15 @@ impl<'a> LintPipeline<'a> {
         catalog: &'a (dyn crate::completion::ClassCatalog + Sync),
     ) -> Self {
         self.class_catalog = Some(catalog);
+        self
+    }
+
+    /// Read the doc comments of the declarations that a file uses, for the
+    /// rule `deprecated-use`, which reports nothing without it. `file_of`
+    /// names the files of a supplied index. A build that never calls this
+    /// links no reader of doc comments.
+    pub fn with_doc_comments(mut self, file_of: Option<FileOf<'a>>) -> Self {
+        self.doc_comments = Some((crate::navigate::read_uses, file_of));
         self
     }
 
@@ -1340,6 +1376,7 @@ impl<'a> LintPipeline<'a> {
             known_files: self.known_files,
             closures: self.closures,
             class_catalog: self.class_catalog,
+            doc_comments: self.doc_comments,
             defer_class_listing: self.defer_class_listing,
             usage: self.usage,
         }
@@ -2253,6 +2290,13 @@ impl<'a> LintPipeline<'a> {
                 };
                 let callees = self.callees(expansion, source_context);
                 let usage_slot = self.usage_slot(expanded);
+                let uses = self.doc_comments.map(|(read, file_of)| LazyUses {
+                    run: self,
+                    expansion,
+                    read,
+                    file_of,
+                    files: RefCell::default(),
+                });
                 let class_file = self.file().and_then(|file| self.config.class_file(file));
                 let settings = CollectSettings {
                     schema: &self.config.schema,
@@ -2261,6 +2305,7 @@ impl<'a> LintPipeline<'a> {
                     source_context,
                     selection,
                     summaries: callees.provider(self.file()),
+                    deprecations: uses.as_ref().map(|uses| uses as &dyn DeprecatedUses),
                     external_packages: &self.config.external_packages,
                     workspace_class_listing_opaque: self.config.class_listing_opaque(),
                     builtin_catalog_behind: self.config.builtin_catalog_behind(),
@@ -2277,6 +2322,9 @@ impl<'a> LintPipeline<'a> {
                 LintResult::computed(semantic.map(Box::new), diagnostics, dependency_paths)
                     .with_unread_includes(expanded)
                     .with_usage(usage_slot.and_then(|slot| slot.kept.take()))
+                    .with_comment_reads(
+                        uses.map(|uses| uses.files.into_inner()).unwrap_or_default(),
+                    )
             }
             // Fatal preprocessing failure: no model, and the preprocessor's own
             // loud errors are the whole diagnostic set.

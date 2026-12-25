@@ -174,6 +174,8 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - time-format-decimal
 - Style (style, ST)
     - abbreviated-schema-name
+- Deprecation (deprecation, DP)
+    - deprecated-use (a use of a declaration that its doc comment marks as `@deprecated`)
 - Schema (`.df` files, DF)
     - Names and values (default, schema)
         - reserved-schema-name
@@ -288,7 +290,8 @@ files = ["schema"]
 # or name groups one at a time: strict.transactions, strict.locks,
 # strict.access, strict.handles, strict.nulls, strict.calls, strict.integrity,
 # strict.pitfalls.
-# "strict" does not turn on the "schema", "style" and "security" groups.
+# "strict" does not turn on the "schema", "style", "security" and
+# "deprecation" groups.
 enable = ["strict.locks", "strict.nulls"]
 unused-variable = "info"      # change one rule's severity, or "off"
 
