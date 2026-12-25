@@ -159,31 +159,41 @@ impl<'a> RunShared<'a> {
     ///
     /// [`FnRule::over_field_effects`]: crate::FnRule::over_field_effects
     pub fn effects(&self, program: StmtList, ctx: &AnalysisContext) -> &FileEffects {
-        self.effects.get_or_init(|| {
-            let scopes = self.scopes(program, ctx);
-            let tokens = self.tokens(ctx);
-            let calls = self.calls(program, ctx);
-            let schema = ctx.schema_loaded.then_some(ctx.schema);
-            oxabl_effects::analyze_file(
-                program,
-                ctx.pools,
-                ctx.source,
-                tokens,
-                self.flow(program, ctx),
-                scopes,
-                calls,
-                schema,
-                &EffectOptions {
-                    elided: ctx.elided,
-                    fragment: ctx.source_context.is_include_fragment(),
-                    detail: if self.skip_fields.get() {
-                        Detail::Tables
-                    } else {
-                        Detail::Fields
-                    },
+        self.effects.get_or_init(|| self.make_effects(program, ctx))
+    }
+
+    /// [`effects`](Self::effects) by value, for a run that reads nothing more.
+    pub fn into_effects(mut self, program: StmtList, ctx: &AnalysisContext) -> FileEffects {
+        match self.effects.take() {
+            Some(effects) => effects,
+            None => self.make_effects(program, ctx),
+        }
+    }
+
+    fn make_effects(&self, program: StmtList, ctx: &AnalysisContext) -> FileEffects {
+        let scopes = self.scopes(program, ctx);
+        let tokens = self.tokens(ctx);
+        let calls = self.calls(program, ctx);
+        let schema = ctx.schema_loaded.then_some(ctx.schema);
+        oxabl_effects::analyze_file(
+            program,
+            ctx.pools,
+            ctx.source,
+            tokens,
+            self.flow(program, ctx),
+            scopes,
+            calls,
+            schema,
+            &EffectOptions {
+                elided: ctx.elided,
+                fragment: ctx.source_context.is_include_fragment(),
+                detail: if self.skip_fields.get() {
+                    Detail::Tables
+                } else {
+                    Detail::Fields
                 },
-            )
-        })
+            },
+        )
     }
 
     /// The calls the file makes and what each one calls, extracted once.

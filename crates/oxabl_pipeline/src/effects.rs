@@ -413,7 +413,7 @@ fn direct(
     let effects = with_file_context(config, &file, index, |ctx| {
         let shared = oxabl_lint::RunShared::default();
         shared.fields_read(detail == oxabl_effects::Detail::Fields);
-        shared.effects(program.statements, ctx).clone()
+        shared.into_effects(program.statements, ctx)
     });
     let root_units: Vec<Option<oxabl_ast::Span>> = effects
         .units()
