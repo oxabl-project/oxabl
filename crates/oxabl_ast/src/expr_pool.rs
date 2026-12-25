@@ -309,12 +309,12 @@ impl ExprPool {
         self.nodes.iter()
     }
 
-    /// Number of stored expressions.
     /// The id of each node of the pool, in the order of allocation.
     pub fn ids(&self) -> impl ExactSizeIterator<Item = ExprId> + use<> {
         (0..self.len()).map(ExprId::from_index)
     }
 
+    /// Number of stored expressions.
     #[inline]
     pub fn len(&self) -> usize {
         self.nodes.len()
