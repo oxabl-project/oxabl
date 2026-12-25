@@ -122,9 +122,11 @@ impl Server<'_> {
             ticket: Some(self.hovers.ticket(&req.id)),
             ..Gate::default()
         };
-        self.spawn_gated(req.id, root, query, gate, |answer, encoding, _| {
-            serde_json::to_value(hover(answer, encoding))
-        })
+        let render: Render = match self.hover_plain {
+            true => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, true)),
+            false => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, false)),
+        };
+        self.spawn_gated(req.id, root, query, gate, render)
     }
 
     /// The session buffer of the open document at `path`.
@@ -594,18 +596,23 @@ fn locations(
     (!locations.is_empty()).then_some(locations)
 }
 
-/// The hover as Markdown. `None` (JSON `null`) when there is none.
-fn hover(answer: NavigationAnswer, encoding: &PositionEncodingKind) -> Option<Hover> {
+/// The hover as Markdown, or as plain text for a client that takes no Markdown.
+/// `None` (JSON `null`) when there is none.
+fn hover(answer: NavigationAnswer, encoding: &PositionEncodingKind, plain: bool) -> Option<Hover> {
     let (path, hover) = answer.hover.as_ref()?;
     let mut ropes = Ropes::new(&answer.texts);
     let range = hover
         .span
         .and_then(|span| ropes.range(path, (span.start, span.end), encoding));
+    let (kind, value) = match plain {
+        true => (
+            MarkupKind::PlainText,
+            oxabl_pipeline::plain_text(&hover.contents),
+        ),
+        false => (MarkupKind::Markdown, hover.contents.clone()),
+    };
     Some(Hover {
-        contents: HoverContents::Markup(MarkupContent {
-            kind: MarkupKind::Markdown,
-            value: hover.contents.clone(),
-        }),
+        contents: HoverContents::Markup(MarkupContent { kind, value }),
         range,
     })
 }

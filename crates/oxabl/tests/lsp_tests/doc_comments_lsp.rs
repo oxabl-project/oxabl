@@ -512,3 +512,20 @@ fn a_hover_and_the_model_give_the_same_text() {
         );
     }
 }
+
+#[test]
+fn a_client_that_takes_plain_text_gets_plain_text() {
+    let capabilities = json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}});
+    let main = "/** Counts *all* the `things`, a_b and 2 > 1. */\n\
+                DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\niOne = 1.\n";
+    let mut ws = Workspace::with(&[("main.p", main)], capabilities);
+    ws.open("main.p", main);
+    let hover = ws.hover("main.p", main, "iOne = 1", 0);
+    assert_says(&hover, "iOne", &["Counts all the things, a_b and 2 > 1."]);
+    for mark in ["```", "---", "*", "`", "\\"] {
+        assert!(!hover.contains(mark), "plain text holds `{mark}`:\n{hover}");
+    }
+    // A link of a built-in name keeps its address.
+    let hover = ws.hover("main.p", main, "DEFINE", 0);
+    assert_says(&hover, "DEFINE", &["Progress documentation (https://"]);
+}

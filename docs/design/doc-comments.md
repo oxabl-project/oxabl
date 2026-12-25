@@ -20,7 +20,7 @@ A declaration of the open unit is read from the tokens and the tree that the uni
 
 ## Rendering
 
-The body of a doc is Markdown that anyone could have written. The editor does not pass it on: it parses it and writes it again from the parts that it allows (paragraphs, headings, lists, emphasis, code). All other text is escaped, so no raw HTML and no link of the comment reaches the client. A client that takes only plain text gets plain text.
+The body of a doc is Markdown that anyone could have written. The editor does not pass it on: it parses it and writes it again from the parts that it allows (paragraphs, headings, lists, emphasis, code). All other text is escaped, so no raw HTML and no link of the comment reaches the client. A client that takes only plain text (its `hover.contentFormat` has no `markdown`) gets the whole hover as plain text; an `https:` link keeps its address.
 
 The order is: deprecation, body, parameters, return value, throws, see also. A doc shows at most 6000 characters of the comment. A longer doc ends with "The comment is cut here." A comment of more than 64 KiB is not read, and the editor says so.
 

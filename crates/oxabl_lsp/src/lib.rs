@@ -1476,6 +1476,8 @@ struct Negotiated {
     outline: outline_includes::Settings,
     /// Whether the client takes `DocumentSymbol[]` rather than a flat list.
     hierarchical_symbols: bool,
+    /// Whether the client shows the text of a hover only as it is.
+    hover_plain: bool,
     /// Whether the client takes `textDocument/inactiveRegions`.
     inactive_regions: bool,
     /// Whether the client takes `relatedInformation` on a diagnostic.
@@ -1568,6 +1570,14 @@ fn finish_handshake(
         .and_then(|c| c.document_symbol.as_ref())
         .and_then(|c| c.hierarchical_document_symbol_support)
         .unwrap_or(false);
+    // A client that names no format takes Markdown.
+    let hover_plain = init
+        .capabilities
+        .text_document
+        .as_ref()
+        .and_then(|c| c.hover.as_ref())
+        .and_then(|c| c.content_format.as_ref())
+        .is_some_and(|formats| !formats.contains(&lsp_types::MarkupKind::Markdown));
     let related_information = init
         .capabilities
         .text_document
@@ -1656,6 +1666,7 @@ fn finish_handshake(
             semantic,
             outline: outline_includes::Settings::from_init(init.initialization_options.as_ref()),
             hierarchical_symbols,
+            hover_plain,
             inactive_regions,
             related_information,
             code_action_literals,
@@ -1777,6 +1788,8 @@ struct Server<'c> {
     encoding: PositionEncodingKind,
     /// Whether the client takes `DocumentSymbol[]` rather than a flat list.
     hierarchical_symbols: bool,
+    /// Whether the client shows the text of a hover only as it is.
+    hover_plain: bool,
     /// Whether the client takes `textDocument/inactiveRegions`.
     inactive_regions: bool,
     /// Whether the client takes `relatedInformation` on a diagnostic.
@@ -1938,6 +1951,7 @@ impl<'c> Server<'c> {
             semantic,
             outline,
             hierarchical_symbols,
+            hover_plain,
             inactive_regions,
             related_information,
             code_action_literals,
@@ -1953,6 +1967,7 @@ impl<'c> Server<'c> {
             connection,
             encoding: options.encoding.clone(),
             hierarchical_symbols,
+            hover_plain,
             inactive_regions,
             related_information,
             code_action_literals,
@@ -3632,6 +3647,7 @@ mod tests {
                 semantic: semantic_tokens::Options::from_client(&Default::default(), None),
                 outline: outline_includes::Settings::default(),
                 hierarchical_symbols: false,
+                hover_plain: false,
                 inactive_regions: false,
                 related_information: false,
                 code_action_literals: false,

@@ -329,8 +329,18 @@ pub fn plain_text(markdown: &str) -> String {
             }
         }
     };
+    // The address of the open link, which plain text cannot hide behind a word.
+    let mut address = None;
     for event in Parser::new_ext(markdown, Options::empty()) {
         match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                address = dest_url.starts_with("https://").then_some(dest_url);
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(address) = address.take() {
+                    out.push_str(&format!(" ({address})"));
+                }
+            }
             Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::CodeBlock(_)) => {
                 if !out.ends_with("- ") {
                     block(&mut out);
