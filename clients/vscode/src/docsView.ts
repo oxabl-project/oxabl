@@ -15,10 +15,12 @@ import {
   sanitizePage,
   statusBody,
 } from "./docsHtml";
+import { ImageSession, type ImageSessionOptions, type PageImage, imageMessage } from "./docsImages";
 import {
   DOCS_ORIGIN,
   DOC_VERSIONS,
   type DocVersion,
+  LATEST_VERSION,
   type PageRef,
   type TocEntry,
   type TocNode,
@@ -57,6 +59,9 @@ interface WebviewMessage {
   anchor?: unknown;
   url?: unknown;
   query?: unknown;
+  view?: unknown;
+  index?: unknown;
+  data?: unknown;
 }
 
 /** What the panel shows now. */
@@ -114,6 +119,11 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
   private readonly indexes = new Map<string, SearchIndex>();
   private readonly proversions = new ProversionCache((file) => fs.readFile(file, "utf8").catch(() => undefined));
   private hosts: ReadonlySet<string>;
+  private readonly imageOptions: Omit<ImageSessionOptions, "enabled">;
+  /** The images of the page in the panel, when it has any. */
+  private images: ImageSession | undefined;
+  /** The number of the document in the panel. */
+  private views = 0;
 
   constructor(
     context: vscode.ExtensionContext,
@@ -122,14 +132,15 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
   ) {
     const { apiBase, allowHttp } = docsBaseFrom(process.env.OXABL_DOCS_API_URL, (m) => log.warn(m));
     this.hosts = new Set([new URL(apiBase).host, new URL(DOCS_ORIGIN).host, "docs.progress.com"]);
-    this.service = new DocsService({
+    this.imageOptions = {
       cache: new DocsCache(path.join(context.globalStorageUri.fsPath, "docs")),
       apiBase,
       allowHttp,
       extensionVersion: context.extension.packageJSON.version as string,
       maxAgeMs: () => this.cacheDays() * DAY_MS,
       onCacheError: (message) => log.warn(message),
-    });
+    };
+    this.service = new DocsService(this.imageOptions);
     const tree = vscode.window.createTreeView("oxabl.docs", { treeDataProvider: this });
     const projectFiles = vscode.workspace.createFileSystemWatcher("**/oxabl.toml");
     this.subscriptions.push(
@@ -151,6 +162,10 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
           this.setEnabled();
           this.changed.fire();
         }
+        // A page with images is written again, with or without them.
+        if (event.affectsConfiguration("oxabl.docs.images") && this.images && this.shown) {
+          void this.render(this.shown, versionOfBundle(this.shown.ref.bundle) ?? LATEST_VERSION, false);
+        }
       }),
     );
     this.setEnabled();
@@ -158,6 +173,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
   }
 
   dispose(): void {
+    this.images?.cancel();
     this.panel?.dispose();
     this.subscriptions.forEach((s) => s.dispose());
   }
@@ -498,6 +514,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       { enableScripts: true, enableFindWidget: true, localResourceRoots: [] },
     );
     panel.onDidDispose(() => {
+      this.showImages(undefined);
       this.panel = undefined;
     });
     panel.webview.onDidReceiveMessage((message: unknown) => void this.onMessage(message as WebviewMessage));
@@ -514,8 +531,16 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
     void this.render(shown, version);
   }
 
+  /** `images` are those of the document that the panel gets now. The requests of the one before stop. */
+  private showImages(images: ImageSession | undefined): number {
+    this.images?.cancel();
+    this.images = images;
+    return ++this.views;
+  }
+
   private displayStatus(title: string, heading: string, text: string, actions: Action[], version: DocVersion): void {
     const panel = this.ensurePanel();
+    this.showImages(undefined);
     panel.title = title;
     panel.webview.html = panelHtml({
       nonce: nonce(),
@@ -529,7 +554,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
     panel.reveal(undefined, false);
   }
 
-  private async render(shown: Shown, version: DocVersion): Promise<void> {
+  private async render(shown: Shown, version: DocVersion, reveal = true): Promise<void> {
     const { ref, title, result } = shown;
     const panel = this.ensurePanel();
     const notes = [version.label];
@@ -540,11 +565,12 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
     if (shown.note) {
       notes.push(shown.note);
     }
+    const images: PageImage[] = [];
     let body: string;
     switch (result.kind) {
       case "ok": {
         const context: PageContext = { bundle: ref.bundle, page: ref.page, hosts: this.hosts };
-        body = sanitizePage(result.html, context);
+        body = sanitizePage(result.html, context, images);
         if (result.note === "offline") {
           notes.push(`You are offline. This page is the copy saved on ${new Date(result.fetchedAt).toLocaleDateString()}.`);
         } else if (result.note === "error") {
@@ -577,7 +603,12 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
         break;
     }
     panel.title = title;
+    const enabled = vscode.workspace.getConfiguration("oxabl.docs").get<boolean>("images", true);
+    const view = this.showImages(
+      images.length > 0 ? new ImageSession({ ...this.imageOptions, enabled }, ref, images) : undefined,
+    );
     panel.webview.html = panelHtml({
+      view,
       nonce: nonce(),
       title,
       notes,
@@ -586,7 +617,9 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       canForward: this.position < this.history.length - 1,
       website: websiteUrl(ref),
     });
-    panel.reveal(undefined, false);
+    if (reveal) {
+      panel.reveal(undefined, false);
+    }
     if (ref.anchor !== undefined && result.kind === "ok") {
       void panel.webview.postMessage({ type: "scroll", anchor: ref.anchor });
     }
@@ -602,6 +635,19 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       return;
     }
     switch (message.type) {
+      case "ready":
+        if (message.view === this.views) {
+          const view = this.views;
+          void this.images?.start((index, outcome) => {
+            void this.panel?.webview.postMessage({ type: "image", view, ...imageMessage(index, outcome) });
+          });
+        }
+        break;
+      case "recoded":
+        if (message.view === this.views && typeof message.index === "number" && typeof message.data === "string") {
+          await this.images?.recoded(message.index, message.data);
+        }
+        break;
       case "open":
         if (typeof message.bundle === "string" && typeof message.page === "string" && isBundleName(message.bundle) && isPageName(message.page)) {
           const anchor = typeof message.anchor === "string" && /^[A-Za-z0-9_.:-]{1,200}$/.test(message.anchor) ? message.anchor : undefined;

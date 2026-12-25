@@ -1,5 +1,5 @@
-// The cache of the documentation view: one file for each table of contents
-// and each page, below one directory on the person's machine (the extension's
+// The cache of the documentation view: one file for each table of contents,
+// each page and each image, below one directory on the person's machine (the extension's
 // global storage). It holds what the person opened and nothing else, with an
 // age limit and a size limit. Like `docsModel.ts`, this module has no
 // `vscode` import.
@@ -22,6 +22,13 @@ export interface CacheEntry {
   body: string;
 }
 
+/** An image in the cache: the time of the fetch, the type and the bytes. */
+export interface CachedImage {
+  fetchedAt: number;
+  type: string;
+  bytes: Buffer;
+}
+
 export interface CacheOptions {
   maxBytes?: number;
   now?: () => number;
@@ -40,13 +47,17 @@ export function fileSafe(name: string): string {
   if (safe.length <= MAX_STEM) {
     return safe;
   }
-  const hash = createHash("sha256").update(name).digest("hex").slice(0, 24);
+  const hash = sha256(name).slice(0, 24);
   return `${safe.slice(0, MAX_STEM - hash.length - 1).replace(/%[0-9a-f]?$/, "")}-${hash}`;
+}
+
+function sha256(data: string | Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
 }
 
 export class DocsCache {
   private readonly maxBytes: number;
-  private readonly now: () => number;
+  readonly now: () => number;
 
   constructor(
     readonly root: string,
@@ -86,13 +97,56 @@ export class DocsCache {
 
   async put(bundle: string, page: string | undefined, body: string): Promise<void> {
     const file = this.file(bundle, page);
+    if (file) {
+      await this.write(file, JSON.stringify({ fetchedAt: this.now(), body }));
+    }
+  }
+
+  /** The file of an image. Its name is a hash, so no text of a page is a path. */
+  private imageFile(bundle: string, name: string): string | undefined {
+    if (!isBundleName(bundle)) {
+      return undefined;
+    }
+    return path.join(this.root, bundle, "images", `${sha256(`${bundle}/${name}`)}.img`);
+  }
+
+  /** The image in the cache, of any age. A file that is damaged or cut short is a miss. */
+  async getImage(bundle: string, name: string): Promise<CachedImage | undefined> {
+    const file = this.imageFile(bundle, name);
+    if (!file) {
+      return undefined;
+    }
+    try {
+      // One line of JSON about the bytes, then the bytes.
+      const data = await fs.readFile(file);
+      const end = data.indexOf("\n");
+      const header: unknown = JSON.parse(data.subarray(0, Math.max(end, 0)).toString("utf8"));
+      const { fetchedAt, type, length, hash } = header as Record<string, unknown>;
+      const bytes = data.subarray(end + 1);
+      if (typeof fetchedAt !== "number" || typeof type !== "string" || bytes.length !== length || sha256(bytes) !== hash) {
+        return undefined;
+      }
+      return { fetchedAt, type, bytes };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Store an image. `fetchedAt` is the time of the request, which a new encoding keeps. */
+  async putImage(bundle: string, name: string, type: string, bytes: Buffer, fetchedAt = this.now()): Promise<void> {
+    const file = this.imageFile(bundle, name);
     if (!file) {
       return;
     }
+    const header = JSON.stringify({ fetchedAt, type, length: bytes.length, hash: sha256(bytes) });
+    await this.write(file, Buffer.concat([Buffer.from(`${header}\n`), bytes]));
+  }
+
+  private async write(file: string, data: string | Buffer): Promise<void> {
     await fs.mkdir(path.dirname(file), { recursive: true });
     // A rename keeps a reader from seeing half a file.
     const temporary = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-    await fs.writeFile(temporary, JSON.stringify({ fetchedAt: this.now(), body }));
+    await fs.writeFile(temporary, data);
     await fs.rename(temporary, file);
     await this.trim();
   }

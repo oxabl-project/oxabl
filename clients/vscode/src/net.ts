@@ -22,6 +22,10 @@ export class UpdateError extends Error {
   status?: number;
   /** The request did not reach a server, or the server stopped answering: the person is offline or the host is down. */
   network?: boolean;
+  /** The answer has more bytes than the caller takes. */
+  tooLarge?: boolean;
+  /** The address is one that the caller does not ask. */
+  refused?: boolean;
 }
 
 /** Where and how to talk to the release API. */
@@ -33,6 +37,10 @@ export interface UpdateEnv {
   /** Installed extension version, for the `User-Agent` header. */
   installedVersion: string;
   timeoutMs?: number;
+  /** Aborting it cuts the request. */
+  signal?: AbortSignal;
+  /** Which addresses are asked, the first one and every redirect. All, when not set. */
+  allowUrl?: (url: URL) => boolean;
 }
 
 /** Hosts that may use `http:` and may carry the API test hook. */
@@ -60,6 +68,7 @@ export function compareVersions(a: Version, b: Version): number {
 export interface Response {
   body: Buffer;
   link: string | undefined;
+  contentType: string | undefined;
 }
 
 export function request(
@@ -79,8 +88,14 @@ export function request(
     }
     const secure = parsed.protocol === "https:";
     const loopbackHttp = parsed.protocol === "http:" && env.allowHttp && isLoopbackHost(parsed.hostname);
-    if (!secure && !loopbackHttp) {
-      reject(new UpdateError(`refusing ${parsed.protocol} URL from ${parsed.hostname}`));
+    if ((!secure && !loopbackHttp) || env.allowUrl?.(parsed) === false) {
+      const error = new UpdateError(`refusing ${parsed.protocol} URL from ${parsed.hostname}`);
+      error.refused = true;
+      reject(error);
+      return;
+    }
+    if (env.signal?.aborted) {
+      reject(new UpdateError("cancelled"));
       return;
     }
 
@@ -93,12 +108,24 @@ export function request(
 
     const timeoutMs = env.timeoutMs ?? TIMEOUT_MS;
     let timer: NodeJS.Timeout | undefined;
+    /** Why this side cut the request; the error of the socket says less. */
+    let cut: UpdateError | undefined;
+    const abort = (reason: UpdateError): void => {
+      cut ??= reason;
+      req.destroy(cut);
+    };
+    const cancel = (): void => abort(new UpdateError("cancelled"));
+    env.signal?.addEventListener("abort", cancel);
+    const settled = (): void => {
+      clearTimeout(timer);
+      env.signal?.removeEventListener("abort", cancel);
+    };
     const req = (secure ? https : http).get(parsed, { headers }, (res) => {
       const status = res.statusCode ?? 0;
 
       if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
         res.resume();
-        clearTimeout(timer);
+        settled();
         if (redirects <= 0) {
           reject(new UpdateError(`too many redirects from ${parsed.hostname}`));
           return;
@@ -109,7 +136,7 @@ export function request(
       }
       if (status !== 200) {
         res.resume();
-        clearTimeout(timer);
+        settled();
         const error = new UpdateError(`HTTP ${status} from ${parsed.hostname}`);
         error.status = status;
         reject(error);
@@ -123,29 +150,35 @@ export function request(
         timer?.refresh();
         size += chunk.length;
         if (size > maxBytes) {
-          req.destroy(new UpdateError(`response from ${parsed.hostname} is too large`));
+          const error = new UpdateError(`response from ${parsed.hostname} is too large`);
+          error.tooLarge = true;
+          abort(error);
           return;
         }
         chunks.push(chunk);
       });
       res.on("end", () => {
-        clearTimeout(timer);
-        resolve({ body: Buffer.concat(chunks), link: [res.headers.link ?? []].flat().join(", ") || undefined });
+        settled();
+        resolve({
+          body: Buffer.concat(chunks),
+          link: [res.headers.link ?? []].flat().join(", ") || undefined,
+          contentType: res.headers["content-type"],
+        });
       });
       res.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
+        settled();
+        reject(cut ?? err);
       });
     });
     timer = setTimeout(() => {
       const error = new UpdateError(`timeout talking to ${parsed.hostname}`);
       error.network = true;
-      req.destroy(error);
+      abort(error);
     }, timeoutMs);
     req.on("error", (err) => {
-      clearTimeout(timer);
-      if (err instanceof UpdateError) {
-        reject(err);
+      settled();
+      if (cut ?? err instanceof UpdateError) {
+        reject(cut ?? err);
         return;
       }
       const failure = new UpdateError(`${(err as NodeJS.ErrnoException).code ?? err.message} from ${parsed.hostname}`);

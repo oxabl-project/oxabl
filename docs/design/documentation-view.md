@@ -137,8 +137,8 @@ An image from a page is untrusted input. The shown types are GIF, PNG, JPEG and 
 | --- | --- |
 | Bytes of one image | 2 MiB |
 | Size of one image in pixels, each frame | 8,192 on a side and 16,777,216 in all, so that a small file cannot fill the memory of the view |
-| Images asked for by one page | 50 |
-| Bytes of all images of one page | 16 MiB |
+| Images asked for by one page | the first 50 |
+| Bytes of all images of one page | 16 MiB; after the first image that does not fit, no more are asked for |
 | Requests at once | 4 |
 | Time for one image | 30 seconds, from the request to the last byte |
 
@@ -146,11 +146,11 @@ An image from a page is untrusted input. The shown types are GIF, PNG, JPEG and 
 
 The page shows at once. Each image is a box with its alternative text, of the size that `width` and `height` of the page give, when they give one. The images come in one by one. A box that gets no image keeps the alternative text and says why: it is offline, it could not be loaded, it is too large, its type is not shown, its address is not the documentation site's, the page has too many images, or the images are turned off. **Website** in the bar opens the page on the site.
 
-Closing the panel, opening another page and clearing the cache stop the requests: the ones that wait are never sent, and the ones that run are cut.
+Closing the panel and opening another page stop the requests: the ones that wait are never sent, and the ones that run are cut.
 
 A click on an image, or Enter or Space when it has the focus, opens it at its own size in a dialog inside the view (`<dialog>`, so Escape closes it and the focus goes back). An image inside a link stays a part of the link. The images have a white background, so that a transparent pixel of a light drawing does not vanish on a dark theme. The focus and the box have borders of the theme (`--vscode-focusBorder`, `--vscode-contrastBorder`), so a high contrast theme shows them.
 
-The setting `oxabl.docs.images` (default on) turns images off: the view then asks for none and shows none, also from the cache.
+The setting `oxabl.docs.images` (default on) turns images off: the view then asks for none and shows none, also from the cache. A change writes the open page again.
 
 ### Into the webview
 
