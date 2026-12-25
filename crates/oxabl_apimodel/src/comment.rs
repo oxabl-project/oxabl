@@ -6,15 +6,16 @@ use oxabl_lexer::{Kind, Token};
 
 use crate::doc::{has_file_heading, is_marked, parse};
 use crate::model::{Annotation, Deprecation, Doc, Finding, FindingKind, Parameter};
-use crate::view::View;
+use crate::view::{View, has_directive};
 
 /// Which file holds the bytes of a text that includes can have built.
 pub trait Origin {
     /// Whether the bytes at `first` and `second` are of one file.
     fn same_file(&self, first: u32, second: u32) -> bool;
-    /// Whether the file has a preprocessor directive between the comment that
-    /// ends at `said` and the declaration at `at`, which the text does not hold.
-    fn directive_between(&self, said: u32, at: u32) -> bool;
+    /// What the file has between the comment that ends at `said` and the
+    /// declaration at `at`, when the text does not hold all of it. `None` when
+    /// it does, or when the two are of different files.
+    fn written_between(&self, said: u32, at: u32) -> Option<&str>;
     /// Whether the byte at `offset` is of the file that is read.
     fn is_root(&self, offset: u32) -> bool;
 }
@@ -201,7 +202,8 @@ impl<'a> Comments<'a> {
         }
         let said = self.said_end(last);
         if self.origin.is_some_and(|origin| {
-            !origin.same_file(start, at) || origin.directive_between(said, at)
+            !origin.same_file(start, at)
+                || origin.written_between(said, at).is_some_and(has_directive)
         }) {
             return None;
         }

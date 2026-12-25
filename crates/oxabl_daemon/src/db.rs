@@ -2127,6 +2127,7 @@ fn navigate(
             } => {
                 let file = unit.spelled(file);
                 if let Some(mut hover) = unit.navigation.hover(&file, *offset) {
+                    unit.navigation.add_doc(&mut hover);
                     if let Some(routine) = hover.routine.clone() {
                         let index = &snapshot.config().index;
                         let mut effects = match buffer {

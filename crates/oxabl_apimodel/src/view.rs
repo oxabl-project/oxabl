@@ -433,17 +433,17 @@ impl Origin for View {
     }
 
     /// The expanded text no longer holds a directive of the file as written.
-    fn directive_between(&self, said: u32, at: u32) -> bool {
+    fn written_between(&self, said: u32, at: u32) -> Option<&str> {
         if self.segments.is_empty() {
-            return false;
+            return None;
         }
         let (first, from) = self.source_of(said.saturating_sub(1));
         let (second, to) = self.source_of(at);
-        let written = (first == second)
-            .then(|| self.files.get(&first))
-            .flatten()
-            .and_then(|file| file.text.get(from as usize + 1..to as usize));
-        written.is_some_and(has_directive)
+        if first != second {
+            return None;
+        }
+        let file = self.files.get(&first)?;
+        file.text.get(from as usize + 1..to as usize)
     }
 }
 

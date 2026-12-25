@@ -365,6 +365,7 @@ fn routines_show_their_signature() {
     assert_eq!(
         found,
         code("PROCEDURE AddLine (INPUT pcName AS CHARACTER, OUTPUT pdTotal AS DECIMAL)")
+            + "\n\n---\n\na comment"
             + NO_EFFECTS
     );
     let found = markdown(&mut session, &main, MAIN, "fnTotal(", 0);
@@ -559,7 +560,8 @@ fn a_name_declared_in_an_include_shows_its_declaration() {
     session.open(&main, MAIN);
     session.open(&defs, DEFS);
 
-    let expected = code("DEFINE VARIABLE gcShared AS CHARACTER INITIAL \"abc\" NO-UNDO");
+    let expected = code("DEFINE VARIABLE gcShared AS CHARACTER INITIAL \"abc\" NO-UNDO")
+        + "\n\n---\n\nshared definitions";
     let found = markdown(&mut session, &main, MAIN, "gcShared)", 0);
     assert_eq!(found, expected, "a use in the root");
     let found = markdown(&mut session, &defs, DEFS, "gcShared", 0);

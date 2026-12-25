@@ -13,8 +13,8 @@ use crate::comment::{finish, pick};
 use crate::declaration::{Tree, array};
 use crate::members::data_member;
 use crate::model::{
-    Access, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared,
-    SharedKind, SharedScope, TypeRef,
+    Access, External, Parameter, ProgramItem, Reason, Routine, RoutineKind, Shared, SharedKind,
+    SharedScope, TypeRef,
 };
 use crate::reader::within;
 use crate::tables::Scope;

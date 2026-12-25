@@ -55,6 +55,7 @@ mod df_format_lsp;
 mod df_outline_waits_lsp;
 mod df_references_lsp;
 mod dlc_sources_lsp;
+mod doc_comments_lsp;
 mod doc_entry_lsp;
 mod document_highlight_lsp;
 mod document_link_lsp;

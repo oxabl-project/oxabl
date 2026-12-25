@@ -48,10 +48,7 @@ pub(crate) fn field_doc(comments: Comments<'_>, field: &TempTableField) -> Optio
 
 /// The comment of an enum value.
 pub(crate) fn value_doc(comments: Comments<'_>, value: &ValueWords) -> Option<Doc> {
-    let trailing = value
-        .alone
-        .then(|| comments.trailing(value.name))
-        .flatten();
+    let trailing = value.alone.then(|| comments.trailing(value.name)).flatten();
     pick(comments.leading(value.name.start), trailing)
 }
 
@@ -82,6 +79,28 @@ pub(crate) fn annotations_before<'a>(
         }
     }
     run
+}
+
+/// The `ENUM` of a text, which the parser keeps no node for.
+pub struct EnumDeclaration {
+    /// The `ENUM` word to the `:`.
+    pub header: Span,
+    pub name: Span,
+    /// The name of each value.
+    pub values: Vec<Span>,
+}
+
+/// The first `ENUM` of `text`, whose `tokens` include the comments.
+#[must_use]
+pub fn first_enum(text: &str, tokens: &[Token]) -> Option<EnumDeclaration> {
+    let words = enums(Comments::read(text, tokens, None))
+        .into_iter()
+        .next()?;
+    Some(EnumDeclaration {
+        header: words.header,
+        name: words.name,
+        values: words.values.iter().map(|v| v.name).collect(),
+    })
 }
 
 /// A file read as the model reads it: as written, or expanded when it has a
@@ -144,6 +163,8 @@ struct Found<'a> {
     /// The entry of a list that the comment above and the annotations are of:
     /// `stmt`, or the statement that several definitions are one of.
     entry: (&'a Statement, &'a [StmtId]),
+    /// The routine that holds `stmt`.
+    routine: Option<&'a Statement>,
 }
 
 impl<'a> DocReader<'a> {
@@ -181,13 +202,38 @@ impl<'a> DocReader<'a> {
             return self.field(def, field);
         }
         match &found.stmt.kind {
-            StatementKind::DefineParameter { .. } => {
-                self.comments.parameter(found.stmt.span.start, name)
-            }
+            StatementKind::DefineParameter { .. } => self
+                .comments
+                .parameter(found.stmt.span.start, name)
+                .or_else(|| self.param_tag(found.routine?, name)),
             StatementKind::Class { .. } | StatementKind::Interface { .. } => self.class(&found),
             StatementKind::Function { .. } => self.function(&found),
             _ => self.routine_or_definition(&found),
         }
+    }
+
+    /// What the `@param` of the routine says of the parameter at `name`.
+    fn param_tag(&self, routine: &Statement, name: Span) -> Option<Doc> {
+        let wanted = self
+            .comments
+            .text
+            .get(name.start as usize..name.end as usize)?;
+        let at = match declared_name(&routine.kind) {
+            Some(own) => own.span,
+            None => Span {
+                start: routine.span.start,
+                end: routine.span.start,
+            },
+        };
+        let doc = self.declaration(at)?;
+        let param = doc
+            .params
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(wanted) && !p.text.is_empty())?;
+        Some(Doc {
+            body: Some(param.text),
+            ..Doc::default()
+        })
     }
 
     /// The doc of the program of a procedure file: its header, and what its
@@ -259,9 +305,11 @@ impl<'a> DocReader<'a> {
             _ => None,
         };
         let wanted = name(found.stmt)?;
-        let mut same = found.list.iter().map(|&id| pools.stmt(id)).filter(|stmt| {
-            name(stmt).is_some_and(|n| n.eq_ignore_ascii_case(wanted))
-        });
+        let mut same = found
+            .list
+            .iter()
+            .map(|&id| pools.stmt(id))
+            .filter(|stmt| name(stmt).is_some_and(|n| n.eq_ignore_ascii_case(wanted)));
         let (first, last) = (same.next(), same.next_back());
         let (Some(first), Some(last)) = (first, last) else {
             return self.routine_or_definition(found);
@@ -346,11 +394,10 @@ impl<'a> DocReader<'a> {
             };
             let (table, wanted) = self.pools().ident(*source).rsplit_once('.')?;
             let source = self.temp_table(table, table_at)?;
-            field = source.fields.iter().find(|f| {
-                self.pools()
-                    .ident(f.name)
-                    .eq_ignore_ascii_case(wanted)
-            })?;
+            field = source
+                .fields
+                .iter()
+                .find(|f| self.pools().ident(f.name).eq_ignore_ascii_case(wanted))?;
             table_at = source.name.span.start;
         }
     }
@@ -401,25 +448,36 @@ impl<'a> DocReader<'a> {
     /// The statement that declares the name at `name`.
     fn find(&self, name: Span) -> Option<Found<'a>> {
         type Entry<'a> = Option<(&'a Statement, &'a [StmtId])>;
+        type Inside<'a> = (&'a [StmtId], Entry<'a>, Option<&'a Statement>);
         let pools = self.pools();
         let all = pools.stmts(self.program.statements);
-        let mut stack: Vec<(&'a [StmtId], Entry<'a>)> = vec![(all, None)];
-        while let Some((list, group)) = stack.pop() {
+        let mut stack: Vec<Inside<'a>> = vec![(all, None, None)];
+        while let Some((list, group, routine)) = stack.pop() {
             for stmt in list.iter().map(|&id| pools.stmt(id)) {
                 if stmt.span.start > name.start || name.end > stmt.span.end {
                     continue;
                 }
                 let entry = group.unwrap_or((stmt, list));
                 if declares(stmt, name) {
-                    return Some(Found { stmt, list, entry });
+                    return Some(Found {
+                        stmt,
+                        list,
+                        entry,
+                        routine,
+                    });
                 }
                 // Several definitions of one statement share what is above it.
                 match &stmt.kind {
-                    StatementKind::VariableDeclarationList(inner) => {
-                        stack.push((pools.stmts(*inner), Some(entry)));
+                    StatementKind::VariableDeclarationList(inner) | StatementKind::Block(inner) => {
+                        stack.push((pools.stmts(*inner), Some(entry), routine));
                     }
-                    StatementKind::Block(inner) => stack.push((pools.stmts(*inner), Some(entry))),
-                    _ => child_lists(pools, stmt, |list| stack.push((list, None))),
+                    StatementKind::Procedure { .. }
+                    | StatementKind::Function { .. }
+                    | StatementKind::Method { .. }
+                    | StatementKind::Constructor { .. } => {
+                        child_lists(pools, stmt, |list| stack.push((list, None, Some(stmt))));
+                    }
+                    _ => child_lists(pools, stmt, |list| stack.push((list, None, routine))),
                 }
             }
         }
@@ -432,9 +490,7 @@ fn declares(stmt: &Statement, name: Span) -> bool {
         StatementKind::Constructor { .. } => {
             name.start == name.end && name.start == stmt.span.start
         }
-        StatementKind::DefineTempTable(def)
-            if def.fields.iter().any(|f| f.name.span == name) =>
-        {
+        StatementKind::DefineTempTable(def) if def.fields.iter().any(|f| f.name.span == name) => {
             true
         }
         StatementKind::DefineParameter { param_type, .. } => match param_type {

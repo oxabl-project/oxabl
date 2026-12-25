@@ -41,6 +41,7 @@ use oxabl_workspace::is_include_fragment;
 use crate::builtin_source::ClassSource;
 use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 
+mod comments;
 mod declarations;
 mod doc_entry;
 pub(crate) use doc_entry::class_page_url;

@@ -105,6 +105,7 @@ pub use effects::{EffectFile, Elsewhere, Routine, RunSummaries, TableUse, Worksp
 pub mod completion;
 mod config;
 mod declared;
+mod doc_render;
 mod dotnet;
 mod format;
 mod format_range;
@@ -151,6 +152,7 @@ pub use config::{
     resolve_from_config_deferred, set_schema_cache,
 };
 pub use declared::{Declared, DeclaredKind};
+pub use doc_render::plain_text;
 pub use dotnet::DotnetTypes;
 pub use format::{FormatOutcome, FormatPipeline, NotFormatted, NotFormattedKind};
 pub use format_range::{RangeBail, RangeEdit, RangeFailure};
