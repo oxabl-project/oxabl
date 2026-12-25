@@ -331,7 +331,9 @@ fn a_name_that_is_not_a_plain_word_is_refused() {
 
     assert!(workspace.path(".oxabl/build/keep").exists());
     assert!(!databases_dir(&workspace).exists());
-    expect(&workspace, &["up", &"a".repeat(32)], 0);
+    for name in [&"a".repeat(32), "my-test_db", "com", "comx", "com12"] {
+        expect(&workspace, &["up", name], 0);
+    }
 }
 
 #[test]
@@ -535,6 +537,9 @@ fn down_all_removes_each_that_up_made() {
     assert!(!named(&workspace, "one").exists());
     assert!(!named(&workspace, "two").exists());
     assert!(named(&workspace, "other").join("notes").exists());
+    assert!(!down.err.contains("nothing to remove"), "{}", down.err);
+    let again = expect(&workspace, &["down", "--all"], 0);
+    assert!(again.err.contains("nothing to remove"), "{}", again.err);
     expect(&workspace, &["down", "one", "--all"], 2);
 }
 

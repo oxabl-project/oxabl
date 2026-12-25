@@ -451,6 +451,7 @@ fn a_comment_that_a_compile_may_read_keeps_its_words() {
 fn an_octal_escape_that_can_spell_a_name_needs_the_whole_schema() {
     for source in [
         "FOR EACH ~143arrier",
+        "FOR EACH ware~055house",
         "FOR EACH c\\141rrier",
         "FOR EACH ;?143arrier",
         "x = ~173inc.i~175.",
