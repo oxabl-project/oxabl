@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_analyze::ExpandedFile;
-use oxabl_apimodel::{Doc, DocFile, DocReader, Origin, first_enum};
+use oxabl_apimodel::{Deprecation, Doc, DocFile, DocReader, Origin, first_enum};
 use oxabl_ast::{Span, Statement, StatementKind, declared_name};
 use oxabl_common::VirtualSpan;
 use oxabl_semantic::SymbolKind;
@@ -20,7 +20,7 @@ use super::{Navigation, search};
 use crate::doc_render;
 
 /// Where the doc of a name is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum DocSubject {
     /// A declaration of the unit, by the span of its name in the expanded text.
     Local(VirtualSpan),
@@ -36,6 +36,82 @@ pub(crate) enum DocSubject {
     Program(PathBuf),
     /// An internal procedure of another file.
     Procedure { path: PathBuf, name: String },
+}
+
+impl DocSubject {
+    /// The file of the declaration; `None` for one of the unit.
+    pub(super) fn path(&self) -> Option<&Path> {
+        match self {
+            DocSubject::Local(_) => None,
+            DocSubject::Member { path, .. }
+            | DocSubject::Class(path)
+            | DocSubject::Program(path)
+            | DocSubject::Procedure { path, .. } => Some(path),
+        }
+    }
+
+    /// The docs of the subject, read from the text `file` that declares it.
+    pub(super) fn read(&self, reader: &DocReader<'_>, file: &Text<'_>) -> Read {
+        match self {
+            DocSubject::Local(name) => {
+                let name = Span {
+                    start: name.start,
+                    end: name.end,
+                };
+                let member = file.class().and_then(|(_, body)| {
+                    file.program.pools.stmt_iter(body).find(|statement| {
+                        declared_name(&statement.kind).is_some_and(|own| own.span == name)
+                    })
+                });
+                let mut read = Read::default();
+                read.declaration(reader, file, name, member);
+                read
+            }
+            DocSubject::Member { kind, name, .. } => member_read(reader, file, *kind, name),
+            DocSubject::Class(_) => {
+                let name = file
+                    .class()
+                    .and_then(|(statement, _)| declared_name(&statement.kind))
+                    .map(|name| name.span)
+                    .or_else(|| Some(first_enum(file.text, file.tokens)?.name));
+                Read::one(name.and_then(|name| reader.declaration(name)))
+            }
+            DocSubject::Program(_) => Read::one(reader.program_doc()),
+            DocSubject::Procedure { name, .. } => {
+                let source = file.source();
+                let found = file.program.top_level().find_map(|statement| {
+                    let StatementKind::Procedure { name: own, .. } = &statement.kind else {
+                        return None;
+                    };
+                    source.name(own).eq_ignore_ascii_case(name).then_some(own)
+                });
+                Read::one(found.and_then(|own| reader.declaration(own.span)))
+            }
+        }
+    }
+}
+
+/// The docs of the members `name` of the class or enum of `file`.
+fn member_read(reader: &DocReader<'_>, file: &Text<'_>, kind: SymbolKind, name: &str) -> Read {
+    let Some((_, body)) = file.class() else {
+        let value = first_enum(file.text, file.tokens).and_then(|found| {
+            found
+                .values
+                .into_iter()
+                .find(|v| file.text[v.start as usize..v.end as usize].eq_ignore_ascii_case(name))
+        });
+        return Read::one(value.and_then(|value| reader.declaration(value)));
+    };
+    let source = file.source();
+    let mut read = Read::default();
+    for member in file.program.pools.stmt_iter(body) {
+        if member_named(&source, member, kind, name)
+            && let Some(own) = declared_name(&member.kind)
+        {
+            read.declaration(reader, file, own.span, Some(member));
+        }
+    }
+    read
 }
 
 /// The files that the bytes of the expanded unit are of.
@@ -108,6 +184,14 @@ pub(super) struct Read {
 }
 
 impl Read {
+    /// What `@deprecated` says, when each declaration of the name says it.
+    pub(super) fn deprecation(&self) -> Option<&Deprecation> {
+        if self.partial || !self.docs.iter().all(|doc| doc.deprecated.is_some()) {
+            return None;
+        }
+        self.docs.first()?.deprecated.as_ref()
+    }
+
     pub(super) fn one(doc: Option<Doc>) -> Read {
         Read {
             docs: doc.into_iter().collect(),
@@ -174,70 +258,12 @@ impl Navigation<'_, '_> {
     }
 
     pub(super) fn docs_of(&self, subject: &DocSubject) -> Vec<Shown> {
-        let found = match subject {
-            DocSubject::Local(name) => {
-                let name = Span {
-                    start: name.start,
-                    end: name.end,
-                };
-                self.in_unit(|reader, text| {
-                    let member = text.class().and_then(|(_, body)| {
-                        text.program.pools.stmt_iter(body).find(|statement| {
-                            declared_name(&statement.kind).is_some_and(|own| own.span == name)
-                        })
-                    });
-                    let mut read = Read::default();
-                    read.declaration(reader, &text, name, member);
-                    read
-                })
-            }
-            DocSubject::Member { path, kind, name } => self.member_docs(path, *kind, name),
-            DocSubject::Class(path) => self.in_file(path, |reader, file| {
-                let name = file
-                    .class()
-                    .and_then(|(statement, _)| declared_name(&statement.kind))
-                    .map(|name| name.span)
-                    .or_else(|| Some(first_enum(file.text, file.tokens)?.name));
-                Read::one(name.and_then(|name| reader.declaration(name)))
-            }),
-            DocSubject::Program(path) => {
-                self.in_file(path, |reader, _| Read::one(reader.program_doc()))
-            }
-            DocSubject::Procedure { path, name } => self.in_file(path, |reader, file| {
-                let source = file.source();
-                let found = file.program.top_level().find_map(|statement| {
-                    let StatementKind::Procedure { name: own, .. } = &statement.kind else {
-                        return None;
-                    };
-                    source.name(own).eq_ignore_ascii_case(name).then_some(own)
-                });
-                Read::one(found.and_then(|own| reader.declaration(own.span)))
-            }),
+        let read = |reader: &DocReader<'_>, file: Text<'_>| subject.read(reader, &file);
+        let found = match subject.path() {
+            Some(path) => self.in_file(path, read),
+            None => self.in_unit(read),
         };
         found.docs
-    }
-
-    fn member_docs(&self, path: &Path, kind: SymbolKind, name: &str) -> Docs {
-        self.in_file(path, |reader, file| {
-            let Some((_, body)) = file.class() else {
-                let value = first_enum(file.text, file.tokens).and_then(|found| {
-                    found.values.into_iter().find(|v| {
-                        file.text[v.start as usize..v.end as usize].eq_ignore_ascii_case(name)
-                    })
-                });
-                return Read::one(value.and_then(|value| reader.declaration(value)));
-            };
-            let source = file.source();
-            let mut read = Read::default();
-            for member in file.program.pools.stmt_iter(body) {
-                if member_named(&source, member, kind, name)
-                    && let Some(own) = declared_name(&member.kind)
-                {
-                    read.declaration(reader, &file, own.span, Some(member));
-                }
-            }
-            read
-        })
     }
 
     /// `docs` with the places of their links; or, when the declarations have no
@@ -277,6 +303,23 @@ impl Navigation<'_, '_> {
     /// `read` of the open unit, whose tokens and tree are read again for
     /// nothing.
     pub(super) fn in_unit(&self, read: impl FnOnce(&DocReader<'_>, Text<'_>) -> Read) -> Docs {
+        let (docs, parsed) = self.with_unit_reader(|reader, file| {
+            let program = file.program;
+            (read(reader, file), program)
+        });
+        let declaring = Declaring {
+            path: self.root_path().unwrap_or_default(),
+            statements: parsed.statements,
+            pools: &parsed.pools,
+        };
+        self.shown(docs, &declaring)
+    }
+
+    /// `read` with the reader of the expanded unit.
+    pub(super) fn with_unit_reader<'s, T>(
+        &'s self,
+        read: impl FnOnce(&DocReader<'_>, Text<'s>) -> T,
+    ) -> T {
         let origin = Expanded {
             expanded: self.expanded,
             root: self
@@ -290,13 +333,7 @@ impl Navigation<'_, '_> {
             program: parsed.program,
         };
         let reader = DocReader::new(file.text, file.tokens, file.program, Some(&origin));
-        let docs = read(&reader, file);
-        let declaring = Declaring {
-            path: self.root_path().unwrap_or_default(),
-            statements: parsed.program.statements,
-            pools: &parsed.program.pools,
-        };
-        self.shown(docs, &declaring)
+        read(&reader, file)
     }
 
     /// `read` of the file at `path` as the model reads it.

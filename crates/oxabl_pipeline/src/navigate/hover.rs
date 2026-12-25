@@ -373,7 +373,7 @@ impl Navigation<'_, '_> {
     }
 
     /// The routine a site names, as [`Self::site_hover`] reads the site.
-    fn site_doc(&self, target: &SiteTarget, span: VirtualSpan) -> Option<DocSubject> {
+    pub(super) fn site_doc(&self, target: &SiteTarget, span: VirtualSpan) -> Option<DocSubject> {
         let references = &self.model.semantic.references;
         let resolved = |resolution: &Resolution| match resolution {
             Resolution::Resolved(sym) => self.symbol_doc(*sym),

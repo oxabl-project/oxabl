@@ -58,7 +58,7 @@ fn bench_features(c: &mut Criterion) {
             .expect("not cancelled")
             .diagnostics
             .len();
-        let tokens = compute_semantic_tokens(&db, buffer, schema, None)
+        let tokens = compute_semantic_tokens(&db, buffer, schema, None, Default::default())
             .expect("not cancelled")
             .expect("the buffer preprocesses")
             .tokens

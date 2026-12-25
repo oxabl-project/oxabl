@@ -43,6 +43,7 @@ use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 
 mod comments;
 mod declarations;
+mod deprecated;
 mod doc_inherit;
 mod doc_items;
 mod doc_links;

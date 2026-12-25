@@ -170,7 +170,7 @@ fn builtin_type_symbol_of(ty: BuiltinTypeId) -> &'static Symbol {
 
 /// Kind of symbol. Mirrors the parser's declaration variants at the
 /// granularity the semantic layer cares about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
     Variable,
     Parameter,

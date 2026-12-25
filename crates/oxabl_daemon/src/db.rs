@@ -1993,8 +1993,9 @@ pub struct NavigationAnswer {
     /// The tokens of a [`NavigationQuery::SemanticTokens`] file; the text of
     /// the file is the only entry of `texts`.
     pub tokens: Vec<oxabl_pipeline::SemanticToken>,
-    /// The include files the analysed expansion read, for a
-    /// [`NavigationQuery::SemanticTokens`] query.
+    /// The files a change to which can change the tokens of a
+    /// [`NavigationQuery::SemanticTokens`] query: the includes the analysed
+    /// expansion read, and the files of the doc comments.
     pub dependencies: Vec<PathBuf>,
     pub texts: HashMap<PathBuf, Arc<str>>,
 }
@@ -2182,8 +2183,12 @@ fn navigate(
             }
             NavigationQuery::SemanticTokens { file, range } => {
                 let file = unit.spelled(file);
-                answer.tokens = unit.navigation.semantic_tokens(&file, to_span(*range));
                 answer.dependencies = unit.expansion.dependency_paths().to_vec();
+                answer.tokens = unit.navigation.semantic_tokens_reading(
+                    &file,
+                    to_span(*range),
+                    &mut answer.dependencies,
+                );
                 let text = unit
                     .fs
                     .read(&file)
@@ -2684,13 +2689,24 @@ pub fn compute_semantic_tokens(
     buffer: Buffer,
     schema: SchemaHandle,
     range: Option<(u32, u32)>,
+    overlay: HashMap<PathBuf, Arc<str>>,
 ) -> Option<Result<NavigationAnswer, String>> {
-    cached_navigation(snapshot, buffer, schema, None, |navigation, root| {
-        NavigationAnswer {
-            tokens: navigation.semantic_tokens(root, to_span(range)),
-            ..NavigationAnswer::default()
-        }
-    })
+    cached_navigation(
+        snapshot,
+        buffer,
+        schema,
+        Some(overlay),
+        |navigation, root| {
+            let mut dependencies = Vec::new();
+            let tokens =
+                navigation.semantic_tokens_reading(root, to_span(range), &mut dependencies);
+            NavigationAnswer {
+                tokens,
+                dependencies,
+                ..NavigationAnswer::default()
+            }
+        },
+    )
 }
 
 /// The document links of the open `buffer`, from the same cached analysis as

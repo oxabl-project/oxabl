@@ -1,6 +1,7 @@
 //! The doc comment of one declaration: the rules of each kind of declaration,
 //! which the model builder and a client that asks for one declaration share.
 
+use std::cell::OnceCell;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use crate::comment::{Comments, Origin, finish, pick};
 use crate::declaration::annotations;
 use crate::model::Doc;
 use crate::paths::Paths;
-use crate::types::{ValueWords, enums};
+use crate::types::{EnumWords, ValueWords, enums};
 use crate::view::View;
 
 /// The comment of `stmt` that does not stand above it: first in its body, or
@@ -145,6 +146,7 @@ impl DocFile {
         DocReader {
             comments: Comments::of(&self.view),
             program: &self.view.program,
+            enums: OnceCell::new(),
         }
     }
 }
@@ -153,6 +155,8 @@ impl DocFile {
 pub struct DocReader<'a> {
     comments: Comments<'a>,
     program: &'a Program,
+    /// The `ENUM`s of the text, read when a name first needs them.
+    enums: OnceCell<Vec<EnumWords>>,
 }
 
 /// A statement that holds the name that is asked for.
@@ -180,6 +184,7 @@ impl<'a> DocReader<'a> {
         DocReader {
             comments: Comments::read(text, tokens, origin),
             program,
+            enums: OnceCell::new(),
         }
     }
 
@@ -282,8 +287,21 @@ impl<'a> DocReader<'a> {
     fn annotations_of(&self, entry: (&Statement, &[StmtId])) -> Vec<&'a Annotation> {
         let (stmt, list) = entry;
         let pools = self.pools();
-        let before = list.iter().map(|&id| pools.stmt(id));
-        annotations_before(before, stmt.span.start)
+        // A list is in source order, so the run is found from the statement
+        // back: a client asks for many declarations of one long list.
+        let at = list.partition_point(|&id| pools.stmt(id).span.start < stmt.span.start);
+        let mut run: Vec<&Annotation> = list[..at]
+            .iter()
+            .rev()
+            .map(|&id| &pools.stmt(id).kind)
+            .take_while(|kind| matches!(kind, StatementKind::Annotation(_) | StatementKind::Empty))
+            .filter_map(|kind| match kind {
+                StatementKind::Annotation(annotation) => Some(annotation),
+                _ => None,
+            })
+            .collect();
+        run.reverse();
+        run
     }
 
     fn above(&self, found: &Found<'a>, annotations: &[&Annotation]) -> Option<Doc> {
@@ -361,7 +379,7 @@ impl<'a> DocReader<'a> {
 
     /// The doc of the enum or enum value whose name is at `name`.
     fn enum_doc(&self, name: Span) -> Option<Doc> {
-        let found = enums(self.comments);
+        let found = self.enums.get_or_init(|| enums(self.comments));
         for (at, words) in found.iter().enumerate() {
             if words.name == name {
                 let top = self.program.top_level();
@@ -453,10 +471,12 @@ impl<'a> DocReader<'a> {
         let all = pools.stmts(self.program.statements);
         let mut stack: Vec<Inside<'a>> = vec![(all, None, None)];
         while let Some((list, group, routine)) = stack.pop() {
-            for stmt in list.iter().map(|&id| pools.stmt(id)) {
-                if stmt.span.start > name.start || name.end > stmt.span.end {
-                    continue;
-                }
+            let first = list.partition_point(|&id| pools.stmt(id).span.end < name.end);
+            let holding = list[first..]
+                .iter()
+                .map(|&id| pools.stmt(id))
+                .take_while(|stmt| stmt.span.start <= name.start);
+            for stmt in holding {
                 let entry = group.unwrap_or((stmt, list));
                 if declares(stmt, name) {
                     return Some(Found {

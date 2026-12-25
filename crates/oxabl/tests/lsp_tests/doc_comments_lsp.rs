@@ -1109,3 +1109,173 @@ fn a_call_inside_the_class_shows_the_docs_of_its_own_members() {
         }
     }
 }
+
+const OLD_PARTS: &str = r#"/** Parts of the tool. */
+CLASS app.Tool:
+    /** @deprecated 3.0 Use Total. */
+    DEFINE PUBLIC PROPERTY Count AS INTEGER NO-UNDO GET. SET.
+    DEFINE PUBLIC PROPERTY Total AS INTEGER NO-UNDO GET. SET.
+
+    /** @deprecated Use Fresh. */
+    METHOD PUBLIC VOID Stale():
+    END METHOD.
+
+    @Deprecated(since="2.0").
+    METHOD PUBLIC VOID Older():
+    END METHOD.
+
+    METHOD PUBLIC VOID Fresh():
+    END METHOD.
+
+    /** @deprecated */
+    METHOD PUBLIC VOID Half():
+    END METHOD.
+
+    METHOD PUBLIC VOID Half(INPUT piN AS INTEGER):
+    END METHOD.
+
+    /** @deprecated */
+    METHOD PUBLIC VOID Part():
+    END METHOD.
+
+    /** Still in use. */
+    METHOD PUBLIC VOID Part(INPUT piN AS INTEGER):
+    END METHOD.
+END CLASS.
+"#;
+
+const OLD_CLASS: &str = "/** @deprecated */\nCLASS app.Gone:\nEND CLASS.\n";
+
+const OLD_RUN: &str = "/* @deprecated Run util/fresh.p. */\n\nMESSAGE \"old\".\n";
+
+const OLD_INC: &str = "/** @deprecated */\nDEFINE VARIABLE iFromInclude AS INTEGER NO-UNDO.\n";
+
+const OLD_MAIN: &str = r#"DEFINE VARIABLE oTool AS app.Tool NO-UNDO.
+DEFINE VARIABLE oGone AS app.Gone NO-UNDO.
+/** @deprecated Use iNew. */
+DEFINE VARIABLE iOld AS INTEGER NO-UNDO.
+DEFINE VARIABLE iNew AS INTEGER NO-UNDO.
+/** @deprecated */
+FUNCTION oldSum RETURNS INTEGER ():
+    RETURN 0.
+END FUNCTION.
+/** @deprecated */
+PROCEDURE oldWork:
+END PROCEDURE.
+{old.i}
+oTool = NEW app.Tool().
+oTool:Stale().
+oTool:Older().
+oTool:Fresh().
+oTool:Half().
+oTool:Part().
+MESSAGE oTool:Count oTool:Total.
+iNew = iOld + oldSum().
+iFromInclude = 1.
+RUN oldWork.
+RUN util/stale.p.
+"#;
+
+fn old_program() -> Workspace {
+    let mut ws = Workspace::with(
+        &[
+            ("main.p", OLD_MAIN),
+            ("app/Tool.cls", OLD_PARTS),
+            ("app/Gone.cls", OLD_CLASS),
+            ("util/stale.p", OLD_RUN),
+            ("old.i", OLD_INC),
+        ],
+        json!({
+            "textDocument": {"semanticTokens": {
+                "requests": {"full": true},
+                "tokenTypes": [], "tokenModifiers": [], "formats": ["relative"]
+            }},
+            "workspace": {"semanticTokens": {"refreshSupport": true}}
+        }),
+    );
+    ws.open("main.p", OLD_MAIN);
+    ws
+}
+
+/// The `(line, text)` of each token of `name` that has the modifier
+/// `deprecated`.
+fn struck(ws: &mut Workspace, name: &str, text: &str) -> Vec<(u64, String)> {
+    let provider = &ws.session.initialized["result"]["capabilities"]["semanticTokensProvider"];
+    let bit = provider["legend"]["tokenModifiers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|modifier| modifier == "deprecated")
+        .expect("the legend has `deprecated`");
+    let answer = ws.session.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": file_uri(&ws.root.join(name))}}),
+    );
+    let data: Vec<u64> = answer["result"]["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no tokens: {answer}"))
+        .iter()
+        .map(|n| n.as_u64().unwrap())
+        .collect();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let (mut line, mut column) = (0, 0);
+    let mut found = Vec::new();
+    for token in data.chunks(5) {
+        line += token[0];
+        column = if token[0] == 0 {
+            column + token[1]
+        } else {
+            token[1]
+        };
+        if token[4] & (1 << bit) != 0 {
+            let name = &lines[line as usize][column as usize..(column + token[2]) as usize];
+            found.push((line, name.to_string()));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_use_of_a_deprecated_declaration_has_the_modifier() {
+    let mut ws = old_program();
+    let expected: Vec<(u64, String)> = [
+        (1, "app.Gone"),
+        (14, "Stale"),
+        (15, "Older"),
+        (19, "Count"),
+        (20, "iOld"),
+        (20, "oldSum"),
+        (21, "iFromInclude"),
+        (22, "oldWork"),
+    ]
+    .iter()
+    .map(|(line, name)| (*line, name.to_string()))
+    .collect();
+    assert_eq!(struck(&mut ws, "main.p", OLD_MAIN), expected);
+}
+
+const USES_TOOL: &str = "DEFINE VARIABLE oTool AS app.Tool NO-UNDO.\n\
+                         oTool:Stale().\noTool:Fresh().\n";
+
+#[test]
+fn an_unsaved_annotation_of_another_file_marks_its_use() {
+    let mut ws = old_program();
+    ws.open("other.p", USES_TOOL);
+    let stale = (1, "Stale".to_string());
+    assert_eq!(
+        struck(&mut ws, "other.p", USES_TOOL),
+        std::slice::from_ref(&stale)
+    );
+    let marked = OLD_PARTS.replace(
+        "    METHOD PUBLIC VOID Fresh",
+        "    @Deprecated.\n    METHOD PUBLIC VOID Fresh",
+    );
+    ws.open("app/Tool.cls", &marked);
+    // The tokens of `other.p` are of a file that changed.
+    ws.session
+        .wait_for(|m| m["method"] == json!("workspace/semanticTokens/refresh"));
+    assert_eq!(
+        struck(&mut ws, "other.p", USES_TOOL),
+        [stale, (2, "Fresh".to_string())]
+    );
+}

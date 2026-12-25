@@ -60,7 +60,11 @@ The docs are read after the signatures are built, by a call that only the daemon
 
 `@deprecated` and `@Deprecated` are read as `api-model.md` says.
 
-A semantic token has the modifier `deprecated` on a use of a deprecated declaration. A file whose text does not have the word `deprecated`, in any case, has no deprecated declaration, so its comments are not read. The cost on a large file is measured before this stays.
+A semantic token has the modifier `deprecated` on a use of a deprecated declaration. A declaration itself does not have it. A name with more than one declaration is deprecated only when each of them says so.
+
+A comment is read only of a text that holds the word `deprecated`, in any case (a file that has an include can have the word in the include). A unit that does not hold the word and names no other file is not looked at again after one scan of its text. The comments of other files are read from the open buffers when a file is open. The server records those files, so a change to one asks the client for the tokens again.
+
+The cost on a procedure file of 10,000 lines (`semantic_tokens_bench`): with no `@deprecated`, about 0.2 ms for a request of 1.3 ms; with one, about 7 ms, because each of about 5,000 declarations is looked up. A request after an edit also analyses the file (4 to 6 ms).
 
 The lint rule `deprecated-use` reports a use of a deprecated declaration, with the diagnostic tag `Deprecated`, the message and `since`. It is off by default and in no group that is on by default, so a run that does not name it does no work for it. A use inside the class that declares the name, or inside a declaration that is itself deprecated, is no finding. The rule needs other files, so it runs where the pipeline has the file system.
 
