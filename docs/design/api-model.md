@@ -40,6 +40,8 @@ The `annotations` of a program are those of its main block that are on no routin
 
 ## Doc comments
 
+The language server and the rule `deprecated-use` read these comments with the same code (`doc-comments.md`).
+
 A type, a member, an enum value, a field of a temp-table, a parameter, a routine, a shared definition, a program and an include can have `doc`.
 
 | Field | Holds |

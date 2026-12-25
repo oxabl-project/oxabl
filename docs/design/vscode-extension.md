@@ -1325,7 +1325,9 @@ warning is also the error of `initialize`. The extension sends
 `initializationOptions.showsNewerBuild`, so the server sends no warning of its
 own for that error. The extension shows it once in a window, with a **Reload
 Window** button, and does not start that server again (`src/newerBuild.ts`);
-**oxabl: Restart Server** tries again. A replaced daemon is written to the output
+**oxabl: Restart Server** tries again. A message that the editor sends to a
+server that ended is no reason to stop the client: the close of the connection
+decides what happens next, and no error of its own shows (`src/serverExit.ts`). A replaced daemon is written to the output
 channel (`window/logMessage`). A daemon also exits 10 minutes
 after its last client (`OXABL_DAEMON_IDLE_TIMEOUT`, see `docs/overview.md`), so
 a closed window does not keep it. The extension also checks once per binary

@@ -13,12 +13,12 @@ use oxabl_lexer::{Kind, Token};
 use oxabl_schema::{EffectiveIndex, EffectiveTable, Schema, SchemaType, Table, fold_atom};
 use rustc_hash::FxHashMap;
 
-use crate::comment::pick;
 use crate::declaration::{Tree, extent_of_size};
 use crate::model::{
     Dataset, Extent, Field, Index, IndexField, Member, ParameterForm, ParentIdRelation, Reason,
     Relation, RelationField, Serialization, TempTable, TypeRef,
 };
+use crate::reader::field_doc;
 
 /// A table that a later `LIKE` can name.
 #[derive(Clone)]
@@ -333,8 +333,7 @@ impl<'a> Scope<'a> {
         out.like = like;
         out.from = None;
         out.place = Some(self.tree.view.place(at));
-        let comments = self.tree.comments();
-        let own = pick(comments.leading(field.span.start), comments.trailing(name));
+        let own = field_doc(self.tree.comments(), field);
         // A field with no comment keeps that of its `LIKE` source.
         out.doc = own.map(Box::new).or(out.doc);
         let options = Span {

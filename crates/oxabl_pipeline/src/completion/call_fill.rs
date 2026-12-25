@@ -125,7 +125,7 @@ impl Engine<'_, '_, '_, '_> {
             // `NEW` names: their declarations are in files the base does not
             // hold.
             (ItemKind::Method, ItemData::Member(_), _) => Source::Later,
-            (ItemKind::Class, ItemData::None, _)
+            (ItemKind::Class, ItemData::None | ItemData::Class(_), _)
                 if self.found.context == Context::Types(TypeSlot::New) =>
             {
                 Source::Later

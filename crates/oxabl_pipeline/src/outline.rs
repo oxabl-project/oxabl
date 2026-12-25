@@ -14,7 +14,7 @@ use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, DatasetDef, HandleParamKind,
     Identifier, OnAction, OnKind, ParameterDirection, ParameterType, PropertyDef, Span, Statement,
     StatementKind, StmtId, StmtList, TempTableDef, TempTableField, TriggerReferencing, TypeSource,
-    WidgetTrigger,
+    WidgetTrigger, child_lists,
 };
 use oxabl_common::{InternalPanic, catch_panic, panic_if_injected, panic_sites};
 use oxabl_lexer::{Kind, Token};
@@ -518,7 +518,7 @@ impl<'a> Walker<'a> {
                 let symbol = self.make(OutlineKind::Label, name, None, span, selection);
                 self.open_container(symbol, statement, stack);
             }
-            _ => children(self.pools, statement, |slice| {
+            _ => child_lists(self.pools, statement, |slice| {
                 stack.push(Frame::Statements(slice.iter()))
             }),
         }
@@ -581,7 +581,7 @@ impl<'a> Walker<'a> {
         stack: &mut Vec<Frame<'a>>,
     ) {
         self.open(symbol, stack);
-        children(self.pools, statement, |slice| {
+        child_lists(self.pools, statement, |slice| {
             stack.push(Frame::Statements(slice.iter()))
         });
     }
@@ -1016,98 +1016,6 @@ impl<'a> Walker<'a> {
             }
         });
         self.make(OutlineKind::Include, file, None, span, Some(selection))
-    }
-}
-
-/// Calls `f` with the statement lists that `statement` holds, last list first,
-/// so a stack that pops them sees source order.
-pub(crate) fn children<'a>(
-    pools: &'a AstPools,
-    statement: &'a Statement,
-    mut f: impl FnMut(&'a [StmtId]),
-) {
-    use std::slice::from_ref;
-    let mut list = |list: &StmtList| f(pools.stmts(*list));
-    match &statement.kind {
-        StatementKind::Do { body, .. }
-        | StatementKind::Repeat { body, .. }
-        | StatementKind::ForEach { body, .. }
-        | StatementKind::Catch { body, .. }
-        | StatementKind::Finally { body }
-        | StatementKind::Block(body)
-        | StatementKind::Class { body, .. }
-        | StatementKind::Interface { body, .. }
-        | StatementKind::Procedure { body, .. }
-        | StatementKind::Destructor { body } => list(body),
-        StatementKind::Function {
-            body,
-            prototype_parameters,
-            ..
-        } => {
-            list(body);
-            list(prototype_parameters);
-        }
-        StatementKind::Method {
-            parameters, body, ..
-        }
-        | StatementKind::Constructor {
-            parameters, body, ..
-        } => {
-            list(body);
-            list(parameters);
-        }
-        StatementKind::DefineEvent { parameters, .. } => list(parameters),
-        StatementKind::Property(def) => {
-            // The parser reads GET before SET, and the parameters of each precede its body.
-            list(&def.set_body.unwrap_or_default());
-            list(&def.set_parameters);
-            list(&def.get_body.unwrap_or_default());
-            list(&def.get_parameters);
-        }
-        StatementKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            if let Some(else_branch) = else_branch {
-                f(from_ref(else_branch));
-            }
-            f(from_ref(then_branch));
-        }
-        StatementKind::Case {
-            when_branches,
-            otherwise,
-            ..
-        } => {
-            if let Some(otherwise) = otherwise {
-                list(otherwise);
-            }
-            for branch in when_branches.iter().rev() {
-                list(&branch.body);
-            }
-        }
-        StatementKind::PreprocIf(preproc) => {
-            if let Some(else_branch) = &preproc.else_branch {
-                list(else_branch);
-            }
-            for (_, branch) in preproc.elseif_branches.iter().rev() {
-                list(branch);
-            }
-            list(&preproc.then_branch);
-        }
-        StatementKind::On {
-            kind:
-                OnKind::UiEvent {
-                    action: OnAction::Block(block),
-                    ..
-                }
-                | OnKind::DbEvent {
-                    action: OnAction::Block(block),
-                    ..
-                },
-        } => f(from_ref(block)),
-        StatementKind::Label { body, .. } => f(from_ref(body)),
-        _ => {}
     }
 }
 

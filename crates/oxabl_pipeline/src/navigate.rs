@@ -41,7 +41,16 @@ use oxabl_workspace::is_include_fragment;
 use crate::builtin_source::ClassSource;
 use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol};
 
+mod comments;
 mod declarations;
+mod deprecated;
+pub use deprecated::FileOf;
+pub(crate) use deprecated::{LazyUses, ReadUses, read_uses};
+mod doc_inherit;
+mod doc_items;
+mod doc_links;
+mod doc_signature;
+pub(crate) use doc_links::Places;
 mod doc_entry;
 pub(crate) use doc_entry::class_page_url;
 mod folding;
@@ -53,6 +62,8 @@ pub use declarations::same_declarations;
 pub use doc_entry::{
     DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind, member_doc_entry,
 };
+pub use doc_items::ItemDoc;
+pub use doc_signature::SignatureDocAt;
 pub use hover::Hover;
 pub use semantic::{SemanticKind, SemanticModifiers, SemanticToken};
 pub use signature::{
@@ -1853,19 +1864,7 @@ impl Navigation<'_, '_> {
         let mut spans = Vec::new();
         for class in symbols.iter() {
             for member in &class.children {
-                let is_member = matches!(
-                    member.kind,
-                    OutlineKind::Method
-                        | OutlineKind::Property
-                        | OutlineKind::Event
-                        | OutlineKind::Variable
-                        | OutlineKind::Buffer
-                        | OutlineKind::TempTable
-                        | OutlineKind::Dataset
-                        | OutlineKind::DataSource
-                        | OutlineKind::EnumMember
-                );
-                if is_member && member.name.eq_ignore_ascii_case(name) {
+                if names_a_member(member.kind) && member.name.eq_ignore_ascii_case(name) {
                     spans.push(member.selection_span);
                 }
             }
@@ -1890,6 +1889,22 @@ impl Navigation<'_, '_> {
             .insert(path.to_path_buf(), outlined.clone());
         outlined
     }
+}
+
+/// Whether a child of a class in an outline of this kind is a member.
+pub(crate) fn names_a_member(kind: OutlineKind) -> bool {
+    matches!(
+        kind,
+        OutlineKind::Method
+            | OutlineKind::Property
+            | OutlineKind::Event
+            | OutlineKind::Variable
+            | OutlineKind::Buffer
+            | OutlineKind::TempTable
+            | OutlineKind::Dataset
+            | OutlineKind::DataSource
+            | OutlineKind::EnumMember
+    )
 }
 
 /// Whether a class member of this kind can be named from another file.

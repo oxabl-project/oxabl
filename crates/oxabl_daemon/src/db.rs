@@ -1379,20 +1379,30 @@ fn diagnostics(db: &dyn AblDatabase, buffer: Buffer, schema: SchemaHandle) -> Co
     // own diagnostics under `DiagnosticSource::Preproc`, so there is no second
     // mapping to keep in step here. `into_diagnostics` takes the set rather than
     // cloning it — this runs per keystroke.
+    let file_of = |id| {
+        let file = db.config().index.file_by_id(id);
+        file.map(|file| file.path(db).clone())
+    };
     let run = db.config().lint_pipeline();
     let handle = run
         .with_file(buffer.path(db).as_deref().unwrap_or(Path::new("")))
-        .with_index(&index);
+        .with_index(&index)
+        .with_doc_comments(Some(&file_of));
     let handle = if handle.callee_summaries_enabled() {
         handle.with_effect_summaries(effect_summaries(db, buffer, schema))
     } else {
         handle
     };
-    match expanded_unit(db, buffer) {
+    let result = match expanded_unit(db, buffer) {
         Some(unit) => handle.collect_unit(&expansion, &unit),
         None => handle.collect(&expansion),
+    };
+    // A comment is no part of a file's facts, so only this read sees it change.
+    for path in result.comment_reads() {
+        let file = db.config().index.file_for(db, path);
+        let _revision = file.disk_revision(db);
     }
-    .into_diagnostics()
+    result.into_diagnostics()
 }
 
 /// The navigation analysis of a buffer: the resolve pass with its sites
@@ -1912,10 +1922,16 @@ fn analyse_root(
     }
     salsa::Database::unwind_if_revision_cancelled(snapshot);
     let index = SnapshotIndex::new(snapshot, Some(root), expansion.search_base());
-    let diagnostics = handle
+    let file_of = |id| {
+        let file = config.index.file_by_id(id);
+        file.map(|file| file.path(snapshot).clone())
+    };
+    let result = handle
         .with_index(&index)
-        .collect(&expansion)
-        .into_diagnostics();
+        .with_doc_comments(Some(&file_of))
+        .collect(&expansion);
+    dependencies.extend(result.comment_reads().iter().cloned());
+    let diagnostics = result.into_diagnostics();
     let mut sources = HashMap::new();
     sources.insert(root.to_path_buf(), source);
     for path in expansion.dependency_paths() {
@@ -1993,8 +2009,9 @@ pub struct NavigationAnswer {
     /// The tokens of a [`NavigationQuery::SemanticTokens`] file; the text of
     /// the file is the only entry of `texts`.
     pub tokens: Vec<oxabl_pipeline::SemanticToken>,
-    /// The include files the analysed expansion read, for a
-    /// [`NavigationQuery::SemanticTokens`] query.
+    /// The files a change to which can change the tokens of a
+    /// [`NavigationQuery::SemanticTokens`] query: the includes the analysed
+    /// expansion read, and the files of the doc comments.
     pub dependencies: Vec<PathBuf>,
     pub texts: HashMap<PathBuf, Arc<str>>,
 }
@@ -2127,6 +2144,7 @@ fn navigate(
             } => {
                 let file = unit.spelled(file);
                 if let Some(mut hover) = unit.navigation.hover(&file, *offset) {
+                    unit.navigation.add_doc(&mut hover);
                     if let Some(routine) = hover.routine.clone() {
                         let index = &snapshot.config().index;
                         let mut effects = match buffer {
@@ -2175,11 +2193,18 @@ fn navigate(
             NavigationQuery::SignatureHelp { file, offset } => {
                 let file = unit.spelled(file);
                 answer.signature_help = unit.navigation.signature_help(&file, *offset);
+                if let Some(help) = &mut answer.signature_help {
+                    unit.navigation.add_signature_docs(help);
+                }
             }
             NavigationQuery::SemanticTokens { file, range } => {
                 let file = unit.spelled(file);
-                answer.tokens = unit.navigation.semantic_tokens(&file, to_span(*range));
                 answer.dependencies = unit.expansion.dependency_paths().to_vec();
+                answer.tokens = unit.navigation.semantic_tokens_reading(
+                    &file,
+                    to_span(*range),
+                    &mut answer.dependencies,
+                );
                 let text = unit
                     .fs
                     .read(&file)
@@ -2680,13 +2705,24 @@ pub fn compute_semantic_tokens(
     buffer: Buffer,
     schema: SchemaHandle,
     range: Option<(u32, u32)>,
+    overlay: HashMap<PathBuf, Arc<str>>,
 ) -> Option<Result<NavigationAnswer, String>> {
-    cached_navigation(snapshot, buffer, schema, None, |navigation, root| {
-        NavigationAnswer {
-            tokens: navigation.semantic_tokens(root, to_span(range)),
-            ..NavigationAnswer::default()
-        }
-    })
+    cached_navigation(
+        snapshot,
+        buffer,
+        schema,
+        Some(overlay),
+        |navigation, root| {
+            let mut dependencies = Vec::new();
+            let tokens =
+                navigation.semantic_tokens_reading(root, to_span(range), &mut dependencies);
+            NavigationAnswer {
+                tokens,
+                dependencies,
+                ..NavigationAnswer::default()
+            }
+        },
+    )
 }
 
 /// The document links of the open `buffer`, from the same cached analysis as

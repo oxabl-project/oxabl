@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, DataType, HandleParamKind, Identifier, OnKind,
     ParameterType, PropertyDef, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef,
-    TempTableField, TypeSource,
+    TempTableField, TypeSource, child_lists, declared_name,
 };
 use oxabl_common::VirtualSpan;
 use oxabl_flow::UnitKind;
@@ -31,11 +31,12 @@ use oxabl_workspace::is_include_fragment;
 mod builtin;
 mod like;
 
+use super::comments::DocSubject;
 use super::folding::{Entry, Folding, Loaded};
 use super::{Navigation, Parsed, Target, search};
 use crate::effects::{Elsewhere, Routine};
 use crate::keyword_docs::{DocKind, FUNCTION_ABBREVIATIONS, KEYWORD_DOCS, KeywordDoc};
-use crate::outline::{access_name, children, data_type_name, direction_name};
+use crate::outline::{access_name, data_type_name, direction_name};
 use crate::schema_hover::{code, field_in, inline, plain, table_in};
 
 /// The answer to a hover request.
@@ -52,6 +53,8 @@ pub struct Hover {
     pub routine: Option<Routine>,
     /// The table or the field of the schema that the hover is about.
     subject: Option<Subject>,
+    /// Where the doc comment of the name is, which [`Navigation::add_doc`] reads.
+    pub(super) doc: Option<DocSubject>,
 }
 
 /// A table of the schema, or one field of it, by name: the workspace pass that
@@ -68,6 +71,7 @@ struct Answer {
     contents: String,
     routine: Option<Routine>,
     subject: Option<Subject>,
+    doc: Option<DocSubject>,
 }
 
 impl Hover {
@@ -175,6 +179,7 @@ impl Navigation<'_, '_> {
                     span: self.word_span(&file, virt),
                     routine: answer.routine,
                     subject: answer.subject,
+                    doc: answer.doc,
                 });
             }
         }
@@ -191,6 +196,7 @@ impl Navigation<'_, '_> {
                     contents,
                     routine: self.symbol_routine(sym),
                     subject: self.symbol_subject(sym),
+                    doc: self.symbol_doc(sym),
                 })
             },
             &|target, span| {
@@ -199,6 +205,7 @@ impl Navigation<'_, '_> {
                         contents,
                         routine: self.site_routine(target, span),
                         subject: self.site_subject(target, span),
+                        doc: self.site_doc(target, span),
                     })
                 })
             },
@@ -208,13 +215,73 @@ impl Navigation<'_, '_> {
         if answer.is_some() {
             return answer;
         }
-        self.statement_hover(virt).map(|contents| {
+        let answer = |contents, doc| {
             Some(Answer {
                 contents,
                 routine: None,
                 subject: None,
+                doc,
             })
-        })
+        };
+        if let Some(contents) = self.statement_hover(virt) {
+            return Some(answer(contents, None));
+        }
+        let (contents, doc) = self.unnamed_hover(virt)?;
+        Some(answer(contents, Some(DocSubject::Local(doc))))
+    }
+
+    /// The hover of a name that no symbol has: of a constructor, and of an
+    /// `ENUM` and its values. With it the span that its doc is found by.
+    fn unnamed_hover(&self, virt: u32) -> Option<(String, VirtualSpan)> {
+        let token = self.token_at(virt)?;
+        let word = VirtualSpan::new(token.start, token.end);
+        let parsed = self.parsed();
+        let source = Source::new(&self.expanded.text, parsed.tokens, &parsed.program.pools);
+        let body = parsed
+            .program
+            .top_level()
+            .find_map(|statement| match statement.kind {
+                StatementKind::Class { body, .. } => Some(body),
+                _ => None,
+            });
+        let constructor = body.and_then(|body| {
+            parsed.program.pools.stmt_iter(body).find(|member| {
+                matches!(member.kind, StatementKind::Constructor { .. })
+                    && member.span.start <= virt
+                    && virt < member.span.end
+            })
+        });
+        if let Some(constructor) = constructor {
+            // Its name is the word before its parameters, the first list of the
+            // statement. A later word before a list is a call in its body.
+            let name = parsed
+                .tokens
+                .iter()
+                .filter(|t| t.kind != Kind::Comment)
+                .skip_while(|t| t.start < constructor.span.start)
+                .take_while(|t| t.kind != Kind::LeftParen)
+                .last()?;
+            if name.start == word.start {
+                let at = VirtualSpan::new(constructor.span.start, constructor.span.start);
+                return Some((code(&source.signature(constructor)?), at));
+            }
+        }
+        let found = oxabl_apimodel::first_enum(&self.expanded.text, parsed.tokens)?;
+        let text = |span: Span| &self.expanded.text[span.start as usize..span.end as usize];
+        let holds = |span: &Span| span.start <= virt && virt < span.end;
+        let at = |span: Span| VirtualSpan::new(span.start, span.end);
+        if holds(&found.name) {
+            return Some((code(&format!("ENUM {}", text(found.name))), at(found.name)));
+        }
+        let value = *found.values.iter().find(|value| holds(value))?;
+        Some((
+            format!(
+                "{}\n\nDeclared in {}.",
+                code(&format!("DEFINE ENUM {}", text(value))),
+                inline(text(found.name))
+            ),
+            at(value),
+        ))
     }
 
     /// The hover of a record name that no one table answers, or of a field
@@ -235,6 +302,7 @@ impl Navigation<'_, '_> {
                 ),
                 routine: None,
                 subject: self.subject_of(*best, field),
+                doc: None,
             }),
             TableResolution::Ambiguous {
                 candidates,
@@ -255,6 +323,7 @@ impl Navigation<'_, '_> {
                     contents: parts.join("\n\n---\n\n"),
                     routine: None,
                     subject: None,
+                    doc: None,
                 })
             }
             TableResolution::One(_) | TableResolution::NotKnown { .. } => None,
@@ -304,6 +373,65 @@ impl Navigation<'_, '_> {
             SiteTarget::Type(_) => return None,
         };
         self.symbol_subject(sym)
+    }
+
+    /// Where the doc of what a site names is, as [`Self::site_hover`] reads the
+    /// site.
+    pub(super) fn site_doc(&self, target: &SiteTarget, span: VirtualSpan) -> Option<DocSubject> {
+        let references = &self.model.semantic.references;
+        let resolved = |resolution: &Resolution| match resolution {
+            Resolution::Resolved(sym) => self.symbol_doc(*sym),
+            Resolution::Unresolved { .. } => None,
+        };
+        match target {
+            SiteTarget::Reference(node) | SiteTarget::Using(node) => {
+                resolved(references.get(*node)?)
+            }
+            SiteTarget::Run(node) => {
+                let resolution = references.get(*node)?;
+                let program = matches!(resolution, Resolution::Resolved(sym)
+                    if self.model.semantic.symbols.program_file(*sym).is_some());
+                match self.handle_call_targets(span).filter(|_| !program) {
+                    Some(targets) => {
+                        let [Target { path, .. }] = targets.as_slice() else {
+                            return None;
+                        };
+                        let name = self.text(span)?.trim().trim_matches(['"', '\'']);
+                        Some(DocSubject::Procedure {
+                            path: path.clone(),
+                            name: name.to_string(),
+                        })
+                    }
+                    None => resolved(resolution),
+                }
+            }
+            SiteTarget::Type(resolution) => resolved(resolution),
+            SiteTarget::Symbol(sym) => self.symbol_doc(*sym),
+            SiteTarget::Table(_) | SiteTarget::SchemaField(_) => None,
+        }
+    }
+
+    pub(super) fn symbol_doc(&self, sym: SymbolId) -> Option<DocSubject> {
+        let symbols = &self.model.semantic.symbols;
+        let symbol = symbols.get(sym);
+        if symbols.builtin_class(sym).is_some() || symbols.builtin_member(sym).is_some() {
+            return None;
+        }
+        if let Some(file) = symbols.program_file(sym) {
+            return Some(DocSubject::Program(self.path_of(file)?));
+        }
+        if let Some(file) = symbols.class_file(sym) {
+            return Some(DocSubject::Class(self.path_of(file)?));
+        }
+        if let Some(file) = symbols.member_file(sym) {
+            return Some(DocSubject::Member {
+                path: self.path_of(file)?,
+                kind: symbol.kind,
+                name: symbol.name.to_string(),
+            });
+        }
+        (symbol.declaration != oxabl_ast::NodeId::DUMMY)
+            .then_some(DocSubject::Local(symbol.name_span))
     }
 
     /// The routine a site names, as [`Self::site_hover`] reads the site.
@@ -752,6 +880,12 @@ impl Navigation<'_, '_> {
             .program
             .top_level()
             .find_map(|statement| class_header(&source, statement))
+            .or_else(|| {
+                let found = oxabl_apimodel::first_enum(&text, &parsed.tokens)?;
+                let header = &text[found.header.start as usize..found.header.end as usize];
+                let words: Vec<&str> = header.trim_end_matches(':').split_whitespace().collect();
+                Some(words.join(" "))
+            })
             .map(|header| code(&header))
     }
 
@@ -774,15 +908,17 @@ impl Navigation<'_, '_> {
             .view(self, &path, expand)
             .or_else(|| loaded.view(self, &path, false))?;
         let source = view.source();
-        let class = view
-            .pools
-            .stmt_iter(view.statements)
-            .find_map(|statement| match &statement.kind {
-                StatementKind::Class { name, body, .. }
-                | StatementKind::Interface { name, body, .. } => Some((name, body)),
-                _ => None,
-            })?;
-        let (class_name, body) = class;
+        let class =
+            view.pools
+                .stmt_iter(view.statements)
+                .find_map(|statement| match &statement.kind {
+                    StatementKind::Class { name, body, .. }
+                    | StatementKind::Interface { name, body, .. } => Some((name, body)),
+                    _ => None,
+                });
+        let Some((class_name, body)) = class else {
+            return enum_value_hover(&text, &loaded.parsed.tokens, name);
+        };
         let lines: Vec<String> = view
             .pools
             .stmt_iter(*body)
@@ -952,7 +1088,7 @@ pub(super) fn find_declaration<'a>(
             if let StatementKind::VariableDeclarationList(list) = &statement.kind {
                 stack.push((pools.stmts(*list), inner));
             }
-            children(pools, statement, |list| stack.push((list, inner)));
+            child_lists(pools, statement, |list| stack.push((list, inner)));
         }
     }
     None
@@ -995,34 +1131,12 @@ fn declares<'a>(
             })
         });
     }
-    let name = match &statement.kind {
-        StatementKind::VariableDeclaration { name, .. }
-        | StatementKind::Procedure { name, .. }
-        | StatementKind::Function { name, .. }
-        | StatementKind::Method { name, .. }
-        | StatementKind::DefineBuffer { name, .. }
-        | StatementKind::DefineDataSource { name, .. }
-        | StatementKind::DefineEvent { name, .. }
-        | StatementKind::DefineStream { name }
-        | StatementKind::DefineFrame { name, .. }
-        | StatementKind::DefineWidget { name }
-        | StatementKind::Class { name, .. }
-        | StatementKind::Interface { name, .. } => name,
-        StatementKind::DefineParameter { param_type, .. } => match param_type {
-            ParameterType::Variable { name, .. }
-            | ParameterType::Handle { name, .. }
-            | ParameterType::Buffer { name, .. } => name,
-        },
-        StatementKind::Property(def) => &def.name,
-        StatementKind::DefineDataset(def) => &def.name,
-        StatementKind::DefineTempTable(def) => {
-            if let Some(field) = def.fields.iter().find(|field| field.name.span == span) {
-                return Some(found(Some(field)));
-            }
-            &def.name
-        }
-        _ => return None,
-    };
+    if let StatementKind::DefineTempTable(def) = &statement.kind
+        && let Some(field) = def.fields.iter().find(|field| field.name.span == span)
+    {
+        return Some(found(Some(field)));
+    }
+    let name = declared_name(&statement.kind)?;
     (name.span == span).then(|| found(None))
 }
 
@@ -1099,7 +1213,12 @@ fn method_elsewhere(
 }
 
 /// Whether class member `member` declares `name` as a symbol of `kind`.
-fn member_named(source: &Source, member: &Statement, kind: SymbolKind, name: &str) -> bool {
+pub(super) fn member_named(
+    source: &Source,
+    member: &Statement,
+    kind: SymbolKind,
+    name: &str,
+) -> bool {
     let declared = match (&member.kind, kind) {
         (StatementKind::Method { name, .. }, SymbolKind::Function) => name,
         (StatementKind::Property(def), SymbolKind::Property) => &def.name,
@@ -1111,6 +1230,22 @@ fn member_named(source: &Source, member: &Statement, kind: SymbolKind, name: &st
         _ => return false,
     };
     source.name(declared).eq_ignore_ascii_case(name)
+}
+
+/// The value `name` of the `ENUM` of a class file.
+fn enum_value_hover(text: &str, tokens: &[Token], name: &str) -> Option<String> {
+    let found = oxabl_apimodel::first_enum(text, tokens)?;
+    let word = |span: Span| &text[span.start as usize..span.end as usize];
+    let value = found
+        .values
+        .iter()
+        .map(|&v| word(v))
+        .find(|v| v.eq_ignore_ascii_case(name))?;
+    Some(format!(
+        "{}\n\nDeclared in {}.",
+        code(&format!("DEFINE ENUM {value}")),
+        inline(word(found.name))
+    ))
 }
 
 /// `CLASS a.B INHERITS a.Base IMPLEMENTS a.I`, or the `INTERFACE` header.
@@ -1162,7 +1297,7 @@ fn statement_starts(pools: &AstPools, statements: StmtList) -> Vec<u32> {
             if let StatementKind::VariableDeclarationList(list) = &statement.kind {
                 stack.push(pools.stmts(*list));
             }
-            children(pools, statement, |list| stack.push(list));
+            child_lists(pools, statement, |list| stack.push(list));
         }
     }
     starts.sort_unstable();
@@ -1673,6 +1808,16 @@ impl<'t> Source<'t> {
                 format!("PROCEDURE {}", self.name(name)),
                 parameters_of(self.pools, *body),
             ),
+            StatementKind::Constructor {
+                access,
+                is_static,
+                parameters,
+                ..
+            } => {
+                let mut head = String::from("CONSTRUCTOR");
+                push_access(&mut head, Some(*access), *is_static);
+                (head, parameters_of(self.pools, *parameters))
+            }
             StatementKind::Function {
                 name,
                 return_type,

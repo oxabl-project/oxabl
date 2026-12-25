@@ -6,15 +6,29 @@ use oxabl_lexer::{Kind, Token};
 
 use crate::doc::{has_file_heading, is_marked, parse};
 use crate::model::{Annotation, Deprecation, Doc, Finding, FindingKind, Parameter};
-use crate::view::View;
+use crate::view::{View, has_directive};
+
+/// Which file holds the bytes of a text that includes can have built.
+pub trait Origin {
+    /// Whether the bytes at `first` and `second` are of one file.
+    fn same_file(&self, first: u32, second: u32) -> bool;
+    /// What the file has between the comment that ends at `said` and the
+    /// declaration at `at`, when the text does not hold all of it. `None` when
+    /// it does, or when the two are of different files.
+    fn written_between(&self, said: u32, at: u32) -> Option<&str>;
+    /// Whether the byte at `offset` is of the file that is read.
+    fn is_root(&self, offset: u32) -> bool;
+}
 
 /// A text with its tokens, comments included.
 #[derive(Clone, Copy)]
 pub(crate) struct Comments<'a> {
-    text: &'a str,
-    tokens: &'a [Token],
+    pub text: &'a str,
+    pub tokens: &'a [Token],
     /// `None` for the text of one file on its own.
-    view: Option<&'a View>,
+    origin: Option<&'a dyn Origin>,
+    /// Where the comment that documents the file starts.
+    header: Option<u32>,
 }
 
 impl<'a> Comments<'a> {
@@ -22,7 +36,8 @@ impl<'a> Comments<'a> {
         Comments {
             text: &view.text,
             tokens: &view.tokens,
-            view: Some(view),
+            origin: Some(view),
+            header: view.header.as_ref().map(|(start, _)| *start),
         }
     }
 
@@ -30,7 +45,55 @@ impl<'a> Comments<'a> {
         Comments {
             text,
             tokens,
-            view: None,
+            origin: None,
+            header: None,
+        }
+    }
+
+    /// [`Self::alone`] with the origin of its bytes, and the comment that
+    /// documents the file found.
+    pub fn read(text: &'a str, tokens: &'a [Token], origin: Option<&'a dyn Origin>) -> Self {
+        let mut comments = Comments {
+            origin,
+            ..Comments::alone(text, tokens)
+        };
+        comments.header = comments.header().map(|(start, _)| start);
+        comments
+    }
+
+    /// The tokens that start in `span`, comments left out.
+    pub fn tokens_in(&self, span: Span) -> impl Iterator<Item = &'a Token> {
+        let from = self.tokens.partition_point(|t| t.start < span.start);
+        self.tokens[from..]
+            .iter()
+            .take_while(move |t| t.start < span.end && t.kind != Kind::Eof)
+            .filter(|t| t.kind != Kind::Comment)
+    }
+
+    /// The header of the statement at `stmt`: from its start to the `:` or `.`
+    /// that follows the offset `after` outside parentheses, or to its end.
+    pub fn statement_header(&self, stmt: Span, after: u32) -> Span {
+        let mut depth = 0u32;
+        let rest = Span {
+            start: after,
+            end: stmt.end,
+        };
+        let end = self.tokens_in(rest).find(|t| {
+            match t.kind {
+                Kind::LeftParen => depth += 1,
+                Kind::RightParen => depth = depth.saturating_sub(1),
+                // In `acme.Name` the period ends nothing.
+                Kind::Colon | Kind::Period => {
+                    let next = self.text[t.end as usize..].chars().next();
+                    return depth == 0 && !next.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                }
+                _ => {}
+            }
+            false
+        });
+        Span {
+            start: stmt.start,
+            end: end.map_or(stmt.end, |t| t.end),
         }
     }
 
@@ -134,17 +197,14 @@ impl<'a> Comments<'a> {
 
     fn doc_of_run(&self, first: usize, last: usize, at: u32) -> Option<Doc> {
         let start = self.tokens[first].start;
-        if let Some(view) = self.view {
-            let header = view.header.as_ref().map(|(start, _)| *start);
-            if header == Some(start) || !view.same_file(start, at) {
-                return None;
-            }
+        if self.header == Some(start) {
+            return None;
         }
         let said = self.said_end(last);
-        if self
-            .view
-            .is_some_and(|view| view.directive_between(said, at))
-        {
+        if self.origin.is_some_and(|origin| {
+            !origin.same_file(start, at)
+                || origin.written_between(said, at).is_some_and(has_directive)
+        }) {
             return None;
         }
         let doc = parse(&self.run(first, last))?;
@@ -242,8 +302,8 @@ impl<'a> Comments<'a> {
     /// The first comment of the file that is read, when no code is before it.
     fn first_comment(&self) -> Option<usize> {
         let other_file = |at: usize| {
-            self.view
-                .is_some_and(|view| self.is_comment(at) && !view.is_root(self.tokens[at].start))
+            self.origin
+                .is_some_and(|origin| self.is_comment(at) && !origin.is_root(self.tokens[at].start))
         };
         let mut first = 0;
         while self.is_directive(first) || other_file(first) {

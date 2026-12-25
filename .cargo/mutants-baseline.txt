@@ -177,21 +177,15 @@ crates/oxabl_schema/src/index_rules.rs: replace < with <= in redundant_to
 crates/oxabl_schema/src/initial.rs: replace || with && in logical_value
 crates/oxabl_schema/src/initial.rs: replace || with && in logical_value
 
-# like.rs: only tests of other crates (the hover) tell these apart; this crate has none
-crates/oxabl_schema/src/like.rs: delete ! in EffectiveTable::declare
-crates/oxabl_schema/src/like.rs: delete ! in EffectiveTable::declare
-crates/oxabl_schema/src/like.rs: delete ! in used_indexes
-crates/oxabl_schema/src/like.rs: replace && with || in used_indexes
-crates/oxabl_schema/src/like.rs: replace == with != in used_indexes
-crates/oxabl_schema/src/like.rs: replace EffectiveTable::declare -> EffectiveTable with Default::default()
-crates/oxabl_schema/src/like.rs: replace used_indexes -> Vec<EffectiveIndex> with vec![]
-crates/oxabl_schema/src/like.rs: replace || with && in used_indexes
-
 # loader.rs: equivalent: a record never starts at the byte of a change directive, so `<` and `<=` agree
 crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
 crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
 crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
 crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
+
+# loader.rs: only a test of another crate (`schema_load_alloc` of oxabl_bench) counts the bytes that tell these apart
+crates/oxabl_schema/src/loader.rs: replace + with * in merge_field
+crates/oxabl_schema/src/loader.rs: replace grow_for_run with ()
 
 # loader.rs: unkilled: needs a file that names a table before its ADD TABLE and declares it again; no input found
 crates/oxabl_schema/src/loader.rs: replace && with || in Touch::merge

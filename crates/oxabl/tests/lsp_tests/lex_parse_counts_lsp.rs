@@ -393,3 +393,101 @@ fn a_preprocessor_panic_does_not_crash_raw_unit_features() {
         );
     }
 }
+
+/// A hover lexes and parses on its own. Its doc comment is read from those
+/// tokens: a hover with one costs what a hover without one costs.
+#[test]
+fn a_doc_comment_on_hover_lexes_and_parses_nothing_more() {
+    let mut text = String::from(
+        "/** Doubles it. */\nFUNCTION Documented RETURNS INTEGER ():\n\
+         \x20   RETURN 2.\nEND FUNCTION.\n\
+         FUNCTION Undocumented RETURNS INTEGER ():\n\
+         \x20   RETURN 1.\nEND FUNCTION.\n\
+         {defs.i}\n\
+         MESSAGE Documented() Undocumented().\n",
+    );
+    text.push_str(&program(200));
+    let dir = workspace(true);
+    std::fs::write(
+        dir.path().join("defs.i"),
+        "DEFINE VARIABLE fromInclude AS INTEGER NO-UNDO.\n",
+    )
+    .unwrap();
+    let path = dir.path().join("main.p");
+    std::fs::write(&path, &text).unwrap();
+    let (mut session, _) = Session::start_with_params(dir.path(), init_params(false));
+    session.open(&path, &text);
+    let uri = file_uri(&path);
+    let hover = |session: &mut Session, name: &str| {
+        let before = &text[..text.find(name).unwrap()];
+        let position = json!({
+            "line": before.matches('\n').count(),
+            "character": before.len() - before.rfind('\n').unwrap(),
+        });
+        let answer = session.request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri}, "position": position}),
+        );
+        answer["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no hover on `{name}`: {answer}"))
+            .to_string()
+    };
+    let names = ["Documented()", "Undocumented()"];
+    // The first hover of each also builds what later requests share.
+    for name in names {
+        hover(&mut session, name);
+    }
+    let [with, without] = names.map(|name| {
+        let before = counts(&mut session);
+        let said = hover(&mut session, name);
+        let cost = counts(&mut session).since(before);
+        assert_eq!(
+            said.contains("Doubles it."),
+            name == "Documented()",
+            "{said}"
+        );
+        (cost.lexed, cost.parses, cost.parsed)
+    });
+    assert_eq!(with, without, "(lexed bytes, parses, parsed bytes)");
+}
+
+/// The tokens of a program look for `@deprecated` in each program that it runs.
+/// One that does not hold the word is not parsed, also when it has an include.
+#[test]
+fn semantic_tokens_parse_no_run_target_that_does_not_hold_the_word() {
+    let dir = workspace(true);
+    let target = format!("{{defs.i}}\n{}", program(200));
+    std::fs::write(
+        dir.path().join("defs.i"),
+        "DEFINE VARIABLE d AS INTEGER NO-UNDO.\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("target.p"), &target).unwrap();
+    let text = "DEFINE VARIABLE iOwn AS INTEGER NO-UNDO.\niOwn = 1.\nRUN target.p.\n";
+    let path = dir.path().join("main.p");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, _) = Session::start_with_params(dir.path(), init_params(false));
+    session.open(&path, text);
+    let uri = file_uri(&path);
+    let tokens = |session: &mut Session| {
+        let params = json!({"textDocument": {"uri": uri}});
+        let answer = session.request("textDocument/semanticTokens/full", params);
+        let data = answer["result"]["data"].as_array().map_or(0, Vec::len);
+        assert!(data > 0, "no tokens: {answer}");
+    };
+    // The daemon also parses the target in the background, for its index and its
+    // pass, so one request can count that. A parse for each request is in all.
+    let least = (0..5)
+        .map(|_| {
+            let before = counts(&mut session);
+            tokens(&mut session);
+            counts(&mut session).since(before).parsed
+        })
+        .min();
+    assert!(
+        least < Some(target.len() as u64),
+        "each request parsed the target ({} bytes) for its comments: {least:?}",
+        target.len()
+    );
+}

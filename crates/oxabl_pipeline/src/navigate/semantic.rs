@@ -6,7 +6,7 @@
 //! resolve, or that resolves to more than one thing, has no token: the
 //! editor's grammar colours it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oxabl_common::VirtualSpan;
 use oxabl_index::search;
@@ -14,7 +14,7 @@ use oxabl_schema::{DatabaseScope, Lookup, fold_atom};
 use oxabl_semantic::{Resolution, ScopeKind, SiteTarget, SymbolFlags, SymbolId, SymbolKind};
 
 use oxabl_ast::NodeId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Navigation, Span};
 
@@ -114,11 +114,13 @@ pub struct SemanticModifiers(u32);
 
 impl SemanticModifiers {
     /// The modifiers, in legend order.
-    pub const NAMES: [&'static str; 2] = ["declaration", "static"];
+    pub const NAMES: [&'static str; 3] = ["declaration", "static", "deprecated"];
     /// The name is the one that declares the symbol.
     pub const DECLARATION: SemanticModifiers = SemanticModifiers(1);
     /// A class member that belongs to the class, not to an object.
     pub const STATIC: SemanticModifiers = SemanticModifiers(1 << 1);
+    /// A use of a declaration whose doc comment says that it is deprecated.
+    pub const DEPRECATED: SemanticModifiers = SemanticModifiers(1 << 2);
 
     /// The bits, as the client reads them.
     pub const fn bits(self) -> u32 {
@@ -200,15 +202,35 @@ impl Navigation<'_, '_> {
     /// another. A name has a token only when oxabl resolves it to one thing and
     /// the analysis spans exactly the bytes of the name.
     pub fn semantic_tokens(&self, file: &Path, range: Option<Span>) -> Vec<SemanticToken> {
+        self.semantic_tokens_reading(file, range, &mut Vec::new())
+    }
+
+    /// [`Self::semantic_tokens`]. `read` takes each other file that was read
+    /// for a doc comment: a change to one can change the tokens.
+    pub fn semantic_tokens_reading(
+        &self,
+        file: &Path,
+        range: Option<Span>,
+        read: &mut Vec<PathBuf>,
+    ) -> Vec<SemanticToken> {
         let file = search::normalize_lexically(file);
         let symbols = &self.model.semantic.symbols;
         let mut found: Vec<Candidate> = Vec::new();
+        let deprecated: FxHashSet<VirtualSpan> = self
+            .deprecated_sites(read)
+            .into_iter()
+            .map(|site| site.span)
+            .collect();
         for site in symbols.sites() {
             if let Some(kind) = self.site_kind(&site.target, site.span) {
+                let mut modifiers = self.symbol_modifiers(&site.target);
+                if deprecated.contains(&site.span) {
+                    modifiers = modifiers.with(SemanticModifiers::DEPRECATED);
+                }
                 found.push(Candidate {
                     span: site.span,
                     kind,
-                    modifiers: self.symbol_modifiers(&site.target),
+                    modifiers,
                 });
             }
         }

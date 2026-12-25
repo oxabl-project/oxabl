@@ -6,10 +6,10 @@ The VS Code extension has a view of the Progress documentation. A person puts th
 
 The Progress Terms of Use forbid copying, distributing or publishing the documentation, and automatic ("robot", "spider", "page-scrape") access. So:
 
-- **A request goes out only for what a person opens.** A page, a table of contents or a search that the person asked for. There is no prefetch, no crawl, no timer and no request at start. The tree and the hover read the cache and send nothing.
+- **A request goes out only for what a person opens.** A page with its images, a table of contents or a search that the person asked for. There is no prefetch, no crawl, no timer and no request at start. The tree and the hover read the cache and send nothing.
 - **No Progress text in the repository, in the VSIX or in the binary.** A test fixture is synthetic. The extension ships no page, no title list, no message list and no page name of a member. The server answers with the name of a page; the page itself comes from the site, on request.
 - **The cache is on the person's machine alone.** It is in the global storage of the extension. Nothing uploads it, and the remote build cache never sees it.
-- **The `User-Agent` names the extension and its version** (`oxabl-vscode/0.16.0`), with no personal data. The request carries `Accept: application/json`, as the site's own client sends it.
+- **The `User-Agent` names the extension and its version** (`oxabl-vscode/0.16.0`), with no personal data. The request carries `Accept: application/json`, as the site's own client sends it (the request of an image names the image types).
 
 A review of a change that touches this view checks these four rules first. The old code that already holds Progress-derived data (`resources/abl_keyword_index.json` and the tables that `oxabl_codegen` makes from the documentation) is outside this view and is not changed by it.
 
@@ -106,9 +106,63 @@ The hover reads the cache too (`docsHover.ts`, `describeFromCache`): it shows th
 The webview holds the page text of the site. The page is not trusted, and two layers keep it from running code:
 
 1. **The sanitizer** (`docsHtml.ts`, `sanitizePage`) writes only the tags and the attributes of an allow list. A script, a style, a frame, an object, an SVG, a form and the like go with their content; any other unknown tag goes and its text stays. Event handlers, `style` and `javascript:` addresses are never written. An `id` gets the prefix `doc-`, and a class name that starts with `ox-` (the view's own classes) is dropped. Unbalanced tags are closed.
-2. **The content security policy** of the document: `default-src 'none'; style-src 'nonce-N'; script-src 'nonce-N'; img-src data:; form-action 'none'; base-uri 'none'`. The one script that runs is the extension's own, with the nonce of the document. Images are not loaded.
+2. **The content security policy** of the document: `default-src 'none'; style-src 'nonce-N'; script-src 'nonce-N'; img-src data:; form-action 'none'; base-uri 'none'`. The one script that runs is the extension's own, with the nonce of the document. No image is loaded from an address: the extension sends the bytes ("Images" below).
 
 A link of the page becomes `href="#"` with data: a link to a documentation page (an address of the documentation hosts with the path `/bundle/<bundle>/page/<file>`) opens in the view, in the bundle that it names; another `http` or `https` address opens in the browser; any other scheme is dropped. The webview posts a message and the extension checks it again (bundle and page names, `http` or `https`) before it acts. The colours are the theme's (`--vscode-*` variables).
+
+## Images
+
+A page shows its images. The issue is #835.
+
+### What the site serves
+
+A look at the site by hand (18 pages and 24 images of the ABL Reference):
+
+- A page names an image with `<img class="image" src="https://docs-be.progress.com/bundle/<bundle>/page/<name>.gif?_LANG=enus" />`: an absolute URL on the API host, in the bundle of the page (the same form in the bundles of 12.2, 12.8 and 13), with no `alt`, `width` or `height`.
+- All 24 images are opaque GIF screenshots of widgets, 1 to 10 KiB each (88 KiB in total), at most 722 by 482 pixels. A page of the sample has at most two.
+- The answer has `Content-Type: image/gif` and no `Content-Length` (it is chunked), and no redirect.
+
+### Requests
+
+- The images of a page belong to the page that a person opens. They are asked for when that page is shown in the panel, and at no other time: the tree, the hover, the search and the member lookup ask for none.
+- The only origin is the API's (`https://docs-be.progress.com`, or the loopback address of the test hook). The extension reads the `src` of a page against the address of the page and accepts it only when the result is `https://docs-be.progress.com/bundle/<bundle>/page/<name>` (or the same path on the test hook's address) and `<name>` ends in `.gif`, `.png`, `.jpg`, `.jpeg` or `.webp`. It builds the request from the bundle and the name, with `?_LANG=enus`, as it does for a page: it never follows the host or the query of the page. A `src` with a `..` segment, another scheme (`http:`, `file:`, `data:`) or another host asks for nothing.
+- A redirect is followed only to the same origin.
+- The request carries the `User-Agent` of the extension and `Accept: image/gif, image/png, image/jpeg, image/webp`.
+
+### Types and limits
+
+An image from a page is untrusted input. The shown types are GIF, PNG, JPEG and WebP. The answer must say one of them in `Content-Type`, and the first bytes must be one of them; the bytes decide the type. **SVG is not shown.** The site serves none in the sample, an SVG is a document that can hold scripts and links to other files, and the sniffing and the limits below would need an XML reader.
+
+| Limit | Value |
+| --- | --- |
+| Bytes of one image | 2 MiB |
+| Size of one image in pixels, each frame | 8,192 on a side and 16,777,216 in all, so that a small file cannot fill the memory of the view |
+| Images asked for by one page | the first 50 |
+| Bytes of all images of one page | 16 MiB; after the first image that does not fit, no more are asked for |
+| Requests at once | 4 |
+| Time for one image | 30 seconds, from the request to the last byte |
+
+### What the person sees
+
+The page shows at once. Each image is a box with its alternative text, of the size that `width` and `height` of the page give, when they give one. The images come in one by one. A box that gets no image keeps the alternative text and says why: it is offline, it could not be loaded, it is too large, its type is not shown, the view does not load its address, the page has too many images, or the images are turned off. **Website** in the bar opens the page on the site.
+
+Closing the panel and opening another page stop the requests: the ones that wait are never sent, and the ones that run are cut.
+
+A click on an image, or Enter or Space when it has the focus, opens it at its own size in a dialog inside the view (`<dialog>`, so Escape closes it and the focus goes back). An image inside a link stays a part of the link. The images have a white background, so that a transparent pixel of a light drawing does not vanish on a dark theme. The focus and the box have borders of the theme (`--vscode-focusBorder`, `--vscode-contrastBorder`), so a high contrast theme shows them.
+
+The setting `oxabl.docs.images` (default on) turns images off: the view then asks for none and shows none, also from the cache. A change writes the open page again.
+
+### Into the webview
+
+The extension sends each image to the webview as a `data:` URL in a message, after the webview said that it is ready. The content security policy stays as it is (`img-src data:`, no remote source). `asWebviewUri` is not used: it would let the webview read files of the cache directory, and an image that the cache cannot write would need a second way.
+
+### Compression
+
+The webview re-encodes a GIF or a PNG that has one frame as lossless WebP with a canvas (`toDataURL("image/webp", 1)`), and posts it back. The extension stores it instead of the original when it is smaller, is a WebP of one frame and has the same size in pixels. Over the sample, the canvas of Chromium gives 56 KiB for 88 KiB (36% less), with the same pixels. Lossy WebP is larger than the GIF for these screenshots. No native dependency and no package is needed. JPEG, WebP and animated images are stored as they are.
+
+### The cache of images
+
+An image is a file `<bundle>/images/<SHA-256 of bundle and name>` below the cache directory: one line of JSON (the time of the fetch, the type, the length and the SHA-256 of the bytes) and then the bytes. It is written to a temporary file and renamed. A file whose line does not parse or whose length or hash differ is a miss: it is asked for again and never shown. The age limit, the size limit (the oldest files go first) and **Clear the Documentation Cache** hold for images as for pages. A second page that shows the same image sends no request. An image older than the age limit is asked for again; when that fails, the old copy is shown.
 
 ## Test hook
 
@@ -117,8 +171,9 @@ A link of the page becomes `href="#"` with data: a link to a documentation page 
 ## Tests
 
 - `clients/vscode/src/docs*.test.ts` run against a local stub server (`docsStub.ts`, synthetic pages): the tree, a page, the cache (a second open sends no request, also from a new service), the age limit, offline with and without a cached page, a page the version lacks, the request headers, no request from the cache readers (also for the hover description, with the cache filled by the stub and a count of requests), the cache size limit, a damaged answer, a damaged cached table, a cache that cannot be written, a long page name, the choice of a version, the offers for a missing page, the search (typos, prefixes, numbers, the bound on the work of a query), and the sanitizer with a hostile page and a random-text sweep.
+- `clients/vscode/src/docsImages.test.ts` runs the images against the stub with synthetic images: the types and the request headers, one request for one image, the cache (age limit, offline, a damaged entry, the size limit), the setting off, each answer that is not an image to show, the addresses that are not asked, redirects, the limits of a page, a cancel, and the checks of a re-encoded image.
 - `crates/oxabl/tests/lsp_tests/doc_entry_lsp.rs` asks `oxabl/docEntry` of a real `oxabl lsp` for each kind of name, and for names that must give no page (a member of the workspace's class, or of a class that is not found, with the name of a handle attribute).
-- The scenario `docs-view` of `clients/vscode/test/e2e` runs the command in a real VS Code against a fake API: the right pages are asked for, a second open sends no request, and the page's script does not run.
+- The scenario `docs-view` of `clients/vscode/test/e2e` runs the command in a real VS Code against a fake API: the right pages are asked for, a second open sends no request, and the page's script does not run. It also checks that an image of the page shows in the webview as a `data:` URL, that no request goes to another server, that the image is kept re-encoded, the large view with mouse and keyboard, a high contrast theme, and the setting off.
 
 ## Not in this change
 

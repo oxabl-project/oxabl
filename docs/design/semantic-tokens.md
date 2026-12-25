@@ -99,10 +99,10 @@ even when it has the name of its table. Document highlights use the same rule.
 | `declaration` | is the place where its symbol is declared. `FOR EACH table` declares nothing. |
 | `static` | is a method, property, event or data member (`DEFINE ... STATIC VARIABLE`) of a class that the declaration marks `STATIC`, at its declaration and at each use |
 
-The issue also names three more. They are not given yet:
+| `deprecated` | is a use of a declaration whose doc comment or `@Deprecated` annotation says that it is deprecated (`doc-comments.md`, "Deprecation") |
 
-- `deprecated` needs the `@deprecated` tag of a documentation comment. oxabl
-  does not read documentation comments yet.
+The issue also names two more. They are not given yet:
+
 - `readonly` needs the facts of a constant. ABL has no constant variable, and
   the semantic model does not mark a property that has no setter.
 - An unused name: VS Code already fades a name that the `unused` diagnostics tag.

@@ -7,10 +7,11 @@ use oxabl_ast::{Annotation, Identifier, Span, Statement, StatementKind, StmtList
 use oxabl_lexer::{Kind, Token};
 use oxabl_schema::Schema;
 
-use crate::comment::{finish, pick};
+use crate::comment::{Comments, finish, pick};
 use crate::declaration::Tree;
 use crate::members::members;
-use crate::model::{Doc, EnumValue, Reason, SuperType, TypeItem, TypeKind};
+use crate::model::{EnumValue, Reason, SuperType, TypeItem, TypeKind};
+use crate::reader::{annotations_before, type_doc, value_doc};
 use crate::tables::Scope;
 
 /// What every item of one file takes from the file.
@@ -79,12 +80,6 @@ pub(crate) fn types(
     out
 }
 
-/// The doc before the type that starts at `at`, after `annotations`.
-fn type_doc(tree: Tree<'_>, annotations: &[&Annotation], at: u32) -> Option<Doc> {
-    tree.comments()
-        .declaration(annotations.first().map(|a| a.name.span), at)
-}
-
 /// Recursion is bounded by the nesting limit of the parser.
 fn class_items(tree: Tree<'_>, list: StmtList, file: File<'_>, out: &mut Vec<TypeItem>) {
     let annotated = tree.annotations_of(list);
@@ -147,50 +142,57 @@ fn class_item(
         _ => {}
     }
     item.annotations = tree.annotations(annotations);
-    let above = type_doc(tree, annotations, stmt.span.start);
+    let above = type_doc(tree.comments(), annotations, stmt.span.start);
     item.doc = finish(above, &item.annotations, Some(&[]), false);
     let mut scope = Scope::new(tree, file.schema, !item.inherits.is_empty());
     item.members = members(tree, body, &declared, &mut scope);
     Some(item)
 }
 
-/// The annotations written before the statement that starts at `at`, with no
-/// other statement between.
-fn annotations_before<'a>(tree: Tree<'a>, at: u32) -> Vec<&'a Annotation> {
-    let mut run = Vec::new();
-    for stmt in tree.view.program.top_level() {
-        if stmt.span.start >= at {
-            break;
-        }
-        match &stmt.kind {
-            StatementKind::Annotation(annotation) => run.push(annotation),
-            StatementKind::Empty => {}
-            _ => run.clear(),
-        }
-    }
-    run
+fn enum_items(tree: Tree<'_>, file: File<'_>, out: &mut Vec<TypeItem>) {
+    let found = enums(tree.comments());
+    out.extend(found.iter().map(|words| enum_item(tree, words, file)));
 }
 
-fn enum_items(tree: Tree<'_>, file: File<'_>, out: &mut Vec<TypeItem>) {
-    let tokens: Vec<&Token> = tree
-        .view
+/// The words of one `ENUM`, which the parser keeps no node for.
+pub(crate) struct EnumWords {
+    /// The `ENUM` word to the `:`.
+    pub header: Span,
+    pub name: Span,
+    /// The words between the name and the `:`.
+    modifiers: Vec<Span>,
+    pub values: Vec<ValueWords>,
+}
+
+pub(crate) struct ValueWords {
+    pub name: Span,
+    value: Option<Span>,
+    /// No other value follows on the line, so a comment at its end is its own.
+    pub alone: bool,
+}
+
+/// Each `ENUM` of the text.
+pub(crate) fn enums(comments: Comments<'_>) -> Vec<EnumWords> {
+    let tokens: Vec<&Token> = comments
         .tokens
         .iter()
         .filter(|t| t.kind != Kind::Comment && t.kind != Kind::Eof)
         .collect();
+    let mut out = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         let starts_statement = i == 0 || matches!(tokens[i - 1].kind, Kind::Period | Kind::Colon);
         if token.kind == Kind::KwEnum
             && starts_statement
-            && let Some(item) = enum_item(tree, &tokens[i..], file)
+            && let Some(words) = enum_words(comments.text, &tokens[i..])
         {
-            out.push(item);
+            out.push(words);
         }
     }
+    out
 }
 
 /// The enum whose `ENUM` word is the first of `tokens`.
-fn enum_item(tree: Tree<'_>, tokens: &[&Token], file: File<'_>) -> Option<TypeItem> {
+fn enum_words(text: &str, tokens: &[&Token]) -> Option<EnumWords> {
     let (first, name) = (tokens.first()?, tokens.get(1)?);
     // `acme.Color` is several tokens with nothing between them.
     let name_tokens = 1 + tokens[2..]
@@ -199,28 +201,29 @@ fn enum_item(tree: Tree<'_>, tokens: &[&Token], file: File<'_>) -> Option<TypeIt
         .take_while(|(next, before)| next.start == before.end && next.kind != Kind::Colon)
         .count();
     let colon = tokens.iter().position(|t| t.kind == Kind::Colon)?;
-    let header = Span {
-        start: first.start,
-        end: tokens[colon].end,
+    let span = |token: &Token| Span {
+        start: token.start,
+        end: token.end,
     };
-    let declared = tree.text(Span {
-        start: name.start,
-        end: tokens[name_tokens].end,
-    });
-    let declared = declared.to_string();
-    let mut item = blank(tree, TypeKind::Enum, declared, (name.start, header), file);
     let words = &tokens[(1 + name_tokens).min(colon)..colon];
-    item.is_flags = words.iter().any(|t| tree.is_word(t, "flags"));
-    let annotations = annotations_before(tree, first.start);
-    item.annotations = tree.annotations(&annotations);
-    let above = type_doc(tree, &annotations, first.start);
-    item.doc = finish(above, &item.annotations, Some(&[]), false);
-    item.values = enum_values(tree, &tokens[colon + 1..]);
-    Some(item)
+    Some(EnumWords {
+        header: Span {
+            start: first.start,
+            end: tokens[colon].end,
+        },
+        name: Span {
+            start: name.start,
+            end: tokens[name_tokens].end,
+        },
+        modifiers: words.iter().map(|t| span(t)).collect(),
+        values: value_words(text, &tokens[colon + 1..]),
+    })
 }
 
 /// The values of the `DEFINE ENUM` statements at the start of `tokens`.
-fn enum_values(tree: Tree<'_>, tokens: &[&Token]) -> Vec<EnumValue> {
+fn value_words(text: &str, tokens: &[&Token]) -> Vec<ValueWords> {
+    let slice = |start: u32, end: u32| &text[start as usize..end as usize];
+    let is = |token: &Token, word: &str| token.slice(text).eq_ignore_ascii_case(word);
     let mut values = Vec::new();
     let mut i = 0;
     while i + 1 < tokens.len() && tokens[i + 1].kind == Kind::KwEnum {
@@ -234,52 +237,60 @@ fn enum_values(tree: Tree<'_>, tokens: &[&Token]) -> Vec<EnumValue> {
                 let mut to = from;
                 // `-1`, `7` or `Read, Write`: a sign or a comma takes one more.
                 while to < tokens.len() {
-                    let joins = tree.is_word(tokens[to], "-") || tree.is_word(tokens[to], ",");
-                    let joined = to > from && tree.is_word(tokens[to - 1], ",");
-                    if to == from || joins || joined || tree.is_word(tokens[to - 1], "-") {
+                    let joins = is(tokens[to], "-") || is(tokens[to], ",");
+                    let joined = to > from && is(tokens[to - 1], ",");
+                    if to == from || joins || joined || is(tokens[to - 1], "-") {
                         to += 1;
                     } else {
                         break;
                     }
                 }
                 if to > from {
-                    value = Some(
-                        tree.text(Span {
-                            start: tokens[from].start,
-                            end: tokens[to - 1].end,
-                        })
-                        .to_string(),
-                    );
+                    value = Some(Span {
+                        start: tokens[from].start,
+                        end: tokens[to - 1].end,
+                    });
                 }
                 i = to;
             }
-            let span = Span {
-                start: name.start,
-                end: name.end,
-            };
-            // With another value on the line, a comment at its end is not this one's.
             let alone = tokens.get(i).is_none_or(|next| {
-                let between = Span {
-                    start: name.end,
-                    end: next.start,
-                };
-                next.kind == Kind::Period || tree.text(between).contains('\n')
+                next.kind == Kind::Period || slice(name.end, next.start).contains('\n')
             });
-            let trailing = alone.then(|| tree.comments().trailing(span)).flatten();
-            let doc = pick(tree.comments().leading(name.start), trailing);
-            values.push(EnumValue {
-                name: tree
-                    .text(Span {
-                        start: name.start,
-                        end: name.end,
-                    })
-                    .to_string(),
+            values.push(ValueWords {
+                name: Span {
+                    start: name.start,
+                    end: name.end,
+                },
                 value,
-                doc: finish(doc, &[], None, false),
-                place: tree.view.place(name.start),
+                alone,
             });
         }
         i += 1;
     }
     values
+}
+
+fn enum_item(tree: Tree<'_>, words: &EnumWords, file: File<'_>) -> TypeItem {
+    let declared = tree.text(words.name).to_string();
+    let at = (words.name.start, words.header);
+    let mut item = blank(tree, TypeKind::Enum, declared, at, file);
+    item.is_flags = words
+        .modifiers
+        .iter()
+        .any(|m| tree.text(*m).eq_ignore_ascii_case("flags"));
+    let annotations = annotations_before(tree.view.program.top_level(), words.header.start);
+    item.annotations = tree.annotations(&annotations);
+    let above = type_doc(tree.comments(), &annotations, words.header.start);
+    item.doc = finish(above, &item.annotations, Some(&[]), false);
+    item.values = words
+        .values
+        .iter()
+        .map(|value| EnumValue {
+            name: tree.text(value.name).to_string(),
+            value: value.value.map(|v| tree.text(v).to_string()),
+            doc: finish(value_doc(tree.comments(), value), &[], None, false),
+            place: tree.view.place(value.name.start),
+        })
+        .collect();
+    item
 }

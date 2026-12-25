@@ -6,6 +6,7 @@
 import * as vscode from "vscode";
 import {
   CloseAction,
+  ErrorAction,
   type ErrorHandler,
   LanguageClient,
   type LanguageClientOptions,
@@ -25,6 +26,7 @@ import {
 import { type Mode, modeOf, ownerOf, owningFolders, toolFolder } from "./folders";
 import { DfDocuments, serverTakesDfDocuments } from "./dfDocuments";
 import { newerBuildMessage, Refusal, ReloadNotice } from "./newerBuild";
+import { isFailedWrite, isWriteAfterExit } from "./serverExit";
 import { READ_ONLY_METHOD, READ_ONLY_SCHEMES, ReadOnlySync, serverTakesReadOnlyDocuments } from "./readOnly";
 import { isInside } from "./roots";
 
@@ -115,10 +117,14 @@ function readOutline(): { includes: boolean } {
 
 const enabled = () => vscode.workspace.getConfiguration("oxabl").get<boolean>("enable", true);
 
-/** The library shows its own message for each error it logs; the refusal has one already. */
+/**
+ * The library shows its own message for each error it logs. The refusal has one already, and a
+ * message that a server which ended did not get is told by the close of the connection.
+ */
 class ServerClient extends LanguageClient {
   override error(message: string, data?: unknown, showNotification?: boolean | "force"): void {
-    super.error(message, data, newerBuildMessage(data) === undefined ? showNotification : false);
+    const known = newerBuildMessage(data) !== undefined || isFailedWrite(data);
+    super.error(message, data, known ? false : showNotification);
   }
 }
 
@@ -498,7 +504,10 @@ export class Clients implements vscode.Disposable {
       },
       // A refused server exits, and the library would start it again.
       errorHandler: {
-        error: (error, message, count) => handler().error(error, message, count),
+        error: (error, message, count) =>
+          isWriteAfterExit(error)
+            ? { action: ErrorAction.Continue, handled: true }
+            : handler().error(error, message, count),
         closed: () => (refusal.refused ? { action: CloseAction.DoNotRestart, handled: true } : handler().closed()),
       },
       middleware: {

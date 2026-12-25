@@ -363,6 +363,29 @@ fn a_run_target_is_parsed_once_as_written_and_once_as_expanded_for_its_lists() {
 }
 
 #[test]
+fn deprecated_use_parses_no_run_target_that_does_not_hold_the_word() {
+    let roots = 24;
+    let tmp = TempDir::new().unwrap();
+    let lint = "[workspace.lint]\nenable = [\"deprecation\"]\n";
+    let (_, root_bytes) = run_workspace(tmp.path(), lint, roots);
+    let (written, _) = move_parameters_to_an_include(tmp.path());
+
+    let (counts, stdout) = counted(tmp.path(), &["check", "-j", "1", "--no-format", "src"]);
+    assert!(
+        stdout.contains(&format!("checked {roots} files: no findings")),
+        "the fixture must be clean and its targets found: {stdout}"
+    );
+    // Each root is parsed for its analysis and for the rule. A target read for
+    // its comments passes the bound: once for each root is many times over.
+    let budget = 3 * root_bytes + written;
+    assert!(
+        counts.parsed <= budget,
+        "the targets ({written} bytes) were parsed for their comments by the roots \
+         ({root_bytes} bytes): {counts:?}"
+    );
+}
+
+#[test]
 fn a_run_target_is_read_for_its_effects_only_when_a_run_in_a_transaction_asks() {
     let roots = 24;
     let lint = "[workspace.lint]\nenable = [\"strict.transactions\"]\n";

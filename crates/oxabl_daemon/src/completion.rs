@@ -32,7 +32,7 @@ use oxabl_pipeline::completion::{
     reference_documentation, symbol_documentation, table_documentation,
 };
 use oxabl_pipeline::relations::Relations;
-use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
+use oxabl_pipeline::{Expansion, ItemDoc, LintPipeline, Navigation, NavigationModel};
 use oxabl_workspace::{Excludes, FileSystem};
 
 use self::listing::{Catalog, ClassListings};
@@ -627,7 +627,8 @@ pub fn compute_completion(
                 &request(query, &query.path, listing, classes, relations),
                 None,
             ),
-            base: 0,
+            // A resolve of a class or a table item reads the newest base.
+            base: newest.map_or(0, |base| base.id),
         });
     }
     let found = match &query.key.root {
@@ -985,8 +986,15 @@ pub enum ResolveQuery {
     /// Field `field` of a table of the schema of base `base`.
     Field { base: u64, table: u32, field: u32 },
     /// A program or include file, as the item writes it, under an include
-    /// path entry.
-    Path { path: String, entry: PathBuf },
+    /// path entry. `base` reads the doc of its header.
+    Path {
+        base: Option<u64>,
+        path: String,
+        entry: PathBuf,
+    },
+    /// A class of the workspace by its full name, in the include paths of
+    /// base `base`.
+    Class { base: u64, name: String },
     /// The member `name` (of a kind that `ItemData::Member` names) of the
     /// class `class` of the workspace, in the include paths of base `base`.
     Member {
@@ -997,38 +1005,78 @@ pub enum ResolveQuery {
     },
 }
 
-/// The Markdown documentation of an item. `None` when there is none, or the
-/// base of a symbol or a table is no longer kept. Unguarded: run it inside a
-/// panic guard.
-pub fn compute_resolve(bases: &Bases, query: ResolveQuery) -> Option<String> {
+/// What resolve adds to an item.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resolved {
+    /// The Markdown documentation: none when there is none, or the base of a
+    /// symbol or a table is no longer kept.
+    pub documentation: Option<String>,
+    /// Every declaration of the name says that it is deprecated.
+    pub deprecated: bool,
+}
+
+/// The documentation of an item, its doc comment last. Unguarded: run it
+/// inside a panic guard.
+pub fn compute_resolve(bases: &Bases, query: ResolveQuery) -> Resolved {
+    let plain = |documentation| Resolved {
+        documentation,
+        deprecated: false,
+    };
     match query {
-        ResolveQuery::Doc(doc) => keyword_documentation(doc),
-        ResolveQuery::Reference(key) => reference_documentation(&key),
-        ResolveQuery::Symbol { base, symbol } => {
-            let base = bases.by_id(base)?;
-            with_base(&base, |navigation| symbol_documentation(navigation, symbol)).flatten()
-        }
-        ResolveQuery::Table { base, table } => {
-            let base = bases.by_id(base)?;
-            table_documentation(&base.config.pipeline.schema, table, None)
-        }
-        ResolveQuery::Field { base, table, field } => {
-            let base = bases.by_id(base)?;
+        ResolveQuery::Doc(doc) => plain(keyword_documentation(doc)),
+        ResolveQuery::Reference(key) => plain(reference_documentation(&key)),
+        ResolveQuery::Table { base, table } => plain(
+            bases
+                .by_id(base)
+                .and_then(|base| table_documentation(&base.config.pipeline.schema, table, None)),
+        ),
+        ResolveQuery::Field { base, table, field } => plain(bases.by_id(base).and_then(|base| {
             table_documentation(&base.config.pipeline.schema, table, Some(field))
-        }
-        ResolveQuery::Path { path, entry } => Some(path_documentation(&path, &entry)),
+        })),
+        ResolveQuery::Symbol { base, symbol } => resolved_in(bases, Some(base), |navigation| {
+            let shown = symbol_documentation(navigation, symbol);
+            (shown, navigation.symbol_item_doc(symbol))
+        }),
         ResolveQuery::Member {
             base,
             class,
             kind,
             name,
-        } => {
-            let base = bases.by_id(base)?;
-            with_base(&base, |navigation| {
-                member_documentation(navigation, &class, &kind, &name)
-            })
-            .flatten()
+        } => resolved_in(bases, Some(base), |navigation| {
+            let shown = member_documentation(navigation, &class, &kind, &name);
+            (shown, navigation.member_item_doc(&class, &kind, &name))
+        }),
+        ResolveQuery::Class { base, name } => resolved_in(bases, Some(base), |navigation| {
+            (None, navigation.class_item_doc(&name))
+        }),
+        ResolveQuery::Path { base, path, entry } => {
+            let shown = path_documentation(&path, &entry);
+            let file = entry.join(&path);
+            let mut resolved = resolved_in(bases, base, |navigation| {
+                (Some(shown.clone()), navigation.program_item_doc(&file))
+            });
+            resolved.documentation.get_or_insert(shown);
+            resolved
         }
+    }
+}
+
+/// What `answer` reads in base `base`: the text of the item and its doc.
+fn resolved_in(
+    bases: &Bases,
+    base: Option<u64>,
+    answer: impl FnOnce(&Navigation<'_, '_>) -> (Option<String>, ItemDoc),
+) -> Resolved {
+    let Some(base) = base.and_then(|base| bases.by_id(base)) else {
+        return Resolved::default();
+    };
+    let Some((shown, doc)) = with_base(&base, answer) else {
+        return Resolved::default();
+    };
+    let parts: Vec<String> = [shown, doc.markdown].into_iter().flatten().collect();
+    Resolved {
+        documentation: (!parts.is_empty()).then(|| parts.join("\n\n---\n\n")),
+        deprecated: doc.deprecated,
     }
 }
 

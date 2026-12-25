@@ -43,8 +43,8 @@ fn bytes_of_load(grouped: bool) -> u64 {
 fn records_that_take_turns_cost_no_copy_for_each_record() {
     let grouped = bytes_of_load(true);
     let turns = bytes_of_load(false);
-    assert!(
-        turns < grouped * 2,
-        "grouped {grouped} bytes, in turns {turns} bytes"
-    );
+    let shown = format!("grouped {grouped} bytes, in turns {turns} bytes");
+    assert!(turns < grouped * 2, "{shown}");
+    // Records that are together take their vector once, at its final size.
+    assert!(grouped * 4 < turns * 3, "{shown}");
 }

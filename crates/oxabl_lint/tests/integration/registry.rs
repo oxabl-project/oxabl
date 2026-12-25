@@ -227,6 +227,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("PF009", "import-dynamic-extent", "strict.pitfalls", error),
             ("PF010", "time-format-decimal", "strict.pitfalls", error),
             ("HD006", "memptr-not-resized", "strict.handles", warning),
+            ("DP001", "deprecated-use", "deprecation", warning),
         ]
     );
     for rule in registry
@@ -234,10 +235,10 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
         .filter(|r| r.meta().target == RuleTarget::Abl)
     {
         let m = rule.meta();
-        // The `style` and `security` rules are in preview, as the strict rules
-        // are.
-        let strict =
-            m.group.starts_with("strict.") || matches!(m.group, "style" | "rename" | "security");
+        // The rules of the other opt-in groups are in preview, as the strict
+        // rules are.
+        let strict = m.group.starts_with("strict.")
+            || matches!(m.group, "style" | "rename" | "security" | "deprecation");
         assert!(!m.description.is_empty(), "{}", m.code);
         assert_eq!(m.context_free, strict, "{}", m.code);
         assert_eq!(
@@ -249,6 +250,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 || m.group == "strict.integrity"
                 || m.group == "style"
                 || m.group == "security"
+                || m.group == "deprecation"
                 || m.code == "CL013"
                 || (m.group == "strict.transactions" && m.code != "TX006")
                 || matches!(
@@ -295,7 +297,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_eight_strict_groups_schema_style_rename_security_and_rcode() {
+fn the_builtin_groups_are_default_eight_strict_groups_and_the_opt_in_groups() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -314,6 +316,7 @@ fn the_builtin_groups_are_default_eight_strict_groups_schema_style_rename_securi
             "rename",
             "security",
             "rcode",
+            "deprecation",
         ]
     );
     for group in BUILTIN_GROUPS {

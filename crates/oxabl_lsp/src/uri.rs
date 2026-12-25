@@ -27,7 +27,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use lsp_types::Uri;
-use oxabl_common::{strip_prefix_windows_str, strip_verbatim_prefix_str, windows_path_key};
+pub use oxabl_common::format_file_uri_windows;
+use oxabl_common::{
+    components, drive_letter, file_uri, push_components, strip_prefix_windows_str, windows_path_key,
+};
 
 /// The path a `file:` URI names, or `None` for any other scheme.
 ///
@@ -54,31 +57,7 @@ pub(crate) fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
 /// On Windows the URI is made by [`format_file_uri_windows`]; a path with no drive,
 /// no share and no root keeps the Unix rule.
 pub(crate) fn path_to_uri(path: &Path) -> Option<Uri> {
-    let text = path.to_str()?;
-    if cfg!(windows)
-        && let Some(uri) = format_file_uri_windows(text)
-    {
-        return uri.parse().ok();
-    }
-    unix_file_uri(text)?.parse().ok()
-}
-
-fn unix_file_uri(path: &str) -> Option<String> {
-    let path = path.replace('\\', "/");
-    let mut uri = String::with_capacity(path.len() + 8);
-    uri.push_str("file://");
-    if !path.starts_with('/') {
-        uri.push('/');
-    }
-    for byte in path.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
-                uri.push(char::from(byte));
-            }
-            _ => push_escape(&mut uri, byte),
-        }
-    }
-    Some(uri)
+    file_uri(path)?.parse().ok()
 }
 
 /// The Windows path that a `file:` URI names, or `None` for another scheme or for
@@ -118,94 +97,6 @@ pub fn parse_file_uri_windows(uri: &str) -> Option<String> {
         });
     }
     Some(format!(r"\\{authority}{}", path.replace('/', "\\")))
-}
-
-/// The `file:` URI of a Windows path, or `None` for a relative path.
-///
-/// - `C:\work\a.p` and `\\?\C:\work\a.p` → `file:///c%3A/work/a.p`: the spelling of
-///   `vscode-uri`, with the drive letter in lower case and the colon escaped. A
-///   client that spells it another way reads this one as the same file.
-/// - `\\server\share\a.p` and `\\?\UNC\server\share\a.p` →
-///   `file://server/share/a.p`.
-/// - A rooted path with no drive, `\dir\a.p` → `file:///dir/a.p`.
-///
-/// `\` and `/` both separate components. Every byte of a component outside the
-/// unreserved set is escaped, so a verbatim prefix (`\\?\`, which holds a `?` and
-/// `\`) cannot reach the URI.
-#[must_use]
-pub fn format_file_uri_windows(path: &str) -> Option<String> {
-    let simple = strip_verbatim_prefix_str(path);
-    let text: &str = &simple;
-    let mut uri = String::with_capacity(text.len() + 16);
-    uri.push_str("file://");
-    if text.starts_with(r"\\") || text.starts_with("//") {
-        let rest = &text[2..];
-        let (host, tail) = match rest.find(['\\', '/']) {
-            Some(separator) => rest.split_at(separator),
-            None => (rest, ""),
-        };
-        if host.is_empty() || host == "?" || host == "." {
-            // A device path (`\\.\pipe\x`) is not a file.
-            return None;
-        }
-        push_escaped(&mut uri, host);
-        push_components(&mut uri, components(tail));
-    } else if let Some(letter) = drive_letter(text) {
-        uri.push('/');
-        uri.push(letter.to_ascii_lowercase());
-        uri.push_str("%3A");
-        push_components(&mut uri, components(&text[2..]));
-    } else if text.starts_with(['\\', '/']) {
-        push_components(&mut uri, components(text));
-    } else {
-        return None;
-    }
-    if uri.ends_with("file://") {
-        uri.push('/');
-    }
-    Some(uri)
-}
-
-/// The drive letter at the start of `text`, when a colon follows and then a
-/// separator or the end.
-fn drive_letter(text: &str) -> Option<char> {
-    let bytes = text.as_bytes();
-    let letter = *bytes.first().filter(|byte| byte.is_ascii_alphabetic())?;
-    let colon = bytes.get(1) == Some(&b':');
-    let ends = matches!(bytes.get(2), None | Some(b'/' | b'\\'));
-    (colon && ends).then(|| char::from(letter))
-}
-
-fn components(text: &str) -> impl Iterator<Item = &str> {
-    text.split(['\\', '/'])
-        .filter(|part| !part.is_empty() && *part != ".")
-}
-
-fn push_components<'a>(uri: &mut String, parts: impl Iterator<Item = &'a str>) {
-    for part in parts {
-        uri.push('/');
-        push_escaped(uri, part);
-    }
-}
-
-/// Escape each byte of `text` that is not unreserved. `/` and `:` are escaped too:
-/// the callers split a path into components first.
-fn push_escaped(out: &mut String, text: &str) {
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(char::from(byte));
-            }
-            _ => push_escape(out, byte),
-        }
-    }
-}
-
-fn push_escape(out: &mut String, byte: u8) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    out.push('%');
-    out.push(char::from(HEX[usize::from(byte >> 4)]));
-    out.push(char::from(HEX[usize::from(byte & 0x0F)]));
 }
 
 /// Percent-decode a URI path component.
@@ -395,6 +286,7 @@ mod tests {
     use std::str::FromStr;
 
     use super::*;
+    use oxabl_common::unix_file_uri;
 
     fn uri(text: &str) -> Uri {
         Uri::from_str(text).unwrap()

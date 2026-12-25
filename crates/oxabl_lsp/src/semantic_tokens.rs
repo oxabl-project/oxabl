@@ -28,7 +28,8 @@ use lsp_types::{
     SemanticTokensRangeResult, SemanticTokensServerCapabilities, Uri,
 };
 use oxabl_daemon::db::{
-    NavigationQuery, buffer_dependencies, compute_navigation, compute_semantic_tokens,
+    NavigationAnswer, NavigationQuery, buffer_dependencies, compute_navigation,
+    compute_semantic_tokens,
 };
 use oxabl_daemon::{SessionHost, canonical_path};
 use oxabl_pipeline::{SemanticKind, SemanticModifiers};
@@ -572,8 +573,9 @@ fn tokens_of(shared: &Shared, job: &Job, marked: &str) -> Computed {
     };
     let computed = match cached {
         Some((buffer, dependencies)) => {
-            record_readers(shared, &job.uri, dependencies.iter().flatten());
-            compute_semantic_tokens(&snapshot, buffer, schema, range)
+            let computed = compute_semantic_tokens(&snapshot, buffer, schema, range, overlay);
+            record_cached_readers(shared, &job.uri, dependencies, &computed);
+            computed
         }
         None => {
             let computed = compute_navigation(
@@ -598,18 +600,41 @@ fn tokens_of(shared: &Shared, job: &Job, marked: &str) -> Computed {
     let Some(answer) = computed else {
         return Computed::Cancelled;
     };
-    let Ok(answer) = answer else {
-        return Computed::Tokens(Vec::new());
-    };
-    let Some(text) = answer.texts.into_values().next() else {
-        return Computed::Tokens(Vec::new());
-    };
-    let rope = Rope::from_str(&text);
-    Computed::Tokens(encode(&answer.tokens, &rope, &text, &job.encoding))
+    Computed::Tokens(encode_answer(answer, &job.encoding))
 }
 
-/// Record the include files that the analysis of `uri` read, replacing the
-/// list of the analysis before.
+/// The tokens of an answer, delta-encoded. None when the analysis failed.
+fn encode_answer(
+    answer: Result<NavigationAnswer, String>,
+    encoding: &PositionEncodingKind,
+) -> Vec<SemanticToken> {
+    let Ok(answer) = answer else {
+        return Vec::new();
+    };
+    let Some(text) = answer.texts.into_values().next() else {
+        return Vec::new();
+    };
+    let rope = Rope::from_str(&text);
+    encode(&answer.tokens, &rope, &text, encoding)
+}
+
+/// The readers of an answer from the cached analysis of a buffer: the includes
+/// of the buffer, and the files of the doc comments that the answer read.
+fn record_cached_readers(
+    shared: &Shared,
+    uri: &Uri,
+    dependencies: Option<Vec<PathBuf>>,
+    computed: &Option<Result<NavigationAnswer, String>>,
+) {
+    let docs = match computed {
+        Some(Ok(answer)) => answer.dependencies.as_slice(),
+        _ => &[],
+    };
+    record_readers(shared, uri, dependencies.iter().flatten().chain(docs));
+}
+
+/// Record the files that the analysis of `uri` read, replacing the list of the
+/// analysis before.
 fn record_readers<'a>(shared: &Shared, uri: &Uri, files: impl IntoIterator<Item = &'a PathBuf>) {
     lock(&shared.readers).insert(
         uri.clone(),

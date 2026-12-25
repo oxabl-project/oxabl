@@ -25,12 +25,15 @@ mod members;
 mod model;
 mod paths;
 mod program;
+mod reader;
 mod routes;
 mod tables;
 mod types;
 mod unit;
 mod view;
 
+pub use comment::Origin;
+pub use links::{LinkScope, LinkTypes, LinkedType, link_target};
 pub use model::{
     Access, Accessor, Annotation, ApiModel, Attribute, Dataset, Define, DefineScope, Deprecation,
     Doc, DocLink, DocParam, DocTag, DocThrows, EnumValue, Extent, External, FORMAT_VERSION, Field,
@@ -41,6 +44,7 @@ pub use model::{
     SourceKind, SuperType, TempTable, TypeItem, TypeKind, TypeRef, Unit, UnitKind,
 };
 pub use oxabl_workspace::{HttpMethod, RouteConvention};
+pub use reader::{DocFile, DocReader, EnumDeclaration, first_enum};
 pub use routes::{RouteFile, RouteFileKind, RouteSearch, route_files};
 
 use paths::Paths;

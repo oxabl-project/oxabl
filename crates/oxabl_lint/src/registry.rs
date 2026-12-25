@@ -39,8 +39,8 @@ use crate::rules::{
     whole_index_scan,
 };
 use crate::rules::{
-    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
-    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    DP001, HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, deprecated_use, empty_then,
     find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
     run_surplus_parenthesis, set_parameter_output, time_format_decimal,
 };
@@ -77,6 +77,8 @@ pub mod groups {
     pub const SECURITY: &str = "security";
     /// Hidden files, r-code with no source and stale r-code (`BL`).
     pub const RCODE: &str = "rcode";
+    /// Uses of deprecated declarations (`DP`).
+    pub const DEPRECATION: &str = "deprecation";
 }
 
 /// How settled a rule is.
@@ -661,6 +663,7 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
         groups::RCODE,
         "Hidden files, r-code with no source and stale r-code.",
     ),
+    RuleGroup::opt_in(groups::DEPRECATION, "Uses of deprecated declarations."),
 ];
 
 /// The built-in rules, in run order.
@@ -1541,6 +1544,19 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .context_free()
         .reported_at_use_site(),
         body: Body::Shared(memptr_not_resized::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            DP001,
+            deprecated_use::NAME,
+            deprecated_use::GROUP,
+            deprecated_use::DESCRIPTION,
+        )
+        .with_default_severity(deprecated_use::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(deprecated_use::check),
     },
 ];
 

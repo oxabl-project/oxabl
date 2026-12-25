@@ -7,6 +7,7 @@ inlay hint before each argument.
 
 - `oxabl_pipeline::Navigation::signature_help` makes the answer.
 - `oxabl_pipeline::Navigation::parameter_hints` makes the hints.
+- The doc comments of a routine and of its parameters are in `doc-comments.md`, "Signature help".
 - `oxabl_lsp` sends them (`signature_help.rs`, `inlay_hint.rs`).
 - The VS Code extension sends the setting `oxabl.inlayHints.parameters`. The
   hints are off until it is on.

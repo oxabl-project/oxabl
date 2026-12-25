@@ -145,6 +145,41 @@ describe("the structure of a page", () => {
   });
 });
 
+describe("the images of a page", () => {
+  it("become boxes with no address, and are listed in their order", () => {
+    const images: { src: string; alt: string }[] = [];
+    const out = sanitizePage(
+      '<p><img src="a.gif?x=1&amp;y=2" alt="A &quot;b&quot;" width="10" height="20"><img src=x onerror=y></p>',
+      context,
+      images,
+    );
+    expect(images).toEqual([
+      { src: "a.gif?x=1&y=2", alt: 'A "b"' },
+      { src: "x", alt: "" },
+    ]);
+    expect(out).not.toMatch(/src=|onerror/);
+    expect(out).toContain('<img alt="A &quot;b&quot;" width="10" height="20">');
+    expect(out).toContain('aria-label="Enlarge image: A &quot;b&quot;"');
+    expect(out).toContain('data-ox-image="1"');
+  });
+
+  it("keep the alternative text while they load", () => {
+    expect(sanitizePage('<img src="a.gif" alt="A button">', context, [])).toContain("Loading image: A button");
+  });
+
+  it("are no button inside a link, which the click opens", () => {
+    const out = sanitizePage('<a href="https://example.com/"><img src="a.gif"></a>', context, []);
+    expect(out).toContain("data-ox-image");
+    expect(out).not.toContain("<button");
+  });
+
+  it("cannot be forged by the page", () => {
+    const images: { src: string; alt: string }[] = [];
+    const out = sanitizePage('<span class="ox-image" data-ox-image="0">x</span>', context, images);
+    expect(out).toBe("<span>x</span>");
+  });
+});
+
 describe("the document of the view", () => {
   const doc = panelHtml({
     nonce: "abc123",

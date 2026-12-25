@@ -105,6 +105,7 @@ pub use effects::{EffectFile, Elsewhere, Routine, RunSummaries, TableUse, Worksp
 pub mod completion;
 mod config;
 mod declared;
+mod doc_render;
 mod dotnet;
 mod format;
 mod format_range;
@@ -151,6 +152,7 @@ pub use config::{
     resolve_from_config_deferred, set_schema_cache,
 };
 pub use declared::{Declared, DeclaredKind};
+pub use doc_render::plain_text;
 pub use dotnet::DotnetTypes;
 pub use format::{FormatOutcome, FormatPipeline, NotFormatted, NotFormattedKind};
 pub use format_range::{RangeBail, RangeEdit, RangeFailure};
@@ -166,9 +168,9 @@ pub use lint::{
 };
 pub use navigate::{
     ArgumentKeyword, CallAt, Callee, CalleeParameter, DocBundle, DocEntry, DocEntryKind, DocMember,
-    DocMemberKind, Highlight, Hover, Link, Navigation, NavigationModel, SemanticKind,
-    SemanticModifiers, SemanticToken, SignatureHelp, SignatureInfo, Target, close_open_call,
-    member_doc_entry, same_declarations,
+    DocMemberKind, Highlight, Hover, ItemDoc, Link, Navigation, NavigationModel, SemanticKind,
+    SemanticModifiers, SemanticToken, SignatureDocAt, SignatureHelp, SignatureInfo, Target,
+    close_open_call, member_doc_entry, same_declarations,
 };
 pub use outline::{OutlineKind, OutlineSymbol, outline, outline_of};
 pub use outline_includes::{
@@ -179,6 +181,8 @@ pub use oxabl_workspace::Excludes;
 // Re-exported so a client of navigation and the call hierarchy can name the
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
+/// The code of `deprecated-use`, whose findings an editor tags as deprecated.
+pub use oxabl_lint::DP001 as DEPRECATED_USE_CODE;
 pub use references::{
     CallItem, CallItemKind, DynamicUse, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence,
     OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, SearchMemo,

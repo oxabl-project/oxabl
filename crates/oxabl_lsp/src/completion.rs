@@ -16,15 +16,17 @@ use std::collections::HashMap;
 
 use lsp_server::{ErrorCode, Message, Request, RequestId, Response};
 use lsp_types::{
-    Command, CompletionItem, CompletionItemKind, CompletionOptions, CompletionParams,
-    CompletionTextEdit, Documentation, InsertReplaceEdit, InsertTextFormat, MarkupContent,
-    MarkupKind, PositionEncodingKind, Range, TextEdit, Uri,
+    Command, CompletionItem, CompletionItemKind, CompletionItemTag, CompletionOptions,
+    CompletionParams, CompletionTextEdit, Documentation, InsertReplaceEdit, InsertTextFormat,
+    MarkupContent, MarkupKind, PositionEncodingKind, Range, TextEdit, Uri,
 };
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::completion::{
-    BaseKey, CompletionQuery, PrewarmJob, ResolveQuery, compute_completion, compute_resolve,
+    BaseKey, CompletionQuery, PrewarmJob, ResolveQuery, Resolved, compute_completion,
+    compute_resolve,
 };
 use oxabl_pipeline::completion::{CallArguments, CompletionList, ItemAction, ItemData, ItemKind};
+use oxabl_pipeline::plain_text;
 use ropey::Rope;
 use serde_json::{Value, json};
 
@@ -59,6 +61,10 @@ pub(crate) struct Options {
     pub call_arguments: CallArguments,
     /// The client has the command [`call_fill::COMMAND`].
     pub fill_command: bool,
+    /// `documentationFormat` has no `markdown`.
+    pub plain_docs: bool,
+    /// `tagSupport` holds `Deprecated`.
+    pub deprecated_tag: bool,
 }
 
 impl Options {
@@ -82,6 +88,12 @@ impl Options {
                 .and_then(call_fill::call_arguments_in)
                 .unwrap_or_default(),
             fill_command: initialization.is_some_and(call_fill::fill_command_in),
+            plain_docs: item
+                .and_then(|i| i.documentation_format.as_ref())
+                .is_some_and(|formats| !formats.contains(&MarkupKind::Markdown)),
+            deprecated_tag: item
+                .and_then(|i| i.tag_support.as_ref())
+                .is_some_and(|support| support.value_set.contains(&CompletionItemTag::DEPRECATED)),
         }
     }
 }
@@ -302,19 +314,14 @@ impl Server<'_> {
         };
         let sender = self.connection.sender.clone();
         let id = req.id.clone();
+        let options = self.completion;
         let spawned = oxabl_common::stack::builder()
             .name("oxabl-completion-resolve".to_string())
             .spawn(move || {
-                let documentation = oxabl_common::catch_panic(|| compute_resolve(&bases, query));
-                let response = match documentation {
-                    Ok(documentation) => {
-                        if let Some(value) = documentation {
-                            item.documentation =
-                                Some(Documentation::MarkupContent(MarkupContent {
-                                    kind: MarkupKind::Markdown,
-                                    value,
-                                }));
-                        }
+                let resolved = oxabl_common::catch_panic(|| compute_resolve(&bases, query));
+                let response = match resolved {
+                    Ok(resolved) => {
+                        add_resolved(&mut item, resolved, options);
                         Response::new_ok(id, item)
                     }
                     Err(panic) => Response::new_err(
@@ -343,6 +350,23 @@ impl Server<'_> {
     }
 }
 
+/// Put what resolve found in `item`, in the form that the client takes.
+fn add_resolved(item: &mut CompletionItem, resolved: Resolved, options: Options) {
+    if let Some(markdown) = resolved.documentation {
+        let (kind, value) = match options.plain_docs {
+            true => (MarkupKind::PlainText, plain_text(&markdown)),
+            false => (MarkupKind::Markdown, markdown),
+        };
+        item.documentation = Some(Documentation::MarkupContent(MarkupContent { kind, value }));
+    }
+    if resolved.deprecated {
+        match options.deprecated_tag {
+            true => item.tags = Some(vec![CompletionItemTag::DEPRECATED]),
+            false => item.deprecated = Some(true),
+        }
+    }
+}
+
 /// What resolve reads from an item's `data`.
 fn resolve_query(data: &Value) -> Option<ResolveQuery> {
     if let Some(doc) = data.get("doc").and_then(Value::as_u64) {
@@ -354,6 +378,7 @@ fn resolve_query(data: &Value) -> Option<ResolveQuery> {
     if let Some(path) = data.get("path").and_then(Value::as_str) {
         let entry = data.get("entry").and_then(Value::as_str)?;
         return Some(ResolveQuery::Path {
+            base: data.get("base").and_then(Value::as_u64),
             path: path.to_string(),
             entry: entry.into(),
         });
@@ -364,6 +389,12 @@ fn resolve_query(data: &Value) -> Option<ResolveQuery> {
             .and_then(|n| u32::try_from(n).ok())
     };
     let base = data.get("base").and_then(Value::as_u64)?;
+    if let Some(name) = data.get("type").and_then(Value::as_str) {
+        return Some(ResolveQuery::Class {
+            base,
+            name: name.to_string(),
+        });
+    }
     if let Some(member) = data.get("member").and_then(Value::as_str) {
         return Some(ResolveQuery::Member {
             base,
@@ -420,9 +451,10 @@ fn render(
                 ItemData::Field { table, field } => {
                     Some(json!({ "base": base, "table": table, "field": field }))
                 }
-                ItemData::Path(data) => {
-                    Some(json!({ "path": data.path, "entry": data.entry.to_string_lossy() }))
-                }
+                ItemData::Path(data) => Some(
+                    json!({ "base": base, "path": data.path, "entry": data.entry.to_string_lossy() }),
+                ),
+                ItemData::Class(name) => Some(json!({ "base": base, "type": name })),
                 ItemData::Reference(key) => Some(json!({ "reference": key })),
                 ItemData::Member(data) => Some(json!({
                     "base": base,

@@ -8,6 +8,7 @@ use oxabl_lexer::Kind;
 use crate::comment::{finish, pick};
 use crate::declaration::{Tree, access, extent_of};
 use crate::model::{Access, Accessor, Doc, Member, MemberKind};
+use crate::reader::within;
 use crate::tables::Scope;
 
 /// The members that `body` declares, in declaration order. `class` is the
@@ -64,22 +65,10 @@ fn member_doc(
     above: Option<Doc>,
     member: &Member,
 ) -> Option<Box<Doc>> {
-    let other = match &stmt.kind {
-        StatementKind::Method { name, .. } => body_doc(tree, tree.header(stmt, name.span.end)),
-        StatementKind::Constructor { .. } => body_doc(tree, tree.header(stmt, stmt.span.start)),
-        StatementKind::Property(def) => tree.comments().trailing(def.name.span),
-        _ => None,
-    };
+    let other = within(tree.comments(), stmt);
     let is_void = member.kind == MemberKind::Method && member.ty.is_none();
     let parameters = member.complete.then_some(member.parameters.as_slice());
     finish(pick(above, other), &member.annotations, parameters, is_void)
-}
-
-/// The doc first in the body after `header`; a header that ends with `.` has
-/// no body.
-pub(crate) fn body_doc(tree: Tree<'_>, header: Span) -> Option<Doc> {
-    let has_body = tree.text(header).ends_with(':');
-    has_body.then(|| tree.comments().body(header.end))?
 }
 
 /// A member with the given name, kind and header, and nothing else. `at` is

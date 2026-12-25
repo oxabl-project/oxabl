@@ -109,6 +109,22 @@ fn bench_semantic_tokens(c: &mut Criterion) {
     group.bench_function("range", |b| {
         b.iter(|| black_box(navigation().semantic_tokens(&path, Some(screen)).len()))
     });
+    // One doc comment says `@deprecated`, so the comments of the file are read.
+    let marked = format!("/** @deprecated */\n{source}");
+    let expansion = handle.expand(&marked);
+    let model = Arc::new(
+        handle
+            .navigation_model(&expansion)
+            .expect("the unit preprocesses"),
+    );
+    group.bench_function("tokens_deprecated", |b| {
+        b.iter(|| {
+            let navigation = handle
+                .navigation_with(&expansion, Arc::clone(&model), &none)
+                .expect("the unit preprocesses");
+            black_box(navigation.semantic_tokens(&path, None).len())
+        })
+    });
     group.finish();
 }
 

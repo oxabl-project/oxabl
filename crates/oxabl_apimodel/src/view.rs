@@ -13,7 +13,7 @@ use oxabl_parser::{Parser, Program};
 use oxabl_preprocessor::{BranchState, ElidedKind, PreprocessedFile, Preprocessor, SpanNode};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::comment::Comments;
+use crate::comment::{Comments, Origin};
 use crate::condition::Varying;
 use crate::model::{Doc, Place};
 use crate::paths::Paths;
@@ -215,46 +215,6 @@ impl View {
             true => file,
             false => self.before_splice(offset).0,
         }
-    }
-
-    /// Whether the text at `offset` is of the file that is read.
-    pub fn is_root(&self, offset: u32) -> bool {
-        self.file_of(offset) == ROOT_FILE
-    }
-
-    pub fn same_file(&self, first: u32, second: u32) -> bool {
-        self.file_of(first) == self.file_of(second)
-    }
-
-    /// Whether the file as written has a preprocessor directive between the
-    /// comment that ends at `said` and the declaration at `at`. The expanded
-    /// text no longer holds it.
-    pub fn directive_between(&self, said: u32, at: u32) -> bool {
-        if self.segments.is_empty() {
-            return false;
-        }
-        let (first, from) = self.source_of(said.saturating_sub(1));
-        let (second, to) = self.source_of(at);
-        let written = (first == second)
-            .then(|| self.files.get(&first))
-            .flatten()
-            .and_then(|file| file.text.get(from as usize + 1..to as usize));
-        written.is_some_and(|between| {
-            tokenize(between).iter().any(|t| {
-                matches!(
-                    t.kind,
-                    Kind::PreprocIf
-                        | Kind::PreprocElseif
-                        | Kind::PreprocElse
-                        | Kind::PreprocEndif
-                        | Kind::PreprocGlobalDefine
-                        | Kind::PreprocScopedDefine
-                        | Kind::PreprocUndefine
-                        | Kind::PreprocMessage
-                        | Kind::PreprocWebstream
-                )
-            })
-        })
     }
 
     pub fn place(&self, offset: u32) -> Place {
@@ -461,6 +421,52 @@ impl View {
             .take_while(move |t| t.start < span.end && t.kind != Kind::Eof)
             .filter(|t| t.kind != Kind::Comment)
     }
+}
+
+impl Origin for View {
+    fn is_root(&self, offset: u32) -> bool {
+        self.file_of(offset) == ROOT_FILE
+    }
+
+    fn same_file(&self, first: u32, second: u32) -> bool {
+        self.file_of(first) == self.file_of(second)
+    }
+
+    /// The expanded text no longer holds a directive of the file as written.
+    fn written_between(&self, said: u32, at: u32) -> Option<&str> {
+        if self.segments.is_empty() {
+            return None;
+        }
+        let (first, from) = self.source_of(said.saturating_sub(1));
+        let (second, to) = self.source_of(at);
+        if first != second {
+            return None;
+        }
+        let file = self.files.get(&first)?;
+        file.text.get(from as usize + 1..to as usize)
+    }
+}
+
+/// Whether `text` has a preprocessor directive.
+pub(crate) fn has_directive(text: &str) -> bool {
+    // Each directive starts with `&`, so most texts need no lexing.
+    if !text.contains('&') {
+        return false;
+    }
+    tokenize(text).iter().any(|t| {
+        matches!(
+            t.kind,
+            Kind::PreprocIf
+                | Kind::PreprocElseif
+                | Kind::PreprocElse
+                | Kind::PreprocEndif
+                | Kind::PreprocGlobalDefine
+                | Kind::PreprocScopedDefine
+                | Kind::PreprocUndefine
+                | Kind::PreprocMessage
+                | Kind::PreprocWebstream
+        )
+    })
 }
 
 /// A word of a definition that is no name, type or parameter of it: a modifier,

@@ -1476,6 +1476,8 @@ struct Negotiated {
     outline: outline_includes::Settings,
     /// Whether the client takes `DocumentSymbol[]` rather than a flat list.
     hierarchical_symbols: bool,
+    /// What the client shows only as plain text.
+    plain: navigation::PlainText,
     /// Whether the client takes `textDocument/inactiveRegions`.
     inactive_regions: bool,
     /// Whether the client takes `relatedInformation` on a diagnostic.
@@ -1568,6 +1570,22 @@ fn finish_handshake(
         .and_then(|c| c.document_symbol.as_ref())
         .and_then(|c| c.hierarchical_document_symbol_support)
         .unwrap_or(false);
+    // A client that names no format takes Markdown.
+    let hover_plain = init
+        .capabilities
+        .text_document
+        .as_ref()
+        .and_then(|c| c.hover.as_ref())
+        .and_then(|c| c.content_format.as_ref())
+        .is_some_and(|formats| !formats.contains(&lsp_types::MarkupKind::Markdown));
+    let signature_docs_plain = init
+        .capabilities
+        .text_document
+        .as_ref()
+        .and_then(|c| c.signature_help.as_ref())
+        .and_then(|c| c.signature_information.as_ref())
+        .and_then(|c| c.documentation_format.as_ref())
+        .is_some_and(|formats| !formats.contains(&lsp_types::MarkupKind::Markdown));
     let related_information = init
         .capabilities
         .text_document
@@ -1656,6 +1674,10 @@ fn finish_handshake(
             semantic,
             outline: outline_includes::Settings::from_init(init.initialization_options.as_ref()),
             hierarchical_symbols,
+            plain: navigation::PlainText {
+                hover: hover_plain,
+                signature: signature_docs_plain,
+            },
             inactive_regions,
             related_information,
             code_action_literals,
@@ -1938,6 +1960,7 @@ impl<'c> Server<'c> {
             semantic,
             outline,
             hierarchical_symbols,
+            plain,
             inactive_regions,
             related_information,
             code_action_literals,
@@ -1947,7 +1970,6 @@ impl<'c> Server<'c> {
             watches_files,
             client_root,
         } = negotiated;
-        let formatter = FormatPipeline::new(oxabl_style::StyleGuide::default_base());
         let (context_events, context_results) = crossbeam_channel::unbounded();
         Server {
             connection,
@@ -1970,7 +1992,7 @@ impl<'c> Server<'c> {
             workspace_anchor: None,
             workspace_root,
             watch_scope: watch_scope::Watched::default(),
-            formatter,
+            formatter: FormatPipeline::new(oxabl_style::StyleGuide::default_base()),
             // Off until a resolved configuration says otherwise.
             features: FeaturesConfig::OFF,
             dependencies: HashMap::new(),
@@ -1991,7 +2013,7 @@ impl<'c> Server<'c> {
             highlight_turns: navigation::HighlightTurns::default(),
             context_events,
             context_results,
-            hovers: navigation::HoverGate::default(),
+            hovers: navigation::HoverGate::new(plain),
             completion,
             completions: completion::Gates::default(),
             references: references::InFlight::default(),
@@ -3632,6 +3654,7 @@ mod tests {
                 semantic: semantic_tokens::Options::from_client(&Default::default(), None),
                 outline: outline_includes::Settings::default(),
                 hierarchical_symbols: false,
+                plain: navigation::PlainText::default(),
                 inactive_regions: false,
                 related_information: false,
                 code_action_literals: false,

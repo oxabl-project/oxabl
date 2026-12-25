@@ -2153,6 +2153,7 @@ pub fn collect_from_expanded_with_summaries(
             source_context,
             selection,
             summaries,
+            deprecations: None,
             external_packages: &[],
             workspace_class_listing_opaque: false,
             builtin_catalog_behind: false,
@@ -2187,6 +2188,8 @@ pub struct CollectSettings<'a> {
     pub source_context: SourceContext,
     pub selection: RuleSelection,
     pub summaries: Option<&'a dyn oxabl_lint::CalleeSummaries>,
+    /// Set by a client that reads doc comments, for `deprecated-use`.
+    pub deprecations: Option<&'a dyn oxabl_lint::DeprecatedUses>,
     /// Lower-cased class name prefixes from `[build.external_packages]`.
     pub external_packages: &'a [String],
     /// Whether the workspace names .NET assemblies or unlisted include paths.
@@ -2237,6 +2240,7 @@ pub fn collect_from_parsed(
         source_context,
         selection,
         summaries,
+        deprecations,
         external_packages,
         workspace_class_listing_opaque,
         builtin_catalog_behind,
@@ -2342,6 +2346,10 @@ pub fn collect_from_parsed(
     let shared = oxabl_lint::RunShared::default();
     let shared = match summaries {
         Some(provider) => shared.with_summaries(provider),
+        None => shared,
+    };
+    let shared = match deprecations {
+        Some(provider) => shared.with_deprecations(provider),
         None => shared,
     };
     let linted = oxabl_lint::Registry::builtin_shared().run_where_shared(

@@ -123,6 +123,7 @@
 //! | ABLSEC020 | [`sensitive_field_logged`] | `security`        | a classified field written by `MESSAGE`, `PUT`, `EXPORT`, `DISPLAY` to a stream or file, or `LOG-MANAGER` |
 //! | ABLSEC021 | [`sensitive_field_serialized`] | `security`    | `WRITE-JSON`, `WRITE-XML` or `SERIALIZE-ROW` of a record that holds a classified field |
 //! | ABLSEC022 | [`credential_stored_plain`] | `security`       | a `credential` field stored from a known source with no digest or encryption |
+//! | DP001 | [`deprecated_use`]          | `deprecation`         | a use of a declaration that its doc comment marks as deprecated |
 //!
 //! The `HD` rules read one analysis of the file's dynamic objects
 //! (`oxabl_handles`), the `LK` rules and `TX001`-`TX005` one analysis of
@@ -191,12 +192,12 @@ pub use rules::{
     whole_index_scan,
 };
 pub use rules::{
-    HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
-    app_error_without_number, assign_when_order, buffer_compare_mode, empty_then,
+    DP001, HD006, PF001, PF002, PF003, PF004, PF005, PF006, PF007, PF008, PF009, PF010,
+    app_error_without_number, assign_when_order, buffer_compare_mode, deprecated_use, empty_then,
     find_next_not_caught, import_dynamic_extent, json_write_output, memptr_not_resized,
     run_surplus_parenthesis, set_parameter_output, time_format_decimal,
 };
-pub use shared::{CalleeSummaries, RunShared};
+pub use shared::{CalleeSummaries, DeprecatedUse, DeprecatedUses, RunShared};
 
 /// Run every built-in rule that `ctx.lint_severities` enables over `program`
 /// + `sem` and return the combined diagnostics, in registry order.

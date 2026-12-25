@@ -8,6 +8,7 @@
 // event handler, no `javascript:` link and no frame to begin with. Like
 // `docsModel.ts`, this module has no `vscode` import.
 
+import type { PageImage } from "./docsImages";
 import { isBundleName, isPageName, pageRefOf } from "./docsModel";
 
 /** The tags that stay. Any other tag is removed and its text stays. */
@@ -34,6 +35,8 @@ const RAW_TEXT = new Set(["script", "style", "xmp", "plaintext", "textarea", "ti
 export const ANCHOR_PREFIX = "doc-";
 
 const MAX_DEPTH = 200;
+/** The most boxes for images in one page. The loader asks for fewer (`docsImages.ts`). */
+const MAX_IMAGE_BOXES = 1000;
 
 /** Where a page is, for the links that are relative to it. */
 export interface PageContext {
@@ -143,12 +146,38 @@ function keptAttributes(tag: string, attributes: Attribute[], context: PageConte
 }
 
 /**
+ * The box of an `<img>`: it has no address. The script of the view gives the
+ * image its bytes, or writes why there is none (`docsImages.ts`).
+ */
+function imageBox(attributes: Attribute[], images: PageImage[], inLink: boolean): string {
+  const value = (name: string): string => decodeAttribute(attributes.find((a) => a.name === name)?.value ?? "");
+  const alt = value("alt").slice(0, 500);
+  let size = "";
+  for (const name of ["width", "height"]) {
+    if (/^[1-9]\d{0,3}$/.test(value(name))) {
+      size += ` ${name}="${value(name)}"`;
+    }
+  }
+  const index = images.push({ src: value("src"), alt }) - 1;
+  // With no size from the page there is no box to keep free before the image is there.
+  const hidden = size === "" ? " hidden" : "";
+  const image = `<img alt="${escapeHtml(alt)}"${size}${hidden}>`;
+  const label = alt === "" ? "Enlarge image" : `Enlarge image: ${alt}`;
+  const shown = inLink ? image : `<button type="button" class="ox-zoom" aria-label="${escapeHtml(label)}" disabled${hidden}>${image}</button>`;
+  const loading = alt === "" ? "Loading image…" : `Loading image: ${alt}`;
+  return `<span class="ox-image" data-ox-image="${index}">${shown}<span class="ox-image-note">${escapeHtml(loading)}</span></span>`;
+}
+
+/**
  * The text of a page, written with the tags and attributes of the allow list
  * only. Tags that are not on the list go, and their text stays; the content of
  * a script, a style, a frame and the like goes with the tag. Unbalanced tags
  * are closed, so the page never changes the document around it.
+ *
+ * With `images`, each `<img>` becomes a box with no address, and is added to
+ * the list in the order of the boxes. Without it, images are dropped.
  */
-export function sanitizePage(html: string, context: PageContext): string {
+export function sanitizePage(html: string, context: PageContext, images?: PageImage[]): string {
   const lower = html.toLowerCase();
   const out: string[] = [];
   const open: string[] = [];
@@ -190,6 +219,10 @@ export function sanitizePage(html: string, context: PageContext): string {
           at = html.length;
         }
       }
+      continue;
+    }
+    if (name === "img" && !closing && images && images.length < MAX_IMAGE_BOXES) {
+      out.push(imageBox(attributesOf(tag[3]), images, open.includes("a")));
       continue;
     }
     if (!ALLOWED_TAGS.has(name)) {
@@ -277,6 +310,8 @@ export interface PanelDocument {
   canForward: boolean;
   /** The address of the page on the website, for the link in the bar. */
   website: string | undefined;
+  /** The number of this document, which the messages about its images carry. */
+  view?: number;
 }
 
 /** The content security policy of the view. It allows the one script of the extension and no other. */
@@ -313,12 +348,82 @@ button:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBack
 button:disabled { opacity: .5; cursor: default; }
 .ox-note { color: var(--vscode-descriptionForeground); font-style: italic; margin: .5em 0; }
 .ox-status { margin-top: 2em; }
+[hidden] { display: none !important; }
+.ox-image { display: inline-block; max-width: 100%; }
+/* A transparent pixel of a light drawing must not vanish on a dark theme. */
+.ox-image img, #ox-zoomed img { display: block; height: auto; background: #fff; }
+.ox-image img { max-width: 100%; }
+.ox-zoom { max-width: 100%; padding: 0; background: none; border: 1px solid var(--vscode-contrastBorder, transparent); cursor: zoom-in; }
+.ox-zoom:hover:not(:disabled) { background: none; }
+.ox-zoom:disabled { opacity: 1; }
+.ox-zoom:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.ox-image-note { display: block; padding: .3em .6em; color: var(--vscode-descriptionForeground);
+  border: 1px dashed var(--vscode-contrastBorder, var(--vscode-panel-border)); }
+#ox-zoomed { max-width: 95vw; max-height: 95vh; padding: .5em; color: var(--vscode-foreground);
+  background: var(--vscode-editor-background); border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border)); }
+#ox-zoomed::backdrop { background: rgba(0, 0, 0, .6); }
+#ox-zoomed img { margin-top: .5em; cursor: zoom-out; }
 `;
 
 const SCRIPT = `
 const vscode = acquireVsCodeApi();
+const view = Number(document.getElementById('ox-page').dataset.oxView);
+const zoomed = document.getElementById('ox-zoomed');
+let opener = null;
+zoomed.addEventListener('close', () => { if (opener) { opener.focus(); } });
+function recode(image, index) {
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const drawing = canvas.getContext('2d');
+  if (!drawing) { return; }
+  drawing.drawImage(image, 0, 0);
+  const url = canvas.toDataURL('image/webp', 1);
+  const prefix = 'data:image/webp;base64,';
+  if (url.startsWith(prefix) && url.length < image.src.length) {
+    vscode.postMessage({ type: 'recoded', view, index, data: url.slice(prefix.length) });
+  }
+}
+function showImage(message) {
+  const box = document.querySelector('[data-ox-image="' + Number(message.index) + '"]');
+  const image = box && box.querySelector('img');
+  if (!image) { return; }
+  const button = box.querySelector('.ox-zoom');
+  const note = box.querySelector('.ox-image-note');
+  const fail = (reason) => {
+    (button || image).remove();
+    note.hidden = false;
+    note.textContent = image.alt ? image.alt + ' (' + reason + ')' : reason;
+  };
+  if (typeof message.src !== 'string') {
+    fail(String(message.note));
+    return;
+  }
+  image.onload = () => {
+    image.hidden = false;
+    note.hidden = true;
+    if (button) { button.hidden = false; button.disabled = false; }
+    if (message.recode) { recode(image, message.index); }
+  };
+  image.onerror = () => fail('This image could not be shown.');
+  image.src = message.src;
+}
 const dataOf = (el) => ({ bundle: el.dataset.bundle, page: el.dataset.page, anchor: el.dataset.anchor, url: el.dataset.url, query: el.dataset.query });
 document.addEventListener('click', (event) => {
+  if (event.target instanceof Element && event.target.closest('#ox-zoomed')) {
+    zoomed.close();
+    return;
+  }
+  const zoom = event.target instanceof Element ? event.target.closest('.ox-zoom') : null;
+  if (zoom) {
+    const small = zoom.querySelector('img');
+    const large = zoomed.querySelector('img');
+    large.src = small.src;
+    large.alt = small.alt;
+    opener = zoom;
+    zoomed.showModal();
+    return;
+  }
   const el = event.target instanceof Element ? event.target.closest('a, button') : null;
   if (!el) { return; }
   const action = el.dataset.oxAction;
@@ -341,11 +446,15 @@ document.addEventListener('click', (event) => {
 });
 window.addEventListener('message', (event) => {
   const message = event.data;
+  if (message && message.type === 'image' && message.view === view) {
+    showImage(message);
+  }
   if (message && message.type === 'scroll' && typeof message.anchor === 'string') {
     const target = document.getElementById('${ANCHOR_PREFIX}' + message.anchor);
     if (target) { target.scrollIntoView(); }
   }
 });
+if (document.querySelector('[data-ox-image]')) { vscode.postMessage({ type: 'ready', view }); }
 `;
 
 /** The whole document of the webview. */
@@ -373,7 +482,8 @@ export function panelHtml(doc: PanelDocument): string {
 ${website}
 </div>
 ${notes}
-<main id="ox-page">${doc.body}</main>
+<main id="ox-page" data-ox-view="${doc.view ?? 0}">${doc.body}</main>
+<dialog id="ox-zoomed" aria-label="Enlarged image"><button type="button" autofocus>Close</button><img alt=""></dialog>
 <script nonce="${doc.nonce}">${SCRIPT}</script>
 </body>
 </html>`;

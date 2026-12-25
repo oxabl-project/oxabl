@@ -782,7 +782,7 @@ fn member_kind_code(kind: SymbolKind) -> &'static str {
     }
 }
 
-fn member_kind(code: &str) -> Option<SymbolKind> {
+pub(crate) fn member_kind(code: &str) -> Option<SymbolKind> {
     Some(match code {
         "method" => SymbolKind::Function,
         "property" => SymbolKind::Property,

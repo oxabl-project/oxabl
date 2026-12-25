@@ -7,7 +7,7 @@ use crate::rules::expression_index::ExpressionIndex;
 use crate::rules::record_state::Statements;
 use crate::rules::statement_index::StatementIndex;
 
-use oxabl_ast::StmtList;
+use oxabl_ast::{Span, StmtList};
 use oxabl_effects::{Detail, EffectOptions, FileEffects};
 use oxabl_flow::{FileFlow, FileInput, FlowOptions};
 use oxabl_handles::FileHandles;
@@ -25,6 +25,7 @@ use oxabl_semantic::{AnalysisContext, InheritedBinding};
 #[derive(Default)]
 pub struct RunShared<'a> {
     summaries: Option<&'a dyn CalleeSummaries>,
+    deprecations: Option<&'a dyn DeprecatedUses>,
     /// The scopes will be analysed: the CFGs of every unit serve the dynamic
     /// objects too.
     share_flow: Cell<bool>,
@@ -54,7 +55,37 @@ pub trait CalleeSummaries {
     fn callee_writes_nothing(&self, at: u32, calls: &FileCalls) -> bool;
 }
 
+/// What a lint run knows of the doc comments of the declarations that a file
+/// uses.
+pub trait DeprecatedUses {
+    /// Each use of a deprecated declaration that is a finding, in source order.
+    fn deprecated_uses(&self) -> Vec<DeprecatedUse>;
+}
+
+/// A use of a deprecated declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeprecatedUse {
+    /// The name at the use, in the expanded text.
+    pub span: Span,
+    pub name: String,
+    pub since: Option<String>,
+    pub message: Option<String>,
+}
+
 impl<'a> RunShared<'a> {
+    /// Supply the uses of deprecated declarations of this file.
+    pub fn with_deprecations(mut self, uses: &'a dyn DeprecatedUses) -> Self {
+        self.deprecations = Some(uses);
+        self
+    }
+
+    /// The uses of deprecated declarations; none when no client reads them.
+    pub(crate) fn deprecated_uses(&self) -> Vec<DeprecatedUse> {
+        self.deprecations
+            .map(DeprecatedUses::deprecated_uses)
+            .unwrap_or_default()
+    }
+
     /// Supply cross-file summaries for this file.
     pub fn with_summaries(mut self, summaries: &'a dyn CalleeSummaries) -> Self {
         self.summaries = Some(summaries);

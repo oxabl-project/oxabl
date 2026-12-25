@@ -222,7 +222,8 @@ fn cycle(
         .with_preprocess(opts.preprocess)
         .with_deferred_producers(&producers)
         .with_shared_facts(&facts)
-        .with_class_catalog(&classes);
+        .with_class_catalog(&classes)
+        .with_doc_comments(None);
     let lint_runs = channels.diagnostics && !opts.no_lint;
     // TX004 asks for the summaries of its callees, which this cycle shares.
     let summaries = std::sync::Arc::new(oxabl_pipeline::RunSummaries::default());
@@ -322,6 +323,7 @@ fn cycle(
                 .with_deferred_producers(&producers)
                 .with_shared_facts(&facts)
                 .with_class_catalog(&classes)
+                .with_doc_comments(None)
                 .with_run_summaries(std::sync::Arc::clone(&summaries))
         },
         &tasks,

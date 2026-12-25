@@ -122,9 +122,11 @@ impl Server<'_> {
             ticket: Some(self.hovers.ticket(&req.id)),
             ..Gate::default()
         };
-        self.spawn_gated(req.id, root, query, gate, |answer, encoding, _| {
-            serde_json::to_value(hover(answer, encoding))
-        })
+        let render: Render = match self.hovers.plain.hover {
+            true => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, true)),
+            false => |answer, encoding, _| serde_json::to_value(hover(answer, encoding, false)),
+        };
+        self.spawn_gated(req.id, root, query, gate, render)
     }
 
     /// The session buffer of the open document at `path`.
@@ -406,9 +408,18 @@ pub(crate) type Render = fn(
     &ClientUriMap,
 ) -> serde_json::Result<serde_json::Value>;
 
+/// The requests whose text the client takes only as plain text.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PlainText {
+    pub hover: bool,
+    /// The documentation of a signature.
+    pub signature: bool,
+}
+
 /// Runs hover requests one at a time and drops the ones nobody waits for.
 #[derive(Clone, Default)]
 pub(crate) struct HoverGate {
+    pub(crate) plain: PlainText,
     inner: Arc<GateInner>,
 }
 
@@ -432,6 +443,13 @@ pub(crate) struct HoverTicket {
 }
 
 impl HoverGate {
+    pub(crate) fn new(plain: PlainText) -> Self {
+        Self {
+            plain,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn ticket(&self, id: &RequestId) -> HoverTicket {
         let number = self.inner.latest.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.inner.pending).insert(id.clone(), false);
@@ -594,18 +612,23 @@ fn locations(
     (!locations.is_empty()).then_some(locations)
 }
 
-/// The hover as Markdown. `None` (JSON `null`) when there is none.
-fn hover(answer: NavigationAnswer, encoding: &PositionEncodingKind) -> Option<Hover> {
+/// The hover as Markdown, or as plain text for a client that takes no Markdown.
+/// `None` (JSON `null`) when there is none.
+fn hover(answer: NavigationAnswer, encoding: &PositionEncodingKind, plain: bool) -> Option<Hover> {
     let (path, hover) = answer.hover.as_ref()?;
     let mut ropes = Ropes::new(&answer.texts);
     let range = hover
         .span
         .and_then(|span| ropes.range(path, (span.start, span.end), encoding));
+    let (kind, value) = match plain {
+        true => (
+            MarkupKind::PlainText,
+            oxabl_pipeline::plain_text(&hover.contents),
+        ),
+        false => (MarkupKind::Markdown, hover.contents.clone()),
+    };
     Some(Hover {
-        contents: HoverContents::Markup(MarkupContent {
-            kind: MarkupKind::Markdown,
-            value: hover.contents.clone(),
-        }),
+        contents: HoverContents::Markup(MarkupContent { kind, value }),
         range,
     })
 }

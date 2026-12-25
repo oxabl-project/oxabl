@@ -1103,6 +1103,7 @@ fn completion_item_data(
         // answer spells before it goes out.
         completion::ItemData::None
         | completion::ItemData::Using(_)
+        | completion::ItemData::Class(_)
         | completion::ItemData::Spelled { .. } => None,
         completion::ItemData::Doc(doc) => Some(WireResolveData::Doc { doc }),
         completion::ItemData::Reference(key) => Some(WireResolveData::Reference { key }),
