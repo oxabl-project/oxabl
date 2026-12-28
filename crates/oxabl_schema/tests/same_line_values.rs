@@ -5,7 +5,7 @@
 //! forms. All inputs are synthetic.
 
 use oxabl_common::FileId;
-use oxabl_schema::{ParseOutcome, parse_df};
+use oxabl_schema::{Field, ParseOutcome, parse_df};
 
 fn parse(text: &str) -> ParseOutcome {
     let outcome = parse_df(text, FileId::new(1));
@@ -99,4 +99,31 @@ fn a_clearing_question_mark_in_an_update_leaves_the_next_attribute_on_the_line()
     let text = format!("{:?}", outcome.changes);
     assert!(text.contains("\"A\""), "{text}");
     assert!(text.contains("\"L\""), "{text}");
+}
+
+/// The text attributes of a field, with how to read each one.
+type FieldText = (&'static str, fn(&Field) -> Option<&str>);
+
+const FIELD_TEXTS: &[FieldText] = &[
+    ("FORMAT", |f| f.format.as_deref()),
+    ("LABEL", |f| f.label.as_deref()),
+    ("DESCRIPTION", |f| f.description.as_deref()),
+    ("HELP", |f| f.help.as_deref()),
+    ("VALEXP", |f| f.valexp.as_deref()),
+    ("VALMSG", |f| f.valmsg.as_deref()),
+    ("COLUMN-LABEL", |f| f.column_label.as_deref()),
+];
+
+#[test]
+fn a_bare_question_mark_in_an_added_field_is_no_text_and_a_quoted_one_is_text() {
+    for (keyword, read) in FIELD_TEXTS {
+        for (value, expected) in [("?", None), ("\"?\"", Some("?")), ("\"a\"", Some("a"))] {
+            let outcome = parse(&format!(
+                "ADD FIELD \"f\" OF \"t\" AS character {keyword} {value} MAX-WIDTH 7\n"
+            ));
+            let field = &outcome.fields[0].field;
+            assert_eq!(read(field), expected, "{keyword} {value}");
+            assert_eq!(field.max_width, Some(7), "{keyword} {value}");
+        }
+    }
 }

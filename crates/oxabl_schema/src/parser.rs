@@ -580,16 +580,6 @@ impl<'a> Parser<'a> {
         });
     }
 
-    /// The text of a field attribute: a quoted string or a word, and in an
-    /// `UPDATE` the bare `?` that clears it.
-    fn field_text(&mut self) -> Option<String> {
-        if self.patching && self.peek_is("?") {
-            self.idx += 1;
-            return None;
-        }
-        self.expect_string_or_word()
-    }
-
     fn consume_field_options(&mut self, p: &mut FieldPatch) {
         let mut progress = Progress::within(self.tokens.len());
         loop {
@@ -705,7 +695,7 @@ impl<'a> Parser<'a> {
         let text = if bit == b::LOB_BYTES || bit == b::CLOB_TYPE {
             None
         } else {
-            self.detail_text()
+            self.field_text()
         };
         let number = match bit {
             b::LOB_BYTES => self.expect_u64(),
@@ -733,9 +723,10 @@ impl<'a> Parser<'a> {
         Some(bit)
     }
 
-    /// The value of an attribute that few fields set: a quoted string, a
-    /// word, or `?` for no value.
-    fn detail_text(&mut self) -> Option<String> {
+    /// The text of a field attribute: a quoted string, a word, or a bare `?`
+    /// for no value. OpenEdge stores no text for the bare `?` in an `ADD` too;
+    /// a quoted `"?"` is text.
+    fn field_text(&mut self) -> Option<String> {
         if self.peek_is("?") {
             self.idx += 1;
             return None;
