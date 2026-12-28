@@ -192,7 +192,8 @@ The formatter works on the tree (`docs/design/schema-tree.md`), so it keeps all 
 
 Some values come back in another form, because the model keeps one value for both:
 
-- A bare `?` and a quoted `"?"` are one value for every attribute but `INITIAL`.
+- A bare `?` is no value for a text of a field (`LABEL`, `HELP`, `FORMAT` and the others), as OpenEdge reads it, and the printer writes no line. A quoted `"?"` is the text `?`.
+- `VIEW-AS` and the other attributes that the model keeps as they are have one value for a bare `?` and a quoted `"?"`.
 - A bare word and a quoted string are one value. The printer writes a string.
 - `ADD UNIQUE INDEX` is the `UNIQUE` attribute.
 - A field that two files declare with different types has the type `Error`. The printer writes `unknown`.
@@ -212,7 +213,7 @@ For each text that the loader reads, `model_text(load(print_schema(load(text))))
 | In the fixture | Printed | Why |
 |---|---|---|
 | `ADD UNIQUE INDEX "custnumbillto" …` | `ADD INDEX …` and a `UNIQUE` line | `UNIQUE` is an attribute of the model |
-| `LABEL ?` | `LABEL "?"` | one value for both |
+| `LABEL ?` | no line | no `LABEL` |
 | `INITIAL now` | `INITIAL "now"` | `INITIAL` is a string |
 | the attributes of `UPDATE TABLE "Warehouse"` | in `ADD TABLE "Warehouse"` | the loader applies the update |
 | `LOB-SIZE ?` | no line | no `LOB-SIZE` |

@@ -481,8 +481,8 @@ const SP2K_DIFFERENCES: &[(&str, &str, usize)] = &[
         "ADD INDEX \"custnumbillto\" ON \"BillTo\" \n  AREA \"Order\"\n  UNIQUE\n  PRIMARY\n",
         1,
     ),
-    // A bare `?` and a quoted one are one value in the model.
-    ("  LABEL ?\n", "  LABEL \"?\"\n", 1),
+    // `LABEL ?` is no `LABEL`.
+    ("  LABEL ?\n", "", 1),
     // An `INITIAL` is always written as a string, or `?` for the unknown value.
     ("  INITIAL now\n", "  INITIAL \"now\"\n", 1),
     // The `UPDATE TABLE` at the end of the file is applied, so the table that
